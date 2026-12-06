@@ -1,10 +1,24 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tavern_app/main.dart';
 
 void main() {
   testWidgets('B站风多主题装扮、世界书库下载上架与语音发送全链路测试', (WidgetTester tester) async {
+    // 模拟原生录音通道：开始录音成功，停止后不返回文件
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('icu.moyubooks.tavern/voice'),
+      (MethodCall call) async {
+        switch (call.method) {
+          case 'startRecording':
+            return true;
+          default:
+            return null;
+        }
+      },
+    );
+
     await tester.pumpWidget(
       const ProviderScope(
         child: TavernApp(),
@@ -62,8 +76,11 @@ void main() {
 
     expect(find.text('按住说话 / 点击录音'), findsOneWidget);
     await tester.tap(find.byKey(const Key('hold_to_talk_button')));
+    await tester.pump();
     await tester.pump(const Duration(seconds: 1));
+    expect(find.text('发送语音'), findsOneWidget);
     await tester.tap(find.text('发送语音'));
+    await tester.pump();
 
     // 等待模拟流式回复完成，确保无悬空 Timer
     await tester.pump(const Duration(seconds: 6));
