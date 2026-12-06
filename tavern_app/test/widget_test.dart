@@ -56,6 +56,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('✓ 已入库'), findsOneWidget);
+    // 等待 2 秒下载提示条自动收起，避免遮挡聊天页底部输入栏按钮
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
 
     // 4. 回到「酒馆」书架，校验世界书配套角色「星野 奏」已加入书架，并进入聊天测试发送语音
     await tester.tap(find.text('酒馆'));
