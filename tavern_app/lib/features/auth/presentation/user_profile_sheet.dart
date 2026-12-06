@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/tavern_portrait_image.dart';
 import 'auth_controller.dart';
 
-/// 旅人个人名片与 {{user}} 人设弹窗面板（从首页头像点击打开）
+/// 旅人个人名片与 {{user}} 人设弹窗面板
 void showUserProfileSheet(BuildContext context) {
   showModalBottomSheet<void>(
     context: context,
@@ -22,6 +23,7 @@ class _UserProfileSheet extends ConsumerStatefulWidget {
 
 class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
   late final TextEditingController _nicknameCtrl;
+  late final TextEditingController _avatarCtrl;
   late final TextEditingController _personaCtrl;
 
   @override
@@ -29,12 +31,19 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
     super.initState();
     final user = ref.read(authControllerProvider).user;
     _nicknameCtrl = TextEditingController(text: user?.nickname ?? '');
+    final initialAvatar = user?.avatarUrl ?? '';
+    _avatarCtrl = TextEditingController(
+      text: initialAvatar == TavernPortraitImage.defaultUserAvatar
+          ? ''
+          : initialAvatar,
+    );
     _personaCtrl = TextEditingController(text: user?.userPersona ?? '');
   }
 
   @override
   void dispose() {
     _nicknameCtrl.dispose();
+    _avatarCtrl.dispose();
     _personaCtrl.dispose();
     super.dispose();
   }
@@ -60,199 +69,192 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
           color: tokens.surfaceElevated,
           borderRadius: BorderRadius.circular(24),
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: tokens.secondaryText.withOpacityCompat(0.35),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  CircleAvatar(
-                    radius: 23,
-                    backgroundColor: tokens.accent.withOpacityCompat(0.24),
-                    child: Text(
-                      user.nickname.characters.first,
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: tokens.accent,
-                      ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: tokens.secondaryText.withOpacityCompat(0.35),
+                      borderRadius: BorderRadius.circular(999),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
-                              user.nickname,
-                              style: TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w700,
-                                color: tokens.primaryText,
-                              ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    TavernUserAvatar(
+                      source: _avatarCtrl.text.trim().isEmpty
+                          ? user.avatarUrl
+                          : _avatarCtrl.text.trim(),
+                      fallbackText: user.nickname,
+                      accentColor: tokens.accent,
+                      radius: 25,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '编辑旅人名片',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.primaryText,
                             ),
-                            if (user.isGuest) ...[
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: tokens.accent.withOpacityCompat(0.18),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  '游客模式',
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    color: tokens.accent,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          user.email,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: tokens.secondaryText,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            user.email,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                _SheetField(
+                  label: '旅人署名（对话中 {{user}} 的称呼）',
+                  hint: '输入你的昵称…',
+                  controller: _nicknameCtrl,
+                ),
+                const SizedBox(height: 12),
+                _SheetField(
+                  label: '自定义头像图片直链 URL（选填）',
+                  hint: 'https://... 留空则使用默认二次元旅人头像',
+                  controller: _avatarCtrl,
+                ),
+                const SizedBox(height: 12),
+                _SheetField(
+                  label: '默认玩家签名与人设 (User Persona)',
+                  hint: '描述你在酒馆故事中的身份、性格或随身信物…',
+                  controller: _personaCtrl,
+                  minLines: 2,
+                  maxLines: 4,
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              Text(
-                '旅人署名 ({{user}})',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: tokens.secondaryText,
-                ),
-              ),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _nicknameCtrl,
-                style: TextStyle(fontSize: 14.5, color: tokens.primaryText),
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: '酒馆角色对你的称呼',
-                  filled: true,
-                  fillColor: Colors.black.withOpacityCompat(
-                    tokens.isDark ? 0.22 : 0.04,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: tokens.glassBorder),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: tokens.glassBorder),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                '默认玩家人设 (User Persona)',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: tokens.secondaryText,
-                ),
-              ),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _personaCtrl,
-                minLines: 2,
-                maxLines: 4,
-                style: TextStyle(fontSize: 14, color: tokens.primaryText),
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: '描述你在酒馆故事中的外貌、性格或背景…',
-                  filled: true,
-                  fillColor: Colors.black.withOpacityCompat(
-                    tokens.isDark ? 0.22 : 0.04,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: tokens.glassBorder),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: tokens.glassBorder),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.redAccent,
-                      side: BorderSide(
-                        color: Colors.redAccent.withOpacityCompat(0.45),
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('取消'),
                       ),
                     ),
-                    onPressed: () {
-                      Navigator.pop(context);
-                      ref.read(authControllerProvider.notifier).logout();
-                    },
-                    icon: const Icon(Icons.logout_rounded, size: 17),
-                    label: Text(user.isGuest ? '去登录/注册' : '退出登录'),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: tokens.accent,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      onPressed: () {
-                        ref.read(authControllerProvider.notifier).updatePersona(
-                              nickname: _nicknameCtrl.text,
-                              userPersona: _personaCtrl.text,
-                            );
-                        Navigator.pop(context);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('旅人名片与人设已保存'),
-                            duration: Duration(seconds: 1),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: tokens.accent,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
                           ),
-                        );
-                      },
-                      child: const Text('保存人设'),
+                        ),
+                        onPressed: () {
+                          ref
+                              .read(authControllerProvider.notifier)
+                              .updatePersona(
+                                nickname: _nicknameCtrl.text,
+                                userPersona: _personaCtrl.text,
+                                avatarUrl: _avatarCtrl.text,
+                              );
+                          Navigator.pop(context);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('旅人名片与人设已保存'),
+                              duration: Duration(seconds: 1),
+                            ),
+                          );
+                        },
+                        child: const Text('保存资料'),
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _SheetField extends StatelessWidget {
+  const _SheetField({
+    required this.label,
+    required this.hint,
+    required this.controller,
+    this.minLines = 1,
+    this.maxLines = 1,
+  });
+
+  final String label;
+  final String hint;
+  final TextEditingController controller;
+  final int minLines;
+  final int maxLines;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: tokens.secondaryText,
+          ),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: controller,
+          minLines: minLines,
+          maxLines: maxLines,
+          style: TextStyle(fontSize: 14, color: tokens.primaryText),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: hint,
+            hintStyle: TextStyle(
+              fontSize: 13,
+              color: tokens.secondaryText.withOpacityCompat(0.7),
+            ),
+            filled: true,
+            fillColor:
+                Colors.black.withOpacityCompat(tokens.isDark ? 0.22 : 0.04),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 11,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: tokens.glassBorder),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: tokens.glassBorder),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

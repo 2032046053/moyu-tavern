@@ -2,14 +2,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../data/mock_character_repository.dart';
 import '../domain/character.dart';
 
 /// 自定义创建酒馆 / 角色工坊界面
-/// - 顶部实时渲染毛玻璃立绘海报卡预览
-/// - 支持 6 套二次元色盘切换、立绘 URL、快捷宏与动作符号插入、JSON 角色卡一键解析
+/// - 顶部实时渲染带高清背景立绘的海报卡预览
+/// - 内置立绘缩略图一键选用 + 自定义网络立绘直链
+/// - 支持从左侧抽屉「导入角色卡」直接呼出 JSON 解析器
 class CreateTavernScreen extends ConsumerStatefulWidget {
-  const CreateTavernScreen({super.key});
+  const CreateTavernScreen({
+    super.key,
+    this.autoOpenJsonImport = false,
+  });
+
+  final bool autoOpenJsonImport;
 
   @override
   ConsumerState<CreateTavernScreen> createState() => _CreateTavernScreenState();
@@ -25,6 +32,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
   final _openingCtrl = TextEditingController();
   final _customTagCtrl = TextEditingController();
 
+  String _selectedBuiltInPortrait = TavernPortraitImage.crimsonPortrait;
   TavernColorPalette _selectedPalette = TavernColorPalette.presets.first;
   final Set<String> _selectedTags = {'奇幻', '长文RP'};
   bool _enableStatusBar = true;
@@ -52,6 +60,11 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
     ]) {
       ctrl.addListener(_onPreviewFieldChanged);
     }
+    if (widget.autoOpenJsonImport) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showJsonImportDialog();
+      });
+    }
   }
 
   void _onPreviewFieldChanged() {
@@ -73,6 +86,11 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       ctrl.dispose();
     }
     super.dispose();
+  }
+
+  String get _effectivePortraitSource {
+    final customUrl = _portraitUrlCtrl.text.trim();
+    return customUrl.isNotEmpty ? customUrl : _selectedBuiltInPortrait;
   }
 
   void _insertInto(
@@ -145,7 +163,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                 });
                 Navigator.pop(dialogCtx);
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('已导入角色「${parsed.name}」，可继续微调氛围')),
+                  SnackBar(content: Text('已导入角色「${parsed.name}」，可继续微调立绘与氛围')),
                 );
               },
               child: const Text('解析填入'),
@@ -176,7 +194,6 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
         ? resolvedOpening.replaceAll('\n', ' ')
         : _taglineCtrl.text.trim();
 
-    final cleanUrl = _portraitUrlCtrl.text.trim();
     final newId = 'custom_${DateTime.now().millisecondsSinceEpoch}';
 
     final newCard = CharacterCardModel(
@@ -198,7 +215,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       initialAffinity: _initialAffinity.round(),
       enableStatusBar: _enableStatusBar,
       isCustom: true,
-      portraitAssetOrUrl: cleanUrl.isEmpty ? null : cleanUrl,
+      portraitAssetOrUrl: _effectivePortraitSource,
     );
 
     ref.read(characterListProvider.notifier).addCustomTavern(newCard);
@@ -218,7 +235,6 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
     final previewTagline = _taglineCtrl.text.trim().isEmpty
         ? '「在这里写下推开酒馆木门时的第一抹印象……」'
         : _taglineCtrl.text.trim();
-    final previewUrl = _portraitUrlCtrl.text.trim();
 
     return Scaffold(
       backgroundColor: tokens.scaffoldBg,
@@ -284,29 +300,188 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                   ),
                 ),
 
-                // 可滚动表单主体
+                // 表单内容
                 Expanded(
                   child: ListView(
                     physics: const BouncingScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(18, 6, 18, 24),
                     children: [
-                      // 1. 实时海报卡预览
+                      // 1. 实时高清立绘海报卡预览
                       _LivePosterPreview(
                         name: previewName,
                         title: previewTitle,
                         tagline: previewTagline,
                         palette: _selectedPalette,
-                        portraitUrl: previewUrl,
+                        portraitSource: _effectivePortraitSource,
                         blur: prefs.glassBlur,
                       ),
                       const SizedBox(height: 18),
 
-                      // 2. 基础名片信息组
+                      // 2. 立绘底图与氛围色盘选择
                       _FormSectionCard(
-                        title: '一、 酒馆与主理人名片',
+                        title: '一、 角色背景立绘与色盘',
+                        blur: prefs.glassBlur,
+                        children: [
+                          Text(
+                            '选择内置立绘底图（或下方粘贴自定义图片直链）',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            height: 98,
+                            child: ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount:
+                                  TavernPortraitImage.builtInPortraits.length,
+                              separatorBuilder: (_, __) =>
+                                  const SizedBox(width: 10),
+                              itemBuilder: (context, index) {
+                                final item =
+                                    TavernPortraitImage.builtInPortraits[index];
+                                final isSelected = _portraitUrlCtrl.text
+                                        .trim()
+                                        .isEmpty &&
+                                    _selectedBuiltInPortrait == item.assetPath;
+                                return GestureDetector(
+                                  onTap: () {
+                                    setState(() {
+                                      _portraitUrlCtrl.clear();
+                                      _selectedBuiltInPortrait = item.assetPath;
+                                    });
+                                  },
+                                  child: Container(
+                                    width: 78,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(
+                                        color: isSelected
+                                            ? _selectedPalette.accentColor
+                                            : tokens.glassBorder,
+                                        width: isSelected ? 2 : 1,
+                                      ),
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        Image.asset(
+                                          item.assetPath,
+                                          fit: BoxFit.cover,
+                                          alignment: const Alignment(0, -0.4),
+                                        ),
+                                        Align(
+                                          alignment: Alignment.bottomCenter,
+                                          child: Container(
+                                            width: double.infinity,
+                                            padding: const EdgeInsets.symmetric(
+                                              vertical: 3,
+                                            ),
+                                            color: Colors.black
+                                                .withOpacityCompat(0.58),
+                                            child: Text(
+                                              item.label,
+                                              textAlign: TextAlign.center,
+                                              style: const TextStyle(
+                                                fontSize: 10.5,
+                                                color: Colors.white,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          _LabeledInput(
+                            label: '自定义立绘图片 URL（选填，填入后覆盖内置立绘）',
+                            hint: 'https://...',
+                            controller: _portraitUrlCtrl,
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            '边框与气泡强调色盘',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                          const SizedBox(height: 9),
+                          Wrap(
+                            spacing: 9,
+                            runSpacing: 9,
+                            children: TavernColorPalette.presets.map((palette) {
+                              final isSelected =
+                                  palette.id == _selectedPalette.id;
+                              return GestureDetector(
+                                onTap: () => setState(
+                                  () => _selectedPalette = palette,
+                                ),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 180),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: palette.gradientColors,
+                                    ),
+                                    borderRadius: BorderRadius.circular(11),
+                                    border: Border.all(
+                                      color: isSelected
+                                          ? palette.accentColor
+                                          : Colors.white
+                                              .withOpacityCompat(0.16),
+                                      width: isSelected ? 1.6 : 0.9,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 10,
+                                        height: 10,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: palette.accentColor,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        palette.name,
+                                        style: const TextStyle(
+                                          fontSize: 11.5,
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 16),
+
+                      // 3. 基础名片信息组
+                      _FormSectionCard(
+                        title: '二、 酒馆与主理人名片',
                         blur: prefs.glassBlur,
                         children: [
                           _LabeledInput(
+                            fieldKey: const Key('create_tavern_name_field'),
                             label: '角色 / 酒馆主理人姓名 *',
                             hint: '例如：艾莉娅、白川 零',
                             controller: _nameCtrl,
@@ -420,86 +595,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
 
                       const SizedBox(height: 16),
 
-                      // 3. 立绘与二次元氛围色盘组
-                      _FormSectionCard(
-                        title: '二、 立绘底衬与氛围色盘',
-                        blur: prefs.glassBlur,
-                        children: [
-                          Text(
-                            '选择专属主题光晕色盘',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.secondaryText,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 10,
-                            children: TavernColorPalette.presets.map((palette) {
-                              final isSelected =
-                                  palette.id == _selectedPalette.id;
-                              return GestureDetector(
-                                onTap: () => setState(
-                                  () => _selectedPalette = palette,
-                                ),
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 180),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 11,
-                                    vertical: 7,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      colors: palette.gradientColors,
-                                    ),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: isSelected
-                                          ? palette.accentColor
-                                          : Colors.white.withOpacityCompat(0.16),
-                                      width: isSelected ? 1.6 : 0.9,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Container(
-                                        width: 11,
-                                        height: 11,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: palette.accentColor,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        palette.name,
-                                        style: const TextStyle(
-                                          fontSize: 12,
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                          const SizedBox(height: 14),
-                          _LabeledInput(
-                            label: '角色立绘图片直链 URL（选填）',
-                            hint: 'https://... 留空则自动生成星尘光晕立绘底衬',
-                            controller: _portraitUrlCtrl,
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 16),
-
-                      // 4. 灵魂设定与首句开场白组
+                      // 4. 灵魂设定与开场白
                       _FormSectionCard(
                         title: '三、 角色灵魂设定与开场白',
                         blur: prefs.glassBlur,
@@ -634,7 +730,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                   ),
                 ),
 
-                // 底部确认创建栏
+                // 底部确认按钮
                 Padding(
                   padding: const EdgeInsets.fromLTRB(18, 6, 18, 12),
                   child: SizedBox(
@@ -676,7 +772,7 @@ class _LivePosterPreview extends StatelessWidget {
     required this.title,
     required this.tagline,
     required this.palette,
-    required this.portraitUrl,
+    required this.portraitSource,
     required this.blur,
   });
 
@@ -684,22 +780,17 @@ class _LivePosterPreview extends StatelessWidget {
   final String title;
   final String tagline;
   final TavernColorPalette palette;
-  final String portraitUrl;
+  final String portraitSource;
   final double blur;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 186,
+      height: 212,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(22),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: palette.gradientColors,
-        ),
         border: Border.all(
-          color: palette.accentColor.withOpacityCompat(0.45),
+          color: palette.accentColor.withOpacityCompat(0.48),
           width: 1.1,
         ),
       ),
@@ -707,36 +798,22 @@ class _LivePosterPreview extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (portraitUrl.startsWith('http'))
-            Image.network(
-              portraitUrl,
-              fit: BoxFit.cover,
-              alignment: const Alignment(0, -0.25),
-              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-            ),
-          Positioned(
-            right: -12,
-            top: -16,
-            child: Container(
-              width: 145,
-              height: 145,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    palette.accentColor.withOpacityCompat(0.38),
-                    Colors.transparent,
-                  ],
-                ),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                name.characters.first,
-                style: TextStyle(
-                  fontSize: 70,
-                  fontWeight: FontWeight.w200,
-                  color: Colors.white.withOpacityCompat(0.2),
-                ),
+          TavernPortraitImage(
+            source: portraitSource,
+            alignment: const Alignment(0, -0.45),
+            fallbackColors: palette.gradientColors,
+          ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: const [0.0, 0.42, 1.0],
+                colors: [
+                  Colors.black.withOpacityCompat(0.22),
+                  Colors.transparent,
+                  Colors.black.withOpacityCompat(0.75),
+                ],
               ),
             ),
           ),
@@ -744,9 +821,9 @@ class _LivePosterPreview extends StatelessWidget {
             top: 12,
             left: 14,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
               decoration: BoxDecoration(
-                color: Colors.black.withOpacityCompat(0.38),
+                color: Colors.black.withOpacityCompat(0.48),
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
@@ -765,8 +842,8 @@ class _LivePosterPreview extends StatelessWidget {
             bottom: 12,
             child: GlassSurface(
               blur: blur,
-              color: Colors.black.withOpacityCompat(0.45),
-              borderColor: Colors.white.withOpacityCompat(0.2),
+              color: Colors.black.withOpacityCompat(0.48),
+              borderColor: Colors.white.withOpacityCompat(0.22),
               borderRadius: BorderRadius.circular(16),
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
               child: Column(
@@ -804,7 +881,7 @@ class _LivePosterPreview extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 12,
-                      color: Colors.white.withOpacityCompat(0.85),
+                      color: Colors.white.withOpacityCompat(0.88),
                     ),
                   ),
                 ],
@@ -856,12 +933,14 @@ class _FormSectionCard extends StatelessWidget {
 
 class _LabeledInput extends StatelessWidget {
   const _LabeledInput({
+    this.fieldKey,
     required this.label,
     required this.hint,
     required this.controller,
     this.maxLines = 1,
   });
 
+  final Key? fieldKey;
   final String label;
   final String hint;
   final TextEditingController controller;
@@ -883,6 +962,7 @@ class _LabeledInput extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         _RawMultilineField(
+          key: fieldKey,
           controller: controller,
           hint: hint,
           minLines: 1,
@@ -895,6 +975,7 @@ class _LabeledInput extends StatelessWidget {
 
 class _RawMultilineField extends StatelessWidget {
   const _RawMultilineField({
+    super.key,
     required this.controller,
     required this.hint,
     required this.minLines,

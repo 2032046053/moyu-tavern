@@ -6,6 +6,7 @@ import '../../features/auth/presentation/auth_screen.dart';
 import '../../features/characters/presentation/character_shelf_screen.dart';
 import '../../features/characters/presentation/create_tavern_screen.dart';
 import '../../features/chat/presentation/chat_screen.dart';
+import '../../features/settings/presentation/app_settings_screen.dart';
 
 class _RouterRefreshNotifier extends ChangeNotifier {
   _RouterRefreshNotifier(Ref ref) {
@@ -51,29 +52,39 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => const CharacterShelfScreen(),
       ),
       GoRoute(
+        path: '/settings',
+        name: 'settings',
+        builder: (context, state) => const AppSettingsScreen(),
+      ),
+      GoRoute(
         path: '/create-tavern',
         name: 'create_tavern',
-        pageBuilder: (context, state) => CustomTransitionPage<void>(
-          key: state.pageKey,
-          child: const CreateTavernScreen(),
-          transitionDuration: const Duration(milliseconds: 260),
-          transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            final curved = CurvedAnimation(
-              parent: animation,
-              curve: Curves.easeOutCubic,
-            );
-            return FadeTransition(
-              opacity: curved,
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(0, 0.06),
-                  end: Offset.zero,
-                ).animate(curved),
-                child: child,
-              ),
-            );
-          },
-        ),
+        pageBuilder: (context, state) {
+          final autoOpenImport =
+              state.uri.queryParameters['import'] == '1';
+          return CustomTransitionPage<void>(
+            key: state.pageKey,
+            child: CreateTavernScreen(autoOpenJsonImport: autoOpenImport),
+            transitionDuration: const Duration(milliseconds: 260),
+            transitionsBuilder:
+                (context, animation, secondaryAnimation, child) {
+              final curved = CurvedAnimation(
+                parent: animation,
+                curve: Curves.easeOutCubic,
+              );
+              return FadeTransition(
+                opacity: curved,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.06),
+                    end: Offset.zero,
+                  ).animate(curved),
+                  child: child,
+                ),
+              );
+            },
+          );
+        },
       ),
       GoRoute(
         path: '/chat/:characterId',

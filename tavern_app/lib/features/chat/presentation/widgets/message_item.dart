@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../../core/theme/tavern_theme.dart';
+import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../domain/chat_message.dart';
 import 'rich_rp_text.dart';
 import 'status_bar_card.dart';
@@ -14,6 +15,7 @@ class ChatMessageItem extends StatelessWidget {
     super.key,
     required this.message,
     required this.characterName,
+    this.characterPortrait,
     required this.accentColor,
     required this.isLatestAssistant,
     required this.prefs,
@@ -25,6 +27,7 @@ class ChatMessageItem extends StatelessWidget {
 
   final ChatMessage message;
   final String characterName;
+  final String? characterPortrait;
   final Color accentColor;
   final bool isLatestAssistant;
   final UiPreferences prefs;
@@ -188,17 +191,12 @@ class ChatMessageItem extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (!isUser) ...[
-          CircleAvatar(
+          TavernUserAvatar(
+            source: characterPortrait,
+            fallbackText: characterName,
+            accentColor: accentColor,
             radius: 17,
-            backgroundColor: accentColor.withOpacityCompat(0.24),
-            child: Text(
-              characterName.characters.first,
-              style: TextStyle(
-                color: accentColor,
-                fontWeight: FontWeight.w700,
-                fontSize: 14,
-              ),
-            ),
+            borderWidth: 1.2,
           ),
           const SizedBox(width: 9),
         ],

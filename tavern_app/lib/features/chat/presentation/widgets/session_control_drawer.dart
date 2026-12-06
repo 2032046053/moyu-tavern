@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/tavern_theme.dart';
+import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../characters/domain/character.dart';
 import '../chat_controller.dart';
 
@@ -43,16 +44,11 @@ class SessionControlDrawer extends ConsumerWidget {
               // 顶部角色概要
               Row(
                 children: [
-                  CircleAvatar(
-                    radius: 20,
-                    backgroundColor: character.accentColor.withOpacityCompat(0.24),
-                    child: Text(
-                      character.name.characters.first,
-                      style: TextStyle(
-                        color: character.accentColor,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+                  TavernUserAvatar(
+                    source: character.portraitAssetOrUrl,
+                    fallbackText: character.name,
+                    accentColor: character.accentColor,
+                    radius: 21,
                   ),
                   const SizedBox(width: 12),
                   Expanded(

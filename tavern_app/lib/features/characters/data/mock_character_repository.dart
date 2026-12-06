@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../domain/character.dart';
 
 const List<CharacterCardModel> _defaultCharacters = [
@@ -27,6 +28,7 @@ const List<CharacterCardModel> _defaultCharacters = [
     lorebookCount: 14,
     lastMessagePreview: '要热红茶，还是直接听一个不太妙的预言？',
     lastActiveLabel: '刚刚',
+    portraitAssetOrUrl: TavernPortraitImage.seraphinaPortrait,
   ),
   CharacterCardModel(
     id: 'char_kuroha',
@@ -51,6 +53,7 @@ const List<CharacterCardModel> _defaultCharacters = [
     lorebookCount: 9,
     lastMessagePreview: '浑身湿透了啊。说吧，今晚想查谁的底？',
     lastActiveLabel: '2 小时前',
+    portraitAssetOrUrl: TavernPortraitImage.kurohaPortrait,
   ),
   CharacterCardModel(
     id: 'char_linwan',
@@ -75,10 +78,11 @@ const List<CharacterCardModel> _defaultCharacters = [
     lorebookCount: 6,
     lastMessagePreview: '今天城里又听见什么新鲜事了？',
     lastActiveLabel: '昨天',
+    portraitAssetOrUrl: TavernPortraitImage.linwanPortrait,
   ),
 ];
 
-/// 动态酒馆/角色列表状态（支持自定义新建、JSON 导入、删除自建酒馆）
+/// 动态酒馆/角色列表状态
 class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
   @override
   List<CharacterCardModel> build() => _defaultCharacters;
@@ -98,7 +102,6 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
     return null;
   }
 
-  /// 解析标准 Tavern / Character Card V2 JSON 文本并返回预填充字段
   static ({
     String name,
     String title,
@@ -110,7 +113,6 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
       final decoded = jsonDecode(rawJson);
       if (decoded is! Map<String, dynamic>) return null;
 
-      // 兼容 V2 spec (`data` 子对象) 与 V1 顶层字段
       final data = decoded['data'] is Map<String, dynamic>
           ? decoded['data'] as Map<String, dynamic>
           : decoded;
@@ -126,7 +128,11 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
 
       final rawTags = data['tags'];
       final parsedTags = rawTags is List
-          ? rawTags.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).take(5).toList()
+          ? rawTags
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .take(5)
+              .toList()
           : <String>[];
 
       final combinedPersona = [

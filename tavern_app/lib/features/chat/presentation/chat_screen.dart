@@ -180,6 +180,7 @@ class ChatScreen extends ConsumerWidget {
                       key: ValueKey(msg.id),
                       message: msg,
                       characterName: activeChar.name,
+                      characterPortrait: activeChar.portraitAssetOrUrl,
                       accentColor: activeChar.accentColor,
                       isLatestAssistant: msg.id == latestAssistantId,
                       prefs: prefs,
