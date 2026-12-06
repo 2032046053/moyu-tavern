@@ -1,0 +1,32 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'core/router/app_router.dart';
+import 'core/theme/tavern_theme.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: Colors.transparent,
+    ),
+  );
+  runApp(const ProviderScope(child: TavernApp()));
+}
+
+class TavernApp extends ConsumerWidget {
+  const TavernApp({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final prefs = ref.watch(uiPreferencesProvider);
+    return MaterialApp.router(
+      title: '墨屿酒馆',
+      debugShowCheckedModeBanner: false,
+      theme: buildTavernTheme(prefs.preset),
+      routerConfig: appRouter,
+    );
+  }
+}

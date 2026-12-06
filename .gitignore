@@ -1,0 +1,36 @@
+# Flutter / Dart
+.dart_tool/
+.packages
+build/
+pubspec.lock
+**/flutter_export_environment.sh
+**/GeneratedPluginRegistrant.*
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Android / Gradle
+**/android/.gradle/
+**/android/captures/
+**/android/local.properties
+**/android/**/GeneratedPluginRegistrant.java
+**/android/key.properties
+*.jks
+*.keystore
+
+# Python / FastAPI (Phase 1+)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.sqlite3
+*.db
+
+# OS
+.DS_Store
+Thumbs.db
