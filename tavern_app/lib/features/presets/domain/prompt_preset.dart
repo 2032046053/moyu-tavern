@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+/// 提示词预设采样参数模型（兼容 SillyTavern Chat Completion Preset）
 @immutable
 class PresetSampling {
   const PresetSampling({
