@@ -51,11 +51,31 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
-      - name: Build Release APK
+      - name: Build & Sign Release APK (Persistent Key + Auto Build Number)
         working-directory: tavern_app
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk ../moyu-tavern-latest.apk
+          flutter build apk --release --build-number=${{ github.run_number }}
+
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/raw.p12
+          keytool -importkeystore \
+            -srckeystore /tmp/raw.p12 -srcstoretype PKCS12 -srcstorepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -destkeystore /tmp/release.p12 -deststoretype PKCS12 -deststorepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -noprompt
+
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 build/app/outputs/flutter-apk/app-release.apk /tmp/app-aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks /tmp/release.p12 \
+            --ks-type PKCS12 \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --out ../moyu-tavern-latest.apk \
+            /tmp/app-aligned.apk
+
+          "$BUILD_TOOLS_DIR/apksigner" verify --print-certs ../moyu-tavern-latest.apk
+          rm -f /tmp/raw.p12 /tmp/release.p12 /tmp/app-aligned.apk
 
       - name: Upload APK to Actions Artifacts
         uses: actions/upload-artifact@v4
@@ -68,10 +88,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "墨屿酒馆 Android 预览版 (最新自动构建)"
+          name: "墨屿酒馆 Android 预览版 (Build #${{ github.run_number }})"
           body: |
-            自动构建自提交 `${{ github.sha }}`。
-            安卓手机可直接下载下方 `moyu-tavern-latest.apk` 安装体验最新界面与功能。
+            - 自动构建号：`Build #${{ github.run_number }}`（提交 `${{ github.sha }}`）
+            - 已启用**固定正式签名密钥**与自动递增版本号：首次安装本包后，后续所有新版本均可直接**免卸载覆盖升级安装**，保留本地数据。
           files: moyu-tavern-latest.apk
           prerelease: true
         env:
