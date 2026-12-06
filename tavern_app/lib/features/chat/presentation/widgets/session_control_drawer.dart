@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/tavern_theme.dart';
@@ -86,7 +85,7 @@ class SessionControlDrawer extends ConsumerWidget {
               const SizedBox(height: 20),
 
               // 1. 风格偏好切换
-              _SectionTitle(title: '视觉风格偏好'),
+              const _SectionTitle(title: '视觉风格偏好'),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
@@ -110,7 +109,7 @@ class SessionControlDrawer extends ConsumerWidget {
               const SizedBox(height: 16),
 
               // 2. 阅读排版模式
-              _SectionTitle(title: '阅读排版模式'),
+              const _SectionTitle(title: '阅读排版模式'),
               const SizedBox(height: 8),
               SegmentedButton<ReadingMode>(
                 segments: const [
@@ -169,7 +168,7 @@ class SessionControlDrawer extends ConsumerWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  _SectionTitle(title: '上下文预算 (Mock)'),
+                  const _SectionTitle(title: '上下文预算 (Mock)'),
                   Text(
                     '${session.contextTokensUsed} / ${session.contextTokensLimit}',
                     style: TextStyle(
@@ -206,13 +205,13 @@ class SessionControlDrawer extends ConsumerWidget {
               const Divider(height: 28),
 
               // 6. 世界书快捷开关
-              _SectionTitle(title: '当前会话世界书'),
+              const _SectionTitle(title: '当前会话世界书'),
               const SizedBox(height: 8),
               ...session.lorebooks.map(
                 (entry) => SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
                   dense: true,
-                  activeColor: character.accentColor,
+                  activeThumbColor: character.accentColor,
                   title: Text(
                     entry.title,
                     style: TextStyle(
