@@ -280,8 +280,15 @@ jobs:
           ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
             set -e
             sudo systemctl restart moyu-tavern.service
-            sleep 2
-            curl -fsS http://127.0.0.1:8000/health
+            ok=0
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS http://127.0.0.1:8000/health; then
+                ok=1
+                break
+              fi
+              sleep 1
+            done
+            if [ "$ok" -ne 1 ]; then exit 7; fi
             curl -fsSI http://127.0.0.1:8000/admin | head -n 1
           '
           rm -f ~/.ssh/vps_key
