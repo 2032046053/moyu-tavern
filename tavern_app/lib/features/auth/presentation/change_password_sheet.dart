@@ -36,12 +36,13 @@ class _ChangePasswordSheetState extends ConsumerState<_ChangePasswordSheet> {
     super.dispose();
   }
 
-  void _handleSave() {
-    final err = ref.read(authControllerProvider.notifier).changePassword(
+  Future<void> _handleSave() async {
+    final err = await ref.read(authControllerProvider.notifier).changePassword(
           oldPassword: _oldCtrl.text,
           newPassword: _newCtrl.text,
           confirmPassword: _confirmCtrl.text,
         );
+    if (!mounted) return;
     if (err != null) {
       setState(() => _errorText = err);
       return;

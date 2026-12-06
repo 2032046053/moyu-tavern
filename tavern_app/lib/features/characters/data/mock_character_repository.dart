@@ -1,8 +1,28 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/network/tavern_api_client.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../domain/character.dart';
+
+Color parseHexColor(String hex, {Color fallback = const Color(0xFFFB7299)}) {
+  final cleaned = hex.trim().replaceFirst('#', '');
+  if (cleaned.length == 6) {
+    final val = int.tryParse('FF$cleaned', radix: 16);
+    if (val != null) return Color(val);
+  } else if (cleaned.length == 8) {
+    final val = int.tryParse(cleaned, radix: 16);
+    if (val != null) return Color(val);
+  }
+  return fallback;
+}
+
+String colorToHex(Color c) {
+  final r = ((c.r * 255.0).round() & 0xff).toRadixString(16).padLeft(2, '0');
+  final g = ((c.g * 255.0).round() & 0xff).toRadixString(16).padLeft(2, '0');
+  final b = ((c.b * 255.0).round() & 0xff).toRadixString(16).padLeft(2, '0');
+  return '#${r.toUpperCase()}${g.toUpperCase()}${b.toUpperCase()}';
+}
 
 const List<CharacterCardModel> _defaultCharacters = [
   CharacterCardModel(
@@ -82,17 +102,103 @@ const List<CharacterCardModel> _defaultCharacters = [
   ),
 ];
 
-/// 动态酒馆/角色列表状态
+/// 动态酒馆/角色列表状态（已对接 https://tavern.moyubooks.icu 云端持久化）
 class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
   @override
   List<CharacterCardModel> build() => _defaultCharacters;
 
-  void addCustomTavern(CharacterCardModel card) {
-    state = [card, ...state];
+  static CharacterCardModel fromServerJson(Map<String, dynamic> j) {
+    final rawTags = j['tags'];
+    final tags = rawTags is List
+        ? rawTags.map((e) => e.toString()).toList()
+        : <String>['酒馆'];
+
+    final rawColors = j['themeColors'];
+    final themeColors = rawColors is List && rawColors.length >= 2
+        ? rawColors.map((c) => parseHexColor(c.toString())).toList()
+        : const [Color(0xFF1F163D), Color(0xFF392363), Color(0xFF12182D)];
+
+    var portrait = (j['portraitUrl'] ?? '').toString().trim();
+    if (portrait.startsWith('/uploads/')) {
+      portrait = '${TavernApiClient.instance.baseUrl}$portrait';
+    } else if (portrait.isEmpty) {
+      portrait = TavernPortraitImage.seraphinaPortrait;
+    }
+
+    final tagline = (j['tagline'] ?? '').toString();
+    return CharacterCardModel(
+      id: (j['id'] ?? '').toString(),
+      name: (j['name'] ?? '无名角色').toString(),
+      title: (j['title'] ?? '专属酒馆主理人').toString(),
+      tagline: tagline,
+      tags: tags,
+      openingMessage: (j['openingMessage'] ?? '').toString(),
+      themeColors: themeColors,
+      accentColor: parseHexColor((j['accentHex'] ?? '#FB7299').toString()),
+      lorebookCount: (j['lorebookCount'] as num?)?.toInt() ?? 2,
+      lastMessagePreview: tagline,
+      lastActiveLabel: j['isCustom'] == true ? '云端自建' : '官方精选',
+      systemPersona: (j['systemPersona'] ?? '').toString(),
+      initialLocation: (j['initialLocation'] ?? '酒馆内室').toString(),
+      initialAffinity: (j['initialAffinity'] as num?)?.toInt() ?? 60,
+      enableStatusBar: j['enableStatusBar'] != false,
+      isCustom: j['isCustom'] == true,
+      portraitAssetOrUrl: portrait,
+    );
   }
 
-  void deleteCustomTavern(String id) {
+  Future<void> syncFromServer() async {
+    if (!TavernApiClient.instance.hasToken) return;
+    try {
+      final res = await TavernApiClient.instance.getJson('/api/characters');
+      final list = res['characters'];
+      if (list is List && list.isNotEmpty) {
+        state = list
+            .whereType<Map<String, dynamic>>()
+            .map(fromServerJson)
+            .toList();
+      }
+    } catch (_) {}
+  }
+
+  Future<CharacterCardModel> addCustomTavern(CharacterCardModel card) async {
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final res =
+            await TavernApiClient.instance.postJson('/api/characters', {
+          'name': card.name,
+          'title': card.title,
+          'tagline': card.tagline,
+          'tags': card.tags,
+          'systemPersona': card.systemPersona,
+          'openingMessage': card.openingMessage,
+          'initialLocation': card.initialLocation,
+          'initialAffinity': card.initialAffinity,
+          'enableStatusBar': card.enableStatusBar,
+          'accentHex': colorToHex(card.accentColor),
+          'themeColors': card.themeColors.map(colorToHex).toList(),
+          'portraitUrl': card.portraitAssetOrUrl ?? '',
+        });
+        final serverChar = res['character'];
+        if (serverChar is Map<String, dynamic>) {
+          final created = fromServerJson(serverChar);
+          state = [created, ...state.where((c) => c.id != created.id)];
+          return created;
+        }
+      } catch (_) {}
+    }
+
+    state = [card, ...state];
+    return card;
+  }
+
+  Future<void> deleteCustomTavern(String id) async {
     state = state.where((c) => c.id != id).toList();
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        await TavernApiClient.instance.deleteJson('/api/characters/$id');
+      } catch (_) {}
+    }
   }
 
   CharacterCardModel? getById(String id) {

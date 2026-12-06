@@ -278,15 +278,18 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                         ),
                         onPressed: isOwned
                             ? () => Navigator.pop(sheetCtx)
-                            : () {
-                                final res = ref
+                            : () async {
+                                final messenger = ScaffoldMessenger.of(context);
+                                final res = await ref
                                     .read(worldbookLibraryProvider.notifier)
                                     .downloadToAccount(
                                       userId: userId,
                                       bookId: book.id,
                                     );
-                                Navigator.pop(sheetCtx);
-                                ScaffoldMessenger.of(context).showSnackBar(
+                                if (sheetCtx.mounted) {
+                                  Navigator.pop(sheetCtx);
+                                }
+                                messenger.showSnackBar(
                                   SnackBar(
                                     content: Text(
                                       res.addedCharacter
@@ -450,14 +453,15 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                   blur: prefs.glassBlur,
                   onTapDetail: () =>
                       _showBookDetailSheet(context, book, userId, isOwned),
-                  onDownload: () {
-                    final res = ref
+                  onDownload: () async {
+                    final messenger = ScaffoldMessenger.of(context);
+                    final res = await ref
                         .read(worldbookLibraryProvider.notifier)
                         .downloadToAccount(
                           userId: userId,
                           bookId: book.id,
                         );
-                    ScaffoldMessenger.of(context).showSnackBar(
+                    messenger.showSnackBar(
                       SnackBar(
                         content: Text(
                           res.addedCharacter

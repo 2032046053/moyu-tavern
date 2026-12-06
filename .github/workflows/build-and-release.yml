@@ -1,25 +1,35 @@
-name: Build & Release Android APK
+name: Build APK & Deploy to Server
 
 on:
   push:
     branches:
       - main
-    paths:
-      - 'tavern_app/**'
-      - '.github/workflows/build-and-release.yml'
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-apk:
-    name: 编译墨屿酒馆安卓 APK
+  build-and-deploy:
+    name: 全栈测试、打包安卓 APK 并同步部署至服务器
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Set up Python 3.12 & run backend pytest suite
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: tavern_server/requirements.txt
+
+      - name: Run FastAPI E2E tests
+        working-directory: tavern_server
+        run: |
+          pip install -r requirements.txt
+          PYTHONPATH=. pytest -v
 
       - name: Set up Java 17
         uses: actions/setup-java@v5
@@ -33,11 +43,11 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Prepare Android runner, permissions & native voice channel
+      - name: Prepare Android runner, icons, permissions & native voice channel
         working-directory: tavern_app
         run: |
           if [ ! -d "android" ]; then
-            flutter create --platforms=android --org icu.moyubooks --project-name tavern_app .
+            flutter create --platforms=android,web --org icu.moyubooks --project-name tavern_app .
           fi
           sed -i 's/android:label="tavern_app"/android:label="墨屿酒馆"/g' android/app/src/main/AndroidManifest.xml
           if ! grep -q "android.permission.INTERNET" android/app/src/main/AndroidManifest.xml; then
@@ -46,12 +56,12 @@ jobs:
             sed -i 's/<application/<uses-permission android:name="android.permission.RECORD_AUDIO"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
           fi
 
-          # 替换为自定义 App 图标（樱粉头图裁切）
           for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
             mkdir -p android/app/src/main/res/mipmap-$d
             cp assets/icon/ic_launcher_$d.png android/app/src/main/res/mipmap-$d/ic_launcher.png
           done
           rm -rf android/app/src/main/res/mipmap-anydpi-v26 android/app/src/main/res/mipmap-anydpi
+
           MAIN_KT=$(find android/app/src/main -name "MainActivity.kt" | head -n 1)
           PKG_LINE=$(head -n 1 "$MAIN_KT")
           cat > "$MAIN_KT" <<EOF
@@ -189,12 +199,13 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
-      - name: Build & Sign Release APK (Persistent Key + Auto Build Number)
+      - name: Build Flutter Web & Sign Release APK
         working-directory: tavern_app
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
+          flutter build web --release
           flutter build apk --release --build-number=${{ github.run_number }}
 
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/raw.p12
@@ -215,6 +226,41 @@ jobs:
           "$BUILD_TOOLS_DIR/apksigner" verify --print-certs ../moyu-tavern-latest.apk
           rm -f /tmp/raw.p12 /tmp/release.p12 /tmp/app-aligned.apk
 
+      - name: Deploy Backend & Web UI to tavern.moyubooks.icu
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_key
+          chmod 600 ~/.ssh/vps_key
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+          SSH_OPTS="-i ~/.ssh/vps_key -o IdentitiesOnly=yes -o UserKnownHostsFile=~/.ssh/known_hosts"
+
+          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
+            set -e
+            git -C /opt/moyu-tavern fetch origin main
+            git -C /opt/moyu-tavern reset --hard origin/main
+            /opt/moyu-tavern/tavern_server/.venv/bin/pip install -r /opt/moyu-tavern/tavern_server/requirements.txt -q
+            rm -rf /opt/moyu-tavern/tavern_server/static_web
+            mkdir -p /opt/moyu-tavern/tavern_server/static_web
+          '
+
+          tar -C tavern_app/build/web -czf - . | ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'tar -C /opt/moyu-tavern/tavern_server/static_web -xzf -'
+
+          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
+            set -e
+            sudo systemctl restart moyu-tavern.service
+            sleep 2
+            curl -fsS http://127.0.0.1:8000/health
+          '
+          rm -f ~/.ssh/vps_key
+
       - name: Upload APK to Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -226,10 +272,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "墨屿酒馆 Android 预览版 (Build #${{ github.run_number }})"
+          name: "墨屿酒馆 Android 正式云端版 (Build #${{ github.run_number }})"
           body: |
             - 自动构建号：`Build #${{ github.run_number }}`（提交 `${{ github.sha }}`）
-            - 已启用**固定正式签名密钥**与自动递增版本号：可直接**免卸载覆盖升级安装**，保留本地数据。
+            - 已直连线上独立酒馆服务器 `https://tavern.moyubooks.icu`（注册登录、创建酒馆、世界书库上架/免费领取与对话记录实时同步上云）
+            - 已启用固定正式签名密钥：可直接**免卸载无损覆盖安装**。
           files: moyu-tavern-latest.apk
           prerelease: true
         env:

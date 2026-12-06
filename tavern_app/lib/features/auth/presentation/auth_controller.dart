@@ -1,6 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../../core/network/tavern_api_client.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
+import '../../characters/data/mock_character_repository.dart';
+import '../../worldbook/presentation/worldbook_controller.dart';
 
 /// 当前登录用户与玩家人设（{{user}}）信息
 @immutable
@@ -13,15 +17,41 @@ class TavernUser {
     this.avatarUrl = TavernPortraitImage.defaultUserAvatar,
     this.statusText = '在线 · 墨屿酒馆',
     this.isGuest = false,
+    this.isAdmin = false,
+    this.hasCustomLlm = false,
+    this.customLlmBaseUrl = '',
+    this.customLlmModel = '',
   });
 
   final String id;
-  final String nickname; // 默认作为 {{user}} 名称
+  final String nickname;
   final String email;
-  final String userPersona; // 玩家在酒馆中的默认身份签名
-  final String avatarUrl; // 支持内置二次元头像或自定义网络头像 URL
-  final String statusText; // 类似 QQ 的在线状态签名
+  final String userPersona;
+  final String avatarUrl;
+  final String statusText;
   final bool isGuest;
+  final bool isAdmin;
+  final bool hasCustomLlm;
+  final String customLlmBaseUrl;
+  final String customLlmModel;
+
+  factory TavernUser.fromJson(Map<String, dynamic> json) {
+    final rawAvatar = (json['avatarUrl'] ?? '').toString().trim();
+    return TavernUser(
+      id: (json['id'] ?? '').toString(),
+      nickname: (json['nickname'] ?? '旅人').toString(),
+      email: (json['email'] ?? '').toString(),
+      userPersona: (json['userPersona'] ?? '').toString(),
+      avatarUrl: rawAvatar.isEmpty
+          ? TavernPortraitImage.defaultUserAvatar
+          : rawAvatar,
+      statusText: (json['statusText'] ?? '在线 · 墨屿酒馆').toString(),
+      isAdmin: json['isAdmin'] == true,
+      hasCustomLlm: json['hasCustomLlm'] == true,
+      customLlmBaseUrl: (json['customLlmBaseUrl'] ?? '').toString(),
+      customLlmModel: (json['customLlmModel'] ?? '').toString(),
+    );
+  }
 
   TavernUser copyWith({
     String? nickname,
@@ -30,6 +60,9 @@ class TavernUser {
     String? avatarUrl,
     String? statusText,
     bool? isGuest,
+    bool? hasCustomLlm,
+    String? customLlmBaseUrl,
+    String? customLlmModel,
   }) {
     return TavernUser(
       id: id,
@@ -39,6 +72,10 @@ class TavernUser {
       avatarUrl: avatarUrl ?? this.avatarUrl,
       statusText: statusText ?? this.statusText,
       isGuest: isGuest ?? this.isGuest,
+      isAdmin: isAdmin,
+      hasCustomLlm: hasCustomLlm ?? this.hasCustomLlm,
+      customLlmBaseUrl: customLlmBaseUrl ?? this.customLlmBaseUrl,
+      customLlmModel: customLlmModel ?? this.customLlmModel,
     );
   }
 }
@@ -72,19 +109,9 @@ class AuthState {
   }
 }
 
-/// 认证状态控制器（支持登录、注册、游客、修改人设/头像/在线状态、修改密码）
+/// 真实云端鉴权控制器（直连 https://tavern.moyubooks.icu + 本地持久化自动续登 + 游客离线体验）
 class AuthController extends Notifier<AuthState> {
-  final Map<String, ({String password, TavernUser user})> _mockUsers = {
-    'demo@moyubooks.icu': (
-      password: 'password123',
-      user: const TavernUser(
-        id: 'u_demo',
-        nickname: '夜行旅人',
-        email: 'demo@moyubooks.icu',
-        userPersona: '偶然推开酒馆木门的异乡旅人，擅长倾听旧事。',
-      ),
-    ),
-  };
+  static const String _tokenPrefsKey = 'moyu_tavern_jwt_token';
 
   static const List<String> presetStatuses = [
     '在线 · 墨屿酒馆',
@@ -94,7 +121,41 @@ class AuthController extends Notifier<AuthState> {
   ];
 
   @override
-  AuthState build() => const AuthState();
+  AuthState build() {
+    Future.microtask(_tryRestoreSavedSession);
+    return const AuthState();
+  }
+
+  Future<void> _tryRestoreSavedSession() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedToken = prefs.getString(_tokenPrefsKey);
+      if (savedToken == null || savedToken.isEmpty) return;
+
+      TavernApiClient.instance.configure(accessToken: savedToken);
+      final data = await TavernApiClient.instance.getJson('/api/auth/me');
+      final userJson = data['user'];
+      if (userJson is Map<String, dynamic>) {
+        state = AuthState(user: TavernUser.fromJson(userJson));
+        _syncRemoteCatalogs();
+      }
+    } catch (_) {
+      TavernApiClient.instance.clearToken();
+    }
+  }
+
+  void _syncRemoteCatalogs() {
+    ref.read(characterListProvider.notifier).syncFromServer();
+    ref.read(worldbookLibraryProvider.notifier).syncFromServer();
+  }
+
+  Future<void> _persistToken(String token) async {
+    TavernApiClient.instance.configure(accessToken: token);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_tokenPrefsKey, token);
+    } catch (_) {}
+  }
 
   Future<bool> login({
     required String email,
@@ -111,28 +172,27 @@ class AuthController extends Notifier<AuthState> {
     }
 
     state = state.copyWith(isSubmitting: true, clearError: true);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-
-    final record = _mockUsers[cleanEmail];
-    if (record != null && record.password != password) {
+    try {
+      final res = await TavernApiClient.instance.postJson('/api/auth/login', {
+        'email': cleanEmail,
+        'password': password,
+      });
+      final token = (res['accessToken'] ?? '').toString();
+      final userMap = res['user'] as Map<String, dynamic>;
+      await _persistToken(token);
+      state = AuthState(user: TavernUser.fromJson(userMap));
+      _syncRemoteCatalogs();
+      return true;
+    } on ApiException catch (e) {
+      state = state.copyWith(isSubmitting: false, errorMessage: e.message);
+      return false;
+    } catch (e) {
       state = state.copyWith(
         isSubmitting: false,
-        errorMessage: '账号或密码不正确',
+        errorMessage: '无法连接服务器，请检查网络 ($e)',
       );
       return false;
     }
-
-    final loggedInUser = record?.user ??
-        TavernUser(
-          id: 'u_${DateTime.now().millisecondsSinceEpoch}',
-          nickname: cleanEmail.split('@').first,
-          email: cleanEmail,
-          userPersona: '推门而入的神秘访客。',
-        );
-
-    _mockUsers[cleanEmail] = (password: password, user: loggedInUser);
-    state = AuthState(user: loggedInUser);
-    return true;
   }
 
   Future<bool> register({
@@ -160,26 +220,34 @@ class AuthController extends Notifier<AuthState> {
       state = state.copyWith(errorMessage: '两次输入的密码不一致');
       return false;
     }
-    if (_mockUsers.containsKey(cleanEmail)) {
-      state = state.copyWith(errorMessage: '该邮箱已注册，请直接切换至登录');
-      return false;
-    }
 
     state = state.copyWith(isSubmitting: true, clearError: true);
-    await Future<void>.delayed(const Duration(milliseconds: 350));
-
-    final newUser = TavernUser(
-      id: 'u_${DateTime.now().millisecondsSinceEpoch}',
-      nickname: cleanName,
-      email: cleanEmail,
-      userPersona: '以「$cleanName」之名游历各处酒馆的旅人。',
-    );
-    _mockUsers[cleanEmail] = (password: password, user: newUser);
-    state = AuthState(user: newUser);
-    return true;
+    try {
+      final res = await TavernApiClient.instance.postJson('/api/auth/register', {
+        'nickname': cleanName,
+        'email': cleanEmail,
+        'password': password,
+      });
+      final token = (res['accessToken'] ?? '').toString();
+      final userMap = res['user'] as Map<String, dynamic>;
+      await _persistToken(token);
+      state = AuthState(user: TavernUser.fromJson(userMap));
+      _syncRemoteCatalogs();
+      return true;
+    } on ApiException catch (e) {
+      state = state.copyWith(isSubmitting: false, errorMessage: e.message);
+      return false;
+    } catch (e) {
+      state = state.copyWith(
+        isSubmitting: false,
+        errorMessage: '连接服务器失败，请稍后重试 ($e)',
+      );
+      return false;
+    }
   }
 
   void enterAsGuest() {
+    TavernApiClient.instance.clearToken();
     state = const AuthState(
       user: TavernUser(
         id: 'u_guest',
@@ -191,67 +259,108 @@ class AuthController extends Notifier<AuthState> {
     );
   }
 
-  void updatePersona({
+  Future<void> updatePersona({
     required String nickname,
     required String userPersona,
     String? avatarUrl,
-  }) {
+  }) async {
     final current = state.user;
     if (current == null) return;
     final cleanAvatar = avatarUrl?.trim() ?? '';
-    final updated = current.copyWith(
-      nickname: nickname.trim().isEmpty ? current.nickname : nickname.trim(),
-      userPersona: userPersona.trim(),
-      avatarUrl: cleanAvatar.isEmpty
-          ? TavernPortraitImage.defaultUserAvatar
-          : cleanAvatar,
-    );
-    final existing = _mockUsers[current.email];
-    if (existing != null) {
-      _mockUsers[current.email] = (password: existing.password, user: updated);
+
+    if (!current.isGuest && TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance.patchJson('/api/auth/me', {
+          'nickname': nickname.trim(),
+          'userPersona': userPersona.trim(),
+          'avatarUrl': cleanAvatar,
+        });
+        if (res['user'] is Map<String, dynamic>) {
+          state = state.copyWith(user: TavernUser.fromJson(res['user']));
+          return;
+        }
+      } catch (_) {}
     }
-    state = state.copyWith(user: updated);
+
+    state = state.copyWith(
+      user: current.copyWith(
+        nickname: nickname.trim().isEmpty ? current.nickname : nickname.trim(),
+        userPersona: userPersona.trim(),
+        avatarUrl: cleanAvatar.isEmpty
+            ? TavernPortraitImage.defaultUserAvatar
+            : cleanAvatar,
+      ),
+    );
   }
 
-  void cycleOnlineStatus() {
+  Future<void> cycleOnlineStatus() async {
     final current = state.user;
     if (current == null) return;
     final idx = presetStatuses.indexOf(current.statusText);
     final next = presetStatuses[(idx + 1) % presetStatuses.length];
     state = state.copyWith(user: current.copyWith(statusText: next));
+
+    if (!current.isGuest && TavernApiClient.instance.hasToken) {
+      try {
+        await TavernApiClient.instance.patchJson('/api/auth/me', {
+          'statusText': next,
+        });
+      } catch (_) {}
+    }
   }
 
-  /// 修改当前账号密码（成功返回 null，失败返回错误文案）
-  String? changePassword({
+  Future<String?> changePassword({
     required String oldPassword,
     required String newPassword,
     required String confirmPassword,
-  }) {
+  }) async {
     final current = state.user;
     if (current == null) return '当前尚未登录';
-
-    if (newPassword.length < 6) {
-      return '新密码长度不能少于 6 位';
-    }
-    if (newPassword != confirmPassword) {
-      return '两次输入的新密码不一致';
-    }
+    if (newPassword.length < 6) return '新密码长度不能少于 6 位';
+    if (newPassword != confirmPassword) return '两次输入的新密码不一致';
 
     if (current.isGuest) {
-      // 游客直接设置密码转为正式本地会话密码
-      final upgraded = current.copyWith(isGuest: false);
-      _mockUsers[current.email] = (password: newPassword, user: upgraded);
-      state = state.copyWith(user: upgraded);
+      return '当前为游客离线体验模式，请先注册正式账号';
+    }
+
+    try {
+      await TavernApiClient.instance.postJson('/api/auth/change-password', {
+        'oldPassword': oldPassword,
+        'newPassword': newPassword,
+      });
       return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return '网络请求失败：$e';
     }
+  }
 
-    final record = _mockUsers[current.email];
-    if (record != null && record.password != oldPassword) {
-      return '原密码输入不正确';
+  Future<String?> saveCustomLlmConfig({
+    required String baseUrl,
+    required String apiKey,
+    required String model,
+  }) async {
+    final current = state.user;
+    if (current == null || current.isGuest) {
+      return '请先登录正式账号后再保存云端模型配置';
     }
-
-    _mockUsers[current.email] = (password: newPassword, user: current);
-    return null;
+    try {
+      final res =
+          await TavernApiClient.instance.patchJson('/api/auth/llm-config', {
+        'baseUrl': baseUrl.trim(),
+        'apiKey': apiKey.trim(),
+        'model': model.trim(),
+      });
+      if (res['user'] is Map<String, dynamic>) {
+        state = state.copyWith(user: TavernUser.fromJson(res['user']));
+      }
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return '保存失败：$e';
+    }
   }
 
   void clearError() {
@@ -260,7 +369,12 @@ class AuthController extends Notifier<AuthState> {
     }
   }
 
-  void logout() {
+  Future<void> logout() async {
+    TavernApiClient.instance.clearToken();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_tokenPrefsKey);
+    } catch (_) {}
     state = const AuthState();
   }
 }

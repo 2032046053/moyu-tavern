@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tavern_app/main.dart';
 
 void main() {
   testWidgets('B站风多主题装扮、世界书库下载上架与语音发送全链路测试', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
     // 模拟原生录音通道：开始录音成功，停止后不返回文件
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('icu.moyubooks.tavern/voice'),

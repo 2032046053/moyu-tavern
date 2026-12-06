@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/network/tavern_api_client.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
+import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
 import '../domain/worldbook_package.dart';
@@ -30,12 +32,6 @@ const List<WorldbookPackageModel> _initialWorldbooks = [
         title: '安可曲隐藏剧情触发',
         keywords: '安可, 新歌, 吉他, 独奏',
         content: '当好感度高于 70 且提及写新歌时，{{char}} 会悄悄邀请 {{user}} 在打烊后留在空无一人的台下试听未公开 Demo。',
-      ),
-      WorldbookEntryModel(
-        id: 'e_slang',
-        title: '乐队成员关系网',
-        keywords: '鼓手, 贝斯, 乐队, 队友',
-        content: '乐队共四人，{{char}} 担任主唱兼节奏吉他，表面元气毒舌，写词本却藏得严严实实。',
       ),
     ],
     bundledCharacter: CharacterCardModel(
@@ -76,12 +72,6 @@ const List<WorldbookPackageModel> _initialWorldbooks = [
         content: '建于人工海岛上的自治学园城，纯白风车与蔚蓝跨海轻轨贯穿全城，放学后的海堤便利店是最热闹的情报交换处。',
         isConstant: true,
       ),
-      WorldbookEntryModel(
-        id: 'e_club',
-        title: '观测部课后委托机制',
-        keywords: '委托, 社团, 值日, 奖励',
-        content: '与 {{user}} 搭档处理各类稀奇古怪的校园日常委托：从寻找走失的机械海鸥到调查旧图书馆午夜琴声。',
-      ),
     ],
     bundledCharacter: CharacterCardModel(
       id: 'char_amami_shio',
@@ -121,12 +111,6 @@ const List<WorldbookPackageModel> _initialWorldbooks = [
         content: '凡窥探未来超过三日者，必承受“失眠症”反噬；唯有与命定旅人共饮星尘红茶方可平息精神躁动。',
         isConstant: true,
       ),
-      WorldbookEntryModel(
-        id: 'e_abyss_floor',
-        title: '观测塔地下第七层禁区',
-        keywords: '塔底, 禁区, 封印, 钥匙',
-        content: '封存着上一纪元坠落陨星残骸的镜面水牢，只有首席占星师的琥珀星匙能够开启。',
-      ),
     ],
   ),
   WorldbookPackageModel(
@@ -159,7 +143,7 @@ class WorldbookLibraryState {
   });
 
   final List<WorldbookPackageModel> catalog;
-  final Map<String, Set<String>> downloadedByUser; // userId -> Set<bookId>
+  final Map<String, Set<String>> downloadedByUser;
 
   bool isDownloaded(String userId, String bookId) {
     return downloadedByUser[userId]?.contains(bookId) ?? false;
@@ -181,7 +165,7 @@ class WorldbookLibraryState {
   }
 }
 
-/// 世界书库状态管理器（支持馆长上架发布角色世界书 + 用户免费下载入自己账号）
+/// 世界书库状态管理器（已对接 https://tavern.moyubooks.icu 云端共享书库）
 class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
   @override
   WorldbookLibraryState build() {
@@ -191,19 +175,143 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     );
   }
 
-  /// 用户免费下载世界书到当前登录账号（若含配套新角色则自动加入书架）
-  ({bool addedCharacter, String? characterName}) downloadToAccount({
+  static WorldbookPackageModel _fromServerJson(Map<String, dynamic> j) {
+    final rawEntries = j['entries'];
+    final entries = rawEntries is List
+        ? rawEntries.whereType<Map<String, dynamic>>().map((e) {
+            return WorldbookEntryModel(
+              id: (e['id'] ?? '').toString(),
+              title: (e['title'] ?? '设定').toString(),
+              keywords: (e['keywords'] ?? '常驻设定').toString(),
+              content: (e['content'] ?? '').toString(),
+              isConstant: e['isConstant'] == true,
+            );
+          }).toList()
+        : <WorldbookEntryModel>[];
+
+    final rawTags = j['tags'];
+    final tags = rawTags is List
+        ? rawTags.map((t) => t.toString()).toList()
+        : <String>['世界书'];
+
+    CharacterCardModel? bundled;
+    if (j['bundledCharacter'] is Map<String, dynamic>) {
+      final bc = j['bundledCharacter'] as Map<String, dynamic>;
+      bundled = CharacterCardModel(
+        id: (bc['id'] ?? 'wb_char_${j['id']}').toString(),
+        name: (bc['name'] ?? '配套角色').toString(),
+        title: (bc['title'] ?? '世界书配套角色').toString(),
+        tagline: (bc['tagline'] ?? '').toString(),
+        tags: const ['世界书配套'],
+        openingMessage: (bc['opening_message'] ?? '').toString(),
+        themeColors: const [
+          Color(0xFF1F163D),
+          Color(0xFF392363),
+          Color(0xFF12182D),
+        ],
+        accentColor: parseHexColor((bc['accent_hex'] ?? '#FB7299').toString()),
+        lorebookCount: entries.length,
+        lastMessagePreview: (bc['tagline'] ?? '').toString(),
+        lastActiveLabel: '世界书解锁',
+        portraitAssetOrUrl: (bc['portrait_url'] ?? '').toString().isEmpty
+            ? TavernPortraitImage.sakuraBanner
+            : bc['portrait_url'].toString(),
+      );
+    }
+
+    final cover = (j['coverUrl'] ?? '').toString().trim();
+    return WorldbookPackageModel(
+      id: (j['id'] ?? '').toString(),
+      title: (j['title'] ?? '未命名世界书').toString(),
+      author: (j['author'] ?? '墨屿馆长').toString(),
+      summary: (j['summary'] ?? '').toString(),
+      coverAsset: cover.isEmpty ? TavernPortraitImage.sakuraBanner : cover,
+      accentColor: parseHexColor((j['accentHex'] ?? '#FB7299').toString()),
+      tags: tags,
+      entries: entries,
+      downloadsCount: (j['downloadsCount'] as num?)?.toInt() ?? 0,
+      bundledCharacter: bundled,
+    );
+  }
+
+  Future<void> syncFromServer() async {
+    if (!TavernApiClient.instance.hasToken) return;
+    final userId = ref.read(authControllerProvider).user?.id;
+    if (userId == null) return;
+
+    try {
+      final res = await TavernApiClient.instance.getJson('/api/worldbooks');
+      final list = res['worldbooks'];
+      if (list is List && list.isNotEmpty) {
+        final ownedSet = <String>{};
+        final books = <WorldbookPackageModel>[];
+        for (final item in list.whereType<Map<String, dynamic>>()) {
+          final model = _fromServerJson(item);
+          books.add(model);
+          if (item['isDownloaded'] == true) {
+            ownedSet.add(model.id);
+          }
+        }
+        state = state.copyWith(
+          catalog: books,
+          downloadedByUser: {
+            ...state.downloadedByUser,
+            userId: ownedSet,
+          },
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<({bool addedCharacter, String? characterName})> downloadToAccount({
     required String userId,
     required String bookId,
-  }) {
-    final currentOwned = {...(state.downloadedByUser[userId] ?? const <String>{})};
+  }) async {
+    final currentOwned = {
+      ...(state.downloadedByUser[userId] ?? const <String>{}),
+    };
     if (currentOwned.contains(bookId)) {
       return (addedCharacter: false, characterName: null);
     }
 
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance.postJson(
+          '/api/worldbooks/$bookId/download',
+          const {},
+        );
+        currentOwned.add(bookId);
+        final dlCount = (res['downloadsCount'] as num?)?.toInt();
+        state = state.copyWith(
+          catalog: state.catalog.map((b) {
+            if (b.id == bookId) {
+              return b.copyWith(
+                downloadsCount: dlCount ?? (b.downloadsCount + 1),
+              );
+            }
+            return b;
+          }).toList(),
+          downloadedByUser: {
+            ...state.downloadedByUser,
+            userId: currentOwned,
+          },
+        );
+
+        final unlocked = res['unlockedCharacter'];
+        if (unlocked is Map<String, dynamic>) {
+          await ref.read(characterListProvider.notifier).syncFromServer();
+          return (
+            addedCharacter: true,
+            characterName: (unlocked['name'] ?? '').toString(),
+          );
+        }
+        return (addedCharacter: false, characterName: null);
+      } catch (_) {}
+    }
+
+    // 游客或离线回退
     currentOwned.add(bookId);
     WorldbookPackageModel? targetBook;
-
     final updatedCatalog = state.catalog.map((book) {
       if (book.id == bookId) {
         targetBook = book;
@@ -224,18 +332,58 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     if (companion != null) {
       final shelfNotifier = ref.read(characterListProvider.notifier);
       if (shelfNotifier.getById(companion.id) == null) {
-        shelfNotifier.addCustomTavern(companion);
+        await shelfNotifier.addCustomTavern(companion);
         return (addedCharacter: true, characterName: companion.name);
       }
     }
     return (addedCharacter: false, characterName: null);
   }
 
-  /// 馆长 / 创作者向世界书库上架新书
-  void publishNewWorldbook({
+  Future<void> publishNewWorldbook({
     required WorldbookPackageModel newBook,
     required String creatorUserId,
-  }) {
+  }) async {
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final bc = newBook.bundledCharacter;
+        final res = await TavernApiClient.instance.postJson(
+          '/api/worldbooks',
+          {
+            'title': newBook.title,
+            'summary': newBook.summary,
+            'coverUrl': newBook.coverAsset,
+            'accentHex': colorToHex(newBook.accentColor),
+            'tags': newBook.tags,
+            'entries': newBook.entries
+                .map(
+                  (e) => {
+                    'id': e.id,
+                    'title': e.title,
+                    'keywords': e.keywords,
+                    'content': e.content,
+                    'isConstant': e.isConstant,
+                  },
+                )
+                .toList(),
+            if (bc != null)
+              'bundledCharacter': {
+                'name': bc.name,
+                'title': bc.title,
+                'openingMessage': bc.openingMessage,
+                'systemPersona': bc.systemPersona,
+                'accentHex': colorToHex(bc.accentColor),
+                'portraitUrl': bc.portraitAssetOrUrl ?? newBook.coverAsset,
+              },
+          },
+        );
+        if (res['worldbook'] is Map<String, dynamic>) {
+          await syncFromServer();
+          await ref.read(characterListProvider.notifier).syncFromServer();
+          return;
+        }
+      } catch (_) {}
+    }
+
     final currentOwned = {
       ...(state.downloadedByUser[creatorUserId] ?? const <String>{}),
       newBook.id,
@@ -250,12 +398,11 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     if (newBook.bundledCharacter != null) {
       final shelfNotifier = ref.read(characterListProvider.notifier);
       if (shelfNotifier.getById(newBook.bundledCharacter!.id) == null) {
-        shelfNotifier.addCustomTavern(newBook.bundledCharacter!);
+        await shelfNotifier.addCustomTavern(newBook.bundledCharacter!);
       }
     }
   }
 
-  /// 解析标准 SillyTavern World Info / Lorebook JSON 词条
   static List<WorldbookEntryModel>? tryParseSillyTavernLorebookJson(
     String rawJson,
   ) {

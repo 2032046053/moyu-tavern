@@ -174,7 +174,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
     );
   }
 
-  void _handleCreate() {
+  Future<void> _handleCreate() async {
     final name = _nameCtrl.text.trim();
     final title = _titleCtrl.text.trim();
     if (name.isEmpty) {
@@ -218,8 +218,10 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       portraitAssetOrUrl: _effectivePortraitSource,
     );
 
-    ref.read(characterListProvider.notifier).addCustomTavern(newCard);
-    context.pushReplacement('/chat/$newId');
+    final created =
+        await ref.read(characterListProvider.notifier).addCustomTavern(newCard);
+    if (!mounted) return;
+    context.pushReplacement('/chat/${created.id}');
   }
 
   @override

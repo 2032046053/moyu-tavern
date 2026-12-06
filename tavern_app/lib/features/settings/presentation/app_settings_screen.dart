@@ -1,17 +1,68 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../auth/presentation/change_password_sheet.dart';
 import '../../auth/presentation/user_profile_sheet.dart';
 
-/// 全局设置与外观偏好页面（从左侧个人抽屉「设置」进入）
-class AppSettingsScreen extends ConsumerWidget {
+/// 全局设置与外观偏好页面（含云端大模型 API 渠道配置）
+class AppSettingsScreen extends ConsumerStatefulWidget {
   const AppSettingsScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AppSettingsScreen> createState() => _AppSettingsScreenState();
+}
+
+class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
+  late final TextEditingController _baseUrlCtrl;
+  late final TextEditingController _apiKeyCtrl;
+  late final TextEditingController _modelCtrl;
+  bool _savingLlm = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final user = ref.read(authControllerProvider).user;
+    _baseUrlCtrl = TextEditingController(
+      text: (user?.customLlmBaseUrl.isNotEmpty ?? false)
+          ? user!.customLlmBaseUrl
+          : 'https://api.deepseek.com/v1',
+    );
+    _apiKeyCtrl = TextEditingController();
+    _modelCtrl = TextEditingController(
+      text: (user?.customLlmModel.isNotEmpty ?? false)
+          ? user!.customLlmModel
+          : 'deepseek-chat',
+    );
+  }
+
+  @override
+  void dispose() {
+    _baseUrlCtrl.dispose();
+    _apiKeyCtrl.dispose();
+    _modelCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveLlmConfig() async {
+    setState(() => _savingLlm = true);
+    final err =
+        await ref.read(authControllerProvider.notifier).saveCustomLlmConfig(
+              baseUrl: _baseUrlCtrl.text,
+              apiKey: _apiKeyCtrl.text,
+              model: _modelCtrl.text,
+            );
+    if (!mounted) return;
+    setState(() => _savingLlm = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(err ?? '大模型 API 渠道配置已同步至云端')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
     final prefsNotifier = ref.read(uiPreferencesProvider.notifier);
@@ -33,18 +84,88 @@ class AppSettingsScreen extends ConsumerWidget {
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
         children: [
-          // 1. 视觉风格偏好选择
+          // 1. 云端大模型 API 渠道配置
+          _SettingsGroupCard(
+            title: '云端大模型 API 渠道 (${TavernApiClient.instance.baseUrl})',
+            blur: prefs.glassBlur,
+            children: [
+              TextField(
+                controller: _baseUrlCtrl,
+                style: TextStyle(fontSize: 13.5, color: tokens.primaryText),
+                decoration: InputDecoration(
+                  isDense: true,
+                  labelText: 'OpenAI 兼容接口地址 (Base URL)',
+                  hintText: 'https://api.deepseek.com/v1',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _apiKeyCtrl,
+                obscureText: true,
+                style: TextStyle(fontSize: 13.5, color: tokens.primaryText),
+                decoration: InputDecoration(
+                  isDense: true,
+                  labelText: user?.hasCustomLlm == true
+                      ? 'API Key（已配置，留空保持原密钥或输入新密钥覆盖）'
+                      : 'API Key（如 sk-...）',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _modelCtrl,
+                style: TextStyle(fontSize: 13.5, color: tokens.primaryText),
+                decoration: InputDecoration(
+                  isDense: true,
+                  labelText: '模型名称 (Model)',
+                  hintText: 'deepseek-chat / gpt-4o / claude-3-7-sonnet',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: tokens.accent,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                  ),
+                  onPressed: _savingLlm ? null : _saveLlmConfig,
+                  icon: const Icon(Icons.cloud_done_outlined, size: 17),
+                  label: Text(_savingLlm ? '保存中…' : '保存模型渠道到云端账号'),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 16),
+
+          // 2. 视觉风格偏好选择
           _SettingsGroupCard(
             title: '主题与视觉风格',
             blur: prefs.glassBlur,
             children: TavernThemePreset.values.map((preset) {
               final selected = prefs.preset == preset;
-              return RadioListTile<TavernThemePreset>(
+              return ListTile(
                 contentPadding: EdgeInsets.zero,
                 dense: true,
-                value: preset,
-                groupValue: prefs.preset,
-                activeColor: tokens.accent,
+                leading: Icon(
+                  selected
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_off_rounded,
+                  color: selected ? tokens.accent : tokens.secondaryText,
+                  size: 20,
+                ),
                 title: Text(
                   preset.label,
                   style: TextStyle(
@@ -57,16 +178,14 @@ class AppSettingsScreen extends ConsumerWidget {
                   preset.subtitle,
                   style: TextStyle(fontSize: 12, color: tokens.secondaryText),
                 ),
-                onChanged: (val) {
-                  if (val != null) prefsNotifier.setPreset(val);
-                },
+                onTap: () => prefsNotifier.setPreset(preset),
               );
             }).toList(),
           ),
 
           const SizedBox(height: 16),
 
-          // 2. 阅读排版与立绘细节参数
+          // 3. 阅读排版与立绘细节参数
           _SettingsGroupCard(
             title: '对话排版与毛玻璃微调',
             blur: prefs.glassBlur,
@@ -121,7 +240,7 @@ class AppSettingsScreen extends ConsumerWidget {
 
           const SizedBox(height: 16),
 
-          // 3. 账号与安全管理
+          // 4. 账号与安全管理
           _SettingsGroupCard(
             title: '账号与安全',
             blur: prefs.glassBlur,

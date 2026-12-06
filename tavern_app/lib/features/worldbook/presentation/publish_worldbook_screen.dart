@@ -135,7 +135,7 @@ class _PublishWorldbookScreenState
     );
   }
 
-  void _handlePublish() {
+  Future<void> _handlePublish() async {
     final title = _titleCtrl.text.trim();
     if (title.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -197,13 +197,15 @@ class _PublishWorldbookScreenState
       bundledCharacter: bundledChar,
     );
 
-    ref.read(worldbookLibraryProvider.notifier).publishNewWorldbook(
+    final messenger = ScaffoldMessenger.of(context);
+    await ref.read(worldbookLibraryProvider.notifier).publishNewWorldbook(
           newBook: newBook,
           creatorUserId: user?.id ?? 'u_guest',
         );
 
+    if (!mounted) return;
     context.pop();
-    ScaffoldMessenger.of(context).showSnackBar(
+    messenger.showSnackBar(
       SnackBar(content: Text('《$title》已上架至世界书库，所有用户均可免费下载！')),
     );
   }
