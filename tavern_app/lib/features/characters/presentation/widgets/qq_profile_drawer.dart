@@ -52,16 +52,16 @@ class QqProfileSideDrawer extends ConsumerWidget {
           ),
           child: Column(
           children: [
-            // 1. 顶部 B站风个性装扮横幅头图 + 个人名片叠加区
+            // 1. 顶部 B站风个性装扮横幅头图（加高展示完整上半身立绘 + 底部主题色名片区）
             SizedBox(
-              height: 226,
+              height: 292,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
                   if (tokens.hasHomeHeroBanner)
                     TavernPortraitImage(
                       source: prefs.preset.bannerAsset,
-                      alignment: const Alignment(0, -0.42),
+                      alignment: const Alignment(0, -0.58),
                     )
                   else
                     DecoratedBox(
@@ -76,11 +76,11 @@ class QqProfileSideDrawer extends ConsumerWidget {
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        stops: const [0.0, 0.34, 0.72, 1.0],
+                        stops: const [0.0, 0.56, 0.80, 1.0],
                         colors: [
-                          Colors.black.withOpacityCompat(0.28),
-                          Colors.black.withOpacityCompat(0.24),
-                          tokens.surfaceElevated.withOpacityCompat(0.88),
+                          Colors.black.withOpacityCompat(0.22),
+                          Colors.transparent,
+                          tokens.surfaceElevated.withOpacityCompat(0.76),
                           tokens.surfaceElevated,
                         ],
                       ),
@@ -150,24 +150,42 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     ),
                   ),
 
-                  // 右上/中部装扮粉丝编号铭牌（对标 B站 CD.019001）
+                  // 右侧装扮粉丝编号铭牌（紧贴名片上方，不遮挡上半身立绘面部）
                   Positioned(
                     right: 14,
-                    bottom: 66,
+                    bottom: 84,
                     child: GarbSerialBadge(preset: prefs.preset),
                   ),
 
-                  // 左下角带挂件的大头像 + 昵称 + 切换账号胶囊
+                  // 底部饱满主题色个人名片卡（清晰展现粉/蓝/青莲等主题色，不再泛白）
                   Positioned(
-                    left: 16,
-                    right: 16,
-                    bottom: 6,
+                    left: 12,
+                    right: 12,
+                    bottom: 8,
                     child: GestureDetector(
                       onTap: () {
                         Navigator.pop(context);
                         showUserProfileSheet(context);
                       },
-                      child: Row(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Color.lerp(
+                            tokens.surfaceElevated,
+                            tokens.accent,
+                            tokens.isDark ? 0.16 : 0.14,
+                          )!
+                              .withOpacityCompat(0.92),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: tokens.accent.withOpacityCompat(0.38),
+                            width: 1.0,
+                          ),
+                        ),
+                        child: Row(
                         children: [
                           TavernUserAvatar(
                             source: user?.avatarUrl,
@@ -264,6 +282,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
                             ),
                           ),
                         ],
+                        ),
                       ),
                     ),
                   ),

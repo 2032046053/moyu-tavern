@@ -115,16 +115,16 @@ class _GarbSkinCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 1. 顶部装扮头图预览 + 编号铭牌 + 头像框挂件预览
+          // 1. 顶部装扮头图预览（加高至 162px 完整展示上半身立绘 + 底部标题与右下角铭牌）
           SizedBox(
-            height: 122,
+            height: 162,
             child: Stack(
               fit: StackFit.expand,
               children: [
                 if (previewTokens.hasHomeHeroBanner)
                   TavernPortraitImage(
                     source: preset.bannerAsset,
-                    alignment: const Alignment(0, -0.45),
+                    alignment: const Alignment(0, -0.58),
                   )
                 else
                   DecoratedBox(
@@ -152,24 +152,19 @@ class _GarbSkinCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                // 右上角 B站同款粉丝编号牌（与底部标题区完全分离，窄屏手机永不重叠）
-                Positioned(
-                  right: 10,
-                  top: 10,
-                  child: GarbSerialBadge(preset: preset),
-                ),
-                // 左下角带专属挂件的头像与主题标题预览
+                // 底部区域：左侧头像 + 右侧「上行小号白字标题 / 下行色板圆点与右下角编号胶囊」，完全不挡上方立绘人脸
                 Positioned(
                   left: 14,
-                  right: 14,
-                  bottom: 10,
+                  right: 12,
+                  bottom: 9,
                   child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       TavernUserAvatar(
                         source: userAvatar,
                         fallbackText: userNickname,
                         accentColor: previewTokens.accent,
-                        radius: 21,
+                        radius: 20,
                         frameStyle: preset.frameStyle,
                       ),
                       const SizedBox(width: 10),
@@ -183,7 +178,7 @@ class _GarbSkinCard extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                fontSize: 15,
+                                fontSize: 13.5,
                                 fontWeight: FontWeight.w700,
                                 color: Colors.white,
                                 shadows: [
@@ -195,8 +190,7 @@ class _GarbSkinCard extends StatelessWidget {
                                 ],
                               ),
                             ),
-                            const SizedBox(height: 3),
-                            // 主题色板预览圆点
+                            const SizedBox(height: 5),
                             Row(
                               children: [
                                 _ColorDot(color: previewTokens.scaffoldBg),
@@ -204,6 +198,11 @@ class _GarbSkinCard extends StatelessWidget {
                                 _ColorDot(color: previewTokens.accent),
                                 const SizedBox(width: 5),
                                 _ColorDot(color: previewTokens.secondaryAccent),
+                                const Spacer(),
+                                Flexible(
+                                  flex: 0,
+                                  child: GarbSerialBadge(preset: preset),
+                                ),
                               ],
                             ),
                           ],

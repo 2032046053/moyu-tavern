@@ -43,7 +43,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('音律炫彩 · 樱粉潮流装扮'), findsOneWidget);
-    expect(find.text('星穹幻想 · 立绘毛玻璃装扮'), findsOneWidget);
+    expect(find.text('甜莓女仆 · 草莓执事装扮'), findsOneWidget);
     await tester.tap(find.text('立即换装').first);
     await tester.pumpAndSettle();
 

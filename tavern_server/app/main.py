@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from .api.admin_routes import router as admin_router
 from .api.auth_routes import router as auth_router
@@ -89,16 +89,46 @@ def create_app() -> FastAPI:
                 name="web_canvaskit",
             )
 
+        def _web_build_version() -> str:
+            main_js = web_dist / "main.dart.js"
+            if main_js.is_file():
+                return str(int(main_js.stat().st_mtime))
+            return settings.app_version
+
+        _no_cache_headers = {
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        }
+
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str):
+            ver = _web_build_version()
+            if full_path == "flutter_bootstrap.js" and (web_dist / "flutter_bootstrap.js").is_file():
+                js_text = (web_dist / "flutter_bootstrap.js").read_text(encoding="utf-8")
+                js_text = js_text.replace("main.dart.js", f"main.dart.js?v={ver}")
+                return Response(
+                    content=js_text,
+                    media_type="application/javascript; charset=utf-8",
+                    headers=_no_cache_headers,
+                )
+
             candidate = (web_dist / full_path).resolve()
             if (
                 full_path
                 and candidate.is_file()
                 and str(candidate).startswith(str(web_dist.resolve()))
             ):
+                if full_path in ("main.dart.js", "flutter_service_worker.js", "version.json"):
+                    return FileResponse(str(candidate), headers=_no_cache_headers)
                 return FileResponse(str(candidate))
-            return FileResponse(str(web_dist / "index.html"))
+
+            html = (web_dist / "index.html").read_text(encoding="utf-8")
+            html = html.replace(
+                "flutter_bootstrap.js",
+                f"flutter_bootstrap.js?v={ver}",
+            )
+            return HTMLResponse(content=html, headers=_no_cache_headers)
 
     return app
 

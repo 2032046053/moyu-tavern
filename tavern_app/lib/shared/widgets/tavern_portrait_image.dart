@@ -89,9 +89,17 @@ class TavernPortraitImage extends StatelessWidget {
   static const String crimsonPortrait = 'assets/portraits/crimson_umbrella.jpg';
   static const String sakuraBanner = 'assets/portraits/sakura_banner.jpg';
   static const String azureBanner = 'assets/portraits/azure_banner.jpg';
+  static const String sweetMaidPortrait = 'assets/portraits/sweet_maid.jpg';
+  static const String snowFoxPortrait = 'assets/portraits/snow_fox.jpg';
+  static const String peachSpritePortrait = 'assets/portraits/peach_sprite.jpg';
+  static const String immortalSagePortrait = 'assets/portraits/immortal_sage.jpg';
 
   static const List<({String label, String assetPath})> builtInPortraits = [
     (label: '音律樱粉', assetPath: sakuraBanner),
+    (label: '甜莓女仆', assetPath: sweetMaidPortrait),
+    (label: '霜雪狐娘', assetPath: snowFoxPortrait),
+    (label: '蜜桃精灵', assetPath: peachSpritePortrait),
+    (label: '青莲谪仙', assetPath: immortalSagePortrait),
     (label: '星渊占星', assetPath: seraphinaPortrait),
     (label: '碧蓝夏空', assetPath: azureBanner),
     (label: '霓虹雨夜', assetPath: kurohaPortrait),
@@ -192,6 +200,22 @@ class TavernUserAvatar extends StatelessWidget {
       AvatarFrameStyle.sakuraMusic => (
           const [Color(0xFFFB7299), Color(0xFFFFC2D4), Color(0xFFA78BFA)],
           Icons.music_note_rounded,
+        ),
+      AvatarFrameStyle.sweetRibbon => (
+          const [Color(0xFFF45B84), Color(0xFFFFB5C8), Color(0xFFFDE68A)],
+          Icons.favorite_rounded,
+        ),
+      AvatarFrameStyle.snowKitsune => (
+          const [Color(0xFF8B6DFF), Color(0xFFC4B5FD), Color(0xFF7DD3FC)],
+          Icons.ac_unit_rounded,
+        ),
+      AvatarFrameStyle.peachBlossom => (
+          const [Color(0xFFFF7B54), Color(0xFFFFB26B), Color(0xFFFFD56F)],
+          Icons.local_florist_rounded,
+        ),
+      AvatarFrameStyle.immortalJade => (
+          const [Color(0xFF1E968A), Color(0xFF67C8BE), Color(0xFFE0F2FE)],
+          Icons.spa_rounded,
         ),
       AvatarFrameStyle.starlightGold => (
           const [Color(0xFFFBBF24), Color(0xFF9D8CFF), Color(0xFF60A5FA)],

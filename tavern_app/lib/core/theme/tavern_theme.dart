@@ -11,6 +11,10 @@ enum ReadingMode {
 /// 头像挂件样式枚举（对标 B站个性装扮头像框）
 enum AvatarFrameStyle {
   sakuraMusic, // 音律樱粉双环星徽框
+  sweetRibbon, // 甜莓女仆粉金丝带框
+  snowKitsune, // 霜雪狐娘冰紫雪花框
+  peachBlossom, // 蜜桃精灵暖桃繁花框
+  immortalJade, // 青莲谪仙天青玉莲框
   starlightGold, // 星渊金紫星轨框
   azureHalo, // 碧蓝夏空光环框
   cyberNeon, // 赛博电音霓虹框
@@ -21,6 +25,10 @@ enum AvatarFrameStyle {
 /// 全方位二次元特化主题与阅读风格枚举
 enum TavernThemePreset {
   bilibiliSakura, // 音律炫彩 · 樱粉潮流（B站装扮风明亮特化）
+  sweetMaid, // 甜莓女仆 · 草莓咖啡（软萌粉白二次元特化）
+  snowFox, // 霜雪狐娘 · 幻紫绒耳（雪境灵狐紫白特化）
+  peachSprite, // 蜜桃精灵 · 盛夏软萌（暖桃温室清新特化）
+  immortalSage, // 青莲谪仙 · 水墨清霜（古风谪仙男子天青玉白特化）
   animeGlass, // 星穹幻想 · 立绘毛玻璃（深邃二次元立绘风）
   azureArchive, // 碧蓝夏空 · 清新海盐（清爽蓝白二次元特化）
   cyberNeon, // 霓虹电音 · 赛博夜城（暗黑霓虹二次元特化）
@@ -31,6 +39,10 @@ enum TavernThemePreset {
 extension TavernThemePresetMeta on TavernThemePreset {
   String get label => switch (this) {
         TavernThemePreset.bilibiliSakura => '音律樱粉',
+        TavernThemePreset.sweetMaid => '甜莓女仆',
+        TavernThemePreset.snowFox => '霜雪狐娘',
+        TavernThemePreset.peachSprite => '蜜桃精灵',
+        TavernThemePreset.immortalSage => '青莲谪仙',
         TavernThemePreset.animeGlass => '星穹毛玻璃',
         TavernThemePreset.azureArchive => '碧蓝夏空',
         TavernThemePreset.cyberNeon => '赛博电音',
@@ -40,6 +52,10 @@ extension TavernThemePresetMeta on TavernThemePreset {
 
   String get fullTitle => switch (this) {
         TavernThemePreset.bilibiliSakura => '音律炫彩 · 樱粉潮流装扮',
+        TavernThemePreset.sweetMaid => '甜莓女仆 · 草莓执事装扮',
+        TavernThemePreset.snowFox => '霜雪狐娘 · 幻紫雪境装扮',
+        TavernThemePreset.peachSprite => '蜜桃精灵 · 盛夏软萌装扮',
+        TavernThemePreset.immortalSage => '青莲谪仙 · 水墨清霜装扮',
         TavernThemePreset.animeGlass => '星穹幻想 · 立绘毛玻璃装扮',
         TavernThemePreset.azureArchive => '碧蓝夏空 · 清新海盐装扮',
         TavernThemePreset.cyberNeon => '霓虹电音 · 赛博夜城装扮',
@@ -49,11 +65,19 @@ extension TavernThemePresetMeta on TavernThemePreset {
 
   String get subtitle => switch (this) {
         TavernThemePreset.bilibiliSakura =>
-          'B站同款元气粉白配色 · 专属头图横幅 · 音律头像挂件',
+          'B站同款元气樱粉配色 · 专属头图横幅 · 音律头像挂件',
+        TavernThemePreset.sweetMaid =>
+          '元气双马尾甜莓女仆立绘 · 草莓奶油粉底 · 爱心丝带头像框',
+        TavernThemePreset.snowFox =>
+          '银发软萌狐耳娘雪境立绘 · 梦幻冰紫浅底 · 霜雪灵狐挂件',
+        TavernThemePreset.peachSprite =>
+          '日光温室软萌蜜桃妹子 · 暖桃元气渐变 · 盛夏繁花挂件',
+        TavernThemePreset.immortalSage =>
+          '古风谪仙男子云海雅韵 · 天青玉白水墨底 · 青莲玉佩头像框',
         TavernThemePreset.animeGlass =>
           '全屏星渊立绘底衬 · 半透明深紫毛玻璃 · 星轨头像框',
         TavernThemePreset.azureArchive =>
-          '清爽天青白底 · 学园蔚蓝几何背景特化 · 光环头像框',
+          '清爽天青浅蓝底 · 学园蔚蓝几何背景特化 · 光环头像框',
         TavernThemePreset.cyberNeon =>
           '雨夜霓虹背景特化 · 电光青粉双色描边 · 赛博铭牌',
         TavernThemePreset.crimsonScroll =>
@@ -64,6 +88,10 @@ extension TavernThemePresetMeta on TavernThemePreset {
   /// 对标 B站装扮编号铭牌
   String get serialCode => switch (this) {
         TavernThemePreset.bilibiliSakura => 'CD.019001',
+        TavernThemePreset.sweetMaid => 'SM.052013',
+        TavernThemePreset.snowFox => 'SF.090818',
+        TavernThemePreset.peachSprite => 'PS.061507',
+        TavernThemePreset.immortalSage => 'ZX.000099',
         TavernThemePreset.animeGlass => 'ST.000721',
         TavernThemePreset.azureArchive => 'BA.020415',
         TavernThemePreset.cyberNeon => 'CB.077209',
@@ -73,6 +101,10 @@ extension TavernThemePresetMeta on TavernThemePreset {
 
   String get badgeSeriesName => switch (this) {
         TavernThemePreset.bilibiliSakura => '音律联觉限定',
+        TavernThemePreset.sweetMaid => '甜莓女仆限定',
+        TavernThemePreset.snowFox => '雪境灵狐典藏',
+        TavernThemePreset.peachSprite => '盛夏蜜桃特辑',
+        TavernThemePreset.immortalSage => '青莲谪仙雅集',
         TavernThemePreset.animeGlass => '星渊观测典藏',
         TavernThemePreset.azureArchive => '夏空学园纪念',
         TavernThemePreset.cyberNeon => '霓虹夜城特辑',
@@ -82,6 +114,10 @@ extension TavernThemePresetMeta on TavernThemePreset {
 
   String get bannerAsset => switch (this) {
         TavernThemePreset.bilibiliSakura => 'assets/portraits/sakura_banner.jpg',
+        TavernThemePreset.sweetMaid => 'assets/portraits/sweet_maid.jpg',
+        TavernThemePreset.snowFox => 'assets/portraits/snow_fox.jpg',
+        TavernThemePreset.peachSprite => 'assets/portraits/peach_sprite.jpg',
+        TavernThemePreset.immortalSage => 'assets/portraits/immortal_sage.jpg',
         TavernThemePreset.animeGlass => 'assets/portraits/seraphina.jpg',
         TavernThemePreset.azureArchive => 'assets/portraits/azure_banner.jpg',
         TavernThemePreset.cyberNeon => 'assets/portraits/kuroha.jpg',
@@ -91,6 +127,10 @@ extension TavernThemePresetMeta on TavernThemePreset {
 
   AvatarFrameStyle get frameStyle => switch (this) {
         TavernThemePreset.bilibiliSakura => AvatarFrameStyle.sakuraMusic,
+        TavernThemePreset.sweetMaid => AvatarFrameStyle.sweetRibbon,
+        TavernThemePreset.snowFox => AvatarFrameStyle.snowKitsune,
+        TavernThemePreset.peachSprite => AvatarFrameStyle.peachBlossom,
+        TavernThemePreset.immortalSage => AvatarFrameStyle.immortalJade,
         TavernThemePreset.animeGlass => AvatarFrameStyle.starlightGold,
         TavernThemePreset.azureArchive => AvatarFrameStyle.azureHalo,
         TavernThemePreset.cyberNeon => AvatarFrameStyle.cyberNeon,
@@ -209,21 +249,101 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
   final bool hasHomeHeroBanner;
   final bool isDark;
 
-  /// 1. B站装扮同款：音律炫彩 · 樱粉潮流（元气浅粉底色 + 顶部插画横幅 + 樱粉按钮）
+  /// 1. B站装扮同款：音律炫彩 · 樱粉潮流（饱满元气樱粉底色 + 顶部插画横幅 + 樱粉按钮）
   static const bilibiliSakura = TavernThemeTokens(
-    scaffoldBg: Color(0xFFFFF0F5),
-    surfaceGlass: Color(0xDEFFF3F7),
-    surfaceElevated: Color(0xFFFFEBF2),
-    glassBorder: Color(0x42FB7299),
-    primaryText: Color(0xFF241C24),
-    secondaryText: Color(0xFF7D6B77),
-    narrationText: Color(0xFF5D4C57),
+    scaffoldBg: Color(0xFFFFE5F0),
+    surfaceGlass: Color(0xE0FFEBF3),
+    surfaceElevated: Color(0xFFFFDCEB),
+    glassBorder: Color(0x52FB7299),
+    primaryText: Color(0xFF281822),
+    secondaryText: Color(0xFF7B596C),
+    narrationText: Color(0xFF5D4353),
     dialogueAccent: Color(0xFFD6336C),
     userBubbleBg: Color(0xFFFB7299),
-    aiBubbleBg: Color(0xF0FFF5F8),
+    aiBubbleBg: Color(0xF0FFF1F7),
     accent: Color(0xFFFB7299),
-    secondaryAccent: Color(0xFFFFB3C6),
-    homePatternColors: [Color(0xFFFFDCE8), Color(0xFFFFEFF5), Color(0xFFF6EBFF)],
+    secondaryAccent: Color(0xFFFF9DB8),
+    homePatternColors: [Color(0xFFFFCCE0), Color(0xFFFFE6F0), Color(0xFFF6E2FF)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 1b. 甜莓女仆 · 草莓执事（软萌草莓奶昔粉）
+  static const sweetMaid = TavernThemeTokens(
+    scaffoldBg: Color(0xFFFFE3EB),
+    surfaceGlass: Color(0xE0FFEBF1),
+    surfaceElevated: Color(0xFFFFD8E4),
+    glassBorder: Color(0x52F45B84),
+    primaryText: Color(0xFF2B1720),
+    secondaryText: Color(0xFF7D5566),
+    narrationText: Color(0xFF5E3F4D),
+    dialogueAccent: Color(0xFFD93664),
+    userBubbleBg: Color(0xFFF45B84),
+    aiBubbleBg: Color(0xF2FFF0F5),
+    accent: Color(0xFFF45B84),
+    secondaryAccent: Color(0xFFFFB5C8),
+    homePatternColors: [Color(0xFFFFC8D9), Color(0xFFFFE5EE), Color(0xFFFFF0E5)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 1c. 霜雪狐娘 · 幻紫雪境（冰紫绒雪柔和底色）
+  static const snowFox = TavernThemeTokens(
+    scaffoldBg: Color(0xFFEBE5FF),
+    surfaceGlass: Color(0xE0F0ECFF),
+    surfaceElevated: Color(0xFFE3DCFF),
+    glassBorder: Color(0x4D8B6DFF),
+    primaryText: Color(0xFF1F1A36),
+    secondaryText: Color(0xFF5E5682),
+    narrationText: Color(0xFF47406B),
+    dialogueAccent: Color(0xFF6D4AFF),
+    userBubbleBg: Color(0xFF8B6DFF),
+    aiBubbleBg: Color(0xF2F3F0FF),
+    accent: Color(0xFF8B6DFF),
+    secondaryAccent: Color(0xFF7DD3FC),
+    homePatternColors: [Color(0xFFD9CEFF), Color(0xFFEBE5FF), Color(0xFFE0F2FE)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 1d. 蜜桃精灵 · 盛夏软萌（暖桃奶油清爽底色）
+  static const peachSprite = TavernThemeTokens(
+    scaffoldBg: Color(0xFFFFE8DC),
+    surfaceGlass: Color(0xE0FFF0E8),
+    surfaceElevated: Color(0xFFFFDFCE),
+    glassBorder: Color(0x4DFF7B54),
+    primaryText: Color(0xFF2D1E18),
+    secondaryText: Color(0xFF805D4F),
+    narrationText: Color(0xFF614539),
+    dialogueAccent: Color(0xFFE0522D),
+    userBubbleBg: Color(0xFFFF7B54),
+    aiBubbleBg: Color(0xF2FFF3EC),
+    accent: Color(0xFFFF7B54),
+    secondaryAccent: Color(0xFFFFB26B),
+    homePatternColors: [Color(0xFFFFD3BD), Color(0xFFFFE9DD), Color(0xFFFFF4D9)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 1e. 青莲谪仙 · 水墨清霜（古风谪仙男子天青玉白特化）
+  static const immortalSage = TavernThemeTokens(
+    scaffoldBg: Color(0xFFDFEFEF),
+    surfaceGlass: Color(0xE2E9F5F4),
+    surfaceElevated: Color(0xFFD5EAE8),
+    glassBorder: Color(0x4D1E968A),
+    primaryText: Color(0xFF142828),
+    secondaryText: Color(0xFF496B69),
+    narrationText: Color(0xFF335250),
+    dialogueAccent: Color(0xFF0F766E),
+    userBubbleBg: Color(0xFF1E968A),
+    aiBubbleBg: Color(0xF2ECF7F6),
+    accent: Color(0xFF1E968A),
+    secondaryAccent: Color(0xFF67C8BE),
+    homePatternColors: [Color(0xFFC4E4E2), Color(0xFFDFEFEF), Color(0xFFE9F2F5)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
@@ -249,21 +369,21 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
     isDark: true,
   );
 
-  /// 3. 碧蓝夏空 · 清新海盐（蔚蓝学园清爽浅蓝二次元风）
+  /// 3. 碧蓝夏空 · 清新海盐（饱满蔚蓝学园清爽浅蓝二次元风）
   static const azureArchive = TavernThemeTokens(
-    scaffoldBg: Color(0xFFEAF4FF),
-    surfaceGlass: Color(0xDEF0F8FF),
-    surfaceElevated: Color(0xFFE4F2FF),
-    glassBorder: Color(0x402EA8FF),
-    primaryText: Color(0xFF1A293B),
-    secondaryText: Color(0xFF5B7490),
-    narrationText: Color(0xFF475E78),
+    scaffoldBg: Color(0xFFDEEEFF),
+    surfaceGlass: Color(0xE0E8F4FF),
+    surfaceElevated: Color(0xFFD4EAFF),
+    glassBorder: Color(0x4A2EA8FF),
+    primaryText: Color(0xFF16273A),
+    secondaryText: Color(0xFF4F6B88),
+    narrationText: Color(0xFF3E5873),
     dialogueAccent: Color(0xFF0B72CC),
     userBubbleBg: Color(0xFF2EA8FF),
-    aiBubbleBg: Color(0xF0F2F9FF),
+    aiBubbleBg: Color(0xF2EEF7FF),
     accent: Color(0xFF2EA8FF),
     secondaryAccent: Color(0xFF67E8F9),
-    homePatternColors: [Color(0xFFD2E9FF), Color(0xFFEAF4FF), Color(0xFFE0F4FF)],
+    homePatternColors: [Color(0xFFC2E2FF), Color(0xFFDFEEFF), Color(0xFFD6F1FF)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
@@ -408,6 +528,10 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
 TavernThemeTokens tokensForPreset(TavernThemePreset preset) {
   return switch (preset) {
     TavernThemePreset.bilibiliSakura => TavernThemeTokens.bilibiliSakura,
+    TavernThemePreset.sweetMaid => TavernThemeTokens.sweetMaid,
+    TavernThemePreset.snowFox => TavernThemeTokens.snowFox,
+    TavernThemePreset.peachSprite => TavernThemeTokens.peachSprite,
+    TavernThemePreset.immortalSage => TavernThemeTokens.immortalSage,
     TavernThemePreset.animeGlass => TavernThemeTokens.animeGlass,
     TavernThemePreset.azureArchive => TavernThemeTokens.azureArchive,
     TavernThemePreset.cyberNeon => TavernThemeTokens.cyberNeon,
