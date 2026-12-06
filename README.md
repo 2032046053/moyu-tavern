@@ -4,7 +4,10 @@
 
 ## 仓库目录结构
 
-- `tavern_app/`：Flutter 安卓客户端源码（默认立绘毛玻璃氛围风，支持多主题切换、沉浸小说/气泡双模式、左右滑分支与原生状态栏卡片）
+- `tavern_app/`：Flutter 安卓客户端源码
+  - **二次元立绘毛玻璃登录 / 注册 / 游客体验** + 旅人个人名片（`{{user}}` 人设配置）
+  - **创建专属酒馆工坊**：顶部实时立绘海报预览、6 套二次元渐变色盘、JSON 角色卡一键解析导入、快捷宏与动作符号输入
+  - **核心对话体验**：立绘毛玻璃 / 深空暗夜 / 暖纸书卷多风格切换，沉浸小说 / 气泡双模式，左右滑分支与原生状态栏卡片
 - `tavern_server/`：独立酒馆后端目录（Phase 1 接入 FastAPI + PostgreSQL + 异步 SSE 断线续传）
 - `docs/architecture.md`：全套系统架构与分阶段打磨设计方案
 - `.github/workflows/build-and-release.yml`：每次推送到 `main` 分支自动编译最新安卓安装包（`moyu-tavern-latest.apk`）并更新到仓库 **Releases (`latest`)**

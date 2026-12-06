@@ -1,9 +1,22 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
+import '../../characters/domain/character.dart';
 import '../data/mock_chat_repository.dart';
 import '../domain/chat_message.dart';
+
+/// 替换酒馆常见 {{char}} 与 {{user}} 宏
+String expandTavernMacros(
+  String raw, {
+  required String charName,
+  required String userName,
+}) {
+  return raw
+      .replaceAll(RegExp(r'\{\{char\}\}', caseSensitive: false), charName)
+      .replaceAll(RegExp(r'\{\{user\}\}', caseSensitive: false), userName);
+}
 
 @immutable
 class ChatSessionState {
@@ -47,8 +60,13 @@ class ChatSessionState {
 class ChatSessionController extends StateNotifier<ChatSessionState> {
   ChatSessionController({
     required this.characterId,
+    required this.characterName,
+    required this.userName,
+    required this.enableStatusBar,
     required this.chatRepository,
     required String openingMessage,
+    required String initialLocation,
+    required int initialAffinity,
   }) : super(
           ChatSessionState(
             characterId: characterId,
@@ -56,21 +74,29 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
               ChatMessage(
                 id: 'msg_opening',
                 role: MessageRole.assistant,
-                branches: [openingMessage],
-                statusData: const CharacterStatusData(
-                  timeText: '23:10 · 微风',
-                  location: '初遇之地',
-                  mood: '平静 · 略带好奇',
-                  affinity: 62,
-                  innerThought: '“今晚总算来了个有意思的访客。”',
-                ),
+                branches: [
+                  expandTavernMacros(
+                    openingMessage,
+                    charName: characterName,
+                    userName: userName,
+                  ),
+                ],
+                statusData: enableStatusBar
+                    ? CharacterStatusData(
+                        timeText: '23:10 · 初遇',
+                        location: initialLocation,
+                        mood: '平静 · 略带好奇',
+                        affinity: initialAffinity,
+                        innerThought: '“今晚总算迎来了「$userName」这样有意思的访客。”',
+                      )
+                    : null,
                 createdAt: DateTime.now(),
               ),
             ],
             lorebooks: const [
               LorebookToggleItem(
                 id: 'lb_world',
-                title: '主世界观设定',
+                title: '酒馆主世界观与人设设定',
                 keywords: '常驻激活',
                 enabled: true,
               ),
@@ -82,13 +108,13 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
               ),
               LorebookToggleItem(
                 id: 'lb_secret',
-                title: '隐藏剧情线：旧日星约',
-                keywords: '星轨, 预言, 契约',
+                title: '隐藏支线与关键道具',
+                keywords: '预言, 契约, 旧事',
                 enabled: true,
               ),
               LorebookToggleItem(
                 id: 'lb_style',
-                title: '长文细腻描写加强',
+                title: '长文细腻心理描写增强',
                 keywords: '文风增强',
                 enabled: false,
               ),
@@ -97,6 +123,9 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         );
 
   final String characterId;
+  final String characterName;
+  final String userName;
+  final bool enableStatusBar;
   final ChatRepository chatRepository;
   StreamSubscription<String>? _streamSub;
   int _variantCounter = 0;
@@ -134,7 +163,6 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     );
   }
 
-  /// 对最新 AI 回复重新生成一条新分支（Swipe 分支 +1）
   void regenerateLastAssistantMessage() {
     if (state.isGenerating || state.messages.isEmpty) return;
     final last = state.messages.last;
@@ -149,7 +177,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       isStreaming: true,
     );
 
-    final updatedList = [...state.messages]..[state.messages.length - 1] = updatedLast;
+    final updatedList = [...state.messages]
+      ..[state.messages.length - 1] = updatedLast;
     state = state.copyWith(messages: updatedList, isGenerating: true);
 
     _startStreamingInto(
@@ -159,7 +188,6 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     );
   }
 
-  /// 左右滑动切换分支
   void swipeBranch(String messageId, int delta) {
     if (state.isGenerating) return;
     final idx = state.messages.indexWhere((m) => m.id == messageId);
@@ -168,7 +196,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     final msg = state.messages[idx];
     if (msg.branchCount <= 1) return;
 
-    final targetIndex = (msg.activeBranchIndex + delta).clamp(0, msg.branchCount - 1);
+    final targetIndex =
+        (msg.activeBranchIndex + delta).clamp(0, msg.branchCount - 1);
     if (targetIndex == msg.activeBranchIndex) return;
 
     final updated = msg.copyWith(activeBranchIndex: targetIndex);
@@ -176,7 +205,6 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     state = state.copyWith(messages: updatedList);
   }
 
-  /// 中断当前流式输出
   void stopGeneration() {
     _streamSub?.cancel();
     _streamSub = null;
@@ -191,7 +219,6 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     state = state.copyWith(messages: updatedList, isGenerating: false);
   }
 
-  /// 编辑指定消息当前分支文本
   void editMessage(String messageId, String newContent) {
     final trimmed = newContent.trim();
     if (trimmed.isEmpty) return;
@@ -203,11 +230,11 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     final branches = [...msg.branches];
     branches[msg.activeBranchIndex] = trimmed;
 
-    final updatedList = [...state.messages]..[idx] = msg.copyWith(branches: branches);
+    final updatedList = [...state.messages]
+      ..[idx] = msg.copyWith(branches: branches);
     state = state.copyWith(messages: updatedList);
   }
 
-  /// 删除指定消息
   void deleteMessage(String messageId) {
     if (state.isGenerating) return;
     final updatedList = state.messages.where((m) => m.id != messageId).toList();
@@ -260,7 +287,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           final updatedList = [...state.messages]
             ..[idx] = msg.copyWith(
               isStreaming: false,
-              statusData: result.finalStatus,
+              statusData: enableStatusBar ? result.finalStatus : null,
             );
           state = state.copyWith(
             messages: updatedList,
@@ -286,12 +313,25 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
 
 final chatSessionProvider = StateNotifierProvider.family<
     ChatSessionController, ChatSessionState, String>((ref, characterId) {
-  final charRepo = ref.watch(characterRepositoryProvider);
+  final characters = ref.watch(characterListProvider);
+  CharacterCardModel? character;
+  for (final c in characters) {
+    if (c.id == characterId) {
+      character = c;
+      break;
+    }
+  }
   final chatRepo = ref.watch(chatRepositoryProvider);
-  final character = charRepo.getById(characterId);
+  final userName = ref.watch(authControllerProvider).user?.nickname ?? '旅人';
+
   return ChatSessionController(
     characterId: characterId,
+    characterName: character?.name ?? '酒馆主理人',
+    userName: userName,
+    enableStatusBar: character?.enableStatusBar ?? true,
     chatRepository: chatRepo,
-    openingMessage: character?.openingMessage ?? '你好，欢迎来到酒馆。',
+    openingMessage: character?.openingMessage ?? '你好，{{user}}，欢迎来到酒馆。',
+    initialLocation: character?.initialLocation ?? '酒馆内室',
+    initialAffinity: character?.initialAffinity ?? 60,
   );
 });

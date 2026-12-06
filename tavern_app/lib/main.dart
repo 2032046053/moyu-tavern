@@ -22,11 +22,12 @@ class TavernApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final prefs = ref.watch(uiPreferencesProvider);
+    final router = ref.watch(appRouterProvider);
     return MaterialApp.router(
       title: '墨屿酒馆',
       debugShowCheckedModeBanner: false,
       theme: buildTavernTheme(prefs.preset),
-      routerConfig: appRouter,
+      routerConfig: router,
     );
   }
 }

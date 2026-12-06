@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/portrait_backdrop.dart';
 import '../../characters/data/mock_character_repository.dart';
+import '../../characters/domain/character.dart';
 import '../domain/chat_message.dart';
 import 'chat_controller.dart';
 import 'widgets/chat_input_bar.dart';
@@ -11,9 +12,6 @@ import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
 
 /// 核心聊天页面
-/// - 全屏角色立绘底衬 + 半透明毛玻璃顶栏/消息/底栏
-/// - reverse: true 倒序列表保证软键盘弹起跟手、流式输出不跳动
-/// - 支持右滑呼出「当前会话控制抽屉」
 class ChatScreen extends ConsumerWidget {
   const ChatScreen({
     super.key,
@@ -24,7 +22,15 @@ class ChatScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final character = ref.watch(characterRepositoryProvider).getById(characterId);
+    final allCharacters = ref.watch(characterListProvider);
+    CharacterCardModel? character;
+    for (final c in allCharacters) {
+      if (c.id == characterId) {
+        character = c;
+        break;
+      }
+    }
+
     if (character == null) {
       return Scaffold(
         body: Center(
@@ -34,7 +40,7 @@ class ChatScreen extends ConsumerWidget {
               const Text('未找到该角色卡'),
               const SizedBox(height: 12),
               FilledButton(
-                onPressed: () => context.pop(),
+                onPressed: () => context.go('/'),
                 child: const Text('返回书架'),
               ),
             ],
@@ -43,23 +49,24 @@ class ChatScreen extends ConsumerWidget {
       );
     }
 
+    final activeChar = character;
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
     final session = ref.watch(chatSessionProvider(characterId));
     final controller = ref.read(chatSessionProvider(characterId).notifier);
 
     final messages = session.messages;
-    final latestAssistantId = messages.isNotEmpty &&
-            messages.last.role == MessageRole.assistant
-        ? messages.last.id
-        : null;
+    final latestAssistantId =
+        messages.isNotEmpty && messages.last.role == MessageRole.assistant
+            ? messages.last.id
+            : null;
 
     return Scaffold(
       resizeToAvoidBottomInset: true,
       backgroundColor: tokens.scaffoldBg,
-      endDrawer: SessionControlDrawer(character: character),
+      endDrawer: SessionControlDrawer(character: activeChar),
       body: PortraitBackdrop(
-        character: character,
+        character: activeChar,
         dimOpacity: prefs.backdropDim,
         child: Column(
           children: [
@@ -83,7 +90,13 @@ class ChatScreen extends ConsumerWidget {
                           size: 18,
                           color: tokens.primaryText,
                         ),
-                        onPressed: () => context.pop(),
+                        onPressed: () {
+                          if (context.canPop()) {
+                            context.pop();
+                          } else {
+                            context.go('/');
+                          }
+                        },
                       ),
                       Expanded(
                         child: Column(
@@ -91,7 +104,7 @@ class ChatScreen extends ConsumerWidget {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              character.name,
+                              activeChar.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -103,20 +116,19 @@ class ChatScreen extends ConsumerWidget {
                             Text(
                               session.isGenerating
                                   ? '正在回应你的话语…'
-                                  : character.title,
+                                  : activeChar.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 11.5,
                                 color: session.isGenerating
-                                    ? character.accentColor
+                                    ? activeChar.accentColor
                                     : tokens.secondaryText,
                               ),
                             ),
                           ],
                         ),
                       ),
-                      // 快速切换阅读模式按钮
                       IconButton(
                         tooltip: '切换沉浸/气泡模式',
                         icon: Icon(
@@ -135,7 +147,6 @@ class ChatScreen extends ConsumerWidget {
                               .setReadingMode(next);
                         },
                       ),
-                      // 打开右侧会话控制抽屉
                       Builder(
                         builder: (scaffoldCtx) => IconButton(
                           tooltip: '会话与外观控制',
@@ -154,7 +165,7 @@ class ChatScreen extends ConsumerWidget {
               ),
             ),
 
-            // 聊天内容区（倒序渲染，确保新消息与软键盘跟手）
+            // 聊天内容区
             Expanded(
               child: GestureDetector(
                 onTap: () => FocusScope.of(context).unfocus(),
@@ -168,14 +179,15 @@ class ChatScreen extends ConsumerWidget {
                     return ChatMessageItem(
                       key: ValueKey(msg.id),
                       message: msg,
-                      characterName: character.name,
-                      accentColor: character.accentColor,
+                      characterName: activeChar.name,
+                      accentColor: activeChar.accentColor,
                       isLatestAssistant: msg.id == latestAssistantId,
                       prefs: prefs,
                       onSwipeBranch: (delta) =>
                           controller.swipeBranch(msg.id, delta),
                       onRegenerate: controller.regenerateLastAssistantMessage,
-                      onEdit: (newText) => controller.editMessage(msg.id, newText),
+                      onEdit: (newText) =>
+                          controller.editMessage(msg.id, newText),
                       onDelete: () => controller.deleteMessage(msg.id),
                     );
                   },
@@ -186,7 +198,7 @@ class ChatScreen extends ConsumerWidget {
             // 底部悬浮输入栏
             ChatInputBar(
               isGenerating: session.isGenerating,
-              accentColor: character.accentColor,
+              accentColor: activeChar.accentColor,
               blur: prefs.glassBlur,
               onSend: controller.sendUserMessage,
               onStop: controller.stopGeneration,

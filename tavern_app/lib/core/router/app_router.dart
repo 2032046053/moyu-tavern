@@ -1,24 +1,61 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../features/auth/presentation/auth_controller.dart';
+import '../../features/auth/presentation/auth_screen.dart';
 import '../../features/characters/presentation/character_shelf_screen.dart';
+import '../../features/characters/presentation/create_tavern_screen.dart';
 import '../../features/chat/presentation/chat_screen.dart';
 
-final GoRouter appRouter = GoRouter(
-  initialLocation: '/',
-  routes: [
-    GoRoute(
-      path: '/',
-      name: 'shelf',
-      builder: (context, state) => const CharacterShelfScreen(),
-    ),
-    GoRoute(
-      path: '/chat/:characterId',
-      name: 'chat',
-      pageBuilder: (context, state) {
-        final characterId = state.pathParameters['characterId'] ?? '';
-        return CustomTransitionPage<void>(
+class _RouterRefreshNotifier extends ChangeNotifier {
+  _RouterRefreshNotifier(Ref ref) {
+    ref.listen<AuthState>(
+      authControllerProvider,
+      (prev, next) {
+        if (prev?.isAuthenticated != next.isAuthenticated) {
+          notifyListeners();
+        }
+      },
+    );
+  }
+}
+
+final appRouterProvider = Provider<GoRouter>((ref) {
+  final refreshNotifier = _RouterRefreshNotifier(ref);
+  ref.onDispose(refreshNotifier.dispose);
+
+  return GoRouter(
+    initialLocation: '/auth',
+    refreshListenable: refreshNotifier,
+    redirect: (context, state) {
+      final isAuthenticated = ref.read(authControllerProvider).isAuthenticated;
+      final isGoingToAuth = state.matchedLocation == '/auth';
+
+      if (!isAuthenticated && !isGoingToAuth) {
+        return '/auth';
+      }
+      if (isAuthenticated && isGoingToAuth) {
+        return '/';
+      }
+      return null;
+    },
+    routes: [
+      GoRoute(
+        path: '/auth',
+        name: 'auth',
+        builder: (context, state) => const AuthScreen(),
+      ),
+      GoRoute(
+        path: '/',
+        name: 'shelf',
+        builder: (context, state) => const CharacterShelfScreen(),
+      ),
+      GoRoute(
+        path: '/create-tavern',
+        name: 'create_tavern',
+        pageBuilder: (context, state) => CustomTransitionPage<void>(
           key: state.pageKey,
-          child: ChatScreen(characterId: characterId),
+          child: const CreateTavernScreen(),
           transitionDuration: const Duration(milliseconds: 260),
           transitionsBuilder: (context, animation, secondaryAnimation, child) {
             final curved = CurvedAnimation(
@@ -29,15 +66,44 @@ final GoRouter appRouter = GoRouter(
               opacity: curved,
               child: SlideTransition(
                 position: Tween<Offset>(
-                  begin: const Offset(0.05, 0),
+                  begin: const Offset(0, 0.06),
                   end: Offset.zero,
                 ).animate(curved),
                 child: child,
               ),
             );
           },
-        );
-      },
-    ),
-  ],
-);
+        ),
+      ),
+      GoRoute(
+        path: '/chat/:characterId',
+        name: 'chat',
+        pageBuilder: (context, state) {
+          final characterId = state.pathParameters['characterId'] ?? '';
+          return CustomTransitionPage<void>(
+            key: state.pageKey,
+            child: ChatScreen(characterId: characterId),
+            transitionDuration: const Duration(milliseconds: 260),
+            transitionsBuilder:
+                (context, animation, secondaryAnimation, child) {
+              final curved = CurvedAnimation(
+                parent: animation,
+                curve: Curves.easeOutCubic,
+              );
+              return FadeTransition(
+                opacity: curved,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0.05, 0),
+                    end: Offset.zero,
+                  ).animate(curved),
+                  child: child,
+                ),
+              );
+            },
+          );
+        },
+      ),
+    ],
+  );
+});
