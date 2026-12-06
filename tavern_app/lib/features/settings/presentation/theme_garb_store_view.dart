@@ -100,13 +100,14 @@ class _GarbSkinCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
           color: isEquipped ? previewTokens.accent : currentTokens.glassBorder,
-          width: isEquipped ? 2.0 : 1.0,
+          width: isEquipped ? 1.5 : 0.85,
         ),
         boxShadow: [
           BoxShadow(
             color: (isEquipped ? previewTokens.accent : Colors.black)
-                .withOpacityCompat(isEquipped ? 0.22 : 0.08),
-            blurRadius: 18,
+                .withOpacityCompat(isEquipped ? 0.16 : 0.06),
+            blurRadius: 20,
+            spreadRadius: -2,
             offset: const Offset(0, 8),
           ),
         ],
@@ -142,12 +143,12 @@ class _GarbSkinCard extends StatelessWidget {
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      stops: const [0.0, 0.35, 0.70, 1.0],
+                      stops: const [0.0, 0.48, 0.78, 1.0],
                       colors: [
-                        Colors.black.withOpacityCompat(0.18),
-                        Colors.black.withOpacityCompat(0.26),
-                        Colors.black.withOpacityCompat(0.68),
-                        Colors.black.withOpacityCompat(0.86),
+                        Colors.transparent,
+                        Colors.transparent,
+                        Colors.black.withOpacityCompat(0.54),
+                        Colors.black.withOpacityCompat(0.82),
                       ],
                     ),
                   ),
@@ -201,7 +202,10 @@ class _GarbSkinCard extends StatelessWidget {
                                 const Spacer(),
                                 Flexible(
                                   flex: 0,
-                                  child: GarbSerialBadge(preset: preset),
+                                  child: GarbSerialBadge(
+                                    preset: preset,
+                                    mini: true,
+                                  ),
                                 ),
                               ],
                             ),

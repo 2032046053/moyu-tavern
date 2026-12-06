@@ -78,7 +78,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
                         end: Alignment.bottomCenter,
                         stops: const [0.0, 0.56, 0.80, 1.0],
                         colors: [
-                          Colors.black.withOpacityCompat(0.22),
+                          Colors.black.withOpacityCompat(0.08),
                           Colors.transparent,
                           tokens.surfaceElevated.withOpacityCompat(0.76),
                           tokens.surfaceElevated,
@@ -87,77 +87,85 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     ),
                   ),
 
-                  // 顶部状态胶囊 + 关闭按钮
+                  // 顶部仅保留右上角关闭按钮，完整留白展示立绘面部
                   SafeArea(
                     bottom: false,
                     child: Align(
-                      alignment: Alignment.topCenter,
+                      alignment: Alignment.topRight,
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 12, 0),
-                        child: Row(
-                          children: [
-                            GestureDetector(
-                              onTap: () => ref
-                                  .read(authControllerProvider.notifier)
-                                  .cycleOnlineStatus(),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 4.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withOpacityCompat(0.45),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: Colors.white24),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(
-                                      Icons.circle,
-                                      size: 7.5,
-                                      color: Color(0xFF4ADE80),
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      user?.statusText ?? '在线 · 墨屿酒馆',
-                                      style: const TextStyle(
-                                        fontSize: 11.5,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            const Spacer(),
-                            IconButton(
-                              visualDensity: VisualDensity.compact,
-                              style: IconButton.styleFrom(
-                                backgroundColor:
-                                    Colors.black.withOpacityCompat(0.38),
-                              ),
-                              icon: const Icon(
-                                Icons.close_rounded,
-                                size: 18,
-                                color: Colors.white,
-                              ),
-                              onPressed: () => Navigator.pop(context),
-                            ),
-                          ],
+                        padding: const EdgeInsets.fromLTRB(0, 8, 12, 0),
+                        child: IconButton(
+                          visualDensity: VisualDensity.compact,
+                          style: IconButton.styleFrom(
+                            backgroundColor:
+                                Colors.black.withOpacityCompat(0.36),
+                          ),
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            size: 18,
+                            color: Colors.white,
+                          ),
+                          onPressed: () => Navigator.pop(context),
                         ),
                       ),
                     ),
                   ),
 
-                  // 右侧装扮粉丝编号铭牌（紧贴名片上方，不遮挡上半身立绘面部）
+                  // 在线状态与缩小后的装扮编号胶囊水平对齐，轻盈悬浮于名片卡上方不遮挡立绘
                   Positioned(
-                    right: 14,
-                    bottom: 84,
-                    child: GarbSerialBadge(preset: prefs.preset),
+                    left: 12,
+                    right: 12,
+                    bottom: 92,
+                    child: Row(
+                      children: [
+                        GestureDetector(
+                          onTap: () => ref
+                              .read(authControllerProvider.notifier)
+                              .cycleOnlineStatus(),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8.5,
+                              vertical: 3.2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacityCompat(0.42),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: Colors.white.withOpacityCompat(0.30),
+                                width: 0.8,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.circle,
+                                  size: 6.5,
+                                  color: Color(0xFF4ADE80),
+                                ),
+                                const SizedBox(width: 4.5),
+                                Text(
+                                  user?.statusText ?? '在线 · 墨屿酒馆',
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w500,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        GarbSerialBadge(
+                          preset: prefs.preset,
+                          mini: true,
+                        ),
+                      ],
+                    ),
                   ),
 
-                  // 底部饱满主题色个人名片卡（清晰展现粉/蓝/青莲等主题色，不再泛白）
+                  // 底部高级感轻奢香槟白/微金质感个人名片卡
                   Positioned(
                     left: 12,
                     right: 12,
@@ -173,17 +181,36 @@ class QqProfileSideDrawer extends ConsumerWidget {
                           vertical: 9,
                         ),
                         decoration: BoxDecoration(
-                          color: Color.lerp(
-                            tokens.surfaceElevated,
-                            tokens.accent,
-                            tokens.isDark ? 0.16 : 0.14,
-                          )!
-                              .withOpacityCompat(0.92),
+                          color: tokens.isDark
+                              ? Color.lerp(
+                                  tokens.surfaceElevated,
+                                  tokens.accent,
+                                  0.14,
+                                )!
+                                  .withOpacityCompat(0.92)
+                              : Color.lerp(
+                                  tokens.surfaceElevated,
+                                  tokens.secondaryAccent,
+                                  0.18,
+                                )!
+                                  .withOpacityCompat(0.95),
                           borderRadius: BorderRadius.circular(18),
                           border: Border.all(
-                            color: tokens.accent.withOpacityCompat(0.38),
+                            color: Color.lerp(
+                              tokens.accent,
+                              tokens.secondaryAccent,
+                              0.55,
+                            )!
+                                .withOpacityCompat(0.34),
                             width: 1.0,
                           ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: tokens.accent.withOpacityCompat(0.08),
+                              blurRadius: 12,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
                         ),
                         child: Row(
                         children: [
@@ -413,6 +440,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
               child: Container(
                 padding: const EdgeInsets.fromLTRB(22, 10, 22, 12),
                 decoration: BoxDecoration(
+                  color: tokens.surfaceGlass,
                   border: Border(
                     top: BorderSide(color: tokens.glassBorder, width: 0.7),
                   ),
@@ -491,11 +519,22 @@ class _DrawerMenuItem extends StatelessWidget {
                 width: 36,
                 height: 36,
                 decoration: BoxDecoration(
-                  color: iconColor.withOpacityCompat(0.15),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      iconColor.withOpacityCompat(0.18),
+                      iconColor.withOpacityCompat(0.08),
+                    ],
+                  ),
                   borderRadius: BorderRadius.circular(11),
+                  border: Border.all(
+                    color: iconColor.withOpacityCompat(0.22),
+                    width: 0.7,
+                  ),
                 ),
                 alignment: Alignment.center,
-                child: Icon(icon, size: 20, color: iconColor),
+                child: Icon(icon, size: 19, color: iconColor),
               ),
               const SizedBox(width: 13),
               Expanded(

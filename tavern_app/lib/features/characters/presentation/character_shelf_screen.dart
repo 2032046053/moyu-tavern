@@ -236,6 +236,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                             child: GarbSerialBadge(
                               preset: prefs.preset,
                               compact: true,
+                              mini: true,
                             ),
                           ),
                         ],
@@ -605,16 +606,27 @@ class _NavItem extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(selected ? activeIcon : icon, size: 22, color: color),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3.5),
+              decoration: BoxDecoration(
+                color: selected
+                    ? accent.withOpacityCompat(0.13)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Icon(selected ? activeIcon : icon, size: 21, color: color),
+            ),
             const SizedBox(height: 2),
             Text(
               label,
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 11,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                 color: color,
               ),

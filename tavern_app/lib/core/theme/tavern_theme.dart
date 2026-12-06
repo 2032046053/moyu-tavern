@@ -249,101 +249,101 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
   final bool hasHomeHeroBanner;
   final bool isDark;
 
-  /// 1. B站装扮同款：音律炫彩 · 樱粉潮流（饱满元气樱粉底色 + 顶部插画横幅 + 樱粉按钮）
+  /// 1. 音律炫彩 · 樱粉潮流（高级香槟淡粉：偏白珠光底色掺一点点暖香槟金）
   static const bilibiliSakura = TavernThemeTokens(
-    scaffoldBg: Color(0xFFFFE5F0),
-    surfaceGlass: Color(0xE0FFEBF3),
-    surfaceElevated: Color(0xFFFFDCEB),
-    glassBorder: Color(0x52FB7299),
-    primaryText: Color(0xFF281822),
-    secondaryText: Color(0xFF7B596C),
-    narrationText: Color(0xFF5D4353),
-    dialogueAccent: Color(0xFFD6336C),
-    userBubbleBg: Color(0xFFFB7299),
-    aiBubbleBg: Color(0xF0FFF1F7),
-    accent: Color(0xFFFB7299),
-    secondaryAccent: Color(0xFFFF9DB8),
-    homePatternColors: [Color(0xFFFFCCE0), Color(0xFFFFE6F0), Color(0xFFF6E2FF)],
+    scaffoldBg: Color(0xFFFDF7F4),
+    surfaceGlass: Color(0xEBFFFBF8),
+    surfaceElevated: Color(0xFFFFF8F5),
+    glassBorder: Color(0x4DE5B8A8),
+    primaryText: Color(0xFF2B1F23),
+    secondaryText: Color(0xFF836A6E),
+    narrationText: Color(0xFF5C474B),
+    dialogueAccent: Color(0xFFD45279),
+    userBubbleBg: Color(0xFFEC7A9C),
+    aiBubbleBg: Color(0xF5FFFAF7),
+    accent: Color(0xFFE86F96),
+    secondaryAccent: Color(0xFFE9C4A7),
+    homePatternColors: [Color(0xFFFDF3EE), Color(0xFFFCF7F4), Color(0xFFF9EFE8)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
   );
 
-  /// 1b. 甜莓女仆 · 草莓执事（软萌草莓奶昔粉）
+  /// 1b. 甜莓女仆 · 草莓执事（高级奶霜微金白 + 轻奢莓粉）
   static const sweetMaid = TavernThemeTokens(
-    scaffoldBg: Color(0xFFFFE3EB),
-    surfaceGlass: Color(0xE0FFEBF1),
-    surfaceElevated: Color(0xFFFFD8E4),
-    glassBorder: Color(0x52F45B84),
-    primaryText: Color(0xFF2B1720),
-    secondaryText: Color(0xFF7D5566),
-    narrationText: Color(0xFF5E3F4D),
-    dialogueAccent: Color(0xFFD93664),
-    userBubbleBg: Color(0xFFF45B84),
-    aiBubbleBg: Color(0xF2FFF0F5),
-    accent: Color(0xFFF45B84),
-    secondaryAccent: Color(0xFFFFB5C8),
-    homePatternColors: [Color(0xFFFFC8D9), Color(0xFFFFE5EE), Color(0xFFFFF0E5)],
+    scaffoldBg: Color(0xFFFCF6F5),
+    surfaceGlass: Color(0xEBFFFBF9),
+    surfaceElevated: Color(0xFFFFF7F5),
+    glassBorder: Color(0x4DE8BCB4),
+    primaryText: Color(0xFF2B1C20),
+    secondaryText: Color(0xFF82666C),
+    narrationText: Color(0xFF5D464B),
+    dialogueAccent: Color(0xFFD6456E),
+    userBubbleBg: Color(0xFFE65C82),
+    aiBubbleBg: Color(0xF5FFFAF8),
+    accent: Color(0xFFE65C82),
+    secondaryAccent: Color(0xFFEBC8A6),
+    homePatternColors: [Color(0xFFFDF0ED), Color(0xFFFCF6F5), Color(0xFFFAF2E8)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
   );
 
-  /// 1c. 霜雪狐娘 · 幻紫雪境（冰紫绒雪柔和底色）
+  /// 1c. 霜雪狐娘 · 幻紫雪境（高级月光银白 + 淡雪紫）
   static const snowFox = TavernThemeTokens(
-    scaffoldBg: Color(0xFFEBE5FF),
-    surfaceGlass: Color(0xE0F0ECFF),
-    surfaceElevated: Color(0xFFE3DCFF),
-    glassBorder: Color(0x4D8B6DFF),
-    primaryText: Color(0xFF1F1A36),
-    secondaryText: Color(0xFF5E5682),
-    narrationText: Color(0xFF47406B),
-    dialogueAccent: Color(0xFF6D4AFF),
-    userBubbleBg: Color(0xFF8B6DFF),
-    aiBubbleBg: Color(0xF2F3F0FF),
-    accent: Color(0xFF8B6DFF),
-    secondaryAccent: Color(0xFF7DD3FC),
-    homePatternColors: [Color(0xFFD9CEFF), Color(0xFFEBE5FF), Color(0xFFE0F2FE)],
+    scaffoldBg: Color(0xFFF8F7FC),
+    surfaceGlass: Color(0xEBFCFBFF),
+    surfaceElevated: Color(0xFFFAF8FE),
+    glassBorder: Color(0x4DCAC0E6),
+    primaryText: Color(0xFF211C33),
+    secondaryText: Color(0xFF6B6485),
+    narrationText: Color(0xFF4C4666),
+    dialogueAccent: Color(0xFF6B4EE6),
+    userBubbleBg: Color(0xFF8368EC),
+    aiBubbleBg: Color(0xF5FBF9FF),
+    accent: Color(0xFF8368EC),
+    secondaryAccent: Color(0xFFD8D0E8),
+    homePatternColors: [Color(0xFFF2EEFA), Color(0xFFF8F7FC), Color(0xFFF2F6FA)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
   );
 
-  /// 1d. 蜜桃精灵 · 盛夏软萌（暖桃奶油清爽底色）
+  /// 1d. 蜜桃精灵 · 盛夏软萌（高级白桃香槟金白）
   static const peachSprite = TavernThemeTokens(
-    scaffoldBg: Color(0xFFFFE8DC),
-    surfaceGlass: Color(0xE0FFF0E8),
-    surfaceElevated: Color(0xFFFFDFCE),
-    glassBorder: Color(0x4DFF7B54),
-    primaryText: Color(0xFF2D1E18),
-    secondaryText: Color(0xFF805D4F),
-    narrationText: Color(0xFF614539),
-    dialogueAccent: Color(0xFFE0522D),
-    userBubbleBg: Color(0xFFFF7B54),
-    aiBubbleBg: Color(0xF2FFF3EC),
-    accent: Color(0xFFFF7B54),
-    secondaryAccent: Color(0xFFFFB26B),
-    homePatternColors: [Color(0xFFFFD3BD), Color(0xFFFFE9DD), Color(0xFFFFF4D9)],
+    scaffoldBg: Color(0xFFFDF8F3),
+    surfaceGlass: Color(0xEBFFFCF8),
+    surfaceElevated: Color(0xFFFFF9F4),
+    glassBorder: Color(0x4DEBC4A8),
+    primaryText: Color(0xFF2D211B),
+    secondaryText: Color(0xFF846B5D),
+    narrationText: Color(0xFF604B40),
+    dialogueAccent: Color(0xFFD95B38),
+    userBubbleBg: Color(0xFFF07B56),
+    aiBubbleBg: Color(0xF5FFFAF5),
+    accent: Color(0xFFF07B56),
+    secondaryAccent: Color(0xFFECC896),
+    homePatternColors: [Color(0xFFFDF1E8), Color(0xFFFDF8F3), Color(0xFFFAF3E6)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
   );
 
-  /// 1e. 青莲谪仙 · 水墨清霜（古风谪仙男子天青玉白特化）
+  /// 1e. 青莲谪仙 · 水墨清霜（高级天青瓷白 + 素金玉韵）
   static const immortalSage = TavernThemeTokens(
-    scaffoldBg: Color(0xFFDFEFEF),
-    surfaceGlass: Color(0xE2E9F5F4),
-    surfaceElevated: Color(0xFFD5EAE8),
-    glassBorder: Color(0x4D1E968A),
-    primaryText: Color(0xFF142828),
-    secondaryText: Color(0xFF496B69),
-    narrationText: Color(0xFF335250),
-    dialogueAccent: Color(0xFF0F766E),
-    userBubbleBg: Color(0xFF1E968A),
-    aiBubbleBg: Color(0xF2ECF7F6),
-    accent: Color(0xFF1E968A),
-    secondaryAccent: Color(0xFF67C8BE),
-    homePatternColors: [Color(0xFFC4E4E2), Color(0xFFDFEFEF), Color(0xFFE9F2F5)],
+    scaffoldBg: Color(0xFFF5F9F8),
+    surfaceGlass: Color(0xEBF9FCFB),
+    surfaceElevated: Color(0xFFF7FBFA),
+    glassBorder: Color(0x4DAFCFC9),
+    primaryText: Color(0xFF182828),
+    secondaryText: Color(0xFF5A7371),
+    narrationText: Color(0xFF3E5755),
+    dialogueAccent: Color(0xFF137A72),
+    userBubbleBg: Color(0xFF1E8E84),
+    aiBubbleBg: Color(0xF5F8FCFB),
+    accent: Color(0xFF1E8E84),
+    secondaryAccent: Color(0xFFC8D7C8),
+    homePatternColors: [Color(0xFFEBF4F2), Color(0xFFF5F9F8), Color(0xFFF5F6F0)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
@@ -369,21 +369,21 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
     isDark: true,
   );
 
-  /// 3. 碧蓝夏空 · 清新海盐（饱满蔚蓝学园清爽浅蓝二次元风）
+  /// 3. 碧蓝夏空 · 清新海盐（高级晴空银白 + 微金海盐蓝）
   static const azureArchive = TavernThemeTokens(
-    scaffoldBg: Color(0xFFDEEEFF),
-    surfaceGlass: Color(0xE0E8F4FF),
-    surfaceElevated: Color(0xFFD4EAFF),
-    glassBorder: Color(0x4A2EA8FF),
-    primaryText: Color(0xFF16273A),
-    secondaryText: Color(0xFF4F6B88),
-    narrationText: Color(0xFF3E5873),
-    dialogueAccent: Color(0xFF0B72CC),
-    userBubbleBg: Color(0xFF2EA8FF),
-    aiBubbleBg: Color(0xF2EEF7FF),
-    accent: Color(0xFF2EA8FF),
-    secondaryAccent: Color(0xFF67E8F9),
-    homePatternColors: [Color(0xFFC2E2FF), Color(0xFFDFEEFF), Color(0xFFD6F1FF)],
+    scaffoldBg: Color(0xFFF5F9FD),
+    surfaceGlass: Color(0xEBFAFCFF),
+    surfaceElevated: Color(0xFFF7FAFE),
+    glassBorder: Color(0x4DB2D2EC),
+    primaryText: Color(0xFF182838),
+    secondaryText: Color(0xFF5D748B),
+    narrationText: Color(0xFF455D75),
+    dialogueAccent: Color(0xFF1373C7),
+    userBubbleBg: Color(0xFF2B99EB),
+    aiBubbleBg: Color(0xF5F8FBFF),
+    accent: Color(0xFF2B99EB),
+    secondaryAccent: Color(0xFFBFDDF0),
+    homePatternColors: [Color(0xFFEBF4FC), Color(0xFFF5F9FD), Color(0xFFF6F7F4)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
@@ -409,21 +409,21 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
     isDark: true,
   );
 
-  /// 5. 绯月古卷 · 浮世茶烟（国风二次元暖宣纸朱砂特化）
+  /// 5. 绯月古卷 · 浮世茶烟（高级洒金宣纸暖玉白）
   static const crimsonScroll = TavernThemeTokens(
-    scaffoldBg: Color(0xFFF7ECE4),
-    surfaceGlass: Color(0xE0FAF2EA),
-    surfaceElevated: Color(0xFFF5E8DE),
-    glassBorder: Color(0x3AC94A4A),
+    scaffoldBg: Color(0xFFFAF6F1),
+    surfaceGlass: Color(0xEBFCF9F5),
+    surfaceElevated: Color(0xFFFDF9F4),
+    glassBorder: Color(0x4DDCC3A6),
     primaryText: Color(0xFF2C221E),
-    secondaryText: Color(0xFF7D6B61),
-    narrationText: Color(0xFF5C4B42),
-    dialogueAccent: Color(0xFFB83232),
-    userBubbleBg: Color(0xFFC94A4A),
-    aiBubbleBg: Color(0xF0FBF3EC),
-    accent: Color(0xFFD94E4E),
-    secondaryAccent: Color(0xFFEAB308),
-    homePatternColors: [Color(0xFFF3DDD4), Color(0xFFF7ECE4), Color(0xFFF0E4D8)],
+    secondaryText: Color(0xFF816F64),
+    narrationText: Color(0xFF5D4C42),
+    dialogueAccent: Color(0xFFB53B3B),
+    userBubbleBg: Color(0xFFCB4A4A),
+    aiBubbleBg: Color(0xF5FDF9F4),
+    accent: Color(0xFFCB4A4A),
+    secondaryAccent: Color(0xFFDDC088),
+    homePatternColors: [Color(0xFFF5ECE3), Color(0xFFFAF6F1), Color(0xFFF6F0E4)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
@@ -621,19 +621,21 @@ class GarbSerialBadge extends StatelessWidget {
     super.key,
     required this.preset,
     this.compact = false,
+    this.mini = false,
   });
 
   final TavernThemePreset preset;
   final bool compact;
+  final bool mini;
 
   @override
   Widget build(BuildContext context) {
     final tokens = tokensForPreset(preset);
     final startColor = Color.lerp(tokens.accent, Colors.black, 0.14)!;
     final endColor = Color.lerp(
-      Color.lerp(tokens.accent, tokens.secondaryAccent, 0.35)!,
+      Color.lerp(tokens.accent, tokens.secondaryAccent, 0.42)!,
       Colors.black,
-      0.24,
+      0.22,
     )!;
     const textShadow = [
       Shadow(
@@ -644,8 +646,8 @@ class GarbSerialBadge extends StatelessWidget {
     ];
     return Container(
       padding: EdgeInsets.symmetric(
-        horizontal: compact ? 9 : 10,
-        vertical: compact ? 3 : 4,
+        horizontal: mini ? 8 : (compact ? 9 : 10),
+        vertical: mini ? 2.8 : (compact ? 3 : 4),
       ),
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -661,7 +663,7 @@ class GarbSerialBadge extends StatelessWidget {
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacityCompat(0.20),
+            color: Colors.black.withOpacityCompat(0.18),
             blurRadius: 6,
             offset: const Offset(0, 2),
           ),
@@ -670,17 +672,17 @@ class GarbSerialBadge extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(
+          Icon(
             Icons.auto_awesome_rounded,
-            size: 11,
+            size: mini ? 9.5 : 11,
             color: Colors.white,
           ),
-          const SizedBox(width: 4),
+          SizedBox(width: mini ? 3 : 4),
           if (!compact) ...[
             Text(
               preset.badgeSeriesName,
-              style: const TextStyle(
-                fontSize: 10,
+              style: TextStyle(
+                fontSize: mini ? 9.2 : 10,
                 fontWeight: FontWeight.w600,
                 color: Colors.white,
                 shadows: textShadow,
@@ -688,18 +690,18 @@ class GarbSerialBadge extends StatelessWidget {
             ),
             Container(
               width: 1,
-              height: 9,
-              margin: const EdgeInsets.symmetric(horizontal: 5),
+              height: mini ? 8 : 9,
+              margin: EdgeInsets.symmetric(horizontal: mini ? 4 : 5),
               color: Colors.white60,
             ),
           ],
           Text(
             preset.serialCode,
-            style: const TextStyle(
-              fontSize: 10.5,
+            style: TextStyle(
+              fontSize: mini ? 9.5 : 10.5,
               fontWeight: FontWeight.w800,
               color: Colors.white,
-              letterSpacing: 0.5,
+              letterSpacing: mini ? 0.3 : 0.5,
               shadows: textShadow,
             ),
           ),
