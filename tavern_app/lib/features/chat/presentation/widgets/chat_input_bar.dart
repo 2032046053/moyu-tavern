@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../../core/audio/voice_service.dart';
@@ -29,9 +30,35 @@ class ChatInputBar extends StatefulWidget {
 
 class _ChatInputBarState extends State<ChatInputBar> {
   final TextEditingController _controller = TextEditingController();
-  final FocusNode _focusNode = FocusNode();
+  late final FocusNode _focusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
   bool _showQuickSymbols = true;
   bool _isVoiceMode = false;
+
+  bool get _isDesktopOrWeb =>
+      kIsWeb ||
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.linux;
+
+  KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
+    if (!_isDesktopOrWeb || event is! KeyDownEvent) {
+      return KeyEventResult.ignored;
+    }
+    final isEnter = event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter) return KeyEventResult.ignored;
+
+    // Shift+Enter 换行；中文输入法正在选词（composing）时不拦截 Enter
+    if (HardwareKeyboard.instance.isShiftPressed ||
+        _controller.value.composing.isValid) {
+      return KeyEventResult.ignored;
+    }
+
+    if (!widget.isGenerating) {
+      _handleSubmit();
+    }
+    return KeyEventResult.handled;
+  }
 
   bool _isRecording = false;
   bool _cancelOnRelease = false;
@@ -246,33 +273,44 @@ class _ChatInputBarState extends State<ChatInputBar> {
                 secondChild: const SizedBox.shrink(),
               ),
 
-            // 主悬浮胶囊栏
+            // 主悬浮胶囊栏（语音按钮、输入框、发送按钮严格水平居中对齐，左右对称留白）
             GlassSurface(
               blur: widget.blur,
               color: tokens.surfaceElevated,
               borderRadius: BorderRadius.circular(26),
-              padding: const EdgeInsets.fromLTRB(6, 5, 6, 5),
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
               child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  // 左侧：语音 / 键盘模式切换按钮
-                  IconButton(
-                    key: const Key('toggle_voice_input_mode'),
-                    icon: Icon(
-                      _isVoiceMode
-                          ? Icons.keyboard_alt_outlined
-                          : Icons.mic_none_rounded,
-                      size: 21,
-                      color: _isVoiceMode
-                          ? widget.accentColor
-                          : tokens.primaryText,
+                  // 左侧：语音 / 键盘模式切换按钮（固定 38x38 与右侧发送按钮等高居中）
+                  SizedBox(
+                    width: 38,
+                    height: 38,
+                    child: IconButton(
+                      key: const Key('toggle_voice_input_mode'),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 38,
+                        height: 38,
+                      ),
+                      icon: Icon(
+                        _isVoiceMode
+                            ? Icons.keyboard_alt_outlined
+                            : Icons.mic_none_rounded,
+                        size: 21,
+                        color: _isVoiceMode
+                            ? widget.accentColor
+                            : tokens.primaryText,
+                      ),
+                      tooltip: _isVoiceMode ? '切换键盘输入' : '切换语音发送',
+                      onPressed: () {
+                        FocusScope.of(context).unfocus();
+                        setState(() => _isVoiceMode = !_isVoiceMode);
+                      },
                     ),
-                    tooltip: _isVoiceMode ? '切换键盘输入' : '切换语音发送',
-                    onPressed: () {
-                      FocusScope.of(context).unfocus();
-                      setState(() => _isVoiceMode = !_isVoiceMode);
-                    },
                   ),
+
+                  const SizedBox(width: 6),
 
                   // 中间：按住说话胶囊 或 文本输入框
                   Expanded(
@@ -300,8 +338,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
                               cancelled: _cancelOnRelease,
                             ),
                             child: Container(
-                              height: 40,
-                              margin: const EdgeInsets.symmetric(vertical: 1),
+                              height: 38,
                               decoration: BoxDecoration(
                                 color: _isRecording
                                     ? widget.accentColor.withOpacityCompat(0.24)
@@ -349,14 +386,17 @@ class _ChatInputBarState extends State<ChatInputBar> {
                             focusNode: _focusNode,
                             minLines: 1,
                             maxLines: 5,
+                            textAlignVertical: TextAlignVertical.center,
                             textInputAction: TextInputAction.newline,
                             style: TextStyle(
                               fontSize: 15,
                               color: tokens.primaryText,
-                              height: 1.4,
+                              height: 1.35,
                             ),
                             decoration: InputDecoration(
-                              hintText: '输入动作或对话，或点左侧发语音…',
+                              hintText: _isDesktopOrWeb
+                                  ? '输入动作或对话（Enter 发送，Shift+Enter 换行）…'
+                                  : '输入动作或对话，或点左侧发语音…',
                               hintStyle: TextStyle(
                                 color: tokens.secondaryText
                                     .withOpacityCompat(0.72),
@@ -365,36 +405,47 @@ class _ChatInputBarState extends State<ChatInputBar> {
                               border: InputBorder.none,
                               isDense: true,
                               contentPadding: const EdgeInsets.symmetric(
-                                vertical: 10,
+                                vertical: 8,
                                 horizontal: 2,
                               ),
                             ),
                           ),
                   ),
 
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 8),
 
                   // 快捷符号展开按钮（键盘模式下）
-                  if (!_isVoiceMode && !_showQuickSymbols)
-                    IconButton(
-                      icon: Icon(
-                        Icons.auto_fix_high_rounded,
-                        size: 19,
-                        color: tokens.secondaryText,
+                  if (!_isVoiceMode && !_showQuickSymbols) ...[
+                    SizedBox(
+                      width: 34,
+                      height: 38,
+                      child: IconButton(
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 34,
+                          height: 38,
+                        ),
+                        icon: Icon(
+                          Icons.auto_fix_high_rounded,
+                          size: 19,
+                          color: tokens.secondaryText,
+                        ),
+                        onPressed: () =>
+                            setState(() => _showQuickSymbols = true),
                       ),
-                      onPressed: () =>
-                          setState(() => _showQuickSymbols = true),
                     ),
+                    const SizedBox(width: 4),
+                  ],
 
-                  // 发送 / 停止按钮
+                  // 发送 / 停止按钮（固定 38x38 与左侧语音按钮水平居中对齐，右侧留出 10px 舒适边距）
                   if (!_isVoiceMode || widget.isGenerating)
                     GestureDetector(
                       onTap:
                           widget.isGenerating ? widget.onStop : _handleSubmit,
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 180),
-                        width: 40,
-                        height: 40,
+                        width: 38,
+                        height: 38,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: widget.isGenerating
