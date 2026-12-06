@@ -155,7 +155,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     final voiceMsg = ChatMessage(
       id: 'voice_${DateTime.now().microsecondsSinceEpoch}',
       role: MessageRole.user,
-      branches: ['[语音消息 ${cleanSec}"]'],
+      branches: ['[语音消息 $cleanSec"]'],
       voiceDurationSec: cleanSec,
       voiceFilePath: filePath,
       createdAt: DateTime.now(),

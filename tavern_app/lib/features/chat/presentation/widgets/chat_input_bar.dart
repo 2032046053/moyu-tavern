@@ -175,7 +175,9 @@ class _ChatInputBarState extends State<ChatInputBar> {
                         ),
                       ),
                       TextButton(
-                        visualDensity: VisualDensity.compact,
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
                         onPressed: () => _finishRecording(cancelled: true),
                         child: Text(
                           '取消',

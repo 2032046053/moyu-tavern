@@ -30,7 +30,7 @@ class _PublishWorldbookScreenState
   final _charOpeningCtrl = TextEditingController();
 
   String _selectedCover = TavernPortraitImage.sakuraBanner;
-  TavernColorPalette _selectedPalette = TavernColorPalette.presets[1];
+  final TavernColorPalette _selectedPalette = TavernColorPalette.presets[1];
   bool _includeCompanionChar = false;
   final List<WorldbookEntryModel> _entries = [
     const WorldbookEntryModel(
