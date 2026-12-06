@@ -31,6 +31,13 @@ class User(Base):
     custom_llm_base_url: Mapped[str] = mapped_column(String(256), default="")
     custom_llm_api_key: Mapped[str] = mapped_column(String(256), default="")
     custom_llm_model: Mapped[str] = mapped_column(String(120), default="")
+    custom_llm_models_json: Mapped[str] = mapped_column(Text, default="[]")
+    hidden_character_ids_json: Mapped[str] = mapped_column(Text, default="[]")
+
+    # 钱包余额与官方自带模型通道选择
+    wallet_balance: Mapped[float] = mapped_column(Float, default=0.0)
+    llm_channel_mode: Mapped[str] = mapped_column(String(20), default="custom")  # "official" | "custom"
+    official_model_id: Mapped[str] = mapped_column(String(48), default="")
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
@@ -96,6 +103,7 @@ class ChatSession(Base):
     user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
     character_id: Mapped[str] = mapped_column(String(48), ForeignKey("characters.id"), nullable=False)
     temperature: Mapped[float] = mapped_column(Float, default=0.85)
+    context_limit_tokens: Mapped[int] = mapped_column(Integer, default=0)  # 0 = 自动跟随当前模型
     disabled_lorebooks_json: Mapped[str] = mapped_column(Text, default="[]")
     bound_worldbooks_json: Mapped[str] = mapped_column(Text, default="[]")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -114,3 +122,70 @@ class ChatMessageEntity(Base):
     status_data_json: Mapped[str] = mapped_column(Text, default="")
     voice_duration_sec: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class OfficialModel(Base):
+    """管理员后台配置的官方自带模型（含上游渠道、窗口大小与每百万 Token 阶梯定价）。"""
+
+    __tablename__ = "official_models"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("om"))
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    base_url: Mapped[str] = mapped_column(String(256), nullable=False)
+    api_key: Mapped[str] = mapped_column(String(256), default="")
+    context_limit_tokens: Mapped[int] = mapped_column(Integer, default=131072)
+    input_price_per_m: Mapped[float] = mapped_column(Float, default=10.0)
+    cached_input_price_per_m: Mapped[float] = mapped_column(Float, default=2.0)
+    output_price_per_m: Mapped[float] = mapped_column(Float, default=30.0)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WalletTransaction(Base):
+    """全站钱包资金流水与官方模型调用扣费记账（含缓存命中 Token 明细）。"""
+
+    __tablename__ = "wallet_transactions"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("tx"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    tx_type: Mapped[str] = mapped_column(String(24), index=True, nullable=False)  # recharge | gift | voucher | refund | usage
+    amount: Mapped[float] = mapped_column(Float, nullable=False)  # 正数入账，负数扣减
+    balance_after: Mapped[float] = mapped_column(Float, default=0.0)
+    description: Mapped[str] = mapped_column(String(256), default="")
+    official_model_id: Mapped[Optional[str]] = mapped_column(String(48), nullable=True)
+    model_name: Mapped[str] = mapped_column(String(160), default="")
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cached_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cache_hit: Mapped[bool] = mapped_column(Boolean, default=False)
+    operator_id: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class RedeemVoucher(Base):
+    """管理员后台生成的余额兑换券。"""
+
+    __tablename__ = "redeem_vouchers"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("vch"))
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    amount: Mapped[float] = mapped_column(Float, nullable=False)
+    max_uses: Mapped[int] = mapped_column(Integer, default=1)
+    used_count: Mapped[int] = mapped_column(Integer, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    note: Mapped[str] = mapped_column(String(160), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class VoucherRedemption(Base):
+    """用户兑换券领取记录（防止同一用户重复兑换同一张券）。"""
+
+    __tablename__ = "voucher_redemptions"
+    __table_args__ = (UniqueConstraint("voucher_id", "user_id", name="uq_voucher_user"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    voucher_id: Mapped[str] = mapped_column(String(48), ForeignKey("redeem_vouchers.id"), index=True, nullable=False)
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    redeemed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

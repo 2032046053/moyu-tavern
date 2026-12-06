@@ -14,6 +14,8 @@ class ChatMessageItem extends StatelessWidget {
     required this.message,
     required this.characterName,
     this.characterPortrait,
+    this.userName,
+    this.userAvatar,
     required this.accentColor,
     required this.isLatestAssistant,
     required this.prefs,
@@ -26,6 +28,8 @@ class ChatMessageItem extends StatelessWidget {
   final ChatMessage message;
   final String characterName;
   final String? characterPortrait;
+  final String? userName;
+  final String? userAvatar;
   final Color accentColor;
   final bool isLatestAssistant;
   final UiPreferences prefs;
@@ -178,7 +182,9 @@ class ChatMessageItem extends StatelessWidget {
 
   Widget _buildBubbleLayout(BuildContext context, bool isUser) {
     final tokens = context.tavernTokens;
-    final maxWidth = MediaQuery.sizeOf(context).width * 0.78;
+    final screenW = MediaQuery.sizeOf(context).width;
+    // 为增大后的头像（48px/44px）与左右留白预留舒适比例，防止气泡挤压头像
+    final maxBubbleWidth = (screenW - 96).clamp(180.0, screenW * 0.74);
 
     return Row(
       mainAxisAlignment:
@@ -186,77 +192,119 @@ class ChatMessageItem extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (!isUser) ...[
-          TavernUserAvatar(
-            source: characterPortrait,
-            fallbackText: characterName,
-            accentColor: accentColor,
-            radius: 17,
-            borderWidth: 1.2,
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: TavernUserAvatar(
+              source: characterPortrait,
+              fallbackText: characterName,
+              accentColor: accentColor,
+              radius: 24,
+              borderWidth: 2.0,
+            ),
           ),
-          const SizedBox(width: 9),
+          const SizedBox(width: 10),
         ],
-        ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: maxWidth),
-          child: Column(
-            crossAxisAlignment:
-                isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-            children: [
-              GlassSurface(
-                blur: isUser ? 6 : prefs.glassBlur,
-                color: isUser ? tokens.userBubbleBg : tokens.aiBubbleBg,
-                borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(18),
-                  topRight: const Radius.circular(18),
-                  bottomLeft: Radius.circular(isUser ? 18 : 5),
-                  bottomRight: Radius.circular(isUser ? 5 : 18),
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (message.isVoice)
-                      _VoiceMessageBubbleBody(message: message)
-                    else
-                      RichRpText(
-                        text: message.content,
-                        fontSize: prefs.fontSize,
-                        lineHeight: prefs.lineHeight,
-                        isStreaming: message.isStreaming,
-                        isUserMessage: isUser,
+        Flexible(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxBubbleWidth),
+            child: Column(
+              crossAxisAlignment:
+                  isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+              children: [
+                if (!isUser)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4, bottom: 4),
+                    child: Text(
+                      characterName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white.withOpacityCompat(0.92),
+                        shadows: const [
+                          Shadow(
+                            blurRadius: 6,
+                            color: Color(0xBB000000),
+                            offset: Offset(0, 1),
+                          ),
+                        ],
                       ),
-                    if (!isUser &&
-                        message.statusData != null &&
-                        !message.isStreaming)
-                      StatusBarCard(
-                        status: message.statusData!,
-                        accentColor: accentColor,
-                        blur: prefs.glassBlur,
-                      ),
-                  ],
-                ),
-              ),
-              if (isLatestAssistant && !message.isStreaming)
-                Padding(
-                  padding: const EdgeInsets.only(top: 5, left: 4),
-                  child: _BranchIndicator(
-                    activeIndex: message.activeBranchIndex,
-                    total: message.branchCount,
-                    onPrev: () => onSwipeBranch(-1),
-                    onNext: () {
-                      if (message.activeBranchIndex < message.branchCount - 1) {
-                        onSwipeBranch(1);
-                      } else {
-                        onRegenerate();
-                      }
-                    },
+                    ),
+                  ),
+                GlassSurface(
+                  blur: isUser ? 6 : prefs.glassBlur,
+                  color: isUser ? tokens.userBubbleBg : tokens.aiBubbleBg,
+                  borderRadius: BorderRadius.only(
+                    topLeft: Radius.circular(isUser ? 18 : 6),
+                    topRight: Radius.circular(isUser ? 6 : 18),
+                    bottomLeft: const Radius.circular(18),
+                    bottomRight: const Radius.circular(18),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 11,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (message.isVoice)
+                        _VoiceMessageBubbleBody(message: message)
+                      else
+                        RichRpText(
+                          text: message.content,
+                          fontSize: prefs.fontSize,
+                          lineHeight: prefs.lineHeight,
+                          isStreaming: message.isStreaming,
+                          isUserMessage: isUser,
+                        ),
+                      if (!isUser &&
+                          message.statusData != null &&
+                          !message.isStreaming)
+                        StatusBarCard(
+                          status: message.statusData!,
+                          accentColor: accentColor,
+                          blur: prefs.glassBlur,
+                        ),
+                    ],
                   ),
                 ),
-            ],
+                if (isLatestAssistant && !message.isStreaming)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5, left: 4),
+                    child: _BranchIndicator(
+                      activeIndex: message.activeBranchIndex,
+                      total: message.branchCount,
+                      onPrev: () => onSwipeBranch(-1),
+                      onNext: () {
+                        if (message.activeBranchIndex <
+                            message.branchCount - 1) {
+                          onSwipeBranch(1);
+                        } else {
+                          onRegenerate();
+                        }
+                      },
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
+        if (isUser) ...[
+          const SizedBox(width: 10),
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: TavernUserAvatar(
+              source: userAvatar,
+              fallbackText: (userName?.trim().isNotEmpty ?? false)
+                  ? userName!.trim()
+                  : '旅',
+              accentColor: tokens.accent,
+              radius: 22,
+              borderWidth: 1.8,
+            ),
+          ),
+        ],
       ],
     );
   }

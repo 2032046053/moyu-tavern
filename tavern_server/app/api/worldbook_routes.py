@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from ..core.database import get_db
-from ..core.security import get_current_user
+from ..core.security import get_current_user, require_admin_user
 from ..models.entities import (
     Character,
     ChatSession,
@@ -403,7 +403,7 @@ def remove_my_worldbook(
 @router.post("")
 def publish_worldbook(
     req: PublishWorldbookRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
     if not req.entries:

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 class ApiException implements Exception {
@@ -131,6 +132,39 @@ class TavernApiClient {
     final resp = await http.Response.fromStream(streamed);
     final data = _decodeResponse(resp);
     return (data['text'] ?? '').toString().trim();
+  }
+
+  /// 上传相册选取的图片字节流（支持 Android 与 Web，返回可直连的图片 URL）
+  Future<String> uploadImageBytes(
+    Uint8List bytes, {
+    required String filename,
+  }) async {
+    if (!hasToken) {
+      final lower = filename.toLowerCase();
+      final mime = lower.endsWith('.png')
+          ? 'image/png'
+          : lower.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/jpeg';
+      return 'data:$mime;base64,${base64Encode(bytes)}';
+    }
+
+    final request = http.MultipartRequest('POST', _uri('/api/auth/upload-image'));
+    request.headers['Authorization'] = 'Bearer $_accessToken';
+    request.files.add(
+      http.MultipartFile.fromBytes('file', bytes, filename: filename),
+    );
+    final streamed = await request.send().timeout(const Duration(seconds: 45));
+    final resp = await http.Response.fromStream(streamed);
+    final data = _decodeResponse(resp);
+    final rawUrl = (data['url'] ?? '').toString().trim();
+    if (rawUrl.isEmpty) {
+      throw const ApiException('服务器未返回图片地址');
+    }
+    if (rawUrl.startsWith('/')) {
+      return '$_baseUrl$rawUrl';
+    }
+    return rawUrl;
   }
 
   /// 订阅后端异步生成任务 SSE 实时流

@@ -24,8 +24,10 @@ from app.engine.lorebook_engine import (  # noqa: E402
     resolve_lorebook_zones,
 )
 from app.engine.macro_and_status import extract_clean_reply_and_status  # noqa: E402
+from app.engine.model_context import infer_model_context_tokens  # noqa: E402
 from app.engine.prompt_builder import build_tavern_messages  # noqa: E402
 from app.main import app  # noqa: E402
+from app.services.llm_client import prepare_cache_aware_payload  # noqa: E402
 from app.services.seed_data import seed_defaults_if_empty  # noqa: E402
 
 
@@ -158,6 +160,69 @@ def test_two_zone_static_vs_dynamic_lorebook_prompt_builder():
     zones = resolve_lorebook_zones(candidate_entries, "黑市")
     assert len(zones["static"]) == 1
     assert len(zones["dynamic"]) == 1
+
+    # 验证主流模型与显式长度后缀自动识别上下文窗口
+    assert infer_model_context_tokens("gemini-2.5-pro") == 1048576
+    assert infer_model_context_tokens("custom-rp-512k") == 524288
+    assert infer_model_context_tokens("claude-3-7-sonnet-20250219") == 200000
+    assert infer_model_context_tokens("deepseek-chat") == 131072
+
+    # 验证 KV-Cache 静态前缀字节级稳定性：好感度变化绝不改变 messages[0]
+    msgs_aff60 = build_tavern_messages(
+        char_name="黑羽 凛",
+        char_title="情报屋老板",
+        system_persona="冷静的情报商人",
+        user_name="旅人",
+        user_persona="深夜访客",
+        enable_status_bar=True,
+        initial_location="吧台",
+        current_affinity=60,
+        candidate_lore_entries=candidate_entries,
+        history=[{"role": "user", "content": "你好"}],
+    )
+    msgs_aff88 = build_tavern_messages(
+        char_name="黑羽 凛",
+        char_title="情报屋老板",
+        system_persona="冷静的情报商人",
+        user_name="旅人",
+        user_persona="深夜访客",
+        enable_status_bar=True,
+        initial_location="二楼密室",
+        current_affinity=88,
+        candidate_lore_entries=candidate_entries,
+        history=[
+            {"role": "user", "content": "你好"},
+            {"role": "assistant", "content": "欢迎光临"},
+            {"role": "user", "content": "聊聊黑市吧"},
+        ],
+    )
+    assert msgs_aff60[0]["content"] == msgs_aff88[0]["content"]
+    assert "好感度：88" in msgs_aff88[-2]["content"]
+
+    # 验证 Claude / OpenRouter 自动注入 2 个显式 cache_control 断点，DeepSeek 保持纯文本前缀
+    claude_payload, or_headers = prepare_cache_aware_payload(
+        messages=msgs_aff88,
+        model="anthropic/claude-3.7-sonnet",
+        base_url="https://openrouter.ai/api/v1",
+        temperature=0.8,
+    )
+    assert isinstance(claude_payload["messages"][0]["content"], list)
+    assert claude_payload["messages"][0]["content"][0]["cache_control"] == {
+        "type": "ephemeral"
+    }
+    assert isinstance(claude_payload["messages"][2]["content"], list)
+    assert claude_payload["messages"][2]["content"][0]["cache_control"] == {
+        "type": "ephemeral"
+    }
+    assert or_headers.get("X-Title") == "Moyu Tavern"
+
+    ds_payload, _ = prepare_cache_aware_payload(
+        messages=msgs_aff88,
+        model="deepseek-chat",
+        base_url="https://api.deepseek.com/v1",
+        temperature=0.8,
+    )
+    assert isinstance(ds_payload["messages"][0]["content"], str)
 
 
 @pytest.mark.asyncio
@@ -440,3 +505,217 @@ async def test_full_tavern_backend_e2e_flow():
         assert bound[0]["constantCount"] == 1
         assert bound[1]["loadMode"] == "selective"
         assert bound[1]["selectiveCount"] == 1
+
+        # 11. 验证普通用户可移除官方自带角色书（仅对自身隐藏），且可二次编辑已导入自己账号的角色书
+        list_before = await client.get("/api/characters", headers=player_new_headers)
+        assert list_before.status_code == 200
+        official_chars = [
+            c for c in list_before.json()["characters"] if not c["isCustom"]
+        ]
+        assert len(official_chars) >= 1
+        target_official_id = official_chars[0]["id"]
+
+        rm_official = await client.delete(
+            f"/api/characters/{target_official_id}",
+            headers=player_new_headers,
+        )
+        assert rm_official.status_code == 200
+        assert rm_official.json().get("hidden") is True
+
+        list_after_rm = await client.get("/api/characters", headers=player_new_headers)
+        assert target_official_id not in {
+            c["id"] for c in list_after_rm.json()["characters"]
+        }
+        # 其他账号（馆长）仍正常可见该官方角色
+        admin_chars = await client.get("/api/characters", headers=admin_headers)
+        assert target_official_id in {
+            c["id"] for c in admin_chars.json()["characters"]
+        }
+
+        # 二次编辑已解锁到 player 账号下的角色书「洛蕾莱」
+        edit_char = await client.patch(
+            f"/api/characters/{unlocked_char_id}",
+            headers=player_new_headers,
+            json={
+                "name": "洛蕾莱·改",
+                "title": "深海潮汐剧院 · 首席歌姬（二次编辑）",
+                "systemPersona": "温柔而神秘的歌姬，已由玩家二次定制人设。",
+            },
+        )
+        assert edit_char.status_code == 200
+        assert edit_char.json()["character"]["name"] == "洛蕾莱·改"
+        assert "二次编辑" in edit_char.json()["character"]["title"]
+
+        # 12. 验证普通用户上传本地相册图片（头像 / 角色立绘）
+        up_img = await client.post(
+            "/api/auth/upload-image",
+            headers=player_new_headers,
+            files={"file": ("avatar.png", _make_minimal_1x1_png(), "image/png")},
+        )
+        assert up_img.status_code == 200
+        uploaded_url = up_img.json()["url"]
+        assert uploaded_url.startswith("/uploads/img_")
+        img_fetch = await client.get(uploaded_url)
+        assert img_fetch.status_code == 200
+
+        # 13. 验证会话上下文预算支持自动跟随模型及手动切换（512K / 自动）
+        ctx_512k = await client.patch(
+            f"/api/chats/{chat_id}/settings",
+            headers=player_new_headers,
+            json={"contextLimitTokens": 524288},
+        )
+        assert ctx_512k.status_code == 200
+        assert ctx_512k.json()["contextLimitTokens"] == 524288
+        assert ctx_512k.json()["autoContextLimit"] is False
+
+        ctx_auto = await client.patch(
+            f"/api/chats/{chat_id}/settings",
+            headers=player_new_headers,
+            json={"contextLimitTokens": 0},
+        )
+        assert ctx_auto.status_code == 200
+        assert ctx_auto.json()["autoContextLimit"] is True
+        assert (
+            ctx_auto.json()["contextLimitTokens"]
+            == ctx_auto.json()["modelContextLimit"]
+        )
+
+        # 14. 验证保存自定义模型渠道与列表，并仅切换模型时保留原 Key 不丢失且自动联动上下文预算
+        save_llm = await client.patch(
+            "/api/auth/llm-config",
+            headers=player_new_headers,
+            json={
+                "baseUrl": "https://api.example.com/v1/",
+                "apiKey": "sk-test-keep-me",
+                "model": "deepseek-chat",
+                "availableModels": ["deepseek-chat", "gemini-2.5-pro", "custom-512k"],
+            },
+        )
+        assert save_llm.status_code == 200
+        assert save_llm.json()["user"]["hasCustomLlm"] is True
+        assert "gemini-2.5-pro" in save_llm.json()["user"]["availableLlmModels"]
+
+        # 仅切换模型（不传 apiKey）时，原有 Key 保持存在，且会话自动匹配为 1M 上下文
+        switch_llm = await client.patch(
+            "/api/auth/llm-config",
+            headers=player_new_headers,
+            json={"model": "gemini-2.5-pro"},
+        )
+        assert switch_llm.status_code == 200
+        assert switch_llm.json()["user"]["hasCustomLlm"] is True
+        assert switch_llm.json()["user"]["customLlmModel"] == "gemini-2.5-pro"
+
+        chat_after_switch = await client.get(
+            f"/api/chats/by-character/{unlocked_char_id}",
+            headers=player_new_headers,
+        )
+        assert chat_after_switch.status_code == 200
+        assert chat_after_switch.json()["chat"]["activeModel"] == "gemini-2.5-pro"
+        assert chat_after_switch.json()["chat"]["contextLimitTokens"] == 1048576
+
+        # 15. 钱包充值 / 赠送 / 退款 / 兑换券 / 官方自带模型按缓存命中扣费全链路测试
+        om_res = await client.post(
+            "/api/admin/official-models",
+            headers=admin_headers,
+            json={
+                "displayName": "官方 Claude 3.7",
+                "modelName": "claude-3-7-sonnet-20250219",
+                "baseUrl": "https://api.example.com/v1",
+                "apiKey": "",
+                "contextLimitTokens": 200000,
+                "inputPricePerM": 15.0,
+                "cachedInputPricePerM": 1.5,
+                "outputPricePerM": 60.0,
+                "isEnabled": True,
+            },
+        )
+        assert om_res.status_code == 200
+        om_id = om_res.json()["model"]["id"]
+
+        # 管理员后台充值 100、赠送 5、退款 20
+        adj1 = await client.post(
+            "/api/admin/wallet/adjust",
+            headers=admin_headers,
+            json={"userId": player_id, "action": "recharge", "amount": 100.0, "description": "首充"},
+        )
+        assert adj1.status_code == 200
+        adj2 = await client.post(
+            "/api/admin/wallet/adjust",
+            headers=admin_headers,
+            json={"userId": player_id, "action": "gift", "amount": 5.0, "description": "新人赠金"},
+        )
+        assert adj2.status_code == 200
+        adj3 = await client.post(
+            "/api/admin/wallet/adjust",
+            headers=admin_headers,
+            json={"userId": player_id, "action": "refund", "amount": 20.0, "description": "部分退款"},
+        )
+        assert adj3.status_code == 200
+        assert adj3.json()["balance"] == 85.0
+
+        # 管理员生成一张 15 元兑换券，用户兑换后余额变 100.0，重复兑换返回 409
+        vch_res = await client.post(
+            "/api/admin/vouchers",
+            headers=admin_headers,
+            json={"amount": 15.0, "count": 1, "maxUses": 2, "customCode": "MOYU-TEST2026"},
+        )
+        assert vch_res.status_code == 200
+        redeem_ok = await client.post(
+            "/api/wallet/redeem",
+            headers=player_new_headers,
+            json={"code": "moyu-test2026"},
+        )
+        assert redeem_ok.status_code == 200
+        assert redeem_ok.json()["balance"] == 100.0
+        redeem_dup = await client.post(
+            "/api/wallet/redeem",
+            headers=player_new_headers,
+            json={"code": "MOYU-TEST2026"},
+        )
+        assert redeem_dup.status_code == 409
+
+        # 用户切换至官方自带模型并发送对话，验证自动扣费与缓存命中记账
+        sel_om = await client.post(
+            "/api/wallet/select-channel",
+            headers=player_new_headers,
+            json={"channelMode": "official", "officialModelId": om_id},
+        )
+        assert sel_om.status_code == 200
+        assert sel_om.json()["user"]["llmChannelMode"] == "official"
+
+        om_send = await client.post(
+            f"/api/chats/{chat_id}/messages",
+            headers=player_new_headers,
+            json={"content": "试试官方模型的回复与计费吧"},
+        )
+        assert om_send.status_code == 200
+        om_task_id = om_send.json()["taskId"]
+        async with client.stream(
+            "GET",
+            f"/api/tasks/{om_task_id}/stream?token={relogin.json()['accessToken']}",
+        ) as om_sse:
+            assert om_sse.status_code == 200
+            om_sse_text = ""
+            async for chunk in om_sse.aiter_text():
+                om_sse_text += chunk
+        assert "event: done" in om_sse_text
+        assert "billing" in om_sse_text
+
+        # 核验用户钱包明细与后台财务汇总（收入 100，退款 20，净收入 80，赠送+兑换券 20，且有调用扣费）
+        wallet_sum = await client.get("/api/wallet/summary", headers=player_new_headers)
+        assert wallet_sum.status_code == 200
+        assert wallet_sum.json()["balance"] < 100.0
+        usage_txs = [
+            t for t in wallet_sum.json()["transactions"] if t["txType"] == "usage"
+        ]
+        assert len(usage_txs) >= 1
+        assert usage_txs[0]["promptTokens"] > 0
+
+        fin_ov = await client.get("/api/admin/wallet/overview", headers=admin_headers)
+        assert fin_ov.status_code == 200
+        fin_sum = fin_ov.json()["summary"]
+        assert fin_sum["totalRecharge"] == 100.0
+        assert fin_sum["totalRefund"] == 20.0
+        assert fin_sum["netRevenue"] == 80.0
+        assert fin_sum["totalGiftAndVoucher"] == 20.0
+        assert fin_sum["usageCalls"] >= 1

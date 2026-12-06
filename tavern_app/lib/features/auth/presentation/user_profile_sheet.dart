@@ -1,5 +1,7 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import 'auth_controller.dart';
@@ -25,6 +27,7 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
   late final TextEditingController _nicknameCtrl;
   late final TextEditingController _avatarCtrl;
   late final TextEditingController _personaCtrl;
+  bool _uploadingAvatar = false;
 
   @override
   void initState() {
@@ -37,11 +40,54 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
           ? ''
           : initialAvatar,
     );
+    _avatarCtrl.addListener(_onAvatarTextChanged);
     _personaCtrl = TextEditingController(text: user?.userPersona ?? '');
+  }
+
+  void _onAvatarTextChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _pickAvatarFromGallery() async {
+    if (_uploadingAvatar) return;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        withData: true,
+      );
+      if (result == null || result.files.isEmpty) return;
+      final file = result.files.first;
+      final bytes = file.bytes;
+      if (bytes == null || bytes.isEmpty) return;
+
+      setState(() => _uploadingAvatar = true);
+      final uploadedUrl = await TavernApiClient.instance.uploadImageBytes(
+        bytes,
+        filename: file.name.isEmpty ? 'avatar.jpg' : file.name,
+      );
+      if (!mounted) return;
+      setState(() {
+        _avatarCtrl.text = uploadedUrl;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('已从相册选取新头像，点击「保存资料」即可生效'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('上传头像失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _uploadingAvatar = false);
+    }
   }
 
   @override
   void dispose() {
+    _avatarCtrl.removeListener(_onAvatarTextChanged);
     _nicknameCtrl.dispose();
     _avatarCtrl.dispose();
     _personaCtrl.dispose();
@@ -87,13 +133,42 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
                 const SizedBox(height: 16),
                 Row(
                   children: [
-                    TavernUserAvatar(
-                      source: _avatarCtrl.text.trim().isEmpty
-                          ? user.avatarUrl
-                          : _avatarCtrl.text.trim(),
-                      fallbackText: user.nickname,
-                      accentColor: tokens.accent,
-                      radius: 25,
+                    GestureDetector(
+                      onTap: _pickAvatarFromGallery,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          TavernUserAvatar(
+                            source: _avatarCtrl.text.trim().isEmpty
+                                ? user.avatarUrl
+                                : _avatarCtrl.text.trim(),
+                            fallbackText: user.nickname,
+                            accentColor: tokens.accent,
+                            radius: 26,
+                          ),
+                          Positioned(
+                            right: -2,
+                            bottom: -2,
+                            child: Container(
+                              width: 20,
+                              height: 20,
+                              decoration: BoxDecoration(
+                                color: tokens.accent,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: Colors.white,
+                                  width: 1.4,
+                                ),
+                              ),
+                              child: const Icon(
+                                Icons.photo_camera_rounded,
+                                size: 11,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -117,6 +192,25 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                    FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      onPressed:
+                          _uploadingAvatar ? null : _pickAvatarFromGallery,
+                      icon: _uploadingAvatar
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.photo_library_outlined, size: 15),
+                      label: Text(
+                        _uploadingAvatar ? '上传中' : '相册选图',
+                        style: const TextStyle(fontSize: 12),
                       ),
                     ),
                   ],

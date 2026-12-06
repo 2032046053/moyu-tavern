@@ -1,13 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../domain/worldbook_package.dart';
 import 'worldbook_controller.dart';
 
-/// 世界书库（公共角色世界书广场：支持用户免费下载入自己账号 + 馆长上架新书）
+/// 世界书库（公共角色世界书广场：供用户免费浏览并下载入自己账号，上架统一在网页版管理后台操作）
 class WorldbookLibraryView extends ConsumerStatefulWidget {
   const WorldbookLibraryView({super.key});
 
@@ -342,7 +341,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
       slivers: [
-        // 顶部说明横条 + 馆长「+ 上架新书」按钮
+        // 顶部书库筛选栏（上架已收口至网页版馆长管理后台）
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(18, 6, 18, 12),
@@ -360,21 +359,6 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                   selected: _onlyOwned,
                   selectedColor: tokens.accent.withOpacityCompat(0.24),
                   onSelected: (_) => setState(() => _onlyOwned = true),
-                ),
-                const Spacer(),
-                FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: tokens.accent.withOpacityCompat(0.18),
-                    foregroundColor: tokens.accent,
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                  onPressed: () => context.push('/publish-worldbook'),
-                  icon: const Icon(Icons.library_add_rounded, size: 16),
-                  label: const Text(
-                    '上架新书',
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                  ),
                 ),
               ],
             ),

@@ -31,12 +31,93 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
     super.dispose();
   }
 
-  void _confirmDeleteCustom(CharacterCardModel card) {
+  void _showCharacterActions(CharacterCardModel card) {
+    final tokens = context.tavernTokens;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => Container(
+        decoration: BoxDecoration(
+          color: tokens.surfaceElevated,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        card.name,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      card.isCustom ? '已导入 / 自建角色书' : '官方自带角色书',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 12),
+              if (card.isCustom)
+                ListTile(
+                  leading: Icon(Icons.edit_note_rounded, color: tokens.accent),
+                  title: const Text('二次编辑角色书'),
+                  subtitle: const Text('修改名称、立绘、性格设定、开场白与标签'),
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    context.push('/create-tavern?edit=${card.id}');
+                  },
+                ),
+              ListTile(
+                leading: const Icon(
+                  Icons.delete_outline_rounded,
+                  color: Colors.redAccent,
+                ),
+                title: Text(
+                  card.isCustom ? '删除角色书' : '从我的书架移除',
+                  style: const TextStyle(color: Colors.redAccent),
+                ),
+                subtitle: Text(
+                  card.isCustom
+                      ? '彻底移除该角色书及关联会话记录'
+                      : '仅从当前账号书架移除该官方预设角色',
+                ),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _confirmRemoveCharacter(card);
+                },
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _confirmRemoveCharacter(CharacterCardModel card) {
     showDialog<void>(
       context: context,
       builder: (dialogCtx) => AlertDialog(
-        title: const Text('移除自建酒馆'),
-        content: Text('确定要从书架移除「${card.name}」吗？'),
+        title: Text(card.isCustom ? '删除角色书' : '移除官方角色书'),
+        content: Text(
+          card.isCustom
+              ? '确定要从书架删除「${card.name}」吗？'
+              : '确定要将官方预设角色「${card.name}」从你的书架移除吗？',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogCtx),
@@ -50,7 +131,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                   .deleteCustomTavern(card.id);
               Navigator.pop(dialogCtx);
             },
-            child: const Text('移除'),
+            child: Text(card.isCustom ? '删除' : '移除'),
           ),
         ],
       ),
@@ -341,9 +422,8 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                   character: character,
                   blur: prefs.glassBlur,
                   onTap: () => context.push('/chat/${character.id}'),
-                  onLongPress: character.isCustom
-                      ? () => _confirmDeleteCustom(character)
-                      : null,
+                  onLongPress: () => _showCharacterActions(character),
+                  onMoreTap: () => _showCharacterActions(character),
                 );
               },
             ),
@@ -553,12 +633,14 @@ class _CharacterPortraitCard extends StatelessWidget {
     required this.blur,
     required this.onTap,
     this.onLongPress,
+    this.onMoreTap,
   });
 
   final CharacterCardModel character;
   final double blur;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  final VoidCallback? onMoreTap;
 
   @override
   Widget build(BuildContext context) {
@@ -642,8 +724,8 @@ class _CharacterPortraitCard extends StatelessWidget {
                         const SizedBox(width: 5),
                         Text(
                           character.isCustom
-                              ? '自建酒馆 · 长按移除'
-                              : '世界书 ${character.lorebookCount}',
+                              ? '自建 / 已导入 · 可编辑'
+                              : '官方预设 · 世界书 ${character.lorebookCount}',
                           style: const TextStyle(
                             fontSize: 11,
                             color: Colors.white,
@@ -671,6 +753,28 @@ class _CharacterPortraitCard extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (onMoreTap != null) ...[
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: onMoreTap,
+                      child: Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacityCompat(0.46),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.white.withOpacityCompat(0.22),
+                          ),
+                        ),
+                        child: const Icon(
+                          Icons.more_horiz_rounded,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

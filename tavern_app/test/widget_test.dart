@@ -57,13 +57,6 @@ void main() {
 
     expect(find.text('✓ 已入库'), findsOneWidget);
 
-    // 打开馆长上架新书页面并返回
-    await tester.tap(find.text('上架新书'));
-    await tester.pumpAndSettle();
-    expect(find.text('上架角色世界书'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
-    await tester.pumpAndSettle();
-
     // 4. 回到「酒馆」书架，校验世界书配套角色「星野 奏」已加入书架，并进入聊天测试发送语音
     await tester.tap(find.text('酒馆'));
     await tester.pumpAndSettle();

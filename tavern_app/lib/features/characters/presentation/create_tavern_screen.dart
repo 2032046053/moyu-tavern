@@ -1,6 +1,8 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../data/mock_character_repository.dart';
@@ -14,9 +16,11 @@ class CreateTavernScreen extends ConsumerStatefulWidget {
   const CreateTavernScreen({
     super.key,
     this.autoOpenJsonImport = false,
+    this.editingCharacterId,
   });
 
   final bool autoOpenJsonImport;
+  final String? editingCharacterId;
 
   @override
   ConsumerState<CreateTavernScreen> createState() => _CreateTavernScreenState();
@@ -37,6 +41,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
   final Set<String> _selectedTags = {'奇幻', '长文RP'};
   bool _enableStatusBar = true;
   double _initialAffinity = 65;
+  bool _uploadingPortrait = false;
 
   static const List<String> _presetTags = [
     '奇幻',
@@ -49,6 +54,10 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
     '长文RP',
   ];
 
+  bool get _isEditing =>
+      widget.editingCharacterId != null &&
+      widget.editingCharacterId!.trim().isNotEmpty;
+
   @override
   void initState() {
     super.initState();
@@ -60,7 +69,39 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
     ]) {
       ctrl.addListener(_onPreviewFieldChanged);
     }
-    if (widget.autoOpenJsonImport) {
+
+    if (_isEditing) {
+      final existing = ref
+          .read(characterListProvider.notifier)
+          .getById(widget.editingCharacterId!);
+      if (existing != null) {
+        _nameCtrl.text = existing.name;
+        _titleCtrl.text = existing.title;
+        _taglineCtrl.text = existing.tagline;
+        _locationCtrl.text = existing.initialLocation;
+        _personaCtrl.text = existing.systemPersona;
+        _openingCtrl.text = existing.openingMessage;
+        _enableStatusBar = existing.enableStatusBar;
+        _initialAffinity = existing.initialAffinity.toDouble().clamp(0, 100);
+        _selectedTags
+          ..clear()
+          ..addAll(existing.tags);
+        final portrait = (existing.portraitAssetOrUrl ?? '').trim();
+        if (portrait.startsWith('http://') ||
+            portrait.startsWith('https://') ||
+            portrait.startsWith('/uploads/')) {
+          _portraitUrlCtrl.text = portrait;
+        } else if (portrait.isNotEmpty) {
+          _selectedBuiltInPortrait = portrait;
+        }
+        for (final p in TavernColorPalette.presets) {
+          if (p.accentColor.toARGB32() == existing.accentColor.toARGB32()) {
+            _selectedPalette = p;
+            break;
+          }
+        }
+      }
+    } else if (widget.autoOpenJsonImport) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _showJsonImportDialog();
       });
@@ -91,6 +132,43 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
   String get _effectivePortraitSource {
     final customUrl = _portraitUrlCtrl.text.trim();
     return customUrl.isNotEmpty ? customUrl : _selectedBuiltInPortrait;
+  }
+
+  Future<void> _pickPortraitFromGallery() async {
+    if (_uploadingPortrait) return;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        withData: true,
+      );
+      if (result == null || result.files.isEmpty) return;
+      final file = result.files.first;
+      final bytes = file.bytes;
+      if (bytes == null || bytes.isEmpty) return;
+
+      setState(() => _uploadingPortrait = true);
+      final uploadedUrl = await TavernApiClient.instance.uploadImageBytes(
+        bytes,
+        filename: file.name.isEmpty ? 'portrait.jpg' : file.name,
+      );
+      if (!mounted) return;
+      setState(() {
+        _portraitUrlCtrl.text = uploadedUrl;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('已从手机相册选取并应用角色立绘'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('立绘上传失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _uploadingPortrait = false);
+    }
   }
 
   void _insertInto(
@@ -194,10 +272,12 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
         ? resolvedOpening.replaceAll('\n', ' ')
         : _taglineCtrl.text.trim();
 
-    final newId = 'custom_${DateTime.now().millisecondsSinceEpoch}';
+    final targetId = _isEditing
+        ? widget.editingCharacterId!
+        : 'custom_${DateTime.now().millisecondsSinceEpoch}';
 
     final newCard = CharacterCardModel(
-      id: newId,
+      id: targetId,
       name: name,
       title: resolvedTitle,
       tagline: resolvedTagline,
@@ -207,7 +287,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       accentColor: _selectedPalette.accentColor,
       lorebookCount: _enableStatusBar ? 2 : 1,
       lastMessagePreview: resolvedTagline,
-      lastActiveLabel: '刚刚创建',
+      lastActiveLabel: _isEditing ? '已编辑' : '刚刚创建',
       systemPersona: _personaCtrl.text.trim(),
       initialLocation: _locationCtrl.text.trim().isEmpty
           ? '专属酒馆 · 吧台前'
@@ -217,6 +297,16 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       isCustom: true,
       portraitAssetOrUrl: _effectivePortraitSource,
     );
+
+    if (_isEditing) {
+      await ref.read(characterListProvider.notifier).updateCustomTavern(newCard);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已保存角色书「$name」的修改')),
+      );
+      context.pop();
+      return;
+    }
 
     final created =
         await ref.read(characterListProvider.notifier).addCustomTavern(newCard);
@@ -275,7 +365,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                       ),
                       Expanded(
                         child: Text(
-                          '创建专属酒馆',
+                          _isEditing ? '二次编辑角色书' : '创建专属酒馆',
                           style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.w700,
@@ -402,8 +492,44 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                             ),
                           ),
                           const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: _selectedPalette.accentColor,
+                                side: BorderSide(
+                                  color: _selectedPalette.accentColor
+                                      .withOpacityCompat(0.5),
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              onPressed: _uploadingPortrait
+                                  ? null
+                                  : _pickPortraitFromGallery,
+                              icon: _uploadingPortrait
+                                  ? const SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.add_photo_alternate_outlined,
+                                      size: 18,
+                                    ),
+                              label: Text(
+                                _uploadingPortrait
+                                    ? '正在上传立绘图片…'
+                                    : '从本地相册选取角色立绘图片',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
                           _LabeledInput(
-                            label: '自定义立绘图片 URL（选填，填入后覆盖内置立绘）',
+                            label: '自定义立绘图片 URL（选填，相册上传后自动回填）',
                             hint: 'https://...',
                             controller: _portraitUrlCtrl,
                           ),
@@ -748,9 +874,9 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                       ),
                       onPressed: _handleCreate,
                       icon: const Icon(Icons.auto_awesome_rounded, size: 19),
-                      label: const Text(
-                        '点亮招牌并进入酒馆',
-                        style: TextStyle(
+                      label: Text(
+                        _isEditing ? '保存角色书修改' : '点亮招牌并进入酒馆',
+                        style: const TextStyle(
                           fontSize: 15.5,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 0.4,

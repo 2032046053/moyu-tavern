@@ -142,23 +142,27 @@ class _GarbSkinCard extends StatelessWidget {
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
+                      stops: const [0.0, 0.35, 0.70, 1.0],
                       colors: [
-                        Colors.black.withOpacityCompat(0.10),
-                        Colors.black.withOpacityCompat(0.62),
+                        Colors.black.withOpacityCompat(0.18),
+                        Colors.black.withOpacityCompat(0.26),
+                        Colors.black.withOpacityCompat(0.68),
+                        Colors.black.withOpacityCompat(0.86),
                       ],
                     ),
                   ),
                 ),
-                // 右下角 B站同款粉丝编号牌
+                // 右上角 B站同款粉丝编号牌（与底部标题区完全分离，窄屏手机永不重叠）
                 Positioned(
-                  right: 12,
-                  bottom: 10,
+                  right: 10,
+                  top: 10,
                   child: GarbSerialBadge(preset: preset),
                 ),
-                // 左下角带专属挂件的头像预览
+                // 左下角带专属挂件的头像与主题标题预览
                 Positioned(
                   left: 14,
-                  bottom: 8,
+                  right: 14,
+                  bottom: 10,
                   child: Row(
                     children: [
                       TavernUserAvatar(
@@ -169,30 +173,41 @@ class _GarbSkinCard extends StatelessWidget {
                         frameStyle: preset.frameStyle,
                       ),
                       const SizedBox(width: 10),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            preset.fullTitle,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              preset.fullTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                                shadows: [
+                                  Shadow(
+                                    blurRadius: 6,
+                                    color: Color(0xCC000000),
+                                    offset: Offset(0, 1),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 2),
-                          // 主题色板预览圆点
-                          Row(
-                            children: [
-                              _ColorDot(color: previewTokens.scaffoldBg),
-                              const SizedBox(width: 5),
-                              _ColorDot(color: previewTokens.accent),
-                              const SizedBox(width: 5),
-                              _ColorDot(color: previewTokens.secondaryAccent),
-                            ],
-                          ),
-                        ],
+                            const SizedBox(height: 3),
+                            // 主题色板预览圆点
+                            Row(
+                              children: [
+                                _ColorDot(color: previewTokens.scaffoldBg),
+                                const SizedBox(width: 5),
+                                _ColorDot(color: previewTokens.accent),
+                                const SizedBox(width: 5),
+                                _ColorDot(color: previewTokens.secondaryAccent),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -223,11 +238,11 @@ class _GarbSkinCard extends StatelessWidget {
                   height: 34,
                   child: FilledButton(
                     style: FilledButton.styleFrom(
-                      backgroundColor: isEquipped
-                          ? previewTokens.accent.withOpacityCompat(0.16)
-                          : previewTokens.accent,
-                      foregroundColor:
-                          isEquipped ? previewTokens.accent : Colors.white,
+                      backgroundColor: previewTokens.accent,
+                      foregroundColor: Colors.white,
+                      disabledBackgroundColor:
+                          previewTokens.accent.withOpacityCompat(0.18),
+                      disabledForegroundColor: previewTokens.accent,
                       padding: const EdgeInsets.symmetric(horizontal: 14),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(999),

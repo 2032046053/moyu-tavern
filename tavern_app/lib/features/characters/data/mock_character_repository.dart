@@ -152,7 +152,7 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
     try {
       final res = await TavernApiClient.instance.getJson('/api/characters');
       final list = res['characters'];
-      if (list is List && list.isNotEmpty) {
+      if (list is List) {
         state = list
             .whereType<Map<String, dynamic>>()
             .map(fromServerJson)
@@ -189,6 +189,39 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
     }
 
     state = [card, ...state];
+    return card;
+  }
+
+  Future<CharacterCardModel> updateCustomTavern(CharacterCardModel card) async {
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance.patchJson(
+          '/api/characters/${card.id}',
+          {
+            'name': card.name,
+            'title': card.title,
+            'tagline': card.tagline,
+            'tags': card.tags,
+            'systemPersona': card.systemPersona,
+            'openingMessage': card.openingMessage,
+            'initialLocation': card.initialLocation,
+            'initialAffinity': card.initialAffinity,
+            'enableStatusBar': card.enableStatusBar,
+            'accentHex': colorToHex(card.accentColor),
+            'themeColors': card.themeColors.map(colorToHex).toList(),
+            'portraitUrl': card.portraitAssetOrUrl ?? '',
+          },
+        );
+        final serverChar = res['character'];
+        if (serverChar is Map<String, dynamic>) {
+          final updated = fromServerJson(serverChar);
+          state = state.map((c) => c.id == updated.id ? updated : c).toList();
+          return updated;
+        }
+      } catch (_) {}
+    }
+
+    state = state.map((c) => c.id == card.id ? card : c).toList();
     return card;
   }
 

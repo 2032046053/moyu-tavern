@@ -209,21 +209,21 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
   final bool hasHomeHeroBanner;
   final bool isDark;
 
-  /// 1. B站装扮同款：音律炫彩 · 樱粉潮流（元气白粉 + 顶部插画横幅 + 樱粉按钮）
+  /// 1. B站装扮同款：音律炫彩 · 樱粉潮流（元气浅粉底色 + 顶部插画横幅 + 樱粉按钮）
   static const bilibiliSakura = TavernThemeTokens(
-    scaffoldBg: Color(0xFFFFF6F9),
-    surfaceGlass: Color(0xD8FFFFFF),
-    surfaceElevated: Color(0xFFFFFFFF),
-    glassBorder: Color(0x38FB7299),
+    scaffoldBg: Color(0xFFFFF0F5),
+    surfaceGlass: Color(0xDEFFF3F7),
+    surfaceElevated: Color(0xFFFFEBF2),
+    glassBorder: Color(0x42FB7299),
     primaryText: Color(0xFF241C24),
     secondaryText: Color(0xFF7D6B77),
     narrationText: Color(0xFF5D4C57),
     dialogueAccent: Color(0xFFD6336C),
     userBubbleBg: Color(0xFFFB7299),
-    aiBubbleBg: Color(0xEBFFFFFF),
+    aiBubbleBg: Color(0xF0FFF5F8),
     accent: Color(0xFFFB7299),
     secondaryAccent: Color(0xFFFFB3C6),
-    homePatternColors: [Color(0xFFFFE4EE), Color(0xFFFFF6F9), Color(0xFFF6F0FF)],
+    homePatternColors: [Color(0xFFFFDCE8), Color(0xFFFFEFF5), Color(0xFFF6EBFF)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
@@ -249,21 +249,21 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
     isDark: true,
   );
 
-  /// 3. 碧蓝夏空 · 清新海盐（蔚蓝学园清爽二次元风）
+  /// 3. 碧蓝夏空 · 清新海盐（蔚蓝学园清爽浅蓝二次元风）
   static const azureArchive = TavernThemeTokens(
-    scaffoldBg: Color(0xFFF2F8FF),
-    surfaceGlass: Color(0xDEFFFFFF),
-    surfaceElevated: Color(0xFFFFFFFF),
-    glassBorder: Color(0x362EA8FF),
+    scaffoldBg: Color(0xFFEAF4FF),
+    surfaceGlass: Color(0xDEF0F8FF),
+    surfaceElevated: Color(0xFFE4F2FF),
+    glassBorder: Color(0x402EA8FF),
     primaryText: Color(0xFF1A293B),
-    secondaryText: Color(0xFF637B96),
+    secondaryText: Color(0xFF5B7490),
     narrationText: Color(0xFF475E78),
     dialogueAccent: Color(0xFF0B72CC),
     userBubbleBg: Color(0xFF2EA8FF),
-    aiBubbleBg: Color(0xEBFFFFFF),
+    aiBubbleBg: Color(0xF0F2F9FF),
     accent: Color(0xFF2EA8FF),
     secondaryAccent: Color(0xFF67E8F9),
-    homePatternColors: [Color(0xFFDCEEFF), Color(0xFFF2F8FF), Color(0xFFE8F7FF)],
+    homePatternColors: [Color(0xFFD2E9FF), Color(0xFFEAF4FF), Color(0xFFE0F4FF)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
@@ -289,21 +289,21 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
     isDark: true,
   );
 
-  /// 5. 绯月古卷 · 浮世茶烟（国风二次元宣纸朱砂特化）
+  /// 5. 绯月古卷 · 浮世茶烟（国风二次元暖宣纸朱砂特化）
   static const crimsonScroll = TavernThemeTokens(
-    scaffoldBg: Color(0xFFFAF4EC),
-    surfaceGlass: Color(0xE0FFFDF9),
-    surfaceElevated: Color(0xFFFFFDF9),
-    glassBorder: Color(0x33C94A4A),
+    scaffoldBg: Color(0xFFF7ECE4),
+    surfaceGlass: Color(0xE0FAF2EA),
+    surfaceElevated: Color(0xFFF5E8DE),
+    glassBorder: Color(0x3AC94A4A),
     primaryText: Color(0xFF2C221E),
     secondaryText: Color(0xFF7D6B61),
     narrationText: Color(0xFF5C4B42),
     dialogueAccent: Color(0xFFB83232),
     userBubbleBg: Color(0xFFC94A4A),
-    aiBubbleBg: Color(0xF0FFFDF9),
+    aiBubbleBg: Color(0xF0FBF3EC),
     accent: Color(0xFFD94E4E),
     secondaryAccent: Color(0xFFEAB308),
-    homePatternColors: [Color(0xFFF7E6DF), Color(0xFFFAF4EC), Color(0xFFF3ECE1)],
+    homePatternColors: [Color(0xFFF3DDD4), Color(0xFFF7ECE4), Color(0xFFF0E4D8)],
     usePortraitBackdrop: true,
     hasHomeHeroBanner: true,
     isDark: false,
@@ -505,23 +505,43 @@ class GarbSerialBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = tokensForPreset(preset);
+    final startColor = Color.lerp(tokens.accent, Colors.black, 0.14)!;
+    final endColor = Color.lerp(
+      Color.lerp(tokens.accent, tokens.secondaryAccent, 0.35)!,
+      Colors.black,
+      0.24,
+    )!;
+    const textShadow = [
+      Shadow(
+        blurRadius: 4,
+        color: Color(0x88000000),
+        offset: Offset(0, 1),
+      ),
+    ];
     return Container(
       padding: EdgeInsets.symmetric(
-        horizontal: compact ? 8 : 10,
-        vertical: compact ? 2.5 : 4,
+        horizontal: compact ? 9 : 10,
+        vertical: compact ? 3 : 4,
       ),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           colors: [
-            tokens.accent.withOpacityCompat(0.88),
-            tokens.secondaryAccent.withOpacityCompat(0.82),
+            startColor.withOpacityCompat(0.95),
+            endColor.withOpacityCompat(0.94),
           ],
         ),
         borderRadius: BorderRadius.circular(999),
         border: Border.all(
-          color: Colors.white.withOpacityCompat(0.55),
-          width: 0.8,
+          color: Colors.white.withOpacityCompat(0.45),
+          width: 0.85,
         ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacityCompat(0.20),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -539,13 +559,14 @@ class GarbSerialBadge extends StatelessWidget {
                 fontSize: 10,
                 fontWeight: FontWeight.w600,
                 color: Colors.white,
+                shadows: textShadow,
               ),
             ),
             Container(
               width: 1,
               height: 9,
               margin: const EdgeInsets.symmetric(horizontal: 5),
-              color: Colors.white54,
+              color: Colors.white60,
             ),
           ],
           Text(
@@ -555,6 +576,7 @@ class GarbSerialBadge extends StatelessWidget {
               fontWeight: FontWeight.w800,
               color: Colors.white,
               letterSpacing: 0.5,
+              shadows: textShadow,
             ),
           ),
         ],

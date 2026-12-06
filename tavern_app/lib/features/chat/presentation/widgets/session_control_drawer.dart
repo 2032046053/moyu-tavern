@@ -5,6 +5,7 @@ import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../auth/presentation/auth_controller.dart';
 import '../../../characters/domain/character.dart';
+import '../../../settings/presentation/model_switcher_sheet.dart';
 import '../../../worldbook/domain/worldbook_package.dart';
 import '../../../worldbook/presentation/worldbook_controller.dart';
 import '../../domain/chat_message.dart';
@@ -256,6 +257,33 @@ class SessionControlDrawer extends ConsumerWidget {
     );
   }
 
+  static String _formatTokenCount(int tokens) {
+    if (tokens >= 1000000) {
+      final m = tokens / 1048576.0;
+      if ((m - m.round()).abs() < 0.08) return '${m.round()}M';
+      return '${m.toStringAsFixed(1)}M';
+    }
+    if (tokens >= 10000) {
+      final k = tokens / 1024.0;
+      if (tokens == 200000) return '200K';
+      if ((k - k.round()).abs() < 0.5) return '${k.round()}K';
+      return '${(tokens / 1000.0).round()}K';
+    }
+    if (tokens >= 1000) {
+      return '${(tokens / 1000.0).toStringAsFixed(1)}K';
+    }
+    return '$tokens';
+  }
+
+  static const List<({String label, int value})> _contextPresets = [
+    (label: '自动', value: 0),
+    (label: '32K', value: 32768),
+    (label: '128K', value: 131072),
+    (label: '200K', value: 200000),
+    (label: '512K', value: 524288),
+    (label: '1M', value: 1048576),
+  ];
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = context.tavernTokens;
@@ -316,6 +344,18 @@ class SessionControlDrawer extends ConsumerWidget {
                       ],
                     ),
                   ),
+                  if (character.isCustom)
+                    IconButton(
+                      tooltip: '二次编辑角色书',
+                      icon: Icon(
+                        Icons.edit_note_rounded,
+                        color: character.accentColor,
+                      ),
+                      onPressed: () {
+                        Navigator.pop(context);
+                        context.push('/create-tavern?edit=${character.id}');
+                      },
+                    ),
                 ],
               ),
 
@@ -401,21 +441,59 @@ class SessionControlDrawer extends ConsumerWidget {
 
               const Divider(height: 28),
 
-              // 4. 当前上下文 Token 占用
+              // 4. 当前上下文 Token 占用（自动跟随模型上限，或手动切换 32K~1M）
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   const _SectionTitle(title: '上下文预算'),
                   Text(
-                    '${session.contextTokensUsed} / ${session.contextTokensLimit}',
+                    '${_formatTokenCount(session.contextTokensUsed)} / ${_formatTokenCount(session.contextTokensLimit)}',
                     style: TextStyle(
                       fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
                       color: tokens.secondaryText,
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      session.autoContextLimit
+                          ? '自动匹配：${session.activeModelName} (${_formatTokenCount(session.modelContextLimit)})'
+                          : '手动上限：${_formatTokenCount(session.contextTokensLimit)}（模型支持 ${_formatTokenCount(session.modelContextLimit)}）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => showModelSwitcherSheet(
+                      context,
+                      ref,
+                      characterId: character.id,
+                      currentModel: session.activeModelName,
+                      saveImmediately: true,
+                    ),
+                    child: const Text(
+                      '切换模型',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 7),
               ClipRRect(
                 borderRadius: BorderRadius.circular(999),
                 child: LinearProgressIndicator(
@@ -424,6 +502,39 @@ class SessionControlDrawer extends ConsumerWidget {
                   backgroundColor: tokens.glassBorder,
                   valueColor: AlwaysStoppedAnimation<Color>(character.accentColor),
                 ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: _contextPresets.map((item) {
+                  final selected = item.value == 0
+                      ? session.autoContextLimit
+                      : (!session.autoContextLimit &&
+                          session.contextTokensLimit == item.value);
+                  return ChoiceChip(
+                    label: Text(
+                      item.value == 0
+                          ? '自动(${_formatTokenCount(session.modelContextLimit)})'
+                          : item.label,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w400,
+                        color: selected
+                            ? tokens.primaryText
+                            : tokens.secondaryText,
+                      ),
+                    ),
+                    selected: selected,
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    selectedColor:
+                        character.accentColor.withOpacityCompat(0.24),
+                    onSelected: (_) =>
+                        sessionNotifier.setContextLimitTokens(item.value),
+                  );
+                }).toList(),
               ),
 
               const SizedBox(height: 14),

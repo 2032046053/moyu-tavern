@@ -6,6 +6,7 @@ import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../auth/presentation/change_password_sheet.dart';
 import '../../auth/presentation/user_profile_sheet.dart';
+import 'model_switcher_sheet.dart';
 
 /// 全局设置与外观偏好页面（含云端大模型 API 渠道配置）
 class AppSettingsScreen extends ConsumerStatefulWidget {
@@ -19,6 +20,8 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
   late final TextEditingController _baseUrlCtrl;
   late final TextEditingController _apiKeyCtrl;
   late final TextEditingController _modelCtrl;
+  List<LlmModelOption> _fetchedModels = [];
+  bool _queryingModels = false;
   bool _savingLlm = false;
 
   @override
@@ -36,6 +39,11 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           ? user!.customLlmModel
           : 'deepseek-chat',
     );
+    if (user != null && user.availableLlmModels.isNotEmpty) {
+      _fetchedModels = user.availableLlmModels
+          .map((id) => LlmModelOption(id: id, contextTokens: 131072))
+          .toList();
+    }
   }
 
   @override
@@ -46,6 +54,52 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
     super.dispose();
   }
 
+  Future<void> _queryModels() async {
+    if (_queryingModels) return;
+    setState(() => _queryingModels = true);
+    final res = await ref
+        .read(authControllerProvider.notifier)
+        .fetchAvailableLlmModels(
+          baseUrl: _baseUrlCtrl.text,
+          apiKey: _apiKeyCtrl.text,
+        );
+    if (!mounted) return;
+    setState(() => _queryingModels = false);
+    if (res.error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(res.error!)),
+      );
+      return;
+    }
+    setState(() {
+      _fetchedModels = res.models;
+      if (res.baseUrl != null && res.baseUrl!.isNotEmpty) {
+        _baseUrlCtrl.text = res.baseUrl!;
+      }
+      if (_fetchedModels.isNotEmpty &&
+          !_fetchedModels.any((m) => m.id == _modelCtrl.text.trim())) {
+        _modelCtrl.text = _fetchedModels.first.id;
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已查询到 ${_fetchedModels.length} 个可用模型，请选择后保存至云端'),
+      ),
+    );
+    final picked = await showModelSwitcherSheet(
+      context,
+      ref,
+      initialModels: _fetchedModels,
+      currentModel: _modelCtrl.text.trim(),
+      saveImmediately: false,
+      queryBaseUrl: _baseUrlCtrl.text,
+      queryApiKey: _apiKeyCtrl.text,
+    );
+    if (picked != null && picked.isNotEmpty && mounted) {
+      setState(() => _modelCtrl.text = picked);
+    }
+  }
+
   Future<void> _saveLlmConfig() async {
     setState(() => _savingLlm = true);
     final err =
@@ -53,11 +107,14 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
               baseUrl: _baseUrlCtrl.text,
               apiKey: _apiKeyCtrl.text,
               model: _modelCtrl.text,
+              availableModels: _fetchedModels.isNotEmpty
+                  ? _fetchedModels.map((m) => m.id).toList()
+                  : null,
             );
     if (!mounted) return;
     setState(() => _savingLlm = false);
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(err ?? '大模型 API 渠道配置已同步至云端')),
+      SnackBar(content: Text(err ?? '大模型 API 渠道与模型列表已同步至云端')),
     );
   }
 
@@ -117,13 +174,72 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                 ),
               ),
               const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: tokens.accent,
+                        side: BorderSide(
+                          color: tokens.accent.withOpacityCompat(0.55),
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                      onPressed: _queryingModels ? null : _queryModels,
+                      icon: _queryingModels
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.manage_search_rounded, size: 18),
+                      label: Text(
+                        _queryingModels
+                            ? '正在查询可用模型…'
+                            : _fetchedModels.isEmpty
+                                ? '查询可用模型'
+                                : '重新查询模型',
+                      ),
+                    ),
+                  ),
+                  if (_fetchedModels.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                      onPressed: () async {
+                        final picked = await showModelSwitcherSheet(
+                          context,
+                          ref,
+                          initialModels: _fetchedModels,
+                          currentModel: _modelCtrl.text.trim(),
+                          saveImmediately: false,
+                          queryBaseUrl: _baseUrlCtrl.text,
+                          queryApiKey: _apiKeyCtrl.text,
+                        );
+                        if (picked != null && picked.isNotEmpty && mounted) {
+                          setState(() => _modelCtrl.text = picked);
+                        }
+                      },
+                      icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+                      label: Text('选择 (${_fetchedModels.length})'),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 10),
               TextField(
                 controller: _modelCtrl,
                 style: TextStyle(fontSize: 13.5, color: tokens.primaryText),
                 decoration: InputDecoration(
                   isDense: true,
-                  labelText: '模型名称 (Model)',
-                  hintText: 'deepseek-chat / gpt-4o / claude-3-7-sonnet',
+                  labelText: '当前选用模型 (Model)',
+                  hintText: '查询后点选，或手动输入模型名',
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(11),
                   ),

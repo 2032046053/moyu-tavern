@@ -8,7 +8,8 @@ from ..engine.macro_and_status import (
     extract_clean_reply_and_status,
     strip_partial_blocks_for_display,
 )
-from ..models.entities import ChatMessageEntity, User
+from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
+from ..models.entities import ChatMessageEntity, OfficialModel, User, WalletTransaction
 from ..services.llm_client import stream_llm_completion
 
 
@@ -48,6 +49,7 @@ class GenerationHub:
         default_location: str,
         enable_status_bar: bool,
         fallback_affinity: int,
+        official_model_id: Optional[str] = None,
     ) -> GenerationTaskState:
         task_id = f"tsk_{uuid.uuid4().hex[:16]}"
         task_state = GenerationTaskState(
@@ -67,6 +69,7 @@ class GenerationHub:
                 default_location=default_location,
                 enable_status_bar=enable_status_bar,
                 fallback_affinity=fallback_affinity,
+                official_model_id=official_model_id,
             )
         )
         return task_state
@@ -134,16 +137,25 @@ class GenerationHub:
         default_location: str,
         enable_status_bar: bool,
         fallback_affinity: int,
+        official_model_id: Optional[str] = None,
     ) -> None:
         db = SessionLocal()
         try:
             user = db.get(User, user_id)
+            official_model = (
+                db.get(OfficialModel, official_model_id)
+                if official_model_id
+                else None
+            )
+            usage_out: Dict[str, int] = {}
             prev_len = 0
 
             async for raw_delta in stream_llm_completion(
                 messages=prompt_messages,
                 temperature=temperature,
                 user=user,
+                official_model=official_model,
+                usage_out=usage_out,
                 char_name=char_name,
                 default_location=default_location,
             ):
@@ -179,11 +191,26 @@ class GenerationHub:
                 msg_status="done",
                 status_data=parsed_status,
             )
-            await self._broadcast(
-                task_state,
-                "done",
-                {"content": clean_prose, "statusData": parsed_status},
-            )
+
+            billing_info: Optional[Dict[str, Any]] = None
+            if user is not None and official_model is not None:
+                billing_info = self._charge_official_usage(
+                    db=db,
+                    user=user,
+                    official_model=official_model,
+                    prompt_messages=prompt_messages,
+                    raw_completion=task_state.raw_buffer,
+                    usage_out=usage_out,
+                )
+
+            done_payload: Dict[str, Any] = {
+                "content": clean_prose,
+                "statusData": parsed_status,
+            }
+            if billing_info is not None:
+                done_payload["billing"] = billing_info
+
+            await self._broadcast(task_state, "done", done_payload)
         except asyncio.CancelledError:
             task_state.finished = True
             self._persist_message(
@@ -243,6 +270,64 @@ class GenerationHub:
         if status_data is not None:
             entity.status_data_json = json.dumps(status_data, ensure_ascii=False)
         db.commit()
+
+    @staticmethod
+    def _charge_official_usage(
+        *,
+        db,
+        user: User,
+        official_model: OfficialModel,
+        prompt_messages: List[Dict[str, str]],
+        raw_completion: str,
+        usage_out: Dict[str, int],
+    ) -> Dict[str, Any]:
+        prompt_tokens = int(
+            usage_out.get("prompt_tokens") or estimate_messages_tokens(prompt_messages)
+        )
+        cached_tokens = min(prompt_tokens, int(usage_out.get("cached_tokens") or 0))
+        completion_tokens = int(
+            usage_out.get("completion_tokens") or estimate_text_tokens(raw_completion)
+        )
+        non_cached = max(0, prompt_tokens - cached_tokens)
+
+        cost = (
+            (non_cached / 1_000_000.0) * float(official_model.input_price_per_m or 0.0)
+            + (cached_tokens / 1_000_000.0)
+            * float(official_model.cached_input_price_per_m or 0.0)
+            + (completion_tokens / 1_000_000.0)
+            * float(official_model.output_price_per_m or 0.0)
+        )
+        cost = round(max(0.0, cost), 6)
+
+        db.refresh(user)
+        new_balance = round(max(0.0, float(user.wallet_balance or 0.0) - cost), 6)
+        user.wallet_balance = new_balance
+
+        cache_hit = cached_tokens > 0
+        tx = WalletTransaction(
+            user_id=user.id,
+            tx_type="usage",
+            amount=-cost,
+            balance_after=new_balance,
+            description=f"调用官方模型「{official_model.display_name}」",
+            official_model_id=official_model.id,
+            model_name=official_model.model_name,
+            prompt_tokens=prompt_tokens,
+            cached_tokens=cached_tokens,
+            completion_tokens=completion_tokens,
+            cache_hit=cache_hit,
+        )
+        db.add(tx)
+        db.commit()
+        return {
+            "cost": cost,
+            "balanceAfter": new_balance,
+            "promptTokens": prompt_tokens,
+            "cachedTokens": cached_tokens,
+            "completionTokens": completion_tokens,
+            "cacheHit": cache_hit,
+            "modelName": official_model.display_name,
+        }
 
 
 def _sse_frame(event: str, data: Dict[str, Any]) -> str:

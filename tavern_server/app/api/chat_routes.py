@@ -9,11 +9,16 @@ from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import decode_access_token, get_current_user
 from ..engine.macro_and_status import expand_macros
+from ..engine.model_context import (
+    estimate_messages_tokens,
+    infer_model_context_tokens,
+)
 from ..engine.prompt_builder import build_tavern_messages
 from ..models.entities import (
     Character,
     ChatMessageEntity,
     ChatSession,
+    OfficialModel,
     User,
     UserWorldbookDownload,
     WorldbookPackage,
@@ -47,8 +52,62 @@ class UpdateSessionWorldbooksRequest(BaseModel):
 
 class UpdateChatSettingsRequest(BaseModel):
     temperature: Optional[float] = None
+    contextLimitTokens: Optional[int] = None  # 0 = 自动跟随当前模型
     disabledLorebookIds: Optional[List[str]] = None
     boundWorldbooks: Optional[List[SessionWorldbookBindingInput]] = None
+
+
+def _resolve_active_official_model(
+    db: Session,
+    current_user: User,
+) -> Optional[OfficialModel]:
+    if (current_user.llm_channel_mode or "custom") != "official":
+        return None
+    if current_user.official_model_id:
+        om = db.get(OfficialModel, current_user.official_model_id)
+        if om and om.is_enabled:
+            return om
+    # 若未指定或已下架，自动回退到首个启用的官方模型
+    return db.scalar(
+        select(OfficialModel)
+        .where(OfficialModel.is_enabled.is_(True))
+        .order_by(OfficialModel.sort_order.asc(), OfficialModel.created_at.desc())
+        .limit(1)
+    )
+
+
+def _resolve_context_budget(
+    db: Session,
+    current_user: User,
+    session: ChatSession,
+) -> Dict[str, Any]:
+    official_model = _resolve_active_official_model(db, current_user)
+    if official_model is not None:
+        active_model = official_model.display_name or official_model.model_name
+        model_limit = int(
+            official_model.context_limit_tokens
+            or infer_model_context_tokens(official_model.model_name)
+        )
+    else:
+        settings = get_settings()
+        active_model = (
+            current_user.custom_llm_model.strip()
+            if current_user.custom_llm_model and current_user.custom_llm_model.strip()
+            else settings.llm_model
+        )
+        model_limit = infer_model_context_tokens(active_model)
+    saved_limit = int(session.context_limit_tokens or 0)
+    auto_mode = saved_limit <= 0
+    effective_limit = model_limit if auto_mode else max(4096, min(2097152, saved_limit))
+    return {
+        "activeModel": active_model,
+        "modelContextLimit": model_limit,
+        "contextLimitTokens": effective_limit,
+        "autoContextLimit": auto_mode,
+        "maxContextChars": max(8000, int(effective_limit * 2.0)),
+        "officialModel": official_model,
+        "channelMode": "official" if official_model is not None else "custom",
+    }
 
 
 def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
@@ -373,12 +432,43 @@ def get_or_create_chat_session(
         character=character,
         user_id=current_user.id,
     )
+    budget = _resolve_context_budget(db, current_user, session)
+    history_pairs = []
+    for m in msgs:
+        ser = _serialize_message(m)
+        history_pairs.append(
+            {"role": m.role, "content": ser["branches"][ser["activeBranchIndex"]]}
+        )
+    candidate_lore = _collect_candidate_lore_entries(
+        db=db,
+        session=session,
+        character=character,
+    )
+    preview_prompt = build_tavern_messages(
+        char_name=character.name,
+        char_title=character.title,
+        system_persona=character.system_persona,
+        user_name=current_user.nickname,
+        user_persona=current_user.user_persona,
+        enable_status_bar=character.enable_status_bar,
+        initial_location=character.initial_location,
+        current_affinity=_latest_affinity(msgs, character.initial_affinity),
+        candidate_lore_entries=candidate_lore,
+        history=history_pairs,
+        max_context_chars=budget["maxContextChars"],
+    )
+    used_tokens = estimate_messages_tokens(preview_prompt)
 
     return {
         "chat": {
             "id": session.id,
             "characterId": session.character_id,
             "temperature": session.temperature,
+            "activeModel": budget["activeModel"],
+            "modelContextLimit": budget["modelContextLimit"],
+            "contextLimitTokens": budget["contextLimitTokens"],
+            "autoContextLimit": budget["autoContextLimit"],
+            "contextTokensUsed": used_tokens,
         },
         "messages": [_serialize_message(m) for m in msgs],
         **wb_payload,
@@ -403,6 +493,19 @@ async def send_chat_message(
     clean_content = req.content.strip()
     if not clean_content:
         raise HTTPException(status_code=400, detail="消息内容不能为空")
+
+    budget = _resolve_context_budget(db, current_user, session)
+    official_model = budget["officialModel"]
+    if official_model is not None:
+        has_price = (
+            float(official_model.input_price_per_m or 0) > 0
+            or float(official_model.output_price_per_m or 0) > 0
+        )
+        if has_price and float(current_user.wallet_balance or 0.0) <= 0.0:
+            raise HTTPException(
+                status_code=402,
+                detail="钱包余额不足，请前往「我的钱包」充值或兑换券，或切换为自定义 API 模型",
+            )
 
     max_seq = (
         db.scalar(
@@ -457,7 +560,7 @@ async def send_chat_message(
         character=character,
     )
     current_aff = _latest_affinity(all_msgs, character.initial_affinity)
-    settings = get_settings()
+    budget = _resolve_context_budget(db, current_user, session)
 
     prompt_messages = build_tavern_messages(
         char_name=character.name,
@@ -470,8 +573,9 @@ async def send_chat_message(
         current_affinity=current_aff,
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
-        max_context_chars=settings.llm_max_context_chars,
+        max_context_chars=budget["maxContextChars"],
     )
+    used_tokens = estimate_messages_tokens(prompt_messages)
 
     task = generation_hub.start_generation(
         message_id=ai_msg.id,
@@ -483,12 +587,15 @@ async def send_chat_message(
         default_location=character.initial_location,
         enable_status_bar=character.enable_status_bar,
         fallback_affinity=current_aff,
+        official_model_id=official_model.id if official_model is not None else None,
     )
 
     return {
         "userMessage": _serialize_message(user_msg),
         "assistantMessage": _serialize_message(ai_msg),
         "taskId": task.task_id,
+        "contextTokensUsed": used_tokens,
+        "contextLimitTokens": budget["contextLimitTokens"],
     }
 
 
@@ -538,6 +645,7 @@ async def regenerate_last_reply(
         character=character,
     )
     current_aff = _latest_affinity(prior_msgs, character.initial_affinity)
+    budget = _resolve_context_budget(db, current_user, session)
 
     prompt_messages = build_tavern_messages(
         char_name=character.name,
@@ -550,8 +658,20 @@ async def regenerate_last_reply(
         current_affinity=current_aff,
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
-        max_context_chars=get_settings().llm_max_context_chars,
+        max_context_chars=budget["maxContextChars"],
     )
+
+    official_model = budget["officialModel"]
+    if official_model is not None:
+        has_price = (
+            float(official_model.input_price_per_m or 0) > 0
+            or float(official_model.output_price_per_m or 0) > 0
+        )
+        if has_price and float(current_user.wallet_balance or 0.0) <= 0.0:
+            raise HTTPException(
+                status_code=402,
+                detail="钱包余额不足，请前往「我的钱包」充值或兑换券，或切换为自定义 API 模型",
+            )
 
     task = generation_hub.start_generation(
         message_id=target_msg.id,
@@ -563,6 +683,7 @@ async def regenerate_last_reply(
         default_location=character.initial_location,
         enable_status_bar=character.enable_status_bar,
         fallback_affinity=current_aff,
+        official_model_id=official_model.id if official_model is not None else None,
     )
 
     return {
@@ -633,6 +754,12 @@ def update_chat_settings(
 
     if req.temperature is not None:
         session.temperature = max(0.1, min(1.5, req.temperature))
+    if req.contextLimitTokens is not None:
+        session.context_limit_tokens = (
+            0
+            if req.contextLimitTokens <= 0
+            else max(4096, min(2097152, int(req.contextLimitTokens)))
+        )
     if req.disabledLorebookIds is not None:
         session.disabled_lorebooks_json = json.dumps(req.disabledLorebookIds)
     if req.boundWorldbooks is not None:
@@ -649,7 +776,14 @@ def update_chat_settings(
         session.bound_worldbooks_json = json.dumps(normalized, ensure_ascii=False)
 
     db.commit()
-    return {"ok": True}
+    budget = _resolve_context_budget(db, current_user, session)
+    return {
+        "ok": True,
+        "activeModel": budget["activeModel"],
+        "modelContextLimit": budget["modelContextLimit"],
+        "contextLimitTokens": budget["contextLimitTokens"],
+        "autoContextLimit": budget["autoContextLimit"],
+    }
 
 
 @router.put("/chats/{chat_id}/worldbooks")

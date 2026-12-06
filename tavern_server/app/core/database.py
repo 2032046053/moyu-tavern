@@ -36,6 +36,26 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1")
                 )
+            if "hidden_character_ids_json" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN hidden_character_ids_json TEXT NOT NULL DEFAULT '[]'")
+                )
+            if "custom_llm_models_json" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN custom_llm_models_json TEXT NOT NULL DEFAULT '[]'")
+                )
+            if "wallet_balance" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN wallet_balance REAL NOT NULL DEFAULT 0.0")
+                )
+            if "llm_channel_mode" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN llm_channel_mode VARCHAR(20) NOT NULL DEFAULT 'custom'")
+                )
+            if "official_model_id" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN official_model_id VARCHAR(48) NOT NULL DEFAULT ''")
+                )
         if "worldbook_packages" in tables:
             wb_cols = {c["name"] for c in inspector.get_columns("worldbook_packages")}
             if "is_published" not in wb_cols:
@@ -51,6 +71,10 @@ def run_lightweight_migrations() -> None:
             if "bound_worldbooks_json" not in chat_cols:
                 conn.execute(
                     text("ALTER TABLE chat_sessions ADD COLUMN bound_worldbooks_json TEXT NOT NULL DEFAULT '[]'")
+                )
+            if "context_limit_tokens" not in chat_cols:
+                conn.execute(
+                    text("ALTER TABLE chat_sessions ADD COLUMN context_limit_tokens INTEGER NOT NULL DEFAULT 0")
                 )
 
 

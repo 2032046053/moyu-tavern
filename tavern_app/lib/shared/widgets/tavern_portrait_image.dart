@@ -1,5 +1,67 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import '../../core/network/tavern_api_client.dart';
 import '../../core/theme/tavern_theme.dart';
+
+Widget _buildFlexibleImage({
+  required String path,
+  required BoxFit fit,
+  Alignment alignment = Alignment.center,
+  double? width,
+  double? height,
+  required Widget fallback,
+}) {
+  if (path.startsWith('data:image/')) {
+    final commaIdx = path.indexOf(',');
+    if (commaIdx != -1) {
+      try {
+        final bytes = base64Decode(path.substring(commaIdx + 1));
+        return Image.memory(
+          bytes,
+          width: width,
+          height: height,
+          fit: fit,
+          alignment: alignment,
+          errorBuilder: (_, __, ___) => fallback,
+        );
+      } catch (_) {
+        return fallback;
+      }
+    }
+  }
+
+  if (path.startsWith('/uploads/')) {
+    final fullUrl = '${TavernApiClient.instance.baseUrl}$path';
+    return Image.network(
+      fullUrl,
+      width: width,
+      height: height,
+      fit: fit,
+      alignment: alignment,
+      errorBuilder: (_, __, ___) => fallback,
+    );
+  }
+
+  if (path.startsWith('http://') || path.startsWith('https://')) {
+    return Image.network(
+      path,
+      width: width,
+      height: height,
+      fit: fit,
+      alignment: alignment,
+      errorBuilder: (_, __, ___) => fallback,
+    );
+  }
+
+  return Image.asset(
+    path,
+    width: width,
+    height: height,
+    fit: fit,
+    alignment: alignment,
+    errorBuilder: (_, __, ___) => fallback,
+  );
+}
 
 /// 统一角色立绘与装扮横幅图片组件
 class TavernPortraitImage extends StatelessWidget {
@@ -52,20 +114,11 @@ class TavernPortraitImage extends StatelessWidget {
     final path = source?.trim() ?? '';
     if (path.isEmpty) return fallback;
 
-    if (path.startsWith('http://') || path.startsWith('https://')) {
-      return Image.network(
-        path,
-        fit: fit,
-        alignment: alignment,
-        errorBuilder: (_, __, ___) => fallback,
-      );
-    }
-
-    return Image.asset(
-      path,
+    return _buildFlexibleImage(
+      path: path,
       fit: fit,
       alignment: alignment,
-      errorBuilder: (_, __, ___) => fallback,
+      fallback: fallback,
     );
   }
 }
@@ -109,24 +162,14 @@ class TavernUserAvatar extends StatelessWidget {
       ),
     );
 
-    Widget image;
-    if (path.startsWith('http://') || path.startsWith('https://')) {
-      image = Image.network(
-        path,
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => fallback,
-      );
-    } else {
-      image = Image.asset(
-        path,
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => fallback,
-      );
-    }
+    final image = _buildFlexibleImage(
+      path: path,
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      alignment: const Alignment(0, -0.30),
+      fallback: fallback,
+    );
 
     final activeFrame = frameStyle;
     if (activeFrame == null || activeFrame == AvatarFrameStyle.minimalist) {

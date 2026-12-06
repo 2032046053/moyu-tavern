@@ -1,9 +1,77 @@
 import asyncio
 import json
-from typing import AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
 from ..core.config import get_settings
-from ..models.entities import User
+from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
+from ..models.entities import OfficialModel, User
+
+
+def _wrap_ephemeral_cache_block(text: str) -> List[Dict[str, Any]]:
+    return [
+        {
+            "type": "text",
+            "text": text,
+            "cache_control": {"type": "ephemeral"},
+        }
+    ]
+
+
+def prepare_cache_aware_payload(
+    *,
+    messages: List[Dict[str, str]],
+    model: str,
+    base_url: str,
+    temperature: float,
+) -> tuple[Dict[str, Any], Dict[str, str]]:
+    """根据上游模型与 API 协议自动注入厂商级 KV-Cache 优化参数：
+    - Anthropic / Claude（含 OpenRouter 透传）：
+      断点 1 置于 messages[0] 静态系统前缀结尾；
+      断点 2 置于动态区之前的倒数第 2 条历史消息，锁定整段 Append-Only 对话历史。
+    - OpenRouter：附带站点标识与路由粘性兼容参数，避免多节点漂移丢失缓存。
+    - OpenAI / DeepSeek / Moonshot / Gemini：保持标准稳定前缀，原生触发自动前缀缓存。
+    """
+    m_lower = (model or "").lower()
+    url_lower = (base_url or "").lower()
+    is_claude = "claude" in m_lower
+    is_openrouter = "openrouter.ai" in url_lower
+
+    out_messages: List[Dict[str, Any]] = [dict(m) for m in messages]
+    extra_headers: Dict[str, str] = {}
+
+    if is_claude and out_messages:
+        # 断点 1：静态系统前缀（人设 + 静态常驻世界书 + 固定输出协议）
+        if out_messages[0].get("role") == "system":
+            out_messages[0]["content"] = _wrap_ephemeral_cache_block(
+                str(out_messages[0].get("content") or "")
+            )
+
+        # 断点 2：锁定历史对话稳定尾部（跳过末尾最新用户消息及紧邻的动态区 system 消息）
+        hist_tail_idx = len(out_messages) - 2
+        if (
+            hist_tail_idx >= 1
+            and out_messages[hist_tail_idx].get("role") == "system"
+        ):
+            hist_tail_idx -= 1
+        if hist_tail_idx >= 2:
+            out_messages[hist_tail_idx]["content"] = _wrap_ephemeral_cache_block(
+                str(out_messages[hist_tail_idx].get("content") or "")
+            )
+
+    payload: Dict[str, Any] = {
+        "model": model,
+        "messages": out_messages,
+        "temperature": temperature,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+
+    if is_openrouter:
+        extra_headers["HTTP-Referer"] = "https://tavern.moyubooks.icu"
+        extra_headers["X-Title"] = "Moyu Tavern"
+        payload["provider"] = {"allow_fallbacks": True}
+
+    return payload, extra_headers
 
 
 def resolve_llm_credentials(user: Optional[User] = None) -> tuple[str, str, str]:
@@ -23,24 +91,69 @@ def resolve_llm_credentials(user: Optional[User] = None) -> tuple[str, str, str]
     return base_url, api_key, model
 
 
+def _extract_usage_from_chunk(chunk_obj: Dict[str, Any]) -> Optional[Dict[str, int]]:
+    usage = chunk_obj.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    prompt_tokens = int(
+        usage.get("prompt_tokens") or usage.get("input_tokens") or 0
+    )
+    completion_tokens = int(
+        usage.get("completion_tokens") or usage.get("output_tokens") or 0
+    )
+    details = usage.get("prompt_tokens_details") or {}
+    cached_tokens = int(
+        usage.get("prompt_cache_hit_tokens")
+        or usage.get("cache_read_input_tokens")
+        or (details.get("cached_tokens") if isinstance(details, dict) else 0)
+        or 0
+    )
+    if prompt_tokens == 0 and completion_tokens == 0 and cached_tokens == 0:
+        return None
+    return {
+        "prompt_tokens": prompt_tokens,
+        "cached_tokens": min(prompt_tokens, cached_tokens) if prompt_tokens else cached_tokens,
+        "completion_tokens": completion_tokens,
+    }
+
+
 async def stream_llm_completion(
     messages: List[Dict[str, str]],
     temperature: float = 0.85,
     user: Optional[User] = None,
+    official_model: Optional[OfficialModel] = None,
+    usage_out: Optional[Dict[str, int]] = None,
     char_name: str = "酒馆主理人",
     default_location: str = "酒馆吧台前",
 ) -> AsyncGenerator[str, None]:
-    """调用任何 OpenAI 兼容 /chat/completions 流式接口；若尚未配置 API Key，则提供平滑内置演练回复。"""
-    base_url, api_key, model = resolve_llm_credentials(user)
+    """调用任何 OpenAI 兼容 /chat/completions 流式接口；支持官方自带模型与实时缓存命中 Token 统计。"""
+    if official_model is not None:
+        base_url = (official_model.base_url or "").strip().rstrip("/")
+        api_key = (official_model.api_key or "").strip()
+        model = (official_model.model_name or "").strip()
+    else:
+        base_url, api_key, model = resolve_llm_credentials(user)
 
     if not api_key:
         fallback_text = (
             f"*{char_name}轻轻放下手中的杯盏，迎着柔和的灯光望向你，嘴角浮现一抹温和的笑意。*\n\n"
-            "「我已经连上你的独立酒馆后端啦！目前服务器尚未填写大模型 API Key，所以这是后端引擎自动生成的联调演示回复。」\n\n"
+            "「我已经连上你的独立酒馆后端啦！目前尚未填写上游大模型 API Key，所以这是后端引擎自动生成的联调演示回复。」\n\n"
             "*她指了指设置面板的方向，眼神里带着几分期待。*\n\n"
-            "「只要在服务端 `.env` 或个人模型设置里填入 DeepSeek / OpenAI 兼容接口密钥，我就能真正开始推演我们的故事了。」\n"
+            "「只要在管理后台或个人模型设置里填入兼容接口密钥，我就能真正开始推演我们的故事了。」\n"
             f'<status>{{"timeText":"深夜 · 联调就绪","location":"{default_location}","mood":"期待 · 愉悦","affinity":72,"innerThought":"“独立后端通道已经畅通无阻了呢。”"}}</status>'
         )
+        if usage_out is not None:
+            est_prompt = estimate_messages_tokens(messages)
+            est_comp = estimate_text_tokens(fallback_text)
+            # 当存在多轮对话时模拟静态前缀缓存命中，便于端到端核验账单展示
+            est_cached = int(est_prompt * 0.6) if len(messages) >= 3 else 0
+            usage_out.update(
+                {
+                    "prompt_tokens": est_prompt,
+                    "cached_tokens": est_cached,
+                    "completion_tokens": est_comp,
+                }
+            )
         for i in range(0, len(fallback_text), 4):
             await asyncio.sleep(0.015)
             yield fallback_text[i : i + 4]
@@ -51,15 +164,16 @@ async def stream_llm_completion(
         if base_url.endswith("/chat/completions")
         else f"{base_url}/chat/completions"
     )
+    payload, extra_headers = prepare_cache_aware_payload(
+        messages=messages,
+        model=model,
+        base_url=base_url,
+        temperature=temperature,
+    )
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-    }
-    payload = {
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "stream": True,
+        **extra_headers,
     }
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
@@ -73,6 +187,9 @@ async def stream_llm_completion(
                     break
                 try:
                     chunk_obj = json.loads(data_str)
+                    parsed_usage = _extract_usage_from_chunk(chunk_obj)
+                    if parsed_usage and usage_out is not None:
+                        usage_out.update(parsed_usage)
                     choices = chunk_obj.get("choices") or []
                     if not choices:
                         continue

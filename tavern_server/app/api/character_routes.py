@@ -4,7 +4,7 @@ from typing import List, Optional
 import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
@@ -13,7 +13,7 @@ from ..engine.card_parser import (
     extract_png_chara_json,
     normalize_character_card_dict,
 )
-from ..models.entities import Character, User
+from ..models.entities import Character, ChatMessageEntity, ChatSession, User
 
 router = APIRouter(prefix="/api/characters", tags=["characters"])
 
@@ -33,6 +33,31 @@ class CreateCharacterRequest(BaseModel):
         default_factory=lambda: ["#1F163D", "#392363", "#12182D"]
     )
     portraitUrl: Optional[str] = None
+
+
+class UpdateCharacterRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    title: Optional[str] = None
+    tagline: Optional[str] = None
+    tags: Optional[List[str]] = None
+    systemPersona: Optional[str] = None
+    openingMessage: Optional[str] = None
+    initialLocation: Optional[str] = None
+    initialAffinity: Optional[int] = None
+    enableStatusBar: Optional[bool] = None
+    accentHex: Optional[str] = None
+    themeColors: Optional[List[str]] = None
+    portraitUrl: Optional[str] = None
+
+
+def _get_hidden_char_ids(user: User) -> set[str]:
+    try:
+        arr = json.loads(user.hidden_character_ids_json or "[]")
+        if isinstance(arr, list):
+            return {str(x) for x in arr}
+    except Exception:
+        pass
+    return set()
 
 
 def serialize_character(c: Character, current_user_id: str) -> dict:
@@ -85,8 +110,10 @@ def list_characters(
         .order_by(Character.is_official.asc(), Character.created_at.desc())
     )
     rows = db.scalars(stmt).all()
+    hidden_ids = _get_hidden_char_ids(current_user)
+    visible = [c for c in rows if c.id not in hidden_ids]
     return {
-        "characters": [serialize_character(c, current_user.id) for c in rows]
+        "characters": [serialize_character(c, current_user.id) for c in visible]
     }
 
 
@@ -188,6 +215,51 @@ async def import_character_card_file(
     return {"character": serialize_character(new_char, current_user.id)}
 
 
+@router.patch("/{character_id}")
+def update_custom_character(
+    character_id: str,
+    req: UpdateCharacterRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """对已导入或自建到当前账号下的角色书进行二次编辑。"""
+    char = db.get(Character, character_id)
+    if not char:
+        raise HTTPException(status_code=404, detail="未找到该角色")
+    if char.is_official or (char.owner_id != current_user.id and not current_user.is_admin):
+        raise HTTPException(status_code=403, detail="仅支持二次编辑已导入到自己账号的角色书")
+
+    if req.name is not None and req.name.strip():
+        char.name = req.name.strip()
+    if req.title is not None:
+        char.title = req.title.strip() or char.title
+    if req.openingMessage is not None and req.openingMessage.strip():
+        char.opening_message = req.openingMessage.strip()
+    if req.tagline is not None:
+        clean_tag = req.tagline.strip()
+        char.tagline = clean_tag or char.opening_message.replace("\n", " ")[:90]
+    if req.tags is not None:
+        char.tags_json = json.dumps(req.tags or ["自建"], ensure_ascii=False)
+    if req.systemPersona is not None:
+        char.system_persona = req.systemPersona.strip()
+    if req.initialLocation is not None and req.initialLocation.strip():
+        char.initial_location = req.initialLocation.strip()
+    if req.initialAffinity is not None:
+        char.initial_affinity = max(0, min(100, req.initialAffinity))
+    if req.enableStatusBar is not None:
+        char.enable_status_bar = req.enableStatusBar
+    if req.accentHex is not None and req.accentHex.strip():
+        char.accent_hex = req.accentHex.strip()
+    if req.themeColors is not None and len(req.themeColors) >= 2:
+        char.theme_colors_json = json.dumps(req.themeColors)
+    if req.portraitUrl is not None:
+        char.portrait_url = req.portraitUrl.strip()
+
+    db.commit()
+    db.refresh(char)
+    return {"character": serialize_character(char, current_user.id)}
+
+
 @router.delete("/{character_id}")
 def delete_character(
     character_id: str,
@@ -197,11 +269,41 @@ def delete_character(
     char = db.get(Character, character_id)
     if not char:
         raise HTTPException(status_code=404, detail="未找到该角色")
-    if char.is_official and not current_user.is_admin:
-        raise HTTPException(status_code=403, detail="官方预设酒馆不可删除")
-    if not char.is_official and char.owner_id != current_user.id and not current_user.is_admin:
+
+    # 官方自带角色书：按当前账号维度从书架隐藏移除，不影响其他用户
+    if char.is_official:
+        hidden = _get_hidden_char_ids(current_user)
+        hidden.add(char.id)
+        current_user.hidden_character_ids_json = json.dumps(sorted(hidden))
+
+        sess_ids = db.scalars(
+            select(ChatSession.id).where(
+                ChatSession.user_id == current_user.id,
+                ChatSession.character_id == char.id,
+            )
+        ).all()
+        if sess_ids:
+            db.execute(
+                delete(ChatMessageEntity).where(
+                    ChatMessageEntity.chat_id.in_(sess_ids)
+                )
+            )
+            db.execute(delete(ChatSession).where(ChatSession.id.in_(sess_ids)))
+        db.commit()
+        return {"ok": True, "hidden": True}
+
+    if char.owner_id != current_user.id and not current_user.is_admin:
         raise HTTPException(status_code=403, detail="无权删除他人创建的酒馆")
+
+    sess_ids = db.scalars(
+        select(ChatSession.id).where(ChatSession.character_id == char.id)
+    ).all()
+    if sess_ids:
+        db.execute(
+            delete(ChatMessageEntity).where(ChatMessageEntity.chat_id.in_(sess_ids))
+        )
+        db.execute(delete(ChatSession).where(ChatSession.id.in_(sess_ids)))
 
     db.delete(char)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "deleted": True}

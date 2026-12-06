@@ -35,7 +35,22 @@ class QqProfileSideDrawer extends ConsumerWidget {
           topRight: Radius.circular(28),
           bottomRight: Radius.circular(28),
         ),
-        child: Column(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                tokens.surfaceElevated,
+                Color.lerp(
+                  tokens.surfaceElevated,
+                  tokens.homePatternColors.first,
+                  tokens.isDark ? 0.25 : 0.45,
+                )!,
+              ],
+            ),
+          ),
+          child: Column(
           children: [
             // 1. 顶部 B站风个性装扮横幅头图 + 个人名片叠加区
             SizedBox(
@@ -61,10 +76,11 @@ class QqProfileSideDrawer extends ConsumerWidget {
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        stops: const [0.0, 0.48, 1.0],
+                        stops: const [0.0, 0.34, 0.72, 1.0],
                         colors: [
                           Colors.black.withOpacityCompat(0.28),
-                          Colors.black.withOpacityCompat(0.32),
+                          Colors.black.withOpacityCompat(0.24),
+                          tokens.surfaceElevated.withOpacityCompat(0.88),
                           tokens.surfaceElevated,
                         ],
                       ),
@@ -274,14 +290,12 @@ class QqProfileSideDrawer extends ConsumerWidget {
                   _DrawerMenuItem(
                     icon: Icons.auto_stories_rounded,
                     iconColor: const Color(0xFF8B5CF6),
-                    title: '世界书库与馆长上架',
-                    subtitle: '免费领取新角色世界书 / 添加新书入库',
+                    title: '世界书库',
+                    subtitle: '免费领取官方精选角色世界书入库',
                     onTap: () {
                       Navigator.pop(context);
                       if (onSelectHomeTab != null) {
                         onSelectHomeTab!(1);
-                      } else {
-                        context.push('/publish-worldbook');
                       }
                     },
                   ),
@@ -303,6 +317,17 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     onTap: () {
                       Navigator.pop(context);
                       context.push('/import-worldbook');
+                    },
+                  ),
+                  _DrawerMenuItem(
+                    icon: Icons.account_balance_wallet_rounded,
+                    iconColor: const Color(0xFFF59E0B),
+                    title: '我的钱包与兑换券',
+                    subtitle:
+                        '余额 ¥${(user?.walletBalance ?? 0.0).toStringAsFixed(2)} · 官方模型与扣费账单',
+                    onTap: () {
+                      Navigator.pop(context);
+                      context.push('/wallet');
                     },
                   ),
                   _DrawerMenuItem(
@@ -399,6 +424,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
               ),
             ),
           ],
+          ),
         ),
       ),
     );

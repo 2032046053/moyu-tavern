@@ -786,6 +786,15 @@
           <button class="nav-item" data-tab="users" onclick="switchTab('users')">
             <span>👥</span><span>用户管理</span>
           </button>
+          <button class="nav-item" data-tab="finance" onclick="switchTab('finance')">
+            <span>💰</span><span>钱包与财务记账</span>
+          </button>
+          <button class="nav-item" data-tab="vouchers" onclick="switchTab('vouchers')">
+            <span>🎟️</span><span>兑换券管理</span>
+          </button>
+          <button class="nav-item" data-tab="official-models" onclick="switchTab('official-models')">
+            <span>🤖</span><span>官方模型配置</span>
+          </button>
           <button class="nav-item" data-tab="llm" onclick="switchTab('llm')">
             <span>⚙️</span><span>全局模型网关</span>
           </button>
@@ -960,13 +969,146 @@
                 <th>旅人昵称 / 邮箱</th>
                 <th>角色身份</th>
                 <th>账号状态</th>
-                <th>书架资产</th>
+                <th>钱包余额与资产</th>
                 <th>注册时间</th>
                 <th>管理操作</th>
               </tr>
             </thead>
             <tbody id="user-tbody">
               <tr><td colspan="6" class="empty-state">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ────── Tab: 钱包与财务记账 ────── -->
+      <section id="view-finance" class="hidden">
+        <div class="page-header">
+          <div>
+            <h2>钱包与财务收入记账</h2>
+            <p>管理用户充值入账、赠送金额、退款扣回，实时追踪官方模型调用扣费与 KV 缓存命中情况</p>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button class="btn btn-ghost" onclick="loadFinance()">刷新账本</button>
+            <button class="btn btn-primary" onclick="openWalletAdjustModal()">+ 充值 / 赠送 / 退款</button>
+          </div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="label">总充值收入 (RMB)</div>
+            <div class="value" id="fin-recharge" style="color:#58e694;">¥0.00</div>
+            <div class="sub"><span>累计净收入: <b id="fin-net">¥0.00</b></span></div>
+          </div>
+          <div class="stat-card">
+            <div class="label">累计退款支出</div>
+            <div class="value" id="fin-refund" style="color:#ff828e;">¥0.00</div>
+            <div class="sub"><span>赠送与兑换券发放: <b id="fin-gift">¥0.00</b></span></div>
+          </div>
+          <div class="stat-card">
+            <div class="label">官方模型累计消耗</div>
+            <div class="value" id="fin-usage">¥0.00</div>
+            <div class="sub"><span>总调用次数: <b id="fin-calls">0</b> 次</span></div>
+          </div>
+          <div class="stat-card">
+            <div class="label">KV 缓存命中率</div>
+            <div class="value" id="fin-cache-rate" style="color:#60a5fa;">0%</div>
+            <div class="sub"><span>命中 <b id="fin-cache-calls">0</b> 次 / 省费 Token <b id="fin-cached-tok">0</b></span></div>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <input id="fin-search" class="input search-input" type="text" placeholder="搜索用户 / 摘要 / 模型..." onkeydown="if(event.key==='Enter') loadFinance()" />
+            <button class="btn btn-ghost" onclick="loadFinance()">搜索</button>
+            <div class="pill-group" id="fin-filter-pills">
+              <button class="pill-btn active" data-val="all" onclick="setFinFilter('all')">全部流水</button>
+              <button class="pill-btn" data-val="recharge" onclick="setFinFilter('recharge')">充值收入</button>
+              <button class="pill-btn" data-val="gift" onclick="setFinFilter('gift')">赠送</button>
+              <button class="pill-btn" data-val="voucher" onclick="setFinFilter('voucher')">兑换券</button>
+              <button class="pill-btn" data-val="refund" onclick="setFinFilter('refund')">退款</button>
+              <button class="pill-btn" data-val="usage" onclick="setFinFilter('usage')">模型扣费</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-card">
+          <table>
+            <thead>
+              <tr>
+                <th>时间 / 旅人</th>
+                <th>账单类型</th>
+                <th>变动金额</th>
+                <th>变动后余额</th>
+                <th>模型与 Token / 缓存命中情况</th>
+                <th>备注说明</th>
+              </tr>
+            </thead>
+            <tbody id="fin-tbody">
+              <tr><td colspan="6" class="empty-state">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ────── Tab: 兑换券管理 ────── -->
+      <section id="view-vouchers" class="hidden">
+        <div class="page-header">
+          <div>
+            <h2>余额兑换券管理</h2>
+            <p>批量生成单次或多人通用的余额兑换券，用户在 APP 钱包中输入券码即可实时入账</p>
+          </div>
+          <div style="display:flex; gap:10px;">
+            <button class="btn btn-ghost" onclick="loadVouchers()">刷新列表</button>
+            <button class="btn btn-primary" onclick="openVoucherModal()">+ 生成兑换券</button>
+          </div>
+        </div>
+
+        <div class="table-card">
+          <table>
+            <thead>
+              <tr>
+                <th>兑换券码（点击复制）</th>
+                <th>面额</th>
+                <th>领取进度</th>
+                <th>备注说明</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="voucher-tbody">
+              <tr><td colspan="6" class="empty-state">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ────── Tab: 官方模型配置 ────── -->
+      <section id="view-official-models" class="hidden">
+        <div class="page-header">
+          <div>
+            <h2>官方自带模型与定价配置</h2>
+            <p>绑定上游 URL 与 API Key 查询选取模型，设置每百万 Token 输入价、缓存命中价与输出价，APP 用户可直接选用并从钱包自动扣费</p>
+          </div>
+          <div style="display:flex; gap:10px;">
+            <button class="btn btn-ghost" onclick="loadOfficialModels()">刷新列表</button>
+            <button class="btn btn-primary" onclick="openOfficialModelModal()">+ 添加官方模型</button>
+          </div>
+        </div>
+
+        <div class="table-card">
+          <table>
+            <thead>
+              <tr>
+                <th>展示名称 / 模型 ID</th>
+                <th>上游渠道与窗口</th>
+                <th>每百万 Token 定价 (输入 / 缓存命中 / 输出)</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="om-tbody">
+              <tr><td colspan="5" class="empty-state">加载中...</td></tr>
             </tbody>
           </table>
         </div>
@@ -1062,9 +1204,10 @@
             <strong style="font-size:14.5px;">世界书设定词条 (<span id="wb-entry-count">0</span>)</strong>
             <p style="font-size:12px; color:var(--text-sub);">对话提到触发词或勾选「常驻」时自动注入上下文</p>
           </div>
-          <div style="display:flex; gap:8px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <input type="file" id="modal-json-file" accept=".json,application/json" class="hidden" onchange="importEntriesFromJsonFile(event)" />
-            <button type="button" class="btn btn-accent btn-sm" onclick="document.getElementById('modal-json-file').click()">从 JSON 导入词条</button>
+            <button type="button" class="btn btn-accent btn-sm" onclick="document.getElementById('modal-json-file').click()">选择 .json 文件导入</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="openPasteJsonModal()">粘贴 JSON 文本</button>
             <button type="button" class="btn btn-ghost btn-sm" onclick="addWbEntryRow()">+ 添加词条</button>
           </div>
         </div>
@@ -1110,6 +1253,169 @@
       <div class="modal-footer">
         <button class="btn btn-ghost" onclick="closeModal('wb-modal')">取消</button>
         <button class="btn btn-primary" onclick="saveWorldbook()">保存世界书</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════ 弹窗 D：粘贴 JSON 文本导入世界书 / 角色卡 ════════════════════ -->
+  <div id="paste-json-modal" class="modal-backdrop hidden">
+    <div class="modal modal-sm" style="max-width:560px;">
+      <div class="modal-header">
+        <h3>粘贴 JSON 导入（自动识别世界书 + 角色卡）</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('paste-json-modal')">关闭</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:12.5px; color:var(--text-sub); margin-bottom:10px;">
+          支持纯 SillyTavern 世界书 JSON（仅导入词条），也支持 Character Card V2 角色卡 JSON（自动同时导入世界书词条与下方配套角色卡信息）。
+        </p>
+        <textarea id="paste-json-input" class="textarea" style="min-height:190px; font-family:monospace; font-size:12.5px;" placeholder='粘贴包含 "entries" 或 "data" / "character_book" 的 JSON 内容...'></textarea>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeModal('paste-json-modal')">取消</button>
+        <button class="btn btn-primary" onclick="submitPasteJsonImport()">解析并填入表单</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════ 弹窗 E：用户钱包充值 / 赠送 / 退款 ════════════════════ -->
+  <div id="wallet-adjust-modal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3>用户钱包调账（充值 / 赠送 / 退款）</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('wallet-adjust-modal')">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>选择目标用户 *</label>
+          <select id="wa-user-id" class="select"></select>
+        </div>
+        <div class="form-group">
+          <label>账务类型 *</label>
+          <select id="wa-action" class="select">
+            <option value="recharge">充值入账（计入平台收入）</option>
+            <option value="gift">赠送金额（不计入现金收入）</option>
+            <option value="refund">退款扣回（计入退款支出）</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>金额（元 RMB）*</label>
+          <input id="wa-amount" class="input" type="number" step="0.01" min="0.01" placeholder="例如 20.00" />
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label>记账备注（选填）</label>
+          <input id="wa-desc" class="input" type="text" placeholder="例如：微信转账充值 / 新人赠送体验金 / 客服退款" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeModal('wallet-adjust-modal')">取消</button>
+        <button class="btn btn-primary" onclick="submitWalletAdjust()">确认记账</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════ 弹窗 F：生成兑换券 ════════════════════ -->
+  <div id="voucher-modal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3>生成余额兑换券</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('voucher-modal')">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="grid-2">
+          <div class="form-group">
+            <label>单张面额（元）*</label>
+            <input id="vc-amount" class="input" type="number" step="0.01" min="0.01" value="10" />
+          </div>
+          <div class="form-group">
+            <label>生成张数 (1-50)</label>
+            <input id="vc-count" class="input" type="number" min="1" max="50" value="1" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label>每张最多可被多少不同用户兑换</label>
+          <input id="vc-max-uses" class="input" type="number" min="1" max="10000" value="1" />
+        </div>
+        <div class="form-group">
+          <label>自定义券码（仅生成 1 张时有效，留空自动随机）</label>
+          <input id="vc-custom-code" class="input" type="text" placeholder="例如 MOYU-VIP2026" />
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label>备注说明</label>
+          <input id="vc-note" class="input" type="text" placeholder="例如：群活动福利券 / 体验礼包" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeModal('voucher-modal')">取消</button>
+        <button class="btn btn-primary" onclick="submitCreateVouchers()">立即生成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════ 弹窗 G：添加 / 编辑官方自带模型 ════════════════════ -->
+  <div id="official-model-modal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width:660px;">
+      <div class="modal-header">
+        <h3 id="om-modal-title">添加官方自带模型</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('official-model-modal')">关闭</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="om-edit-id" />
+        <div class="grid-2">
+          <div class="form-group">
+            <label>上游 OpenAI 兼容 URL *</label>
+            <input id="om-base-url" class="input" type="text" placeholder="例如 http://127.0.0.1:8317/v1 或 https://api.deepseek.com/v1" />
+          </div>
+          <div class="form-group">
+            <label>上游 API Key <span id="om-key-hint" style="color:var(--primary);"></span></label>
+            <input id="om-api-key" class="input" type="password" placeholder="sk-...（编辑时留空保持原密钥）" />
+          </div>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center; margin-bottom:14px;">
+          <button type="button" class="btn btn-accent btn-sm" onclick="queryUpstreamOfficialModels()">查询上游可用模型</button>
+          <select id="om-fetched-select" class="select hidden" style="flex:1;" onchange="pickQueriedOfficialModel()"></select>
+        </div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label>上游模型 ID (Model Name) *</label>
+            <input id="om-model-name" class="input" type="text" placeholder="例如 claude-3-7-sonnet-20250219" />
+          </div>
+          <div class="form-group">
+            <label>APP 展示名称 *</label>
+            <input id="om-display-name" class="input" type="text" placeholder="例如 官方 Claude 3.7" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label>上下文窗口大小（Tokens，0 则自动识别）</label>
+            <input id="om-ctx" class="input" type="number" min="0" value="0" />
+          </div>
+          <div class="form-group">
+            <label>排序权重（越小越靠前）</label>
+            <input id="om-sort" class="input" type="number" value="100" />
+          </div>
+        </div>
+        <div class="grid-2" style="grid-template-columns: 1fr 1fr 1fr;">
+          <div class="form-group">
+            <label>输入价格（元 / 百万 Token）</label>
+            <input id="om-in-price" class="input" type="number" step="0.01" min="0" value="10" />
+          </div>
+          <div class="form-group">
+            <label>缓存命中输入价（元 / 1M）</label>
+            <input id="om-cache-price" class="input" type="number" step="0.01" min="0" value="1.5" />
+          </div>
+          <div class="form-group">
+            <label>输出价格（元 / 百万 Token）</label>
+            <input id="om-out-price" class="input" type="number" step="0.01" min="0" value="30" />
+          </div>
+        </div>
+        <label class="switch-row">
+          <input type="checkbox" id="om-enabled" checked />
+          <span>立即启用并在 APP「官方自带模型」列表中展示</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeModal('official-model-modal')">取消</button>
+        <button class="btn btn-primary" onclick="saveOfficialModel()">保存官方模型</button>
       </div>
     </div>
   </div>
@@ -1300,12 +1606,15 @@
       document.querySelectorAll('.nav-item').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.tab === tab);
       });
-      ['dashboard', 'worldbooks', 'users', 'llm'].forEach((t) => {
+      ['dashboard', 'worldbooks', 'users', 'finance', 'vouchers', 'official-models', 'llm'].forEach((t) => {
         document.getElementById(`view-${t}`).classList.toggle('hidden', t !== tab);
       });
       if (tab === 'dashboard') loadDashboard();
       if (tab === 'worldbooks') loadWorldbooks();
       if (tab === 'users') loadUsers();
+      if (tab === 'finance') loadFinance();
+      if (tab === 'vouchers') loadVouchers();
+      if (tab === 'official-models') loadOfficialModels();
       if (tab === 'llm') loadSystemLlm();
     }
 
@@ -1551,6 +1860,130 @@
         .filter((e) => e.content.length > 0);
     }
 
+    function extractCharacterCardFromJson(rawObj) {
+      if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) return null;
+      const node = (rawObj.data && typeof rawObj.data === 'object') ? rawObj.data : rawObj;
+      const name = String(node.name || '').trim();
+      const firstMes = String(node.first_mes || node.firstMessage || '').trim();
+      const desc = String(node.description || '').trim();
+      const personality = String(node.personality || '').trim();
+      const scenario = String(node.scenario || '').trim();
+      const creatorNotes = String(node.creator_notes || node.title || '').trim();
+      const tags = Array.isArray(node.tags) ? node.tags.map((t) => String(t).trim()).filter(Boolean) : [];
+
+      // 判断是否包含真实的角色卡信息（区别于仅含 name + entries 的纯世界书）
+      const looksLikeChar = Boolean(
+        name && (firstMes || personality || scenario || (rawObj.spec && String(rawObj.spec).includes('chara_card')))
+      );
+      if (!looksLikeChar) return null;
+
+      const personaParts = [];
+      if (desc) personaParts.push(desc);
+      if (personality) personaParts.push(`【性格特征】\n${personality}`);
+      if (scenario) personaParts.push(`【初始场景】\n${scenario}`);
+
+      return {
+        name,
+        title: creatorNotes ? creatorNotes.split('\n')[0].slice(0, 60) : `${name} 配套角色`,
+        openingMessage: firstMes,
+        systemPersona: personaParts.join('\n\n'),
+        tags,
+        summary: (creatorNotes || desc || scenario).slice(0, 220),
+      };
+    }
+
+    function applyImportedJsonObject(obj, fallbackFileName = '') {
+      const parsedEntries = parseSillyTavernLorebookJson(obj);
+      const parsedChar = extractCharacterCardFromJson(obj);
+
+      if (!parsedEntries.length && !parsedChar) {
+        toast('未在该 JSON 中识别到有效的世界书词条或角色卡数据', 'err');
+        return false;
+      }
+
+      const cleanFallback = fallbackFileName.replace(/\.json$/i, '').trim();
+      const inferredTitle = String(
+        obj?.data?.character_book?.name ||
+        obj?.character_book?.name ||
+        obj?.name ||
+        obj?.data?.name ||
+        cleanFallback ||
+        ''
+      ).trim();
+
+      if (inferredTitle && !document.getElementById('wb-title').value.trim()) {
+        document.getElementById('wb-title').value = parsedChar && !obj?.data?.character_book?.name
+          ? `${inferredTitle} 角色世界书`
+          : inferredTitle;
+      }
+
+      const inferredSummary = String(
+        obj?.data?.character_book?.description ||
+        obj?.description ||
+        (parsedChar ? parsedChar.summary : '')
+      ).trim();
+      if (inferredSummary && !document.getElementById('wb-summary').value.trim()) {
+        document.getElementById('wb-summary').value = inferredSummary.slice(0, 240);
+      }
+
+      if (parsedChar && parsedChar.tags.length) {
+        document.getElementById('wb-tags').value = parsedChar.tags.slice(0, 5).join(', ');
+      }
+
+      if (parsedEntries.length) {
+        editingEntries = parsedEntries;
+      } else if (parsedChar) {
+        // 角色卡 JSON 未内置 character_book 时，自动提炼 1 条常驻核心设定词条以便直接上架
+        editingEntries = [{
+          id: 'imp_char_core',
+          title: `${parsedChar.name} 核心世界观设定`,
+          keywords: '常驻设定',
+          content: parsedChar.systemPersona || parsedChar.openingMessage || `${parsedChar.name} 角色核心设定。`,
+          isConstant: true,
+        }];
+      }
+      renderWbEntryInputs();
+
+      if (parsedChar) {
+        document.getElementById('wb-has-char').checked = true;
+        document.getElementById('wb-char-name').value = parsedChar.name;
+        document.getElementById('wb-char-title').value = parsedChar.title;
+        document.getElementById('wb-char-opening').value = parsedChar.openingMessage;
+        document.getElementById('wb-char-persona').value = parsedChar.systemPersona;
+        toggleBundledCharBox();
+      }
+
+      if (parsedEntries.length && parsedChar) {
+        toast(`已同时导入世界书（${parsedEntries.length} 条词条）与配套角色卡「${parsedChar.name}」`);
+      } else if (parsedChar) {
+        toast(`已导入角色卡「${parsedChar.name}」并生成 1 条核心常驻词条`);
+      } else {
+        toast(`已导入纯世界书，共 ${parsedEntries.length} 条词条`);
+      }
+      return true;
+    }
+
+    function openPasteJsonModal() {
+      document.getElementById('paste-json-input').value = '';
+      document.getElementById('paste-json-modal').classList.remove('hidden');
+    }
+
+    function submitPasteJsonImport() {
+      const raw = document.getElementById('paste-json-input').value.trim();
+      if (!raw) {
+        toast('请先粘贴 JSON 内容', 'err');
+        return;
+      }
+      try {
+        const obj = JSON.parse(raw);
+        if (applyImportedJsonObject(obj)) {
+          closeModal('paste-json-modal');
+        }
+      } catch (err) {
+        toast('JSON 解析失败：' + err.message, 'err');
+      }
+    }
+
     function importEntriesFromJsonFile(event) {
       const file = event.target.files[0];
       event.target.value = '';
@@ -1559,20 +1992,7 @@
       reader.onload = () => {
         try {
           const obj = JSON.parse(reader.result);
-          const parsed = parseSillyTavernLorebookJson(obj);
-          if (!parsed.length) {
-            toast('未在该 JSON 文件中识别到有效词条内容', 'err');
-            return;
-          }
-          editingEntries = parsed;
-          if (!document.getElementById('wb-title').value.trim()) {
-            document.getElementById('wb-title').value = (obj.name || obj?.data?.name || file.name.replace(/\.json$/i, '')).trim();
-          }
-          if (!document.getElementById('wb-summary').value.trim() && obj.description) {
-            document.getElementById('wb-summary').value = String(obj.description).slice(0, 240);
-          }
-          renderWbEntryInputs();
-          toast(`成功解析导入 ${parsed.length} 条世界书词条`);
+          applyImportedJsonObject(obj, file.name);
         } catch (err) {
           toast('JSON 解析失败：' + err.message, 'err');
         }
@@ -1589,22 +2009,7 @@
       reader.onload = () => {
         try {
           const obj = JSON.parse(reader.result);
-          const parsed = parseSillyTavernLorebookJson(obj);
-          if (!parsed.length) {
-            toast('未识别到有效设定词条，请手动填写', 'err');
-            return;
-          }
-          editingEntries = parsed;
-          document.getElementById('wb-title').value = (obj.name || obj?.data?.name || file.name.replace(/\.json$/i, '')).trim();
-          if (obj?.data?.first_mes && obj?.data?.name) {
-            document.getElementById('wb-has-char').checked = true;
-            document.getElementById('wb-char-name').value = obj.data.name;
-            document.getElementById('wb-char-opening').value = obj.data.first_mes;
-            document.getElementById('wb-char-persona').value = obj.data.description || '';
-            toggleBundledCharBox();
-          }
-          renderWbEntryInputs();
-          toast(`已载入《${document.getElementById('wb-title').value}》共 ${parsed.length} 条词条，确认后点击保存即可上架`);
+          applyImportedJsonObject(obj, file.name);
         } catch (err) {
           toast('JSON 解析失败：' + err.message, 'err');
         }
@@ -1769,11 +2174,13 @@
             <td>${roleTag}</td>
             <td>${activeTag}</td>
             <td style="font-size:12.5px; color:var(--text-sub);">
-              已领世界书 <b>${u.downloadedBooksCount}</b> 本 / 自建角色 <b>${u.customCharactersCount}</b> 位
+              <div style="color:#58e694; font-weight:700; margin-bottom:2px;">余额 ¥${Number(u.walletBalance || 0).toFixed(2)}</div>
+              世界书 <b>${u.downloadedBooksCount}</b> 本 / 自建角色 <b>${u.customCharactersCount}</b> 位
             </td>
             <td style="font-size:12px; color:var(--text-muted);">${fmtTime(u.createdAt)}</td>
             <td>
               <div class="row-actions">
+                <button class="btn btn-success btn-sm" onclick="openWalletAdjustModal('${esc(u.id)}')">钱包调账</button>
                 ${blockBtn}
                 <button class="btn btn-ghost btn-sm" onclick="openResetPwdModal('${esc(u.id)}', '${esc(u.nickname)}', '${esc(u.email)}')">重置密码</button>
                 ${adminBtn}
@@ -1927,6 +2334,352 @@
         });
         toast('服务端默认密钥已清空');
         loadSystemLlm();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    /* ─────────────── 5. 钱包财务记账 / 兑换券 / 官方模型配置 ─────────────── */
+    let finFilter = 'all';
+    let officialModelsCache = [];
+    let queriedUpstreamModels = [];
+
+    function setFinFilter(val) {
+      finFilter = val;
+      document.querySelectorAll('#fin-filter-pills .pill-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.val === val);
+      });
+      loadFinance();
+    }
+
+    async function loadFinance() {
+      const q = document.getElementById('fin-search').value.trim();
+      try {
+        const res = await api(`/api/admin/wallet/overview?tx_type=${encodeURIComponent(finFilter)}&q=${encodeURIComponent(q)}`);
+        const s = res.summary || {};
+        document.getElementById('fin-recharge').textContent = `¥${Number(s.totalRecharge || 0).toFixed(2)}`;
+        document.getElementById('fin-net').textContent = `¥${Number(s.netRevenue || 0).toFixed(2)}`;
+        document.getElementById('fin-refund').textContent = `¥${Number(s.totalRefund || 0).toFixed(2)}`;
+        document.getElementById('fin-gift').textContent = `¥${Number(s.totalGiftAndVoucher || 0).toFixed(2)}`;
+        document.getElementById('fin-usage').textContent = `¥${Number(s.totalUsage || 0).toFixed(4)}`;
+        document.getElementById('fin-calls').textContent = s.usageCalls || 0;
+        document.getElementById('fin-cache-rate').textContent = `${Number(s.cacheHitRate || 0).toFixed(1)}%`;
+        document.getElementById('fin-cache-calls').textContent = s.cacheHitCalls || 0;
+        document.getElementById('fin-cached-tok').textContent = s.totalCachedTokens || 0;
+
+        const tbody = document.getElementById('fin-tbody');
+        const list = res.transactions || [];
+        if (!list.length) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty-state">暂无资金流水记录</td></tr>';
+          return;
+        }
+        const typeMeta = {
+          recharge: ['充值收入', 'tag-pub'],
+          gift: ['赠送金额', 'tag-char'],
+          voucher: ['兑换券入账', 'tag-admin'],
+          refund: ['退款扣回', 'tag-blocked'],
+          usage: ['模型扣费', 'tag-unpub'],
+        };
+        tbody.innerHTML = list.map((t) => {
+          const [label, cls] = typeMeta[t.txType] || [t.txType, 'tag-unpub'];
+          const amtColor = t.amount >= 0 ? '#58e694' : '#ff828e';
+          const amtStr = `${t.amount >= 0 ? '+' : ''}¥${Number(t.amount).toFixed(t.txType === 'usage' ? 6 : 2)}`;
+          let detailHtml = '<span style="color:var(--text-muted);">-</span>';
+          if (t.txType === 'usage') {
+            const cacheBadge = t.cacheHit
+              ? `<span class="tag tag-pub" style="margin-left:6px;">⚡ 缓存命中 ${t.cachedTokens} tok</span>`
+              : `<span class="tag tag-unpub" style="margin-left:6px;">未命中缓存</span>`;
+            detailHtml = `
+              <div><b>${esc(t.modelName)}</b>${cacheBadge}</div>
+              <div style="font-size:11.5px; color:var(--text-sub); margin-top:2px;">
+                输入 ${t.promptTokens} (缓存 ${t.cachedTokens}) / 输出 ${t.completionTokens}
+              </div>
+            `;
+          }
+          return `
+            <tr>
+              <td>
+                <div style="font-weight:600;">${esc(t.userNickname || t.userId)}</div>
+                <div style="font-size:11.5px; color:var(--text-muted);">${fmtTime(t.createdAt)}</div>
+              </td>
+              <td><span class="tag ${cls}">${label}</span></td>
+              <td style="font-weight:700; color:${amtColor};">${amtStr}</td>
+              <td>¥${Number(t.balanceAfter || 0).toFixed(4)}</td>
+              <td>${detailHtml}</td>
+              <td style="font-size:12.5px; color:var(--text-sub);">${esc(t.description)}</td>
+            </tr>
+          `;
+        }).join('');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function openWalletAdjustModal(preselectUserId = '') {
+      if (!userCache.length) {
+        try {
+          const res = await api('/api/admin/users');
+          userCache = res.users || [];
+        } catch (_) {}
+      }
+      const sel = document.getElementById('wa-user-id');
+      sel.innerHTML = userCache.map((u) =>
+        `<option value="${esc(u.id)}">${esc(u.nickname)} (${esc(u.email)}) - 余额 ¥${Number(u.walletBalance || 0).toFixed(2)}</option>`
+      ).join('');
+      if (preselectUserId) sel.value = preselectUserId;
+      document.getElementById('wa-amount').value = '';
+      document.getElementById('wa-desc').value = '';
+      document.getElementById('wallet-adjust-modal').classList.remove('hidden');
+    }
+
+    async function submitWalletAdjust() {
+      const userId = document.getElementById('wa-user-id').value;
+      const action = document.getElementById('wa-action').value;
+      const amount = parseFloat(document.getElementById('wa-amount').value);
+      const description = document.getElementById('wa-desc').value.trim();
+      if (!userId || isNaN(amount) || amount <= 0) {
+        toast('请选择用户并输入大于 0 的金额', 'err');
+        return;
+      }
+      try {
+        const res = await api('/api/admin/wallet/adjust', {
+          method: 'POST',
+          body: JSON.stringify({ userId, action, amount, description }),
+        });
+        toast(`记账成功，该用户最新余额 ¥${Number(res.balance).toFixed(2)}`);
+        closeModal('wallet-adjust-modal');
+        loadUsers();
+        loadFinance();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function loadVouchers() {
+      try {
+        const res = await api('/api/admin/vouchers');
+        const list = res.vouchers || [];
+        const tbody = document.getElementById('voucher-tbody');
+        if (!list.length) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty-state">暂无兑换券，点击右上角「生成兑换券」</td></tr>';
+          return;
+        }
+        tbody.innerHTML = list.map((v) => `
+          <tr>
+            <td>
+              <code style="cursor:pointer; font-weight:700; color:var(--primary); font-size:13.5px;" title="点击复制" onclick="navigator.clipboard.writeText('${esc(v.code)}'); toast('已复制券码 ${esc(v.code)}')">${esc(v.code)}</code>
+            </td>
+            <td style="font-weight:700; color:#58e694;">¥${Number(v.amount).toFixed(2)}</td>
+            <td>${v.usedCount} / ${v.maxUses}</td>
+            <td style="font-size:12.5px; color:var(--text-sub);">${esc(v.note || '-')}</td>
+            <td>${v.isActive ? '<span class="tag tag-pub">生效中</span>' : '<span class="tag tag-unpub">已停用</span>'}</td>
+            <td>
+              <div class="row-actions">
+                <button class="btn btn-ghost btn-sm" onclick="navigator.clipboard.writeText('${esc(v.code)}'); toast('已复制券码')">复制</button>
+                <button class="btn ${v.isActive ? 'btn-warning' : 'btn-success'} btn-sm" onclick="toggleVoucher('${esc(v.id)}', ${!v.isActive})">${v.isActive ? '停用' : '启用'}</button>
+                <button class="btn btn-danger btn-sm" onclick="deleteVoucher('${esc(v.id)}')">删除</button>
+              </div>
+            </td>
+          </tr>
+        `).join('');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    function openVoucherModal() {
+      document.getElementById('vc-amount').value = '10';
+      document.getElementById('vc-count').value = '1';
+      document.getElementById('vc-max-uses').value = '1';
+      document.getElementById('vc-custom-code').value = '';
+      document.getElementById('vc-note').value = '';
+      document.getElementById('voucher-modal').classList.remove('hidden');
+    }
+
+    async function submitCreateVouchers() {
+      const amount = parseFloat(document.getElementById('vc-amount').value);
+      const count = parseInt(document.getElementById('vc-count').value, 10) || 1;
+      const maxUses = parseInt(document.getElementById('vc-max-uses').value, 10) || 1;
+      const customCode = document.getElementById('vc-custom-code').value.trim();
+      const note = document.getElementById('vc-note').value.trim();
+      if (isNaN(amount) || amount <= 0) {
+        toast('请输入有效面额', 'err');
+        return;
+      }
+      try {
+        const res = await api('/api/admin/vouchers', {
+          method: 'POST',
+          body: JSON.stringify({ amount, count, maxUses, customCode, note }),
+        });
+        toast(`已成功生成 ${(res.vouchers || []).length} 张兑换券`);
+        closeModal('voucher-modal');
+        loadVouchers();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function toggleVoucher(id, nextActive) {
+      try {
+        await api(`/api/admin/vouchers/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ isActive: nextActive }),
+        });
+        loadVouchers();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function deleteVoucher(id) {
+      if (!confirm('确定删除该兑换券吗？')) return;
+      try {
+        await api(`/api/admin/vouchers/${id}`, { method: 'DELETE' });
+        toast('兑换券已删除');
+        loadVouchers();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function loadOfficialModels() {
+      try {
+        const res = await api('/api/admin/official-models');
+        officialModelsCache = res.models || [];
+        const tbody = document.getElementById('om-tbody');
+        if (!officialModelsCache.length) {
+          tbody.innerHTML = '<tr><td colspan="5" class="empty-state">暂未配置官方自带模型，点击右上角「添加官方模型」绑定 URL 与 Key</td></tr>';
+          return;
+        }
+        tbody.innerHTML = officialModelsCache.map((m) => `
+          <tr>
+            <td>
+              <div style="font-weight:700;">${esc(m.displayName)}</div>
+              <div style="font-size:12px; color:var(--text-sub);">${esc(m.modelName)}</div>
+            </td>
+            <td>
+              <div style="font-size:12px; color:var(--text-sub);">${esc(m.baseUrl)}</div>
+              <div style="font-size:11.5px; color:var(--text-muted);">窗口 ${Math.round(m.contextLimitTokens / 1024)}K | Key: ${esc(m.maskedApiKey || '未填')}</div>
+            </td>
+            <td style="font-size:12.5px;">
+              输入 <b>¥${m.inputPricePerM}</b> / <span style="color:#58e694;">缓存命中 <b>¥${m.cachedInputPricePerM}</b></span> / 输出 <b>¥${m.outputPricePerM}</b> <span style="color:var(--text-muted);">/1M</span>
+            </td>
+            <td>${m.isEnabled ? '<span class="tag tag-pub">已启用</span>' : '<span class="tag tag-unpub">已停用</span>'}</td>
+            <td>
+              <div class="row-actions">
+                <button class="btn btn-ghost btn-sm" onclick="openOfficialModelModal('${esc(m.id)}')">编辑</button>
+                <button class="btn btn-danger btn-sm" onclick="deleteOfficialModel('${esc(m.id)}')">删除</button>
+              </div>
+            </td>
+          </tr>
+        `).join('');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    function openOfficialModelModal(modelId = '') {
+      const m = modelId ? officialModelsCache.find((x) => x.id === modelId) : null;
+      document.getElementById('om-modal-title').textContent = m ? '编辑官方模型配置与定价' : '添加官方自带模型';
+      document.getElementById('om-edit-id').value = m ? m.id : '';
+      document.getElementById('om-base-url').value = m ? m.baseUrl : '';
+      document.getElementById('om-api-key').value = '';
+      document.getElementById('om-key-hint').textContent = m && m.hasApiKey ? `(已配置 ${m.maskedApiKey})` : '';
+      document.getElementById('om-model-name').value = m ? m.modelName : '';
+      document.getElementById('om-display-name').value = m ? m.displayName : '';
+      document.getElementById('om-ctx').value = m ? m.contextLimitTokens : 0;
+      document.getElementById('om-sort').value = m ? m.sortOrder : 100;
+      document.getElementById('om-in-price').value = m ? m.inputPricePerM : 10;
+      document.getElementById('om-cache-price').value = m ? m.cachedInputPricePerM : 1.5;
+      document.getElementById('om-out-price').value = m ? m.outputPricePerM : 30;
+      document.getElementById('om-enabled').checked = m ? Boolean(m.isEnabled) : true;
+      document.getElementById('om-fetched-select').classList.add('hidden');
+      document.getElementById('official-model-modal').classList.remove('hidden');
+    }
+
+    async function queryUpstreamOfficialModels() {
+      const baseUrl = document.getElementById('om-base-url').value.trim();
+      const apiKey = document.getElementById('om-api-key').value.trim();
+      if (!baseUrl) {
+        toast('请先填写上游 URL', 'err');
+        return;
+      }
+      try {
+        const res = await api('/api/admin/official-models/query', {
+          method: 'POST',
+          body: JSON.stringify({ baseUrl, apiKey }),
+        });
+        queriedUpstreamModels = res.models || [];
+        if (res.baseUrl) document.getElementById('om-base-url').value = res.baseUrl;
+        const sel = document.getElementById('om-fetched-select');
+        sel.innerHTML = '<option value="">-- 请选择上游模型 --</option>' + queriedUpstreamModels.map((item) =>
+          `<option value="${esc(item.id)}">${esc(item.id)} (${Math.round(item.contextTokens / 1024)}K)</option>`
+        ).join('');
+        sel.classList.remove('hidden');
+        toast(`已查到 ${queriedUpstreamModels.length} 个上游模型，请在右侧下拉框选取`);
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    function pickQueriedOfficialModel() {
+      const id = document.getElementById('om-fetched-select').value;
+      if (!id) return;
+      const found = queriedUpstreamModels.find((x) => x.id === id);
+      document.getElementById('om-model-name').value = id;
+      if (!document.getElementById('om-display-name').value.trim()) {
+        document.getElementById('om-display-name').value = `官方 ${id}`;
+      }
+      if (found && found.contextTokens) {
+        document.getElementById('om-ctx').value = found.contextTokens;
+      }
+    }
+
+    async function saveOfficialModel() {
+      const editId = document.getElementById('om-edit-id').value.trim();
+      const payload = {
+        displayName: document.getElementById('om-display-name').value.trim(),
+        modelName: document.getElementById('om-model-name').value.trim(),
+        baseUrl: document.getElementById('om-base-url').value.trim(),
+        apiKey: document.getElementById('om-api-key').value.trim(),
+        contextLimitTokens: parseInt(document.getElementById('om-ctx').value, 10) || 0,
+        sortOrder: parseInt(document.getElementById('om-sort').value, 10) || 100,
+        inputPricePerM: parseFloat(document.getElementById('om-in-price').value) || 0,
+        cachedInputPricePerM: parseFloat(document.getElementById('om-cache-price').value) || 0,
+        outputPricePerM: parseFloat(document.getElementById('om-out-price').value) || 0,
+        isEnabled: document.getElementById('om-enabled').checked,
+      };
+      if (!payload.displayName || !payload.modelName || !payload.baseUrl) {
+        toast('请填写完整的展示名、模型 ID 与上游 URL', 'err');
+        return;
+      }
+      try {
+        if (editId) {
+          await api(`/api/admin/official-models/${editId}`, {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+          });
+          toast('官方模型配置已更新');
+        } else {
+          await api('/api/admin/official-models', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          toast('官方模型已添加');
+        }
+        closeModal('official-model-modal');
+        loadOfficialModels();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function deleteOfficialModel(id) {
+      if (!confirm('确定删除该官方模型配置吗？')) return;
+      try {
+        await api(`/api/admin/official-models/${id}`, { method: 'DELETE' });
+        toast('官方模型已删除');
+        loadOfficialModels();
       } catch (err) {
         toast(err.message, 'err');
       }

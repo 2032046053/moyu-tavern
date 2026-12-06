@@ -1,22 +1,31 @@
 import json
 from pathlib import Path
+import secrets
+import string
 from typing import Any, Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+import httpx
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import hash_password, require_admin_user
+from ..engine.model_context import infer_model_context_tokens
 from ..models.entities import (
     Character,
     ChatMessageEntity,
     ChatSession,
+    OfficialModel,
+    RedeemVoucher,
     User,
     UserWorldbookDownload,
+    VoucherRedemption,
+    WalletTransaction,
     WorldbookPackage,
 )
+from .wallet_routes import serialize_wallet_tx
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -359,6 +368,8 @@ def _serialize_admin_user(
         "statusText": u.status_text,
         "isAdmin": u.is_admin,
         "isActive": u.is_active,
+        "walletBalance": round(float(u.wallet_balance or 0.0), 4),
+        "llmChannelMode": u.llm_channel_mode or "custom",
         "hasCustomLlm": bool(u.custom_llm_api_key),
         "downloadedBooksCount": wb_counts.get(u.id, 0),
         "customCharactersCount": char_counts.get(u.id, 0),
@@ -607,3 +618,497 @@ def admin_update_system_llm(
         pass
 
     return admin_get_system_llm(_)
+
+
+# ───────────────────────── 5. 钱包财务记账、充值、赠送、退款 ─────────────────────────
+
+
+class AdminWalletAdjustRequest(BaseModel):
+    userId: str
+    action: str = Field(pattern="^(recharge|gift|refund)$")
+    amount: float = Field(gt=0)
+    description: str = ""
+
+
+class AdminCreateVoucherRequest(BaseModel):
+    amount: float = Field(gt=0)
+    count: int = Field(default=1, ge=1, le=50)
+    maxUses: int = Field(default=1, ge=1, le=10000)
+    customCode: str = ""
+    note: str = ""
+
+
+class AdminToggleVoucherRequest(BaseModel):
+    isActive: bool
+
+
+class AdminQueryUpstreamModelsRequest(BaseModel):
+    baseUrl: str
+    apiKey: str = ""
+
+
+class AdminUpsertOfficialModelRequest(BaseModel):
+    displayName: str = Field(min_length=1, max_length=120)
+    modelName: str = Field(min_length=1, max_length=160)
+    baseUrl: str = Field(min_length=3, max_length=256)
+    apiKey: str = ""
+    contextLimitTokens: int = 0
+    inputPricePerM: float = Field(default=10.0, ge=0)
+    cachedInputPricePerM: float = Field(default=2.0, ge=0)
+    outputPricePerM: float = Field(default=30.0, ge=0)
+    isEnabled: bool = True
+    sortOrder: int = 100
+
+
+@router.get("/wallet/overview")
+def admin_wallet_overview(
+    tx_type: str = Query(default="all"),
+    q: str = Query(default=""),
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    total_recharge = float(
+        db.scalar(
+            select(func.sum(WalletTransaction.amount)).where(
+                WalletTransaction.tx_type == "recharge"
+            )
+        )
+        or 0.0
+    )
+    total_refund = abs(
+        float(
+            db.scalar(
+                select(func.sum(WalletTransaction.amount)).where(
+                    WalletTransaction.tx_type == "refund"
+                )
+            )
+            or 0.0
+        )
+    )
+    total_gift_voucher = float(
+        db.scalar(
+            select(func.sum(WalletTransaction.amount)).where(
+                WalletTransaction.tx_type.in_(["gift", "voucher"])
+            )
+        )
+        or 0.0
+    )
+    total_usage = abs(
+        float(
+            db.scalar(
+                select(func.sum(WalletTransaction.amount)).where(
+                    WalletTransaction.tx_type == "usage"
+                )
+            )
+            or 0.0
+        )
+    )
+    usage_calls = int(
+        db.scalar(
+            select(func.count(WalletTransaction.id)).where(
+                WalletTransaction.tx_type == "usage"
+            )
+        )
+        or 0
+    )
+    cache_hit_calls = int(
+        db.scalar(
+            select(func.count(WalletTransaction.id)).where(
+                WalletTransaction.tx_type == "usage",
+                WalletTransaction.cache_hit.is_(True),
+            )
+        )
+        or 0
+    )
+    total_cached_tokens = int(
+        db.scalar(
+            select(func.sum(WalletTransaction.cached_tokens)).where(
+                WalletTransaction.tx_type == "usage"
+            )
+        )
+        or 0
+    )
+    total_prompt_tokens = int(
+        db.scalar(
+            select(func.sum(WalletTransaction.prompt_tokens)).where(
+                WalletTransaction.tx_type == "usage"
+            )
+        )
+        or 0
+    )
+
+    stmt = select(WalletTransaction).order_by(WalletTransaction.created_at.desc())
+    if tx_type in ("recharge", "gift", "voucher", "refund", "usage"):
+        stmt = stmt.where(WalletTransaction.tx_type == tx_type)
+
+    rows = db.scalars(stmt.limit(200)).all()
+    user_ids = {t.user_id for t in rows}
+    users_map: Dict[str, Dict[str, str]] = {}
+    if user_ids:
+        for u in db.scalars(select(User).where(User.id.in_(user_ids))).all():
+            users_map[u.id] = {"nickname": u.nickname, "email": u.email}
+
+    kw = q.strip().lower()
+    tx_list = []
+    for t in rows:
+        uinfo = users_map.get(t.user_id, {"nickname": "", "email": ""})
+        if kw:
+            hay = f"{uinfo['nickname']} {uinfo['email']} {t.description} {t.model_name}".lower()
+            if kw not in hay:
+                continue
+        tx_list.append(serialize_wallet_tx(t, uinfo))
+
+    return {
+        "summary": {
+            "totalRecharge": round(total_recharge, 4),
+            "totalRefund": round(total_refund, 4),
+            "netRevenue": round(total_recharge - total_refund, 4),
+            "totalGiftAndVoucher": round(total_gift_voucher, 4),
+            "totalUsage": round(total_usage, 4),
+            "usageCalls": usage_calls,
+            "cacheHitCalls": cache_hit_calls,
+            "cacheHitRate": round(
+                (cache_hit_calls / usage_calls * 100.0) if usage_calls else 0.0, 1
+            ),
+            "totalPromptTokens": total_prompt_tokens,
+            "totalCachedTokens": total_cached_tokens,
+        },
+        "transactions": tx_list,
+    }
+
+
+@router.post("/wallet/adjust")
+def admin_adjust_user_wallet(
+    req: AdminWalletAdjustRequest,
+    admin_user: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    target = db.get(User, req.userId)
+    if not target:
+        raise HTTPException(status_code=404, detail="目标用户不存在")
+
+    amt = round(float(req.amount), 4)
+    current_bal = float(target.wallet_balance or 0.0)
+
+    if req.action == "refund":
+        if current_bal < amt:
+            raise HTTPException(
+                status_code=400,
+                detail=f"用户当前余额（¥{current_bal:.4f}）不足以扣回退款金额 ¥{amt:.4f}",
+            )
+        delta = -amt
+        default_desc = f"管理员退款扣回（操作人：{admin_user.nickname}）"
+    elif req.action == "gift":
+        delta = amt
+        default_desc = f"管理员赠送余额（操作人：{admin_user.nickname}）"
+    else:
+        delta = amt
+        default_desc = f"管理员钱包充值入账（操作人：{admin_user.nickname}）"
+
+    new_bal = round(max(0.0, current_bal + delta), 4)
+    target.wallet_balance = new_bal
+
+    tx = WalletTransaction(
+        user_id=target.id,
+        tx_type=req.action,
+        amount=delta,
+        balance_after=new_bal,
+        description=req.description.strip() or default_desc,
+        operator_id=admin_user.id,
+    )
+    db.add(tx)
+    db.commit()
+    db.refresh(target)
+    db.refresh(tx)
+    return {
+        "ok": True,
+        "balance": new_bal,
+        "transaction": serialize_wallet_tx(
+            tx, {"nickname": target.nickname, "email": target.email}
+        ),
+    }
+
+
+# ───────────────────────── 6. 兑换券管理 ─────────────────────────
+
+
+def _gen_voucher_code() -> str:
+    alphabet = string.ascii_uppercase + string.digits
+    part1 = "".join(secrets.choice(alphabet) for _ in range(4))
+    part2 = "".join(secrets.choice(alphabet) for _ in range(4))
+    return f"MOYU-{part1}-{part2}"
+
+
+def _serialize_voucher(v: RedeemVoucher) -> Dict[str, Any]:
+    return {
+        "id": v.id,
+        "code": v.code,
+        "amount": round(float(v.amount or 0.0), 4),
+        "maxUses": v.max_uses,
+        "usedCount": v.used_count,
+        "isActive": v.is_active,
+        "note": v.note,
+        "createdAt": v.created_at.isoformat(),
+    }
+
+
+@router.get("/vouchers")
+def admin_list_vouchers(
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    rows = db.scalars(
+        select(RedeemVoucher).order_by(RedeemVoucher.created_at.desc())
+    ).all()
+    return {"vouchers": [_serialize_voucher(v) for v in rows]}
+
+
+@router.post("/vouchers")
+def admin_create_vouchers(
+    req: AdminCreateVoucherRequest,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    created: List[RedeemVoucher] = []
+    if req.customCode.strip() and req.count == 1:
+        code = req.customCode.strip().upper()
+        if db.scalar(select(RedeemVoucher.id).where(RedeemVoucher.code == code)):
+            raise HTTPException(status_code=409, detail="该兑换券码已存在")
+        v = RedeemVoucher(
+            code=code,
+            amount=round(float(req.amount), 4),
+            max_uses=req.maxUses,
+            note=req.note.strip(),
+            is_active=True,
+        )
+        db.add(v)
+        created.append(v)
+    else:
+        for _ in range(req.count):
+            code = _gen_voucher_code()
+            while db.scalar(select(RedeemVoucher.id).where(RedeemVoucher.code == code)):
+                code = _gen_voucher_code()
+            v = RedeemVoucher(
+                code=code,
+                amount=round(float(req.amount), 4),
+                max_uses=req.maxUses,
+                note=req.note.strip(),
+                is_active=True,
+            )
+            db.add(v)
+            created.append(v)
+
+    db.commit()
+    for v in created:
+        db.refresh(v)
+    return {"vouchers": [_serialize_voucher(v) for v in created]}
+
+
+@router.patch("/vouchers/{voucher_id}")
+def admin_toggle_voucher(
+    voucher_id: str,
+    req: AdminToggleVoucherRequest,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    v = db.get(RedeemVoucher, voucher_id)
+    if not v:
+        raise HTTPException(status_code=404, detail="兑换券不存在")
+    v.is_active = req.isActive
+    db.commit()
+    db.refresh(v)
+    return {"voucher": _serialize_voucher(v)}
+
+
+@router.delete("/vouchers/{voucher_id}")
+def admin_delete_voucher(
+    voucher_id: str,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    v = db.get(RedeemVoucher, voucher_id)
+    if not v:
+        raise HTTPException(status_code=404, detail="兑换券不存在")
+    db.execute(
+        delete(VoucherRedemption).where(VoucherRedemption.voucher_id == voucher_id)
+    )
+    db.delete(v)
+    db.commit()
+    return {"ok": True}
+
+
+# ───────────────────────── 7. 官方自带模型配置与每百万 Token 定价 ─────────────────────────
+
+
+def _serialize_admin_official_model(m: OfficialModel) -> Dict[str, Any]:
+    masked = ""
+    if m.api_key:
+        k = m.api_key.strip()
+        masked = f"{k[:6]}...{k[-4:]}" if len(k) > 10 else "已配置"
+    return {
+        "id": m.id,
+        "displayName": m.display_name,
+        "modelName": m.model_name,
+        "baseUrl": m.base_url,
+        "hasApiKey": bool(m.api_key.strip()),
+        "maskedApiKey": masked,
+        "contextLimitTokens": m.context_limit_tokens,
+        "inputPricePerM": round(float(m.input_price_per_m or 0.0), 4),
+        "cachedInputPricePerM": round(float(m.cached_input_price_per_m or 0.0), 4),
+        "outputPricePerM": round(float(m.output_price_per_m or 0.0), 4),
+        "isEnabled": m.is_enabled,
+        "sortOrder": m.sort_order,
+        "createdAt": m.created_at.isoformat(),
+    }
+
+
+@router.post("/official-models/query")
+async def admin_query_upstream_models(
+    req: AdminQueryUpstreamModelsRequest,
+    _: User = Depends(require_admin_user),
+):
+    raw_url = req.baseUrl.strip().rstrip("/")
+    if not raw_url:
+        raise HTTPException(status_code=400, detail="请先输入上游接口 URL")
+    if raw_url.endswith("/chat/completions"):
+        raw_url = raw_url[: -len("/chat/completions")]
+    elif raw_url.endswith("/models"):
+        raw_url = raw_url[: -len("/models")]
+
+    endpoints = [f"{raw_url}/models"]
+    if not raw_url.endswith("/v1"):
+        endpoints.append(f"{raw_url}/v1/models")
+
+    headers = {"Accept": "application/json"}
+    if req.apiKey.strip():
+        headers["Authorization"] = f"Bearer {req.apiKey.strip()}"
+
+    payload = None
+    last_err = ""
+    async with httpx.AsyncClient(timeout=18.0, follow_redirects=True) as client:
+        for ep in endpoints:
+            try:
+                resp = await client.get(ep, headers=headers)
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    if ep.endswith("/v1/models") and not raw_url.endswith("/v1"):
+                        raw_url = f"{raw_url}/v1"
+                    break
+                last_err = f"HTTP {resp.status_code}"
+            except Exception as exc:
+                last_err = str(exc)
+
+    if payload is None:
+        raise HTTPException(
+            status_code=502,
+            detail=f"查询上游模型失败（{last_err or '连接异常'}）",
+        )
+
+    items = payload.get("data", []) if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+    models = []
+    seen = set()
+    for item in items:
+        mid = (
+            item.strip()
+            if isinstance(item, str)
+            else str(item.get("id") or item.get("name") or "").strip()
+            if isinstance(item, dict)
+            else ""
+        )
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        models.append(
+            {
+                "id": mid,
+                "contextTokens": infer_model_context_tokens(mid),
+            }
+        )
+    models.sort(key=lambda x: x["id"].lower())
+    return {"models": models, "baseUrl": raw_url}
+
+
+@router.get("/official-models")
+def admin_list_official_models(
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    rows = db.scalars(
+        select(OfficialModel).order_by(
+            OfficialModel.sort_order.asc(), OfficialModel.created_at.desc()
+        )
+    ).all()
+    return {"models": [_serialize_admin_official_model(m) for m in rows]}
+
+
+@router.post("/official-models")
+def admin_create_official_model(
+    req: AdminUpsertOfficialModelRequest,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    ctx = (
+        int(req.contextLimitTokens)
+        if req.contextLimitTokens > 0
+        else infer_model_context_tokens(req.modelName)
+    )
+    m = OfficialModel(
+        display_name=req.displayName.strip(),
+        model_name=req.modelName.strip(),
+        base_url=req.baseUrl.strip().rstrip("/"),
+        api_key=req.apiKey.strip(),
+        context_limit_tokens=ctx,
+        input_price_per_m=round(float(req.inputPricePerM), 4),
+        cached_input_price_per_m=round(float(req.cachedInputPricePerM), 4),
+        output_price_per_m=round(float(req.outputPricePerM), 4),
+        is_enabled=req.isEnabled,
+        sort_order=req.sortOrder,
+    )
+    db.add(m)
+    db.commit()
+    db.refresh(m)
+    return {"model": _serialize_admin_official_model(m)}
+
+
+@router.put("/official-models/{model_id}")
+def admin_update_official_model(
+    model_id: str,
+    req: AdminUpsertOfficialModelRequest,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    m = db.get(OfficialModel, model_id)
+    if not m:
+        raise HTTPException(status_code=404, detail="官方模型不存在")
+    m.display_name = req.displayName.strip()
+    m.model_name = req.modelName.strip()
+    m.base_url = req.baseUrl.strip().rstrip("/")
+    if req.apiKey.strip():
+        m.api_key = req.apiKey.strip()
+    m.context_limit_tokens = (
+        int(req.contextLimitTokens)
+        if req.contextLimitTokens > 0
+        else infer_model_context_tokens(req.modelName)
+    )
+    m.input_price_per_m = round(float(req.inputPricePerM), 4)
+    m.cached_input_price_per_m = round(float(req.cachedInputPricePerM), 4)
+    m.output_price_per_m = round(float(req.outputPricePerM), 4)
+    m.is_enabled = req.isEnabled
+    m.sort_order = req.sortOrder
+    db.commit()
+    db.refresh(m)
+    return {"model": _serialize_admin_official_model(m)}
+
+
+@router.delete("/official-models/{model_id}")
+def admin_delete_official_model(
+    model_id: str,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    m = db.get(OfficialModel, model_id)
+    if not m:
+        raise HTTPException(status_code=404, detail="官方模型不存在")
+    db.delete(m)
+    db.commit()
+    return {"ok": True}

@@ -33,8 +33,11 @@ class ChatSessionState {
     this.embeddedConstantCount = 0,
     this.embeddedSelectiveCount = 0,
     this.temperature = 0.85,
-    this.contextTokensUsed = 1280,
-    this.contextTokensLimit = 16384,
+    this.activeModelName = '默认模型',
+    this.modelContextLimit = 131072,
+    this.contextTokensUsed = 640,
+    this.contextTokensLimit = 131072,
+    this.autoContextLimit = true,
     this.isGenerating = false,
   });
 
@@ -48,8 +51,11 @@ class ChatSessionState {
   final int embeddedConstantCount;
   final int embeddedSelectiveCount;
   final double temperature;
+  final String activeModelName;
+  final int modelContextLimit;
   final int contextTokensUsed;
   final int contextTokensLimit;
+  final bool autoContextLimit;
   final bool isGenerating;
 
   /// 当前会话静态区（常驻前缀）总词条数
@@ -73,7 +79,11 @@ class ChatSessionState {
     int? embeddedConstantCount,
     int? embeddedSelectiveCount,
     double? temperature,
+    String? activeModelName,
+    int? modelContextLimit,
     int? contextTokensUsed,
+    int? contextTokensLimit,
+    bool? autoContextLimit,
     bool? isGenerating,
   }) {
     return ChatSessionState(
@@ -90,8 +100,11 @@ class ChatSessionState {
       embeddedSelectiveCount:
           embeddedSelectiveCount ?? this.embeddedSelectiveCount,
       temperature: temperature ?? this.temperature,
+      activeModelName: activeModelName ?? this.activeModelName,
+      modelContextLimit: modelContextLimit ?? this.modelContextLimit,
       contextTokensUsed: contextTokensUsed ?? this.contextTokensUsed,
-      contextTokensLimit: contextTokensLimit,
+      contextTokensLimit: contextTokensLimit ?? this.contextTokensLimit,
+      autoContextLimit: autoContextLimit ?? this.autoContextLimit,
       isGenerating: isGenerating ?? this.isGenerating,
     );
   }
@@ -256,6 +269,19 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         remoteChatId: chatObj?['id']?.toString(),
         temperature:
             (chatObj?['temperature'] as num?)?.toDouble() ?? state.temperature,
+        activeModelName:
+            (chatObj?['activeModel'] ?? state.activeModelName).toString(),
+        modelContextLimit:
+            (chatObj?['modelContextLimit'] as num?)?.toInt() ??
+                state.modelContextLimit,
+        contextTokensLimit:
+            (chatObj?['contextLimitTokens'] as num?)?.toInt() ??
+                state.contextTokensLimit,
+        autoContextLimit:
+            chatObj?['autoContextLimit'] as bool? ?? state.autoContextLimit,
+        contextTokensUsed:
+            (chatObj?['contextTokensUsed'] as num?)?.toInt() ??
+                state.contextTokensUsed,
         messages: parsedMsgs.isEmpty ? state.messages : parsedMsgs,
         lorebooks: parsedLbs,
         boundWorldbooks: rawBound is List
@@ -361,6 +387,12 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       state = state.copyWith(
         messages: [...state.messages, userMsg, aiMsg],
         activeTaskId: taskId,
+        contextTokensUsed:
+            (res['contextTokensUsed'] as num?)?.toInt() ??
+                state.contextTokensUsed,
+        contextTokensLimit:
+            (res['contextLimitTokens'] as num?)?.toInt() ??
+                state.contextTokensLimit,
         isGenerating: true,
       );
 
@@ -698,6 +730,36 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         '/api/chats/${state.remoteChatId}/settings',
         {'temperature': clamped},
       ).catchError((_) => const <String, dynamic>{});
+    }
+  }
+
+  /// 设置会话上下文预算（0 表示自动跟随当前模型最大窗口，如 1M / 512K / 200K / 128K）
+  Future<void> setContextLimitTokens(int limitTokens) async {
+    final isAuto = limitTokens <= 0;
+    final nextLimit = isAuto ? state.modelContextLimit : limitTokens;
+    state = state.copyWith(
+      autoContextLimit: isAuto,
+      contextTokensLimit: nextLimit,
+    );
+    if (TavernApiClient.instance.hasToken && state.remoteChatId != null) {
+      try {
+        final res = await TavernApiClient.instance.patchJson(
+          '/api/chats/${state.remoteChatId}/settings',
+          {'contextLimitTokens': isAuto ? 0 : limitTokens},
+        );
+        if (!mounted) return;
+        state = state.copyWith(
+          activeModelName:
+              (res['activeModel'] ?? state.activeModelName).toString(),
+          modelContextLimit:
+              (res['modelContextLimit'] as num?)?.toInt() ??
+                  state.modelContextLimit,
+          contextTokensLimit:
+              (res['contextLimitTokens'] as num?)?.toInt() ?? nextLimit,
+          autoContextLimit:
+              res['autoContextLimit'] as bool? ?? isAuto,
+        );
+      } catch (_) {}
     }
   }
 

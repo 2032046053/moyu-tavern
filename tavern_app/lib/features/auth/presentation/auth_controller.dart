@@ -6,6 +6,34 @@ import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../worldbook/presentation/worldbook_controller.dart';
 
+/// 上游模型条目（含模型 ID 与自动识别的上下文窗口大小）
+@immutable
+class LlmModelOption {
+  const LlmModelOption({
+    required this.id,
+    required this.contextTokens,
+  });
+
+  final String id;
+  final int contextTokens;
+
+  String get contextBadge {
+    if (contextTokens >= 1000000) {
+      final m = contextTokens / 1048576.0;
+      return (m - m.round()).abs() < 0.08
+          ? '${m.round()}M'
+          : '${m.toStringAsFixed(1)}M';
+    }
+    if (contextTokens == 200000) return '200K';
+    if (contextTokens >= 10000) {
+      final k = contextTokens / 1024.0;
+      if ((k - k.round()).abs() < 0.5) return '${k.round()}K';
+      return '${(contextTokens / 1000.0).round()}K';
+    }
+    return '${(contextTokens / 1000.0).toStringAsFixed(0)}K';
+  }
+}
+
 /// 当前登录用户与玩家人设（{{user}}）信息
 @immutable
 class TavernUser {
@@ -21,6 +49,10 @@ class TavernUser {
     this.hasCustomLlm = false,
     this.customLlmBaseUrl = '',
     this.customLlmModel = '',
+    this.availableLlmModels = const [],
+    this.walletBalance = 0.0,
+    this.llmChannelMode = 'custom',
+    this.officialModelId = '',
   });
 
   final String id;
@@ -34,9 +66,20 @@ class TavernUser {
   final bool hasCustomLlm;
   final String customLlmBaseUrl;
   final String customLlmModel;
+  final List<String> availableLlmModels;
+  final double walletBalance;
+  final String llmChannelMode;
+  final String officialModelId;
 
   factory TavernUser.fromJson(Map<String, dynamic> json) {
     final rawAvatar = (json['avatarUrl'] ?? '').toString().trim();
+    final rawModels = json['availableLlmModels'];
+    final parsedModels = rawModels is List
+        ? rawModels
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList()
+        : const <String>[];
     return TavernUser(
       id: (json['id'] ?? '').toString(),
       nickname: (json['nickname'] ?? '旅人').toString(),
@@ -50,6 +93,10 @@ class TavernUser {
       hasCustomLlm: json['hasCustomLlm'] == true,
       customLlmBaseUrl: (json['customLlmBaseUrl'] ?? '').toString(),
       customLlmModel: (json['customLlmModel'] ?? '').toString(),
+      availableLlmModels: parsedModels,
+      walletBalance: (json['walletBalance'] as num?)?.toDouble() ?? 0.0,
+      llmChannelMode: (json['llmChannelMode'] ?? 'custom').toString(),
+      officialModelId: (json['officialModelId'] ?? '').toString(),
     );
   }
 
@@ -63,6 +110,10 @@ class TavernUser {
     bool? hasCustomLlm,
     String? customLlmBaseUrl,
     String? customLlmModel,
+    List<String>? availableLlmModels,
+    double? walletBalance,
+    String? llmChannelMode,
+    String? officialModelId,
   }) {
     return TavernUser(
       id: id,
@@ -76,6 +127,10 @@ class TavernUser {
       hasCustomLlm: hasCustomLlm ?? this.hasCustomLlm,
       customLlmBaseUrl: customLlmBaseUrl ?? this.customLlmBaseUrl,
       customLlmModel: customLlmModel ?? this.customLlmModel,
+      availableLlmModels: availableLlmModels ?? this.availableLlmModels,
+      walletBalance: walletBalance ?? this.walletBalance,
+      llmChannelMode: llmChannelMode ?? this.llmChannelMode,
+      officialModelId: officialModelId ?? this.officialModelId,
     );
   }
 }
@@ -336,22 +391,85 @@ class AuthController extends Notifier<AuthState> {
     }
   }
 
+  /// 根据输入的（或已保存的）URL 和 Key 查询可用模型列表
+  Future<({List<LlmModelOption> models, String? baseUrl, String? error})>
+      fetchAvailableLlmModels({
+    String baseUrl = '',
+    String apiKey = '',
+  }) async {
+    final current = state.user;
+    if (current == null || current.isGuest) {
+      return (
+        models: const <LlmModelOption>[],
+        baseUrl: null,
+        error: '请先登录正式账号后再查询云端模型列表',
+      );
+    }
+    try {
+      final res =
+          await TavernApiClient.instance.postJson('/api/auth/llm-models', {
+        'baseUrl': baseUrl.trim(),
+        'apiKey': apiKey.trim(),
+      });
+      final rawList = res['models'];
+      final options = <LlmModelOption>[];
+      if (rawList is List) {
+        for (final item in rawList.whereType<Map<String, dynamic>>()) {
+          final id = (item['id'] ?? '').toString().trim();
+          if (id.isEmpty) continue;
+          options.add(
+            LlmModelOption(
+              id: id,
+              contextTokens:
+                  (item['contextTokens'] as num?)?.toInt() ?? 131072,
+            ),
+          );
+        }
+      }
+      if (baseUrl.trim().isEmpty && apiKey.trim().isEmpty && options.isNotEmpty) {
+        state = state.copyWith(
+          user: current.copyWith(
+            availableLlmModels: options.map((e) => e.id).toList(),
+          ),
+        );
+      }
+      return (
+        models: options,
+        baseUrl: res['baseUrl']?.toString(),
+        error: null,
+      );
+    } on ApiException catch (e) {
+      return (models: const <LlmModelOption>[], baseUrl: null, error: e.message);
+    } catch (e) {
+      return (
+        models: const <LlmModelOption>[],
+        baseUrl: null,
+        error: '查询失败：$e',
+      );
+    }
+  }
+
   Future<String?> saveCustomLlmConfig({
-    required String baseUrl,
-    required String apiKey,
-    required String model,
+    String? baseUrl,
+    String? apiKey,
+    String? model,
+    List<String>? availableModels,
+    bool clearApiKey = false,
   }) async {
     final current = state.user;
     if (current == null || current.isGuest) {
       return '请先登录正式账号后再保存云端模型配置';
     }
     try {
-      final res =
-          await TavernApiClient.instance.patchJson('/api/auth/llm-config', {
-        'baseUrl': baseUrl.trim(),
-        'apiKey': apiKey.trim(),
-        'model': model.trim(),
-      });
+      final payload = <String, dynamic>{
+        if (baseUrl != null) 'baseUrl': baseUrl.trim(),
+        if (apiKey != null && apiKey.trim().isNotEmpty) 'apiKey': apiKey.trim(),
+        if (model != null) 'model': model.trim(),
+        if (availableModels != null) 'availableModels': availableModels,
+        if (clearApiKey) 'clearApiKey': true,
+      };
+      final res = await TavernApiClient.instance
+          .patchJson('/api/auth/llm-config', payload);
       if (res['user'] is Map<String, dynamic>) {
         state = state.copyWith(user: TavernUser.fromJson(res['user']));
       }
@@ -361,6 +479,50 @@ class AuthController extends Notifier<AuthState> {
     } catch (e) {
       return '保存失败：$e';
     }
+  }
+
+  /// 仅切换当前激活的自定义模型（保留已保存的 Base URL 与 API Key，并切回 custom 通道）
+  Future<String?> switchActiveModel(String modelId) async {
+    final err = await saveCustomLlmConfig(model: modelId);
+    if (err != null) return err;
+    return selectLlmChannel(channelMode: 'custom');
+  }
+
+  /// 切换官方自带模型通道 / 自定义 API 通道
+  Future<String?> selectLlmChannel({
+    required String channelMode,
+    String? officialModelId,
+  }) async {
+    final current = state.user;
+    if (current == null || current.isGuest) {
+      return '请先登录正式账号后再切换云端模型通道';
+    }
+    try {
+      final res =
+          await TavernApiClient.instance.postJson('/api/wallet/select-channel', {
+        'channelMode': channelMode,
+        if (officialModelId != null && officialModelId.isNotEmpty)
+          'officialModelId': officialModelId,
+      });
+      if (res['user'] is Map<String, dynamic>) {
+        state = state.copyWith(user: TavernUser.fromJson(res['user']));
+      }
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return '切换通道失败：$e';
+    }
+  }
+
+  Future<void> refreshProfile() async {
+    if (!TavernApiClient.instance.hasToken) return;
+    try {
+      final data = await TavernApiClient.instance.getJson('/api/auth/me');
+      if (data['user'] is Map<String, dynamic>) {
+        state = state.copyWith(user: TavernUser.fromJson(data['user']));
+      }
+    } catch (_) {}
   }
 
   void clearError() {

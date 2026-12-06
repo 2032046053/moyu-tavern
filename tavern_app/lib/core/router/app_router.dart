@@ -7,8 +7,8 @@ import '../../features/characters/presentation/character_shelf_screen.dart';
 import '../../features/characters/presentation/create_tavern_screen.dart';
 import '../../features/chat/presentation/chat_screen.dart';
 import '../../features/settings/presentation/app_settings_screen.dart';
+import '../../features/wallet/presentation/wallet_screen.dart';
 import '../../features/worldbook/presentation/import_worldbook_screen.dart';
-import '../../features/worldbook/presentation/publish_worldbook_screen.dart';
 
 class _RouterRefreshNotifier extends ChangeNotifier {
   _RouterRefreshNotifier(Ref ref) {
@@ -59,9 +59,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => const AppSettingsScreen(),
       ),
       GoRoute(
-        path: '/publish-worldbook',
-        name: 'publish_worldbook',
-        builder: (context, state) => const PublishWorldbookScreen(),
+        path: '/wallet',
+        name: 'wallet',
+        builder: (context, state) => const WalletScreen(),
       ),
       GoRoute(
         path: '/import-worldbook',
@@ -77,9 +77,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) {
           final autoOpenImport =
               state.uri.queryParameters['import'] == '1';
+          final editingCharId = state.uri.queryParameters['edit'];
           return CustomTransitionPage<void>(
             key: state.pageKey,
-            child: CreateTavernScreen(autoOpenJsonImport: autoOpenImport),
+            child: CreateTavernScreen(
+              autoOpenJsonImport: autoOpenImport,
+              editingCharacterId: editingCharId,
+            ),
             transitionDuration: const Duration(milliseconds: 260),
             transitionsBuilder:
                 (context, animation, secondaryAnimation, child) {

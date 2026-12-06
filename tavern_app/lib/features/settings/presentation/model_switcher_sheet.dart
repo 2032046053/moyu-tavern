@@ -1,0 +1,481 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import '../../../core/network/tavern_api_client.dart';
+import '../../../core/theme/tavern_theme.dart';
+import '../../auth/presentation/auth_controller.dart';
+import '../../chat/presentation/chat_controller.dart';
+
+/// 通用「搜索与切换大模型」底部弹窗（可用于全局设置页与对话页面）
+Future<String?> showModelSwitcherSheet(
+  BuildContext context,
+  WidgetRef ref, {
+  String? characterId,
+  List<LlmModelOption>? initialModels,
+  String? currentModel,
+  bool saveImmediately = true,
+  String queryBaseUrl = '',
+  String queryApiKey = '',
+}) {
+  return showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => _ModelSwitcherSheet(
+      characterId: characterId,
+      initialModels: initialModels,
+      currentModel: currentModel,
+      saveImmediately: saveImmediately,
+      queryBaseUrl: queryBaseUrl,
+      queryApiKey: queryApiKey,
+    ),
+  );
+}
+
+class _ModelSwitcherSheet extends ConsumerStatefulWidget {
+  const _ModelSwitcherSheet({
+    this.characterId,
+    this.initialModels,
+    this.currentModel,
+    required this.saveImmediately,
+    required this.queryBaseUrl,
+    required this.queryApiKey,
+  });
+
+  final String? characterId;
+  final List<LlmModelOption>? initialModels;
+  final String? currentModel;
+  final bool saveImmediately;
+  final String queryBaseUrl;
+  final String queryApiKey;
+
+  @override
+  ConsumerState<_ModelSwitcherSheet> createState() =>
+      _ModelSwitcherSheetState();
+}
+
+class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
+  final _searchCtrl = TextEditingController();
+  final _customCtrl = TextEditingController();
+  List<LlmModelOption> _models = [];
+  List<Map<String, dynamic>> _officialModels = [];
+  double _walletBalance = 0.0;
+  bool _loading = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _walletBalance = ref.read(authControllerProvider).user?.walletBalance ?? 0.0;
+    if (widget.initialModels != null && widget.initialModels!.isNotEmpty) {
+      _models = [...widget.initialModels!];
+    } else {
+      final saved = ref.read(authControllerProvider).user?.availableLlmModels ??
+          const <String>[];
+      _models = saved
+          .map((id) => LlmModelOption(id: id, contextTokens: _guessCtx(id)))
+          .toList();
+    }
+    if (widget.saveImmediately) {
+      Future.microtask(_loadOfficialModels);
+    }
+    if (_models.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshModels();
+      });
+    }
+  }
+
+  Future<void> _loadOfficialModels() async {
+    if (!TavernApiClient.instance.hasToken) return;
+    try {
+      final res = await TavernApiClient.instance.getJson('/api/wallet/summary');
+      if (!mounted) return;
+      setState(() {
+        _walletBalance = (res['balance'] as num?)?.toDouble() ?? _walletBalance;
+        _officialModels = (res['officialModels'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _selectOfficialModel(String omId, String displayName) async {
+    final err = await ref
+        .read(authControllerProvider.notifier)
+        .selectLlmChannel(channelMode: 'official', officialModelId: omId);
+    if (!mounted) return;
+    if (err != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+      return;
+    }
+    if (widget.characterId != null && widget.characterId!.isNotEmpty) {
+      await ref
+          .read(chatSessionProvider(widget.characterId!).notifier)
+          .refreshRemoteSession();
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已切换为官方自带模型：$displayName'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+    Navigator.of(context).pop(displayName);
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _customCtrl.dispose();
+    super.dispose();
+  }
+
+  static int _guessCtx(String id) {
+    final m = id.toLowerCase();
+    if (m.contains('1m') || m.contains('gemini') || m.contains('gpt-4.1')) {
+      return 1048576;
+    }
+    if (m.contains('512k')) return 524288;
+    if (m.contains('256k')) return 262144;
+    if (m.contains('claude') || m.contains('200k') || m.contains('kimi')) {
+      return 200000;
+    }
+    return 131072;
+  }
+
+  Future<void> _refreshModels() async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final res = await ref
+        .read(authControllerProvider.notifier)
+        .fetchAvailableLlmModels(
+          baseUrl: widget.queryBaseUrl,
+          apiKey: widget.queryApiKey,
+        );
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      if (res.error != null) {
+        _error = res.error;
+      } else {
+        _models = res.models;
+      }
+    });
+  }
+
+  Future<void> _selectModel(String modelId) async {
+    final clean = modelId.trim();
+    if (clean.isEmpty) return;
+    if (widget.saveImmediately) {
+      final err = await ref
+          .read(authControllerProvider.notifier)
+          .switchActiveModel(clean);
+      if (!mounted) return;
+      if (err != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(err)),
+        );
+        return;
+      }
+      if (widget.characterId != null && widget.characterId!.isNotEmpty) {
+        await ref
+            .read(chatSessionProvider(widget.characterId!).notifier)
+            .refreshRemoteSession();
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已切换对话模型为 $clean'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+    if (mounted) {
+      Navigator.of(context).pop(clean);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final user = ref.watch(authControllerProvider).user;
+    final activeModel = widget.currentModel ??
+        (user?.customLlmModel.isNotEmpty == true
+            ? user!.customLlmModel
+            : '');
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? _models
+        : _models.where((m) => m.id.toLowerCase().contains(q)).toList();
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+        ),
+        decoration: BoxDecoration(
+          color: tokens.surfaceElevated,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 12, 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '选择与切换大模型',
+                            style: TextStyle(
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.primaryText,
+                            ),
+                          ),
+                          if (activeModel.isNotEmpty)
+                            Text(
+                              '当前使用：$activeModel',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: tokens.accent,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: _loading ? null : _refreshModels,
+                      icon: _loading
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh_rounded, size: 17),
+                      label: const Text('刷新列表'),
+                    ),
+                    if (widget.characterId != null)
+                      IconButton(
+                        tooltip: '修改 API URL / Key',
+                        icon: Icon(
+                          Icons.settings_outlined,
+                          size: 19,
+                          color: tokens.secondaryText,
+                        ),
+                        onPressed: () {
+                          Navigator.pop(context);
+                          context.push('/settings');
+                        },
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: TextField(
+                  controller: _searchCtrl,
+                  onChanged: (_) => setState(() {}),
+                  style: TextStyle(fontSize: 13.5, color: tokens.primaryText),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                    hintText: '搜索模型名称（如 claude / gemini / deepseek）…',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: Text(
+                    _error!,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Colors.redAccent,
+                    ),
+                  ),
+                ),
+              if (widget.saveImmediately && _officialModels.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            '官方自带模型（余额 ¥${_walletBalance.toStringAsFixed(2)}）',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.accent,
+                            ),
+                          ),
+                          const Spacer(),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () {
+                              Navigator.pop(context);
+                              context.push('/wallet');
+                            },
+                            child: const Text(
+                              '去充值 / 兑换券',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: _officialModels.map((om) {
+                          final id = (om['id'] ?? '').toString();
+                          final dName = (om['displayName'] ?? '').toString();
+                          final inP = (om['inputPricePerM'] as num?)?.toDouble() ?? 0;
+                          final isSelected =
+                              user?.llmChannelMode == 'official' &&
+                              user?.officialModelId == id;
+                          return ChoiceChip(
+                            label: Text(
+                              '$dName (¥$inP/M)',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: isSelected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                            selected: isSelected,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => _selectOfficialModel(id, dName),
+                          );
+                        }).toList(),
+                      ),
+                      const Divider(height: 16),
+                    ],
+                  ),
+                ),
+              if (filtered.isEmpty && !_loading)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+                  child: Column(
+                    children: [
+                      Text(
+                        _models.isEmpty
+                            ? '暂未拉取到模型列表，请点击右上角「刷新列表」或在设置中核对 URL 与 Key'
+                            : '未找到匹配的模型',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _customCtrl,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: tokens.primaryText,
+                              ),
+                              decoration: InputDecoration(
+                                isDense: true,
+                                hintText: '或手动输入模型名后点击应用',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: () => _selectModel(_customCtrl.text),
+                            child: const Text('应用'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                    itemCount: filtered.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (context, index) {
+                      final m = filtered[index];
+                      final isSelected = m.id == activeModel;
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(
+                          isSelected
+                              ? Icons.check_circle_rounded
+                              : Icons.auto_awesome_outlined,
+                          size: 19,
+                          color:
+                              isSelected ? tokens.accent : tokens.secondaryText,
+                        ),
+                        title: Text(
+                          m.id,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight:
+                                isSelected ? FontWeight.w700 : FontWeight.w500,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                        trailing: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tokens.accent.withOpacityCompat(0.14),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            m.contextBadge,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.accent,
+                            ),
+                          ),
+                        ),
+                        onTap: () => _selectModel(m.id),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

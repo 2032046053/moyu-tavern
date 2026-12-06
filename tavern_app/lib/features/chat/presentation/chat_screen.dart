@@ -3,8 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/portrait_backdrop.dart';
+import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
+import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
 import 'chat_controller.dart';
 import 'widgets/chat_input_bar.dart';
@@ -52,6 +54,7 @@ class ChatScreen extends ConsumerWidget {
     final activeChar = character;
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
+    final currentUser = ref.watch(authControllerProvider).user;
     final session = ref.watch(chatSessionProvider(characterId));
     final controller = ref.read(chatSessionProvider(characterId).notifier);
 
@@ -129,6 +132,57 @@ class ChatScreen extends ConsumerWidget {
                           ],
                         ),
                       ),
+                      GestureDetector(
+                        onTap: () => showModelSwitcherSheet(
+                          context,
+                          ref,
+                          characterId: activeChar.id,
+                          currentModel: session.activeModelName,
+                          saveImmediately: true,
+                        ),
+                        child: Container(
+                          constraints: const BoxConstraints(maxWidth: 112),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: activeChar.accentColor.withOpacityCompat(0.14),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: activeChar.accentColor.withOpacityCompat(0.32),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.bolt_rounded,
+                                size: 13,
+                                color: activeChar.accentColor,
+                              ),
+                              const SizedBox(width: 2),
+                              Flexible(
+                                child: Text(
+                                  session.activeModelName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
+                              ),
+                              Icon(
+                                Icons.arrow_drop_down_rounded,
+                                size: 15,
+                                color: tokens.secondaryText,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                       IconButton(
                         tooltip: '切换沉浸/气泡模式',
                         icon: Icon(
@@ -181,6 +235,8 @@ class ChatScreen extends ConsumerWidget {
                       message: msg,
                       characterName: activeChar.name,
                       characterPortrait: activeChar.portraitAssetOrUrl,
+                      userName: currentUser?.nickname,
+                      userAvatar: currentUser?.avatarUrl,
                       accentColor: activeChar.accentColor,
                       isLatestAssistant: msg.id == latestAssistantId,
                       prefs: prefs,
