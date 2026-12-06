@@ -1,0 +1,12 @@
+services:
+  tavern-server:
+    image: ghcr.io/2032046053/moyu-tavern-server:latest
+    build: .
+    container_name: moyu-tavern-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/srv/tavern_server/data
