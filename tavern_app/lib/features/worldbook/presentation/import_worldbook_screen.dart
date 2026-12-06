@@ -223,7 +223,7 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
     final dynamicCount = _parsedEntries.length - staticCount;
 
     return Scaffold(
-      backgroundColor: tokens.background,
+      backgroundColor: tokens.scaffoldBg,
       appBar: AppBar(
         backgroundColor: tokens.surfaceElevated,
         title: const Text('导入与管理世界书'),

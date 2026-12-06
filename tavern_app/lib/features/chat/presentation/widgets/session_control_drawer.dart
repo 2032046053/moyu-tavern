@@ -502,7 +502,7 @@ class SessionControlDrawer extends ConsumerWidget {
                   vertical: 8,
                 ),
                 decoration: BoxDecoration(
-                  color: tokens.glassFill,
+                  color: tokens.surfaceGlass,
                   borderRadius: BorderRadius.circular(11),
                   border: Border.all(color: tokens.glassBorder),
                 ),
@@ -653,7 +653,7 @@ class _BoundWorldbookCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
       decoration: BoxDecoration(
-        color: tokens.glassFill,
+        color: tokens.surfaceGlass,
         borderRadius: BorderRadius.circular(13),
         border: Border.all(
           color: item.enabled
