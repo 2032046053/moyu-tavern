@@ -296,6 +296,16 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     },
                   ),
                   _DrawerMenuItem(
+                    icon: Icons.library_books_rounded,
+                    iconColor: const Color(0xFF3B82F6),
+                    title: '导入世界书',
+                    subtitle: '导入 SillyTavern JSON · 静态常驻与动态触发管理',
+                    onTap: () {
+                      Navigator.pop(context);
+                      context.push('/import-worldbook');
+                    },
+                  ),
+                  _DrawerMenuItem(
                     icon: Icons.style_outlined,
                     iconColor: const Color(0xFF2EA8FF),
                     title: '个性装扮中心',

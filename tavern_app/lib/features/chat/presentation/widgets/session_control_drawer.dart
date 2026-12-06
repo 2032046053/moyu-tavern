@@ -1,12 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
+import '../../../auth/presentation/auth_controller.dart';
 import '../../../characters/domain/character.dart';
+import '../../../worldbook/domain/worldbook_package.dart';
+import '../../../worldbook/presentation/worldbook_controller.dart';
+import '../../domain/chat_message.dart';
 import '../chat_controller.dart';
 
 /// 右侧边缘呼出的毛玻璃「当前会话控制抽屉」
-/// 无需退出聊天即可实时调整：视觉风格、立绘遮罩、毛玻璃强度、阅读模式、字号、世界书开关与温度
+/// 无需退出聊天即可实时调整：视觉风格、立绘遮罩、毛玻璃强度、阅读模式、字号、
+/// 以及「当前会话世界书」（支持单角色绑定多本世界书，并独立指定静态常驻区 / 动态按需触发区）
 class SessionControlDrawer extends ConsumerWidget {
   const SessionControlDrawer({
     super.key,
@@ -14,6 +20,241 @@ class SessionControlDrawer extends ConsumerWidget {
   });
 
   final CharacterCardModel character;
+
+  Future<void> _openBindWorldbookSheet(
+    BuildContext context,
+    WidgetRef ref,
+    ChatSessionState session,
+  ) async {
+    final userId = ref.read(authControllerProvider).user?.id ?? 'u_guest';
+    final ownedBooks = ref.read(worldbookLibraryProvider).booksForUser(userId);
+    final alreadyBoundIds =
+        session.boundWorldbooks.map((b) => b.worldbookId).toSet();
+    final selectedIds = <String>{...alreadyBoundIds};
+    var defaultMode = WorldbookLoadMode.hybrid;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final tokens = ctx.tavernTokens;
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+              ),
+              decoration: BoxDecoration(
+                color: tokens.surfaceElevated,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(24),
+                ),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 16, 12, 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '为「${character.name}」绑定世界书',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '同一角色可同时多选绑定多本世界书',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: () async {
+                              Navigator.pop(sheetCtx);
+                              await context.push(
+                                '/import-worldbook?characterId=${character.id}',
+                              );
+                              if (context.mounted) {
+                                ref
+                                    .read(chatSessionProvider(character.id)
+                                        .notifier)
+                                    .refreshRemoteSession();
+                              }
+                            },
+                            icon: const Icon(Icons.upload_file_rounded,
+                                size: 16),
+                            label: const Text('导入 JSON'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Row(
+                        children: [
+                          Text(
+                            '新绑定默认分区：',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: WorldbookLoadMode.values.map((m) {
+                                  return Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: ChoiceChip(
+                                      label: Text(
+                                        m.label,
+                                        style: const TextStyle(fontSize: 11.5),
+                                      ),
+                                      selected: defaultMode == m,
+                                      visualDensity: VisualDensity.compact,
+                                      onSelected: (_) =>
+                                          setSheetState(() => defaultMode = m),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 18),
+                    if (ownedBooks.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 24, 24, 32),
+                        child: Column(
+                          children: [
+                            Text(
+                              '你的书架还没有可用的世界书',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              '可点击右上角「导入 JSON」导入 SillyTavern 世界书，或先在首页「世界书库」免费领取。',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      Flexible(
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          itemCount: ownedBooks.length,
+                          itemBuilder: (context, index) {
+                            final book = ownedBooks[index];
+                            final checked = selectedIds.contains(book.id);
+                            return CheckboxListTile(
+                              value: checked,
+                              activeColor: character.accentColor,
+                              title: Text(
+                                book.title,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '${book.isPrivate ? "个人导入" : "书库领取"} | 静态常驻 ${book.constantCount} 条 | 动态触发 ${book.selectiveCount} 条',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: tokens.secondaryText,
+                                ),
+                              ),
+                              onChanged: (val) {
+                                setSheetState(() {
+                                  if (val == true) {
+                                    selectedIds.add(book.id);
+                                  } else {
+                                    selectedIds.remove(book.id);
+                                  }
+                                });
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                    if (ownedBooks.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 8, 18, 16),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: FilledButton(
+                            onPressed: () async {
+                              final ctrl = ref.read(
+                                chatSessionProvider(character.id).notifier,
+                              );
+                              // 1. 先解绑取消勾选的
+                              for (final existing in session.boundWorldbooks) {
+                                if (!selectedIds
+                                    .contains(existing.worldbookId)) {
+                                  await ctrl
+                                      .unbindWorldbook(existing.worldbookId);
+                                }
+                              }
+                              // 2. 再绑定新增勾选的
+                              final toAdd = ownedBooks
+                                  .where((b) =>
+                                      selectedIds.contains(b.id) &&
+                                      !alreadyBoundIds.contains(b.id))
+                                  .toList();
+                              if (toAdd.isNotEmpty) {
+                                await ctrl.bindWorldbooks(
+                                  toAdd,
+                                  defaultMode: defaultMode,
+                                );
+                              }
+                              if (sheetCtx.mounted) {
+                                Navigator.pop(sheetCtx);
+                              }
+                            },
+                            child: Text(
+                              '确认绑定 (${selectedIds.length} 本世界书)',
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -27,12 +268,12 @@ class SessionControlDrawer extends ConsumerWidget {
         (session.contextTokensUsed / session.contextTokensLimit).clamp(0.0, 1.0);
 
     return Drawer(
-      width: MediaQuery.sizeOf(context).width * 0.82,
+      width: MediaQuery.sizeOf(context).width * 0.84,
       backgroundColor: Colors.transparent,
       elevation: 0,
       child: GlassSurface(
         blur: prefs.glassBlur + 6,
-        color: tokens.surfaceElevated.withOpacityCompat(0.92),
+        color: tokens.surfaceElevated.withOpacityCompat(0.94),
         borderRadius: const BorderRadius.only(
           topLeft: Radius.circular(26),
           bottomLeft: Radius.circular(26),
@@ -160,11 +401,11 @@ class SessionControlDrawer extends ConsumerWidget {
 
               const Divider(height: 28),
 
-              // 4. 当前上下文 Token 占用（Mock）
+              // 4. 当前上下文 Token 占用
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const _SectionTitle(title: '上下文预算 (Mock)'),
+                  const _SectionTitle(title: '上下文预算'),
                   Text(
                     '${session.contextTokensUsed} / ${session.contextTokensLimit}',
                     style: TextStyle(
@@ -200,35 +441,303 @@ class SessionControlDrawer extends ConsumerWidget {
 
               const Divider(height: 28),
 
-              // 6. 世界书快捷开关
-              const _SectionTitle(title: '当前会话世界书'),
+              // 6. 当前会话世界书（单角色支持绑定多本，区分静态区常驻与动态区按需触发）
+              Row(
+                children: [
+                  const _SectionTitle(title: '当前会话世界书'),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: character.accentColor.withOpacityCompat(0.16),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${session.boundWorldbooks.length} 本',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: character.accentColor,
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    onPressed: () =>
+                        _openBindWorldbookSheet(context, ref, session),
+                    icon: const Icon(Icons.add_link_rounded, size: 16),
+                    label: const Text('绑定', style: TextStyle(fontSize: 12)),
+                  ),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    onPressed: () async {
+                      Navigator.pop(context);
+                      await context.push(
+                        '/import-worldbook?characterId=${character.id}',
+                      );
+                      sessionNotifier.refreshRemoteSession();
+                    },
+                    icon: const Icon(Icons.upload_file_rounded, size: 15),
+                    label: const Text('导入', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+
               const SizedBox(height: 8),
-              ...session.lorebooks.map(
-                (entry) => SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  activeThumbColor: character.accentColor,
-                  title: Text(
-                    entry.title,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      color: tokens.primaryText,
+
+              // 静态区 vs 动态区实时词条分布条
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: tokens.glassFill,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: tokens.glassBorder),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Row(
+                        children: [
+                          const Icon(Icons.push_pin_rounded,
+                              size: 13.5, color: Color(0xFF60A5FA)),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              '静态区常驻 ${session.totalStaticEntries} 条',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  subtitle: Text(
-                    entry.keywords,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: tokens.secondaryText,
+                    Container(
+                      width: 1,
+                      height: 14,
+                      color: tokens.glassBorder,
+                      margin: const EdgeInsets.symmetric(horizontal: 8),
                     ),
-                  ),
-                  value: entry.enabled,
-                  onChanged: (_) => sessionNotifier.toggleLorebook(entry.id),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          const Icon(Icons.bolt_rounded,
+                              size: 14.5, color: Color(0xFF34D399)),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              '动态按需 ${session.totalDynamicEntries} 条',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
+
+              const SizedBox(height: 8),
+
+              // 角色卡自带内嵌世界书开关
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                activeThumbColor: character.accentColor,
+                title: Text(
+                  '角色自带主世界观设定',
+                  style: TextStyle(
+                    fontSize: 13.2,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                subtitle: Text(
+                  '静态区常驻 | 角色卡内嵌设定',
+                  style: TextStyle(
+                    fontSize: 11.2,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+                value: session.enableEmbeddedLorebook,
+                onChanged: (_) => sessionNotifier.toggleEmbeddedLorebook(),
+              ),
+
+              const SizedBox(height: 6),
+
+              // 已绑定的多本扩展世界书卡片列表
+              if (session.boundWorldbooks.isEmpty)
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _openBindWorldbookSheet(context, ref, session),
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: character.accentColor.withOpacityCompat(0.07),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: character.accentColor.withOpacityCompat(0.24),
+                      ),
+                    ),
+                    child: Text(
+                      '尚未绑定额外世界书。点击此处或上方「绑定」，可为「${character.name}」同时挂载多本世界书并分别设置静态常驻 / 动态按需触发。',
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.45,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ),
+                )
+              else
+                ...session.boundWorldbooks.map(
+                  (wb) => _BoundWorldbookCard(
+                    item: wb,
+                    accentColor: character.accentColor,
+                    onToggle: () =>
+                        sessionNotifier.toggleBoundWorldbook(wb.worldbookId),
+                    onUnbind: () =>
+                        sessionNotifier.unbindWorldbook(wb.worldbookId),
+                    onChangeMode: (mode) => sessionNotifier
+                        .setBoundWorldbookMode(wb.worldbookId, mode),
+                  ),
+                ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _BoundWorldbookCard extends StatelessWidget {
+  const _BoundWorldbookCard({
+    required this.item,
+    required this.accentColor,
+    required this.onToggle,
+    required this.onUnbind,
+    required this.onChangeMode,
+  });
+
+  final BoundWorldbookItem item;
+  final Color accentColor;
+  final VoidCallback onToggle;
+  final VoidCallback onUnbind;
+  final ValueChanged<WorldbookLoadMode> onChangeMode;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: tokens.glassFill,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(
+          color: item.enabled
+              ? accentColor.withOpacityCompat(0.32)
+              : tokens.glassBorder,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: item.enabled
+                            ? tokens.primaryText
+                            : tokens.secondaryText,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '静态常驻 ${item.effectiveStaticCount} 条 | 动态触发 ${item.effectiveDynamicCount} 条',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch.adaptive(
+                value: item.enabled,
+                activeThumbColor: accentColor,
+                onChanged: (_) => onToggle(),
+              ),
+              IconButton(
+                tooltip: '解绑此世界书',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  Icons.close_rounded,
+                  size: 17,
+                  color: tokens.secondaryText,
+                ),
+                onPressed: onUnbind,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: WorldbookLoadMode.values.map((mode) {
+              final selected = item.loadMode == mode;
+              return ChoiceChip(
+                label: Text(
+                  mode.label,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+                    color: selected ? tokens.primaryText : tokens.secondaryText,
+                  ),
+                ),
+                selected: selected,
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                selectedColor: mode == WorldbookLoadMode.constant
+                    ? const Color(0xFF3B82F6).withOpacityCompat(0.24)
+                    : mode == WorldbookLoadMode.selective
+                        ? const Color(0xFF10B981).withOpacityCompat(0.24)
+                        : accentColor.withOpacityCompat(0.24),
+                onSelected: item.enabled ? (_) => onChangeMode(mode) : null,
+              );
+            }).toList(),
+          ),
+        ],
       ),
     );
   }

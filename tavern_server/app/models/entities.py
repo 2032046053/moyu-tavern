@@ -74,6 +74,7 @@ class WorldbookPackage(Base):
     downloads_count: Mapped[int] = mapped_column(Integer, default=0)
     is_official: Mapped[bool] = mapped_column(Boolean, default=True)
     is_published: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    is_private: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -96,6 +97,7 @@ class ChatSession(Base):
     character_id: Mapped[str] = mapped_column(String(48), ForeignKey("characters.id"), nullable=False)
     temperature: Mapped[float] = mapped_column(Float, default=0.85)
     disabled_lorebooks_json: Mapped[str] = mapped_column(Text, default="[]")
+    bound_worldbooks_json: Mapped[str] = mapped_column(Text, default="[]")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

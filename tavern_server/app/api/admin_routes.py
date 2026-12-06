@@ -224,7 +224,11 @@ def admin_list_worldbooks(
     _: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
-    stmt = select(WorldbookPackage).order_by(WorldbookPackage.created_at.desc())
+    stmt = (
+        select(WorldbookPackage)
+        .where(WorldbookPackage.is_private.is_(False))
+        .order_by(WorldbookPackage.created_at.desc())
+    )
     if publish_status == "published":
         stmt = stmt.where(WorldbookPackage.is_published.is_(True))
     elif publish_status == "unpublished":

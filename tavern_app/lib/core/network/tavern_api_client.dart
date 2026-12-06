@@ -86,6 +86,20 @@ class TavernApiClient {
     return _decodeResponse(resp);
   }
 
+  Future<Map<String, dynamic>> putJson(
+    String path,
+    Map<String, dynamic> payload,
+  ) async {
+    final resp = await http
+        .put(
+          _uri(path),
+          headers: _headers(),
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 20));
+    return _decodeResponse(resp);
+  }
+
   Future<Map<String, dynamic>> patchJson(
     String path,
     Map<String, dynamic> payload,

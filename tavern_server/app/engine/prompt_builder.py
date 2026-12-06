@@ -1,6 +1,20 @@
 from typing import Any, Dict, List
-from .lorebook_engine import activate_lorebook_entries
+from .lorebook_engine import resolve_lorebook_zones
 from .macro_and_status import expand_macros
+
+
+def _format_lore_lines(
+    entries: List[Dict[str, Any]],
+    char_name: str,
+    user_name: str,
+) -> str:
+    lines: List[str] = []
+    for e in entries:
+        book_prefix = f"《{e['bookTitle']}》" if e.get("bookTitle") else ""
+        title = str(e.get("title") or "设定").strip()
+        body = expand_macros(str(e.get("content") or "").strip(), char_name, user_name)
+        lines.append(f"- {book_prefix}[{title}]: {body}")
+    return "\n".join(lines)
 
 
 def build_tavern_messages(
@@ -17,13 +31,20 @@ def build_tavern_messages(
     history: List[Dict[str, str]],
     max_context_chars: int = 24000,
 ) -> List[Dict[str, str]]:
-    """组装完整酒馆上下文消息数组（系统指令 + 人设 + 激活的世界书 + 滑动窗口历史 + 状态栏协议）。"""
+    """组装符合酒馆双区规则的上下文消息数组：
+    1. 静态区（messages[0] system 前缀）：角色人设 + 旅人人设 + 静态常驻世界书（稳定不变，利于 Prompt Cache 命中）
+    2. 对话历史滑动窗口（user / assistant 交替记录）
+    3. 动态区（插入在最新一轮用户消息之前）：仅当关键词触发时才按需加载的世界书词条，避免污染静态前缀缓存
+    """
     recent_text = "\n".join(m.get("content", "") for m in history[-8:])
-    active_entries = activate_lorebook_entries(
+    zones = resolve_lorebook_zones(
         all_entries=candidate_lore_entries,
         recent_messages_text=recent_text,
     )
+    static_entries = zones["static"]
+    dynamic_entries = zones["dynamic"]
 
+    # ───────── 1. 静态区（Static System Prefix） ─────────
     system_blocks: List[str] = [
         f"你正在进行沉浸式角色扮演，扮演角色「{char_name}」（{char_title}），与旅人「{user_name}」互动。",
         "写作排版规范：\n"
@@ -40,12 +61,11 @@ def build_tavern_messages(
     if user_persona.strip():
         system_blocks.append(f"【旅人（{user_name}）人设】\n{user_persona.strip()}")
 
-    if active_entries:
-        lore_lines = [
-            f"- [{e.get('title', '设定')}]: {expand_macros(str(e.get('content', '')), char_name, user_name)}"
-            for e in active_entries
-        ]
-        system_blocks.append("【已激活的世界书设定】\n" + "\n".join(lore_lines))
+    if static_entries:
+        system_blocks.append(
+            "【静态区 · 常驻加载世界书】\n"
+            + _format_lore_lines(static_entries, char_name, user_name)
+        )
 
     if enable_status_bar:
         system_blocks.append(
@@ -58,9 +78,22 @@ def build_tavern_messages(
         {"role": "system", "content": "\n\n".join(system_blocks)}
     ]
 
-    # 按字符预算从近到远裁剪历史消息
+    # ───────── 2. 历史消息裁剪 ─────────
+    dynamic_msg: Dict[str, str] | None = None
+    if dynamic_entries:
+        dynamic_msg = {
+            "role": "system",
+            "content": (
+                "【动态区 · 按需触发世界书设定】\n"
+                "以下设定因本轮对话命中关键词而临时唤醒，请自然融入当前剧情演绎：\n"
+                + _format_lore_lines(dynamic_entries, char_name, user_name)
+            ),
+        }
+
+    reserved = len(dynamic_msg["content"]) if dynamic_msg else 0
     selected_history: List[Dict[str, str]] = []
-    used = sum(len(m["content"]) for m in messages)
+    used = sum(len(m["content"]) for m in messages) + reserved
+
     for item in reversed(history):
         content = item.get("content", "").strip()
         if not content:
@@ -71,5 +104,17 @@ def build_tavern_messages(
         used += len(content)
 
     selected_history.reverse()
-    messages.extend(selected_history)
+
+    # ───────── 3. 动态区按需注入（紧贴最新一轮用户消息之前，Depth=1） ─────────
+    if dynamic_msg is not None:
+        if selected_history and selected_history[-1]["role"] == "user":
+            messages.extend(selected_history[:-1])
+            messages.append(dynamic_msg)
+            messages.append(selected_history[-1])
+        else:
+            messages.extend(selected_history)
+            messages.append(dynamic_msg)
+    else:
+        messages.extend(selected_history)
+
     return messages

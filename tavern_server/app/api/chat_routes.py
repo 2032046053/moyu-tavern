@@ -34,9 +34,21 @@ class EditMessageRequest(BaseModel):
     activeBranchIndex: Optional[int] = None
 
 
+class SessionWorldbookBindingInput(BaseModel):
+    worldbookId: str
+    enabled: bool = True
+    loadMode: str = "hybrid"  # hybrid | constant | selective
+
+
+class UpdateSessionWorldbooksRequest(BaseModel):
+    bindings: List[SessionWorldbookBindingInput]
+    enableEmbeddedLorebook: Optional[bool] = None
+
+
 class UpdateChatSettingsRequest(BaseModel):
     temperature: Optional[float] = None
     disabledLorebookIds: Optional[List[str]] = None
+    boundWorldbooks: Optional[List[SessionWorldbookBindingInput]] = None
 
 
 def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
@@ -67,39 +79,213 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
     }
 
 
-def _collect_candidate_lore_entries(
+def _parse_bound_worldbooks(raw_json: str) -> List[Dict[str, Any]]:
+    try:
+        data = json.loads(raw_json or "[]")
+        if not isinstance(data, list):
+            return []
+    except Exception:
+        return []
+    result: List[Dict[str, Any]] = []
+    seen = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        wb_id = str(item.get("worldbookId") or "").strip()
+        if not wb_id or wb_id in seen:
+            continue
+        seen.add(wb_id)
+        mode = str(item.get("loadMode") or "hybrid").strip().lower()
+        if mode not in ("hybrid", "constant", "selective"):
+            mode = "hybrid"
+        result.append(
+            {
+                "worldbookId": wb_id,
+                "enabled": item.get("enabled") is not False,
+                "loadMode": mode,
+            }
+        )
+    return result
+
+
+def _count_entry_zones(entries: List[Any], load_mode: str) -> tuple[int, int]:
+    total_valid = 0
+    const_cnt = 0
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        if e.get("enabled") is False or e.get("disable") is True:
+            continue
+        total_valid += 1
+        if load_mode == "constant":
+            const_cnt += 1
+        elif load_mode == "selective":
+            continue
+        else:
+            if e.get("isConstant") or e.get("constant"):
+                const_cnt += 1
+    return const_cnt, total_valid - const_cnt
+
+
+def _build_session_worldbooks_payload(
     db: Session,
-    user_id: str,
+    session: ChatSession,
     character: Character,
-    disabled_ids: set[str],
-) -> List[Dict[str, Any]]:
-    entries: List[Dict[str, Any]] = []
+    user_id: str,
+) -> Dict[str, Any]:
+    try:
+        disabled_ids = set(json.loads(session.disabled_lorebooks_json or "[]"))
+    except Exception:
+        disabled_ids = set()
 
     # 1. 角色卡自带内嵌世界书
-    if "char_embedded" not in disabled_ids and character.embedded_lorebook_json:
+    emb_entries: List[Any] = []
+    if character.embedded_lorebook_json:
         try:
-            emb = json.loads(character.embedded_lorebook_json)
-            if isinstance(emb, list):
-                entries.extend(emb)
+            parsed_emb = json.loads(character.embedded_lorebook_json)
+            if isinstance(parsed_emb, list):
+                emb_entries = parsed_emb
         except Exception:
-            pass
+            emb_entries = []
+    emb_const, emb_sel = _count_entry_zones(emb_entries, "hybrid")
 
-    # 2. 用户从世界书库免费下载到自己账号的所有已启用世界书
-    stmt = (
+    # 2. 用户个人书架拥有的全部世界书（本地导入 + 书库领取）
+    owned_wbs = db.scalars(
         select(WorldbookPackage)
         .join(
             UserWorldbookDownload,
             UserWorldbookDownload.worldbook_id == WorldbookPackage.id,
         )
         .where(UserWorldbookDownload.user_id == user_id)
-    )
-    for wb in db.scalars(stmt).all():
-        if wb.id in disabled_ids:
+        .order_by(UserWorldbookDownload.downloaded_at.desc())
+    ).all()
+    wb_map = {wb.id: wb for wb in owned_wbs}
+
+    # 3. 当前角色会话已绑定的多本世界书
+    raw_bindings = _parse_bound_worldbooks(session.bound_worldbooks_json)
+    bound_list: List[Dict[str, Any]] = []
+    for b in raw_bindings:
+        wb = wb_map.get(b["worldbookId"]) or db.get(WorldbookPackage, b["worldbookId"])
+        if not wb:
+            continue
+        try:
+            entries = json.loads(wb.entries_json)
+            if not isinstance(entries, list):
+                entries = []
+        except Exception:
+            entries = []
+        const_cnt, sel_cnt = _count_entry_zones(entries, b["loadMode"])
+        bound_list.append(
+            {
+                "worldbookId": wb.id,
+                "title": wb.title,
+                "author": wb.author_name,
+                "enabled": b["enabled"],
+                "loadMode": b["loadMode"],
+                "totalEntries": len(entries),
+                "constantCount": const_cnt,
+                "selectiveCount": sel_cnt,
+                "isPrivate": wb.is_private,
+            }
+        )
+
+    available_list: List[Dict[str, Any]] = []
+    for wb in owned_wbs:
+        try:
+            entries = json.loads(wb.entries_json)
+            if not isinstance(entries, list):
+                entries = []
+        except Exception:
+            entries = []
+        const_cnt, sel_cnt = _count_entry_zones(entries, "hybrid")
+        available_list.append(
+            {
+                "id": wb.id,
+                "title": wb.title,
+                "author": wb.author_name,
+                "summary": wb.summary,
+                "totalEntries": len(entries),
+                "constantCount": const_cnt,
+                "selectiveCount": sel_cnt,
+                "isPrivate": wb.is_private,
+            }
+        )
+
+    # 兼容旧版前端 lorebooks 字段
+    legacy_toggles = [
+        {
+            "id": item["worldbookId"],
+            "title": item["title"],
+            "keywords": (
+                "全书常驻(静态区)"
+                if item["loadMode"] == "constant"
+                else "按需触发(动态区)"
+                if item["loadMode"] == "selective"
+                else f"静态 {item['constantCount']} / 动态 {item['selectiveCount']}"
+            ),
+            "enabled": item["enabled"],
+            "loadMode": item["loadMode"],
+            "constantCount": item["constantCount"],
+            "selectiveCount": item["selectiveCount"],
+        }
+        for item in bound_list
+    ]
+
+    return {
+        "embeddedLorebook": {
+            "enabled": "char_embedded" not in disabled_ids,
+            "totalEntries": len(emb_entries),
+            "constantCount": emb_const,
+            "selectiveCount": emb_sel,
+        },
+        "boundWorldbooks": bound_list,
+        "availableWorldbooks": available_list,
+        "lorebooks": legacy_toggles,
+    }
+
+
+def _collect_candidate_lore_entries(
+    db: Session,
+    session: ChatSession,
+    character: Character,
+) -> List[Dict[str, Any]]:
+    entries: List[Dict[str, Any]] = []
+    try:
+        disabled_ids = set(json.loads(session.disabled_lorebooks_json or "[]"))
+    except Exception:
+        disabled_ids = set()
+
+    # 1. 角色卡自带内嵌世界书（默认遵循按词条规则）
+    if "char_embedded" not in disabled_ids and character.embedded_lorebook_json:
+        try:
+            emb = json.loads(character.embedded_lorebook_json)
+            if isinstance(emb, list):
+                for item in emb:
+                    if isinstance(item, dict):
+                        cloned = dict(item)
+                        cloned["bookLoadMode"] = "hybrid"
+                        cloned["bookTitle"] = f"{character.name} 内嵌设定"
+                        entries.append(cloned)
+        except Exception:
+            pass
+
+    # 2. 当前角色会话绑定的多本世界书（严格按各自 loadMode 分配至静态区或动态按需触发区）
+    bindings = _parse_bound_worldbooks(session.bound_worldbooks_json)
+    for b in bindings:
+        if not b["enabled"]:
+            continue
+        wb = db.get(WorldbookPackage, b["worldbookId"])
+        if not wb:
             continue
         try:
             wb_entries = json.loads(wb.entries_json)
             if isinstance(wb_entries, list):
-                entries.extend(wb_entries)
+                for item in wb_entries:
+                    if isinstance(item, dict):
+                        cloned = dict(item)
+                        cloned["bookLoadMode"] = b["loadMode"]
+                        cloned["bookTitle"] = wb.title
+                        entries.append(cloned)
         except Exception:
             continue
 
@@ -181,30 +367,12 @@ def get_or_create_chat_session(
         .order_by(ChatMessageEntity.seq.asc())
     ).all()
 
-    try:
-        disabled_ids = set(json.loads(session.disabled_lorebooks_json))
-    except Exception:
-        disabled_ids = set()
-
-    # 列出当前用户可在右侧抽屉挂载开关的世界书列表
-    owned_wbs = db.scalars(
-        select(WorldbookPackage)
-        .join(
-            UserWorldbookDownload,
-            UserWorldbookDownload.worldbook_id == WorldbookPackage.id,
-        )
-        .where(UserWorldbookDownload.user_id == current_user.id)
-    ).all()
-
-    lorebook_toggles = [
-        {
-            "id": wb.id,
-            "title": f"【书库】{wb.title}",
-            "keywords": f"账号已领世界书",
-            "enabled": wb.id not in disabled_ids,
-        }
-        for wb in owned_wbs
-    ]
+    wb_payload = _build_session_worldbooks_payload(
+        db=db,
+        session=session,
+        character=character,
+        user_id=current_user.id,
+    )
 
     return {
         "chat": {
@@ -213,7 +381,7 @@ def get_or_create_chat_session(
             "temperature": session.temperature,
         },
         "messages": [_serialize_message(m) for m in msgs],
-        "lorebooks": lorebook_toggles,
+        **wb_payload,
     }
 
 
@@ -283,16 +451,10 @@ async def send_chat_message(
         active_text = branches[ser["activeBranchIndex"]]
         history_pairs.append({"role": m.role, "content": active_text})
 
-    try:
-        disabled_ids = set(json.loads(session.disabled_lorebooks_json))
-    except Exception:
-        disabled_ids = set()
-
     candidate_lore = _collect_candidate_lore_entries(
         db=db,
-        user_id=current_user.id,
+        session=session,
         character=character,
-        disabled_ids=disabled_ids,
     )
     current_aff = _latest_affinity(all_msgs, character.initial_affinity)
     settings = get_settings()
@@ -370,16 +532,10 @@ async def regenerate_last_reply(
             {"role": m.role, "content": ser["branches"][ser["activeBranchIndex"]]}
         )
 
-    try:
-        disabled_ids = set(json.loads(session.disabled_lorebooks_json))
-    except Exception:
-        disabled_ids = set()
-
     candidate_lore = _collect_candidate_lore_entries(
         db=db,
-        user_id=current_user.id,
+        session=session,
         character=character,
-        disabled_ids=disabled_ids,
     )
     current_aff = _latest_affinity(prior_msgs, character.initial_affinity)
 
@@ -479,9 +635,79 @@ def update_chat_settings(
         session.temperature = max(0.1, min(1.5, req.temperature))
     if req.disabledLorebookIds is not None:
         session.disabled_lorebooks_json = json.dumps(req.disabledLorebookIds)
+    if req.boundWorldbooks is not None:
+        normalized = [
+            {
+                "worldbookId": b.worldbookId,
+                "enabled": b.enabled,
+                "loadMode": b.loadMode
+                if b.loadMode in ("hybrid", "constant", "selective")
+                else "hybrid",
+            }
+            for b in req.boundWorldbooks
+        ]
+        session.bound_worldbooks_json = json.dumps(normalized, ensure_ascii=False)
 
     db.commit()
     return {"ok": True}
+
+
+@router.put("/chats/{chat_id}/worldbooks")
+def update_session_worldbooks(
+    chat_id: str,
+    req: UpdateSessionWorldbooksRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """为当前角色会话绑定/解绑多本世界书，并独立设置每本书的加载区（按词条规则 / 静态常驻区 / 动态按需触发区）。"""
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    character = db.get(Character, session.character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="角色不存在")
+
+    normalized: List[Dict[str, Any]] = []
+    seen = set()
+    for b in req.bindings:
+        wb_id = b.worldbookId.strip()
+        if not wb_id or wb_id in seen:
+            continue
+        if not db.get(WorldbookPackage, wb_id):
+            continue
+        seen.add(wb_id)
+        mode = b.loadMode.strip().lower()
+        if mode not in ("hybrid", "constant", "selective"):
+            mode = "hybrid"
+        normalized.append(
+            {
+                "worldbookId": wb_id,
+                "enabled": bool(b.enabled),
+                "loadMode": mode,
+            }
+        )
+
+    session.bound_worldbooks_json = json.dumps(normalized, ensure_ascii=False)
+
+    if req.enableEmbeddedLorebook is not None:
+        try:
+            disabled_ids = set(json.loads(session.disabled_lorebooks_json or "[]"))
+        except Exception:
+            disabled_ids = set()
+        if req.enableEmbeddedLorebook:
+            disabled_ids.discard("char_embedded")
+        else:
+            disabled_ids.add("char_embedded")
+        session.disabled_lorebooks_json = json.dumps(list(disabled_ids))
+
+    db.commit()
+    db.refresh(session)
+    return _build_session_worldbooks_payload(
+        db=db,
+        session=session,
+        character=character,
+        user_id=current_user.id,
+    )
 
 
 @router.get("/tasks/{task_id}/stream")

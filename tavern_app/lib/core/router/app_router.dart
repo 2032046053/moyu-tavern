@@ -7,6 +7,7 @@ import '../../features/characters/presentation/character_shelf_screen.dart';
 import '../../features/characters/presentation/create_tavern_screen.dart';
 import '../../features/chat/presentation/chat_screen.dart';
 import '../../features/settings/presentation/app_settings_screen.dart';
+import '../../features/worldbook/presentation/import_worldbook_screen.dart';
 import '../../features/worldbook/presentation/publish_worldbook_screen.dart';
 
 class _RouterRefreshNotifier extends ChangeNotifier {
@@ -61,6 +62,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/publish-worldbook',
         name: 'publish_worldbook',
         builder: (context, state) => const PublishWorldbookScreen(),
+      ),
+      GoRoute(
+        path: '/import-worldbook',
+        name: 'import_worldbook',
+        builder: (context, state) {
+          final charId = state.uri.queryParameters['characterId'];
+          return ImportWorldbookScreen(initialBindCharacterId: charId);
+        },
       ),
       GoRoute(
         path: '/create-tavern',

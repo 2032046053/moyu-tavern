@@ -19,8 +19,12 @@ from app.core.database import (  # noqa: E402
     run_lightweight_migrations,
 )
 from app.engine.card_parser import embed_chara_into_png  # noqa: E402
-from app.engine.lorebook_engine import activate_lorebook_entries  # noqa: E402
+from app.engine.lorebook_engine import (  # noqa: E402
+    activate_lorebook_entries,
+    resolve_lorebook_zones,
+)
 from app.engine.macro_and_status import extract_clean_reply_and_status  # noqa: E402
+from app.engine.prompt_builder import build_tavern_messages  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services.seed_data import seed_defaults_if_empty  # noqa: E402
 
@@ -91,6 +95,69 @@ def test_lorebook_recursive_activation_and_status_parser():
     assert "「你好呀。」" in prose
     assert status_obj is not None
     assert status_obj["affinity"] == 78
+
+
+def test_two_zone_static_vs_dynamic_lorebook_prompt_builder():
+    candidate_entries = [
+        {
+            "id": "static_rule",
+            "title": "墨屿铁律",
+            "keywords": "常驻",
+            "content": "酒馆内严禁拔剑。",
+            "isConstant": True,
+            "bookLoadMode": "constant",
+            "bookTitle": "基础世界观书",
+        },
+        {
+            "id": "dynamic_secret",
+            "title": "地下黑市暗门",
+            "keywords": "黑市, 暗门",
+            "content": "轻敲吧台三下即可开启通往地下黑市的通道。",
+            "isConstant": False,
+            "bookLoadMode": "selective",
+            "bookTitle": "黑市扩展书",
+        },
+    ]
+
+    # 1. 对话未提及“黑市”时：静态区常驻词条在 messages[0]，动态区不触发
+    msgs_idle = build_tavern_messages(
+        char_name="黑羽 凛",
+        char_title="情报屋老板",
+        system_persona="冷静的情报商人",
+        user_name="旅人",
+        user_persona="深夜访客",
+        enable_status_bar=False,
+        initial_location="吧台",
+        current_affinity=65,
+        candidate_lore_entries=candidate_entries,
+        history=[{"role": "user", "content": "今晚来一杯威士忌。"}],
+    )
+    assert "【静态区 · 常驻加载世界书】" in msgs_idle[0]["content"]
+    assert "酒馆内严禁拔剑" in msgs_idle[0]["content"]
+    assert all("地下黑市" not in m["content"] for m in msgs_idle)
+
+    # 2. 对话提及“黑市”时：messages[0] 静态前缀完全不变（利于缓存命中），动态词条注入在最新用户消息之前
+    msgs_triggered = build_tavern_messages(
+        char_name="黑羽 凛",
+        char_title="情报屋老板",
+        system_persona="冷静的情报商人",
+        user_name="旅人",
+        user_persona="深夜访客",
+        enable_status_bar=False,
+        initial_location="吧台",
+        current_affinity=65,
+        candidate_lore_entries=candidate_entries,
+        history=[{"role": "user", "content": "听说这里有通往黑市的门？"}],
+    )
+    assert msgs_triggered[0]["content"] == msgs_idle[0]["content"]
+    assert msgs_triggered[-1]["role"] == "user"
+    assert msgs_triggered[-2]["role"] == "system"
+    assert "【动态区 · 按需触发世界书设定】" in msgs_triggered[-2]["content"]
+    assert "轻敲吧台三下" in msgs_triggered[-2]["content"]
+
+    zones = resolve_lorebook_zones(candidate_entries, "黑市")
+    assert len(zones["static"]) == 1
+    assert len(zones["dynamic"]) == 1
 
 
 @pytest.mark.asyncio
@@ -314,3 +381,62 @@ async def test_full_tavern_backend_e2e_flow():
             json={"email": "player@moyubooks.icu", "password": "newpassword888"},
         )
         assert relogin.status_code == 200
+        player_new_headers = {
+            "Authorization": f"Bearer {relogin.json()['accessToken']}"
+        }
+
+        # 10. 独立导入 SillyTavern JSON 世界书 + 单角色绑定多本世界书（静态区常驻 + 动态区按需）
+        st_json_a = (
+            '{"name":"星海法则书","entries":{"0":{"uid":0,"comment":"星海公约","key":[],'
+            '"constant":true,"content":"所有星舰停靠必须缴纳税金。"}}}'
+        )
+        st_json_b = (
+            '{"name":"暗巷黑市录","entries":{"0":{"uid":0,"comment":"暗语接头","key":["黑市","接头"],'
+            '"constant":false,"content":"暗号是‘今晚潮汐偏东’。"}}}'
+        )
+        imp_a = await client.post(
+            "/api/worldbooks/import",
+            headers=player_new_headers,
+            json={"rawJson": st_json_a, "defaultLoadMode": "constant"},
+        )
+        assert imp_a.status_code == 200
+        wb_a_id = imp_a.json()["worldbook"]["id"]
+        assert imp_a.json()["worldbook"]["isPrivate"] is True
+
+        imp_b = await client.post(
+            "/api/worldbooks/import",
+            headers=player_new_headers,
+            json={"rawJson": st_json_b, "defaultLoadMode": "selective"},
+        )
+        assert imp_b.status_code == 200
+        wb_b_id = imp_b.json()["worldbook"]["id"]
+
+        # 私有导入的世界书出现在 /mine 中，但不会污染公共书库
+        mine_res = await client.get("/api/worldbooks/mine", headers=player_new_headers)
+        assert mine_res.status_code == 200
+        mine_ids = {b["id"] for b in mine_res.json()["worldbooks"]}
+        assert wb_a_id in mine_ids and wb_b_id in mine_ids
+
+        pub_res = await client.get("/api/worldbooks", headers=player_new_headers)
+        pub_ids = {b["id"] for b in pub_res.json()["worldbooks"]}
+        assert wb_a_id not in pub_ids and wb_b_id not in pub_ids
+
+        # 将两本世界书同时绑定到同一个角色会话，并分别设置静态常驻与动态按需触发
+        bind_res = await client.put(
+            f"/api/chats/{chat_id}/worldbooks",
+            headers=player_new_headers,
+            json={
+                "bindings": [
+                    {"worldbookId": wb_a_id, "enabled": True, "loadMode": "constant"},
+                    {"worldbookId": wb_b_id, "enabled": True, "loadMode": "selective"},
+                ],
+                "enableEmbeddedLorebook": True,
+            },
+        )
+        assert bind_res.status_code == 200
+        bound = bind_res.json()["boundWorldbooks"]
+        assert len(bound) == 2
+        assert bound[0]["loadMode"] == "constant"
+        assert bound[0]["constantCount"] == 1
+        assert bound[1]["loadMode"] == "selective"
+        assert bound[1]["selectiveCount"] == 1

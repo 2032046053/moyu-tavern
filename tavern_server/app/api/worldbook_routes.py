@@ -2,12 +2,13 @@ import json
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from ..core.database import get_db
 from ..core.security import get_current_user
 from ..models.entities import (
     Character,
+    ChatSession,
     User,
     UserWorldbookDownload,
     WorldbookPackage,
@@ -21,8 +22,12 @@ class WorldbookEntryInput(BaseModel):
     id: Optional[str] = None
     title: str = Field(min_length=1, max_length=120)
     keywords: str = "常驻设定"
+    secondaryKeywords: str = ""
+    selectiveLogic: int = 0
     content: str = Field(min_length=1)
     isConstant: bool = False
+    order: int = 100
+    enabled: bool = True
 
 
 class BundledCharacterInput(BaseModel):
@@ -44,6 +49,120 @@ class PublishWorldbookRequest(BaseModel):
     bundledCharacter: Optional[BundledCharacterInput] = None
 
 
+class ImportWorldbookRequest(BaseModel):
+    title: str = ""
+    summary: str = ""
+    rawJson: Optional[str] = None
+    entries: Optional[List[WorldbookEntryInput]] = None
+    defaultLoadMode: str = "hybrid"  # hybrid | constant | selective
+    bindToCharacterId: Optional[str] = None
+    shareToLibrary: bool = False
+
+
+def parse_sillytavern_worldbook_json(raw_json: str) -> tuple[str, str, List[Dict[str, Any]]]:
+    """解析 SillyTavern 标准 World Info / Lorebook JSON 或角色卡内嵌 character_book。"""
+    try:
+        decoded = json.loads(raw_json)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"JSON 格式无效：{exc}") from exc
+
+    inferred_title = ""
+    inferred_summary = ""
+    raw_entries: List[Any] = []
+
+    if isinstance(decoded, dict):
+        book_node = decoded
+        if isinstance(decoded.get("data"), dict) and isinstance(
+            decoded["data"].get("character_book"), dict
+        ):
+            book_node = decoded["data"]["character_book"]
+            inferred_title = str(
+                book_node.get("name") or decoded["data"].get("name") or ""
+            ).strip()
+            inferred_summary = str(book_node.get("description") or "").strip()
+        elif isinstance(decoded.get("character_book"), dict):
+            book_node = decoded["character_book"]
+            inferred_title = str(book_node.get("name") or "").strip()
+            inferred_summary = str(book_node.get("description") or "").strip()
+        else:
+            inferred_title = str(decoded.get("name") or decoded.get("title") or "").strip()
+            inferred_summary = str(
+                decoded.get("description") or decoded.get("summary") or ""
+            ).strip()
+
+        entries_field = book_node.get("entries")
+        if isinstance(entries_field, dict):
+            raw_entries = list(entries_field.values())
+        elif isinstance(entries_field, list):
+            raw_entries = entries_field
+    elif isinstance(decoded, list):
+        raw_entries = decoded
+
+    normalized: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_entries):
+        if not isinstance(item, dict):
+            continue
+        content = str(item.get("content") or item.get("entry") or "").strip()
+        if not content:
+            continue
+
+        raw_keys = item.get("key") if "key" in item else item.get("keys", item.get("keywords", ""))
+        if isinstance(raw_keys, list):
+            keys_str = ", ".join(str(k).strip() for k in raw_keys if str(k).strip())
+        else:
+            keys_str = str(raw_keys or "").strip()
+
+        raw_sec = item.get("keysecondary", item.get("secondaryKeywords", ""))
+        if isinstance(raw_sec, list):
+            sec_str = ", ".join(str(k).strip() for k in raw_sec if str(k).strip())
+        else:
+            sec_str = str(raw_sec or "").strip()
+
+        is_const = bool(item.get("constant") or item.get("isConstant"))
+        if not keys_str and not is_const:
+            is_const = True
+
+        title = str(
+            item.get("comment")
+            or item.get("title")
+            or item.get("name")
+            or (keys_str.split(",")[0] if keys_str else f"词条 {idx + 1}")
+        ).strip()
+
+        enabled = not bool(item.get("disable", False))
+        if item.get("enabled") is False:
+            enabled = False
+
+        try:
+            order_val = int(item.get("order", item.get("insertion_order", 100)))
+        except Exception:
+            order_val = 100
+
+        try:
+            logic_val = int(item.get("selectiveLogic", 0))
+        except Exception:
+            logic_val = 0
+
+        normalized.append(
+            {
+                "id": str(item.get("uid") or item.get("id") or f"entry_{idx + 1}"),
+                "title": title or f"词条 {idx + 1}",
+                "keywords": keys_str or "常驻设定",
+                "secondaryKeywords": sec_str,
+                "selectiveLogic": logic_val,
+                "content": content,
+                "isConstant": is_const,
+                "order": order_val,
+                "enabled": enabled,
+            }
+        )
+
+    if not normalized:
+        raise HTTPException(status_code=400, detail="未在 JSON 中识别到任何有效世界书词条")
+
+    return inferred_title, inferred_summary, normalized
+
+
 def _serialize_worldbook(
     wb: WorldbookPackage,
     owned_ids: set[str],
@@ -54,6 +173,8 @@ def _serialize_worldbook(
         tags = []
     try:
         entries = json.loads(wb.entries_json)
+        if not isinstance(entries, list):
+            entries = []
     except Exception:
         entries = []
     bundled = None
@@ -62,6 +183,13 @@ def _serialize_worldbook(
             bundled = json.loads(wb.bundled_character_json)
         except Exception:
             bundled = None
+
+    constant_count = sum(
+        1
+        for e in entries
+        if isinstance(e, dict) and (e.get("isConstant") or e.get("constant"))
+    )
+    selective_count = len(entries) - constant_count
 
     return {
         "id": wb.id,
@@ -72,10 +200,14 @@ def _serialize_worldbook(
         "accentHex": wb.accent_hex,
         "tags": tags,
         "entries": entries,
+        "entriesCount": len(entries),
+        "constantCount": constant_count,
+        "selectiveCount": selective_count,
         "downloadsCount": wb.downloads_count,
         "bundledCharacter": bundled,
         "isDownloaded": wb.id in owned_ids,
         "isPublished": wb.is_published,
+        "isPrivate": wb.is_private,
     }
 
 
@@ -93,12 +225,179 @@ def list_worldbooks(
 
     books = db.scalars(
         select(WorldbookPackage)
-        .where(WorldbookPackage.is_published.is_(True))
+        .where(
+            WorldbookPackage.is_published.is_(True),
+            WorldbookPackage.is_private.is_(False),
+        )
         .order_by(WorldbookPackage.created_at.desc())
     ).all()
     return {
         "worldbooks": [_serialize_worldbook(b, owned_ids) for b in books]
     }
+
+
+@router.get("/mine")
+def list_my_worldbooks(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """返回当前用户账号拥有的全部世界书（包含：本地导入的私有世界书 + 从公共书库免费领取的世界书）。"""
+    rows = db.scalars(
+        select(WorldbookPackage)
+        .join(
+            UserWorldbookDownload,
+            UserWorldbookDownload.worldbook_id == WorldbookPackage.id,
+        )
+        .where(UserWorldbookDownload.user_id == current_user.id)
+        .order_by(UserWorldbookDownload.downloaded_at.desc())
+    ).all()
+    owned_ids = {b.id for b in rows}
+    return {
+        "worldbooks": [_serialize_worldbook(b, owned_ids) for b in rows]
+    }
+
+
+@router.post("/import")
+def import_personal_worldbook(
+    req: ImportWorldbookRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """独立导入酒馆世界书（支持 SillyTavern JSON 或结构化词条），存入个人书架并可选直接绑定到指定角色。"""
+    inferred_title = ""
+    inferred_summary = ""
+    normalized_entries: List[Dict[str, Any]] = []
+
+    if req.rawJson and req.rawJson.strip():
+        inferred_title, inferred_summary, normalized_entries = (
+            parse_sillytavern_worldbook_json(req.rawJson)
+        )
+    elif req.entries:
+        normalized_entries = [
+            {
+                "id": e.id or f"entry_{idx + 1}",
+                "title": e.title.strip(),
+                "keywords": e.keywords.strip() or "常驻设定",
+                "secondaryKeywords": e.secondaryKeywords.strip(),
+                "selectiveLogic": e.selectiveLogic,
+                "content": e.content.strip(),
+                "isConstant": e.isConstant or not e.keywords.strip(),
+                "order": e.order,
+                "enabled": e.enabled,
+            }
+            for idx, e in enumerate(req.entries)
+        ]
+    else:
+        raise HTTPException(status_code=400, detail="请提供有效的世界书 JSON 或词条列表")
+
+    final_title = req.title.strip() or inferred_title or "导入的世界书"
+    final_summary = (
+        req.summary.strip()
+        or inferred_summary
+        or f"用户导入世界书，共 {len(normalized_entries)} 条设定词条。"
+    )
+
+    load_mode = req.defaultLoadMode.strip().lower()
+    if load_mode not in ("hybrid", "constant", "selective"):
+        load_mode = "hybrid"
+
+    wb = WorldbookPackage(
+        creator_id=current_user.id,
+        title=final_title,
+        author_name=current_user.nickname,
+        summary=final_summary,
+        cover_url="",
+        accent_hex="#8B5CF6",
+        tags_json=json.dumps(
+            ["个人导入", "SillyTavern 兼容"] if not req.shareToLibrary else ["用户投稿", "免费获取"],
+            ensure_ascii=False,
+        ),
+        entries_json=json.dumps(normalized_entries, ensure_ascii=False),
+        bundled_character_json="",
+        downloads_count=1,
+        is_official=False,
+        is_published=bool(req.shareToLibrary),
+        is_private=not bool(req.shareToLibrary),
+    )
+    db.add(wb)
+    db.flush()
+
+    db.add(
+        UserWorldbookDownload(
+            user_id=current_user.id,
+            worldbook_id=wb.id,
+        )
+    )
+
+    # 若指定了角色 ID，直接将该世界书追加绑定到该角色的会话中
+    if req.bindToCharacterId and req.bindToCharacterId.strip():
+        char_id = req.bindToCharacterId.strip()
+        if db.get(Character, char_id):
+            session = db.scalar(
+                select(ChatSession).where(
+                    ChatSession.user_id == current_user.id,
+                    ChatSession.character_id == char_id,
+                )
+            )
+            if session:
+                try:
+                    bindings = json.loads(session.bound_worldbooks_json or "[]")
+                    if not isinstance(bindings, list):
+                        bindings = []
+                except Exception:
+                    bindings = []
+                if not any(b.get("worldbookId") == wb.id for b in bindings if isinstance(b, dict)):
+                    bindings.append(
+                        {
+                            "worldbookId": wb.id,
+                            "enabled": True,
+                            "loadMode": load_mode,
+                        }
+                    )
+                    session.bound_worldbooks_json = json.dumps(bindings, ensure_ascii=False)
+
+    db.commit()
+    db.refresh(wb)
+    return {"worldbook": _serialize_worldbook(wb, {wb.id})}
+
+
+@router.delete("/mine/{book_id}")
+def remove_my_worldbook(
+    book_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """从当前用户书架移除世界书（若是个人私有导入的书则彻底删除，并解绑各角色会话）。"""
+    db.execute(
+        delete(UserWorldbookDownload).where(
+            UserWorldbookDownload.user_id == current_user.id,
+            UserWorldbookDownload.worldbook_id == book_id,
+        )
+    )
+
+    # 清理当前用户所有会话中的绑定引用
+    user_sessions = db.scalars(
+        select(ChatSession).where(ChatSession.user_id == current_user.id)
+    ).all()
+    for sess in user_sessions:
+        try:
+            bindings = json.loads(sess.bound_worldbooks_json or "[]")
+            if isinstance(bindings, list):
+                filtered = [
+                    b for b in bindings
+                    if isinstance(b, dict) and b.get("worldbookId") != book_id
+                ]
+                if len(filtered) != len(bindings):
+                    sess.bound_worldbooks_json = json.dumps(filtered, ensure_ascii=False)
+        except Exception:
+            pass
+
+    wb = db.get(WorldbookPackage, book_id)
+    if wb and wb.is_private and wb.creator_id == current_user.id:
+        db.delete(wb)
+
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("")
@@ -115,8 +414,12 @@ def publish_worldbook(
             "id": e.id or f"entry_{idx + 1}",
             "title": e.title.strip(),
             "keywords": e.keywords.strip() or "常驻设定",
+            "secondaryKeywords": e.secondaryKeywords.strip(),
+            "selectiveLogic": e.selectiveLogic,
             "content": e.content.strip(),
             "isConstant": e.isConstant or not e.keywords.strip(),
+            "order": e.order,
+            "enabled": e.enabled,
         }
         for idx, e in enumerate(req.entries)
     ]
@@ -131,7 +434,7 @@ def publish_worldbook(
         bundled_json_str = json.dumps(
             {
                 "name": cname,
-                "title": bc.title.strip() or f"{req.title.strip()} · 配套角色",
+                "title": bc.title.strip() or f"{req.title.strip()} 配套角色",
                 "tagline": copen.replace("\n", " ")[:80],
                 "tags": ["世界书配套", "免费上新"],
                 "system_persona": bc.systemPersona.strip(),
@@ -154,6 +457,8 @@ def publish_worldbook(
         bundled_character_json=bundled_json_str,
         downloads_count=1,
         is_official=current_user.is_admin,
+        is_published=True,
+        is_private=False,
     )
     db.add(new_wb)
     db.flush()

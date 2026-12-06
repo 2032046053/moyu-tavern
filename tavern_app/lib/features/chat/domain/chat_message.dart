@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../../worldbook/domain/worldbook_package.dart';
 
 /// 角色原生状态栏数据
 @immutable
@@ -95,6 +96,75 @@ class LorebookToggleItem {
       title: title,
       keywords: keywords,
       enabled: enabled ?? this.enabled,
+    );
+  }
+}
+
+/// 绑定到当前角色会话的单本世界书配置（支持单角色绑定多本，独立指定静态常驻区 / 动态按需触发区）
+@immutable
+class BoundWorldbookItem {
+  const BoundWorldbookItem({
+    required this.worldbookId,
+    required this.title,
+    this.author = '',
+    this.enabled = true,
+    this.loadMode = WorldbookLoadMode.hybrid,
+    this.totalEntries = 0,
+    this.constantCount = 0,
+    this.selectiveCount = 0,
+    this.isPrivate = false,
+  });
+
+  final String worldbookId;
+  final String title;
+  final String author;
+  final bool enabled;
+  final WorldbookLoadMode loadMode;
+  final int totalEntries;
+  final int constantCount;
+  final int selectiveCount;
+  final bool isPrivate;
+
+  /// 当前 loadMode 下真正进入静态区（常驻）的词条数
+  int get effectiveStaticCount {
+    if (!enabled) return 0;
+    switch (loadMode) {
+      case WorldbookLoadMode.constant:
+        return totalEntries;
+      case WorldbookLoadMode.selective:
+        return 0;
+      case WorldbookLoadMode.hybrid:
+        return constantCount;
+    }
+  }
+
+  /// 当前 loadMode 下进入动态区（关键词按需触发）的词条数
+  int get effectiveDynamicCount {
+    if (!enabled) return 0;
+    switch (loadMode) {
+      case WorldbookLoadMode.constant:
+        return 0;
+      case WorldbookLoadMode.selective:
+        return totalEntries;
+      case WorldbookLoadMode.hybrid:
+        return selectiveCount;
+    }
+  }
+
+  BoundWorldbookItem copyWith({
+    bool? enabled,
+    WorldbookLoadMode? loadMode,
+  }) {
+    return BoundWorldbookItem(
+      worldbookId: worldbookId,
+      title: title,
+      author: author,
+      enabled: enabled ?? this.enabled,
+      loadMode: loadMode ?? this.loadMode,
+      totalEntries: totalEntries,
+      constantCount: constantCount,
+      selectiveCount: selectiveCount,
+      isPrivate: isPrivate,
     );
   }
 }

@@ -42,6 +42,16 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE worldbook_packages ADD COLUMN is_published BOOLEAN NOT NULL DEFAULT 1")
                 )
+            if "is_private" not in wb_cols:
+                conn.execute(
+                    text("ALTER TABLE worldbook_packages ADD COLUMN is_private BOOLEAN NOT NULL DEFAULT 0")
+                )
+        if "chat_sessions" in tables:
+            chat_cols = {c["name"] for c in inspector.get_columns("chat_sessions")}
+            if "bound_worldbooks_json" not in chat_cols:
+                conn.execute(
+                    text("ALTER TABLE chat_sessions ADD COLUMN bound_worldbooks_json TEXT NOT NULL DEFAULT '[]'")
+                )
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -1,4 +1,154 @@
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Set, Tuple
+
+
+_CONSTANT_PLACEHOLDER_KEYS = {"常驻", "常驻设定", "常驻激活", "常驻触发"}
+
+
+def _parse_keywords(raw: Any) -> List[str]:
+    if isinstance(raw, list):
+        items = [str(k).strip().lower() for k in raw]
+    else:
+        items = [k.strip().lower() for k in str(raw or "").replace("，", ",").split(",")]
+    return [k for k in items if k and k not in _CONSTANT_PLACEHOLDER_KEYS]
+
+
+def _entry_matches_buffer(entry: Dict[str, Any], scan_buffer: str) -> bool:
+    """遵循 SillyTavern World Info 关键词触发规则：
+    - 主关键词 (keywords / key)：任意命中即触发
+    - 可选副关键词 (secondaryKeywords / keysecondary) + selectiveLogic：
+      0 = AND ANY（至少命中一个副词）
+      1 = NOT ALL（不能全部命中副词）
+      2 = NOT ANY（不能命中任一副词）
+      3 = AND ALL（必须命中全部副词）
+    """
+    primary_keys = _parse_keywords(entry.get("keywords") or entry.get("key") or entry.get("keys"))
+    if not primary_keys:
+        return False
+    if not any(kw in scan_buffer for kw in primary_keys):
+        return False
+
+    secondary_keys = _parse_keywords(
+        entry.get("secondaryKeywords") or entry.get("keysecondary")
+    )
+    if not secondary_keys:
+        return True
+
+    logic = int(entry.get("selectiveLogic", 0) or 0)
+    hits = [kw in scan_buffer for kw in secondary_keys]
+    if logic == 0:
+        return any(hits)
+    if logic == 1:
+        return not all(hits)
+    if logic == 2:
+        return not any(hits)
+    if logic == 3:
+        return all(hits)
+    return any(hits)
+
+
+def _entry_order(entry: Dict[str, Any], fallback_idx: int) -> Tuple[int, int]:
+    raw_order = entry.get("order", entry.get("insertion_order", 100))
+    try:
+        order_val = int(raw_order)
+    except Exception:
+        order_val = 100
+    return (order_val, fallback_idx)
+
+
+def resolve_lorebook_zones(
+    all_entries: List[Dict[str, Any]],
+    recent_messages_text: str,
+    max_recursion_depth: int = 2,
+    max_static_chars: int = 5000,
+    max_dynamic_chars: int = 3500,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """酒馆双区世界书解析引擎（Static 静态区 vs Dynamic 动态按需触发区）。
+
+    规则：
+    1. 静态区（Static Zone / 常驻加载）：
+       - 书级策略 bookLoadMode == "constant" 的全部启用词条，或
+       - 书级策略 bookLoadMode == "hybrid" 且词条本身 isConstant == True（蓝灯常驻）的词条。
+       - 按确定性顺序放入 System Prompt 静态前缀，跨轮次稳定不变以最大化 Prompt Cache 命中率。
+    2. 动态区（Dynamic Zone / 关键词按需加载）：
+       - 书级策略 bookLoadMode == "selective" 的全部启用词条，或
+       - 书级策略 bookLoadMode == "hybrid" 且词条本身 isConstant == False（绿灯触发）的词条。
+       - 仅当最近对话或已激活词条命中其关键词（支持最多 2 层递归连锁触发）时才加载，注入于动态上下文区。
+    """
+    if not all_entries:
+        return {"static": [], "dynamic": []}
+
+    static_candidates: List[Tuple[int, Dict[str, Any]]] = []
+    dynamic_candidates: List[Tuple[int, Dict[str, Any]]] = []
+
+    for idx, entry in enumerate(all_entries):
+        if entry.get("enabled") is False or entry.get("disable") is True:
+            continue
+        content = str(entry.get("content") or "").strip()
+        if not content:
+            continue
+
+        book_mode = str(entry.get("bookLoadMode") or "hybrid").strip().lower()
+        is_constant_entry = bool(entry.get("isConstant") or entry.get("constant"))
+
+        if book_mode == "constant":
+            static_candidates.append((idx, entry))
+        elif book_mode == "selective":
+            dynamic_candidates.append((idx, entry))
+        else:
+            # hybrid（酒馆标准混合模式：蓝灯常驻进静态区，绿灯按关键词进动态区）
+            if is_constant_entry:
+                static_candidates.append((idx, entry))
+            else:
+                dynamic_candidates.append((idx, entry))
+
+    # 1. 静态区：按 (order, idx) 稳定排序并按静态区预算裁剪
+    static_candidates.sort(key=lambda pair: _entry_order(pair[1], pair[0]))
+    static_selected: List[Dict[str, Any]] = []
+    used_static = 0
+    scan_buffer = recent_messages_text.lower()
+
+    for _, entry in static_candidates:
+        content = str(entry.get("content") or "").strip()
+        if used_static + len(content) > max_static_chars and static_selected:
+            break
+        static_selected.append(entry)
+        used_static += len(content)
+        scan_buffer += "\n" + content.lower()
+
+    # 2. 动态区：基于最近对话 + 静态区内容进行关键词匹配与递归激活
+    activated_dynamic_indices: Set[int] = set()
+    for _ in range(max_recursion_depth + 1):
+        newly_added = False
+        for orig_idx, entry in dynamic_candidates:
+            if orig_idx in activated_dynamic_indices:
+                continue
+            if _entry_matches_buffer(entry, scan_buffer):
+                activated_dynamic_indices.add(orig_idx)
+                scan_buffer += "\n" + str(entry.get("content") or "").lower()
+                newly_added = True
+        if not newly_added:
+            break
+
+    dynamic_matched = [
+        (orig_idx, entry)
+        for orig_idx, entry in dynamic_candidates
+        if orig_idx in activated_dynamic_indices
+    ]
+    dynamic_matched.sort(key=lambda pair: _entry_order(pair[1], pair[0]))
+
+    dynamic_selected: List[Dict[str, Any]] = []
+    used_dynamic = 0
+    for _, entry in dynamic_matched:
+        content = str(entry.get("content") or "").strip()
+        if used_dynamic + len(content) > max_dynamic_chars and dynamic_selected:
+            break
+        dynamic_selected.append(entry)
+        used_dynamic += len(content)
+
+    return {
+        "static": static_selected,
+        "dynamic": dynamic_selected,
+    }
 
 
 def activate_lorebook_entries(
@@ -7,54 +157,21 @@ def activate_lorebook_entries(
     max_recursion_depth: int = 2,
     max_total_chars: int = 6000,
 ) -> List[Dict[str, Any]]:
-    """世界书关键词匹配与递归激活引擎。
-    - 常驻词条 (isConstant=True) 直接激活
-    - 关键词词条在最近对话文本命中时激活，并支持最多 2 层递归连锁触发
-    """
-    if not all_entries:
-        return []
-
-    activated_indices: Set[int] = set()
-    scan_buffer = recent_messages_text.lower()
-
-    # 1. 先激活所有常驻词条
-    for idx, entry in enumerate(all_entries):
-        if entry.get("isConstant") is True:
-            activated_indices.add(idx)
-            scan_buffer += "\n" + str(entry.get("content") or "").lower()
-
-    # 2. 关键词扫描 + 递归触发
-    for _ in range(max_recursion_depth + 1):
-        newly_added = False
-        for idx, entry in enumerate(all_entries):
-            if idx in activated_indices:
-                continue
-            raw_keys = str(entry.get("keywords") or "")
-            keywords = [
-                k.strip().lower()
-                for k in raw_keys.replace("，", ",").split(",")
-                if k.strip() and k.strip() not in ("常驻", "常驻设定", "常驻激活")
-            ]
-            if not keywords:
-                continue
-            if any(kw in scan_buffer for kw in keywords):
-                activated_indices.add(idx)
-                scan_buffer += "\n" + str(entry.get("content") or "").lower()
-                newly_added = True
-        if not newly_added:
-            break
-
-    # 3. 按原顺序输出并裁剪预算上限
+    """兼容旧版调用接口：合并返回静态区与动态区激活词条。"""
+    zones = resolve_lorebook_zones(
+        all_entries=all_entries,
+        recent_messages_text=recent_messages_text,
+        max_recursion_depth=max_recursion_depth,
+        max_static_chars=max_total_chars,
+        max_dynamic_chars=max_total_chars,
+    )
+    combined = zones["static"] + zones["dynamic"]
     selected: List[Dict[str, Any]] = []
-    used_chars = 0
-    for idx in sorted(activated_indices):
-        entry = all_entries[idx]
+    used = 0
+    for entry in combined:
         content = str(entry.get("content") or "").strip()
-        if not content:
-            continue
-        if used_chars + len(content) > max_total_chars:
+        if used + len(content) > max_total_chars and selected:
             break
         selected.append(entry)
-        used_chars += len(content)
-
+        used += len(content)
     return selected

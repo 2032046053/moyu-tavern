@@ -28,6 +28,10 @@ class ChatSessionState {
     this.activeTaskId,
     required this.messages,
     required this.lorebooks,
+    this.boundWorldbooks = const [],
+    this.enableEmbeddedLorebook = true,
+    this.embeddedConstantCount = 0,
+    this.embeddedSelectiveCount = 0,
     this.temperature = 0.85,
     this.contextTokensUsed = 1280,
     this.contextTokensLimit = 16384,
@@ -39,10 +43,24 @@ class ChatSessionState {
   final String? activeTaskId;
   final List<ChatMessage> messages;
   final List<LorebookToggleItem> lorebooks;
+  final List<BoundWorldbookItem> boundWorldbooks;
+  final bool enableEmbeddedLorebook;
+  final int embeddedConstantCount;
+  final int embeddedSelectiveCount;
   final double temperature;
   final int contextTokensUsed;
   final int contextTokensLimit;
   final bool isGenerating;
+
+  /// 当前会话静态区（常驻前缀）总词条数
+  int get totalStaticEntries =>
+      (enableEmbeddedLorebook ? embeddedConstantCount : 0) +
+      boundWorldbooks.fold<int>(0, (sum, b) => sum + b.effectiveStaticCount);
+
+  /// 当前会话动态区（关键词按需触发）总词条数
+  int get totalDynamicEntries =>
+      (enableEmbeddedLorebook ? embeddedSelectiveCount : 0) +
+      boundWorldbooks.fold<int>(0, (sum, b) => sum + b.effectiveDynamicCount);
 
   ChatSessionState copyWith({
     String? remoteChatId,
@@ -50,6 +68,10 @@ class ChatSessionState {
     bool clearActiveTask = false,
     List<ChatMessage>? messages,
     List<LorebookToggleItem>? lorebooks,
+    List<BoundWorldbookItem>? boundWorldbooks,
+    bool? enableEmbeddedLorebook,
+    int? embeddedConstantCount,
+    int? embeddedSelectiveCount,
     double? temperature,
     int? contextTokensUsed,
     bool? isGenerating,
@@ -60,6 +82,13 @@ class ChatSessionState {
       activeTaskId: clearActiveTask ? null : (activeTaskId ?? this.activeTaskId),
       messages: messages ?? this.messages,
       lorebooks: lorebooks ?? this.lorebooks,
+      boundWorldbooks: boundWorldbooks ?? this.boundWorldbooks,
+      enableEmbeddedLorebook:
+          enableEmbeddedLorebook ?? this.enableEmbeddedLorebook,
+      embeddedConstantCount:
+          embeddedConstantCount ?? this.embeddedConstantCount,
+      embeddedSelectiveCount:
+          embeddedSelectiveCount ?? this.embeddedSelectiveCount,
       temperature: temperature ?? this.temperature,
       contextTokensUsed: contextTokensUsed ?? this.contextTokensUsed,
       contextTokensLimit: contextTokensLimit,
@@ -166,6 +195,25 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     );
   }
 
+  static List<BoundWorldbookItem> _parseBoundWorldbooks(dynamic rawList) {
+    if (rawList is! List) return const [];
+    return rawList.whereType<Map<String, dynamic>>().map((item) {
+      return BoundWorldbookItem(
+        worldbookId: (item['worldbookId'] ?? '').toString(),
+        title: (item['title'] ?? '未命名世界书').toString(),
+        author: (item['author'] ?? '').toString(),
+        enabled: item['enabled'] != false,
+        loadMode: WorldbookLoadMode.fromApi(item['loadMode']?.toString()),
+        totalEntries: (item['totalEntries'] as num?)?.toInt() ?? 0,
+        constantCount: (item['constantCount'] as num?)?.toInt() ?? 0,
+        selectiveCount: (item['selectiveCount'] as num?)?.toInt() ?? 0,
+        isPrivate: item['isPrivate'] == true,
+      );
+    }).toList();
+  }
+
+  Future<void> refreshRemoteSession() => _loadRemoteSession();
+
   Future<void> _loadRemoteSession() async {
     try {
       final res = await TavernApiClient.instance.getJson(
@@ -175,6 +223,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       final chatObj = res['chat'] as Map<String, dynamic>?;
       final rawMsgs = res['messages'];
       final rawLbs = res['lorebooks'];
+      final rawBound = res['boundWorldbooks'];
+      final rawEmb = res['embeddedLorebook'] as Map<String, dynamic>?;
 
       final parsedMsgs = rawMsgs is List
           ? rawMsgs
@@ -208,6 +258,16 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
             (chatObj?['temperature'] as num?)?.toDouble() ?? state.temperature,
         messages: parsedMsgs.isEmpty ? state.messages : parsedMsgs,
         lorebooks: parsedLbs,
+        boundWorldbooks: rawBound is List
+            ? _parseBoundWorldbooks(rawBound)
+            : state.boundWorldbooks,
+        enableEmbeddedLorebook: rawEmb?['enabled'] != false,
+        embeddedConstantCount:
+            (rawEmb?['constantCount'] as num?)?.toInt() ??
+                state.embeddedConstantCount,
+        embeddedSelectiveCount:
+            (rawEmb?['selectiveCount'] as num?)?.toInt() ??
+                state.embeddedSelectiveCount,
       );
     } catch (_) {}
   }
@@ -525,6 +585,109 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         {'disabledLorebookIds': disabled},
       ).catchError((_) => const <String, dynamic>{});
     }
+  }
+
+  /// 为当前角色绑定一本或多本世界书（支持叠加多本，保留已有绑定与加载区模式）
+  Future<void> bindWorldbooks(
+    List<WorldbookPackageModel> books, {
+    WorldbookLoadMode defaultMode = WorldbookLoadMode.hybrid,
+  }) async {
+    final next = [...state.boundWorldbooks];
+    final existingIds = next.map((b) => b.worldbookId).toSet();
+    for (final book in books) {
+      if (existingIds.contains(book.id)) continue;
+      existingIds.add(book.id);
+      next.add(
+        BoundWorldbookItem(
+          worldbookId: book.id,
+          title: book.title,
+          author: book.author,
+          enabled: true,
+          loadMode: defaultMode,
+          totalEntries: book.entries.length,
+          constantCount: book.constantCount,
+          selectiveCount: book.selectiveCount,
+          isPrivate: book.isPrivate,
+        ),
+      );
+    }
+    state = state.copyWith(boundWorldbooks: next);
+    await _persistBoundWorldbooks(next);
+  }
+
+  /// 解绑指定世界书
+  Future<void> unbindWorldbook(String worldbookId) async {
+    final next = state.boundWorldbooks
+        .where((b) => b.worldbookId != worldbookId)
+        .toList();
+    state = state.copyWith(boundWorldbooks: next);
+    await _persistBoundWorldbooks(next);
+  }
+
+  /// 开关指定已绑定世界书
+  Future<void> toggleBoundWorldbook(String worldbookId) async {
+    final next = state.boundWorldbooks
+        .map((b) => b.worldbookId == worldbookId
+            ? b.copyWith(enabled: !b.enabled)
+            : b)
+        .toList();
+    state = state.copyWith(boundWorldbooks: next);
+    await _persistBoundWorldbooks(next);
+  }
+
+  /// 切换指定世界书的加载区策略（按词条规则 / 静态区常驻 / 动态按需触发）
+  Future<void> setBoundWorldbookMode(
+    String worldbookId,
+    WorldbookLoadMode mode,
+  ) async {
+    final next = state.boundWorldbooks
+        .map((b) =>
+            b.worldbookId == worldbookId ? b.copyWith(loadMode: mode) : b)
+        .toList();
+    state = state.copyWith(boundWorldbooks: next);
+    await _persistBoundWorldbooks(next);
+  }
+
+  /// 开关角色卡自带内嵌世界书
+  Future<void> toggleEmbeddedLorebook() async {
+    final nextVal = !state.enableEmbeddedLorebook;
+    state = state.copyWith(enableEmbeddedLorebook: nextVal);
+    await _persistBoundWorldbooks(
+      state.boundWorldbooks,
+      enableEmbedded: nextVal,
+    );
+  }
+
+  Future<void> _persistBoundWorldbooks(
+    List<BoundWorldbookItem> bindings, {
+    bool? enableEmbedded,
+  }) async {
+    if (!TavernApiClient.instance.hasToken || state.remoteChatId == null) {
+      return;
+    }
+    try {
+      final res = await TavernApiClient.instance.putJson(
+        '/api/chats/${state.remoteChatId}/worldbooks',
+        {
+          'bindings': bindings
+              .map(
+                (b) => {
+                  'worldbookId': b.worldbookId,
+                  'enabled': b.enabled,
+                  'loadMode': b.loadMode.apiValue,
+                },
+              )
+              .toList(),
+          if (enableEmbedded != null) 'enableEmbeddedLorebook': enableEmbedded,
+        },
+      );
+      if (!mounted) return;
+      if (res['boundWorldbooks'] is List) {
+        state = state.copyWith(
+          boundWorldbooks: _parseBoundWorldbooks(res['boundWorldbooks']),
+        );
+      }
+    } catch (_) {}
   }
 
   void setTemperature(double value) {
