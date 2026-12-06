@@ -32,6 +32,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
   PromptPresetModel? _editing;
   bool _dirty = false;
   bool _saving = false;
+  bool _onlyEnabledEntries = false;
 
   @override
   void initState() {
@@ -123,6 +124,19 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
     final nameCtrl = TextEditingController();
     final jsonCtrl = TextEditingController();
     bool importing = false;
+    String? pickedFileJson;
+    String? pickedFileName;
+    int pickedFileBytes = 0;
+
+    String formatSize(int bytes) {
+      if (bytes >= 1024 * 1024) {
+        return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+      }
+      if (bytes >= 1024) {
+        return '${(bytes / 1024).toStringAsFixed(1)} KB';
+      }
+      return '$bytes B';
+    }
 
     await showModalBottomSheet<void>(
       context: context,
@@ -132,6 +146,8 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             final tokens = ctx.tavernTokens;
+            final hasPickedFile =
+                pickedFileJson != null && pickedFileJson!.isNotEmpty;
             return Padding(
               padding: EdgeInsets.only(
                 bottom: MediaQuery.viewInsetsOf(ctx).bottom,
@@ -166,30 +182,42 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                               ),
                             ),
                             OutlinedButton.icon(
-                              onPressed: () async {
-                                final picked =
-                                    await FilePicker.platform.pickFiles(
-                                  type: FileType.custom,
-                                  allowedExtensions: ['json'],
-                                  withData: true,
-                                );
-                                if (picked == null || picked.files.isEmpty) {
-                                  return;
-                                }
-                                final f = picked.files.first;
-                                if (f.bytes == null) return;
-                                final text = utf8.decode(
-                                  f.bytes!,
-                                  allowMalformed: true,
-                                );
-                                setSheetState(() {
-                                  jsonCtrl.text = text;
-                                  if (nameCtrl.text.trim().isEmpty) {
-                                    nameCtrl.text = f.name
-                                        .replaceAll(RegExp(r'\.json$', caseSensitive: false), '');
-                                  }
-                                });
-                              },
+                              onPressed: importing
+                                  ? null
+                                  : () async {
+                                      final picked =
+                                          await FilePicker.platform.pickFiles(
+                                        type: FileType.custom,
+                                        allowedExtensions: ['json'],
+                                        withData: true,
+                                      );
+                                      if (picked == null ||
+                                          picked.files.isEmpty) {
+                                        return;
+                                      }
+                                      final f = picked.files.first;
+                                      final bytes = f.bytes;
+                                      if (bytes == null || bytes.isEmpty) {
+                                        return;
+                                      }
+                                      // 大文件直接保存在内存中直传后端，严禁塞进 TextField 导致 UI 卡死
+                                      final decoded = utf8.decode(
+                                        bytes,
+                                        allowMalformed: true,
+                                      );
+                                      setSheetState(() {
+                                        pickedFileJson = decoded;
+                                        pickedFileName = f.name;
+                                        pickedFileBytes = bytes.length;
+                                        if (nameCtrl.text.trim().isEmpty) {
+                                          nameCtrl.text = f.name.replaceAll(
+                                            RegExp(r'\.json$',
+                                                caseSensitive: false),
+                                            '',
+                                          );
+                                        }
+                                      });
+                                    },
                               icon: const Icon(Icons.upload_file_rounded,
                                   size: 16),
                               label: const Text('选择文件'),
@@ -198,7 +226,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          '自动解析 SillyTavern 的 prompts / prompt_order / 采样参数与深度注入字段，零改动一键迁移。',
+                          '支持超大型社区预设文件（零卡顿直传解析），自动识别 SillyTavern 的 prompts / prompt_order / 采样参数与深度注入。',
                           style: TextStyle(
                             fontSize: 12,
                             color: tokens.secondaryText,
@@ -214,20 +242,83 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                           ),
                         ),
                         const SizedBox(height: 12),
-                        TextField(
-                          controller: jsonCtrl,
-                          maxLines: 8,
-                          decoration: const InputDecoration(
-                            labelText: '粘贴预设 JSON 内容',
-                            hintText: '{"prompts": [...], "prompt_order": [...]}',
-                            border: OutlineInputBorder(),
-                            alignLabelWithHint: true,
+                        if (hasPickedFile)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.accent.withOpacityCompat(0.10),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: tokens.accent.withOpacityCompat(0.35),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.description_rounded,
+                                  size: 20,
+                                  color: tokens.accent,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        pickedFileName ?? '已选择预设文件.json',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: tokens.primaryText,
+                                        ),
+                                      ),
+                                      Text(
+                                        '大小 ${formatSize(pickedFileBytes)} · 已就绪，点击下方按钮直接上传解析',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: tokens.secondaryText,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '清除已选文件',
+                                  onPressed: importing
+                                      ? null
+                                      : () => setSheetState(() {
+                                            pickedFileJson = null;
+                                            pickedFileName = null;
+                                            pickedFileBytes = 0;
+                                          }),
+                                  icon: const Icon(Icons.close_rounded,
+                                      size: 18),
+                                ),
+                              ],
+                            ),
+                          )
+                        else
+                          TextField(
+                            controller: jsonCtrl,
+                            maxLines: 7,
+                            decoration: const InputDecoration(
+                              labelText: '或直接粘贴中小型预设 JSON（大文件请点右上角「选择文件」）',
+                              hintText:
+                                  '{"prompts": [...], "prompt_order": [...]}',
+                              border: OutlineInputBorder(),
+                              alignLabelWithHint: true,
+                            ),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontFamily: 'monospace',
+                            ),
                           ),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontFamily: 'monospace',
-                          ),
-                        ),
                         const SizedBox(height: 14),
                         SizedBox(
                           width: double.infinity,
@@ -235,13 +326,16 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                             onPressed: importing
                                 ? null
                                 : () async {
-                                    if (jsonCtrl.text.trim().isEmpty) return;
+                                    final payload = hasPickedFile
+                                        ? pickedFileJson!.trim()
+                                        : jsonCtrl.text.trim();
+                                    if (payload.isEmpty) return;
                                     setSheetState(() => importing = true);
                                     try {
                                       final created = await ref
                                           .read(presetLibraryProvider.notifier)
                                           .importPresetJson(
-                                            jsonCtrl.text.trim(),
+                                            payload,
                                             customName: nameCtrl.text.trim(),
                                           );
                                       if (!sheetCtx.mounted) return;
@@ -793,11 +887,16 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
     PromptPresetModel current,
   ) {
     final entries = current.prompts;
+    final enabledCount = entries.where((e) => e.enabled).length;
+    final visibleIndices = <int>[
+      for (var i = 0; i < entries.length; i++)
+        if (!_onlyEnabledEntries || entries[i].enabled) i,
+    ];
     return Column(
       children: [
-        // KV-Cache 提示条
+        // KV-Cache 提示条 + 超长预设筛选栏
         Container(
-          margin: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+          margin: const EdgeInsets.fromLTRB(14, 10, 14, 4),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
             color: tokens.accent.withOpacityCompat(0.09),
@@ -817,18 +916,48 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
             ],
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 2, 14, 4),
+          child: Row(
+            children: [
+              ChoiceChip(
+                label: Text(
+                  '全部条目 (${entries.length})',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                selected: !_onlyEnabledEntries,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) =>
+                    setState(() => _onlyEnabledEntries = false),
+              ),
+              const SizedBox(width: 8),
+              ChoiceChip(
+                label: Text(
+                  '仅看已启用 ($enabledCount)',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                selected: _onlyEnabledEntries,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) => setState(() => _onlyEnabledEntries = true),
+              ),
+            ],
+          ),
+        ),
         Expanded(
           child: ReorderableListView.builder(
             padding: const EdgeInsets.fromLTRB(14, 4, 14, 80),
-            itemCount: entries.length,
-            onReorder: (oldIndex, newIndex) {
-              if (newIndex > oldIndex) newIndex -= 1;
+            itemCount: visibleIndices.length,
+            onReorder: (oldPos, newPos) {
+              if (newPos > oldPos) newPos -= 1;
+              final realOld = visibleIndices[oldPos];
+              final realNew = visibleIndices[newPos];
               final list = [...entries];
-              final item = list.removeAt(oldIndex);
-              list.insert(newIndex, item);
+              final item = list.removeAt(realOld);
+              list.insert(realNew, item);
               _updateEditing(current.copyWith(prompts: list));
             },
-            itemBuilder: (context, index) {
+            itemBuilder: (context, viewIdx) {
+              final index = visibleIndices[viewIdx];
               final e = entries[index];
               final roleColor = switch (e.role) {
                 'user' => const Color(0xFF00A1D6),
@@ -853,7 +982,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                   contentPadding: const EdgeInsets.fromLTRB(10, 4, 8, 4),
                   onTap: () => _openEntryEditor(index: index),
                   leading: ReorderableDragStartListener(
-                    index: index,
+                    index: viewIdx,
                     child: Icon(
                       Icons.drag_indicator_rounded,
                       color: tokens.secondaryText,

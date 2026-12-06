@@ -38,15 +38,20 @@ def extract_png_chara_json(png_bytes: bytes) -> Optional[Dict[str, Any]]:
                     decompressed = zlib.decompress(rest[1:])
                     found_payloads[key] = decompressed.decode("utf-8")
             elif chunk_type == b"iTXt" and b"\x00" in chunk_data:
-                parts = chunk_data.split(b"\x00", 5)
-                if len(parts) >= 6:
-                    key = parts[0].decode("latin-1").lower()
-                    comp_flag = parts[1][0] if parts[1] else 0
-                    raw_text = parts[5]
-                    if key in ("chara", "ccv3"):
-                        if comp_flag == 1:
-                            raw_text = zlib.decompress(raw_text)
-                        found_payloads[key] = raw_text.decode("utf-8")
+                # 严格遵循 PNG RFC 2083 iTXt 结构：
+                # keyword\0 + compression_flag(1B) + compression_method(1B) + language\0 + translated_keyword\0 + text
+                null1 = chunk_data.index(b"\x00")
+                key = chunk_data[:null1].decode("latin-1").lower()
+                if key in ("chara", "ccv3") and null1 + 3 <= len(chunk_data):
+                    comp_flag = chunk_data[null1 + 1]
+                    rest = chunk_data[null1 + 3 :]
+                    lang_end = rest.index(b"\x00")
+                    rest2 = rest[lang_end + 1 :]
+                    trans_end = rest2.index(b"\x00")
+                    raw_text = rest2[trans_end + 1 :]
+                    if comp_flag == 1:
+                        raw_text = zlib.decompress(raw_text)
+                    found_payloads[key] = raw_text.decode("utf-8", errors="replace")
         except Exception:
             continue
 
@@ -59,8 +64,10 @@ def extract_png_chara_json(png_bytes: bytes) -> Optional[Dict[str, Any]]:
         return None
 
     try:
-        decoded_bytes = base64.b64decode(b64_str.strip())
-        parsed = json.loads(decoded_bytes.decode("utf-8"))
+        cleaned = "".join(b64_str.split())
+        padded = cleaned + "=" * (-len(cleaned) % 4)
+        decoded_bytes = base64.b64decode(padded)
+        parsed = json.loads(decoded_bytes.decode("utf-8-sig"))
         return parsed if isinstance(parsed, dict) else None
     except Exception:
         return None

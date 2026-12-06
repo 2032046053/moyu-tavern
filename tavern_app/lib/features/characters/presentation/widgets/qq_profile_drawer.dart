@@ -349,7 +349,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     icon: Icons.file_upload_outlined,
                     iconColor: const Color(0xFFEC4899),
                     title: '导入角色卡',
-                    subtitle: '支持 Character Card V2 JSON',
+                    subtitle: '支持 PNG 角色卡原图与 Character Card V2/V3 JSON',
                     onTap: () {
                       Navigator.pop(context);
                       context.push('/create-tavern?import=1');

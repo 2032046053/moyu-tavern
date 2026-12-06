@@ -165,11 +165,15 @@ class PresetLibraryController extends StateNotifier<PresetLibraryState> {
       state = state.copyWith(presets: [...state.presets, local]);
       return local;
     }
-    final resp = await TavernApiClient.instance.postJson('/api/presets/import', {
-      'rawJson': rawJson,
-      if (customName != null && customName.trim().isNotEmpty)
-        'name': customName.trim(),
-    });
+    final resp = await TavernApiClient.instance.postJson(
+      '/api/presets/import',
+      {
+        'rawJson': rawJson,
+        if (customName != null && customName.trim().isNotEmpty)
+          'name': customName.trim(),
+      },
+      timeout: const Duration(seconds: 60),
+    );
     final imported = PromptPresetModel.fromJson(
       resp['preset'] as Map<String, dynamic>,
     );

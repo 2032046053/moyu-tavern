@@ -194,59 +194,212 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
 
   void _showJsonImportDialog() {
     final jsonCtrl = TextEditingController();
-    showDialog<void>(
+    bool uploadingCard = false;
+
+    showModalBottomSheet<void>(
       context: context,
-      builder: (dialogCtx) {
-        return AlertDialog(
-          title: const Text('粘贴角色卡 JSON 导入'),
-          content: TextField(
-            controller: jsonCtrl,
-            minLines: 5,
-            maxLines: 10,
-            decoration: const InputDecoration(
-              hintText: '粘贴标准 Tavern / Character Card V2 JSON 内容…',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogCtx),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final parsed = CharacterListNotifier.tryParseCharacterCardJson(
-                  jsonCtrl.text,
-                );
-                if (parsed == null) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('未能识别有效的角色卡 JSON 格式')),
-                  );
-                  return;
-                }
-                setState(() {
-                  _nameCtrl.text = parsed.name;
-                  _titleCtrl.text = parsed.title;
-                  if (parsed.persona.isNotEmpty) {
-                    _personaCtrl.text = parsed.persona;
-                  }
-                  if (parsed.firstMes.isNotEmpty) {
-                    _openingCtrl.text = parsed.firstMes;
-                  }
-                  if (parsed.tags.isNotEmpty) {
-                    _selectedTags
-                      ..clear()
-                      ..addAll(parsed.tags);
-                  }
-                });
-                Navigator.pop(dialogCtx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('已导入角色「${parsed.name}」，可继续微调立绘与氛围')),
-                );
-              },
-              child: const Text('解析填入'),
-            ),
-          ],
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final tokens = ctx.tavernTokens;
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+              ),
+              child: Container(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+                ),
+                decoration: BoxDecoration(
+                  color: tokens.surfaceElevated,
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 22),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '导入角色卡（支持 PNG 原图 / JSON）',
+                          style: TextStyle(
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w700,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '直接选取 SillyTavern / TavernAI 的 PNG 角色卡图片，自动提取角色人设、开场白、内嵌世界书并将原图设为立绘。\n提示：微信/QQ 转发保存时请勾选「原图」，避免被压缩为 JPG 导致元数据丢失。',
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.4,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: uploadingCard
+                                ? null
+                                : () async {
+                                    try {
+                                      final picked =
+                                          await FilePicker.platform.pickFiles(
+                                        type: FileType.custom,
+                                        allowedExtensions: ['png', 'json'],
+                                        withData: true,
+                                      );
+                                      if (picked == null ||
+                                          picked.files.isEmpty) {
+                                        return;
+                                      }
+                                      final f = picked.files.first;
+                                      final bytes = f.bytes;
+                                      if (bytes == null || bytes.isEmpty) {
+                                        return;
+                                      }
+                                      setSheetState(() => uploadingCard = true);
+                                      final created = await ref
+                                          .read(characterListProvider.notifier)
+                                          .importCharacterCardFile(
+                                            bytes,
+                                            filename: f.name.isEmpty
+                                                ? 'card.png'
+                                                : f.name,
+                                          );
+                                      if (!sheetCtx.mounted) return;
+                                      Navigator.pop(sheetCtx);
+                                      if (!mounted) return;
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            '已成功导入角色卡「${created.name}」（含立绘与内嵌世界书）',
+                                          ),
+                                        ),
+                                      );
+                                      context.go('/chat/${created.id}');
+                                    } catch (e) {
+                                      setSheetState(
+                                          () => uploadingCard = false);
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(content: Text('导入失败：$e')),
+                                        );
+                                      }
+                                    }
+                                  },
+                            icon: uploadingCard
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.image_search_rounded,
+                                    size: 18),
+                            label: Text(
+                              uploadingCard
+                                  ? '正在解析 PNG / JSON 角色卡...'
+                                  : '选择 PNG 角色卡图片 / JSON 文件一键导入',
+                            ),
+                          ),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 14),
+                          child: Row(
+                            children: [
+                              Expanded(child: Divider()),
+                              Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 10),
+                                child: Text(
+                                  '或手动粘贴 JSON 文本',
+                                  style: TextStyle(fontSize: 11.5),
+                                ),
+                              ),
+                              Expanded(child: Divider()),
+                            ],
+                          ),
+                        ),
+                        TextField(
+                          controller: jsonCtrl,
+                          minLines: 4,
+                          maxLines: 8,
+                          decoration: const InputDecoration(
+                            hintText: '粘贴标准 Tavern / Character Card V2 JSON 内容…',
+                            border: OutlineInputBorder(),
+                          ),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(sheetCtx),
+                              child: const Text('取消'),
+                            ),
+                            const SizedBox(width: 8),
+                            OutlinedButton(
+                              onPressed: () {
+                                final parsed = CharacterListNotifier
+                                    .tryParseCharacterCardJson(jsonCtrl.text);
+                                if (parsed == null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('未能识别有效的角色卡 JSON 格式'),
+                                    ),
+                                  );
+                                  return;
+                                }
+                                setState(() {
+                                  _nameCtrl.text = parsed.name;
+                                  _titleCtrl.text = parsed.title;
+                                  if (parsed.persona.isNotEmpty) {
+                                    _personaCtrl.text = parsed.persona;
+                                  }
+                                  if (parsed.firstMes.isNotEmpty) {
+                                    _openingCtrl.text = parsed.firstMes;
+                                  }
+                                  if (parsed.tags.isNotEmpty) {
+                                    _selectedTags
+                                      ..clear()
+                                      ..addAll(parsed.tags);
+                                  }
+                                });
+                                Navigator.pop(sheetCtx);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      '已解析角色「${parsed.name}」，可继续微调立绘与氛围',
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: const Text('解析 JSON 填入表单'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
         );
       },
     );

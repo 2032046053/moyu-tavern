@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/tavern_api_client.dart';
@@ -159,6 +160,27 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
             .toList();
       }
     } catch (_) {}
+  }
+
+  /// 直接上传 PNG / JSON 角色卡文件至后端解析（自动提取内嵌世界书并将 PNG 原图设为立绘）
+  Future<CharacterCardModel> importCharacterCardFile(
+    Uint8List bytes, {
+    required String filename,
+  }) async {
+    final res = await TavernApiClient.instance.importCharacterCardBytes(
+      bytes,
+      filename: filename,
+    );
+    final charObj = res['character'];
+    if (charObj is! Map<String, dynamic>) {
+      throw const ApiException('服务器未返回有效的角色卡数据');
+    }
+    final created = fromServerJson(charObj);
+    state = [
+      created,
+      ...state.where((c) => c.id != created.id),
+    ];
+    return created;
   }
 
   Future<CharacterCardModel> addCustomTavern(CharacterCardModel card) async {

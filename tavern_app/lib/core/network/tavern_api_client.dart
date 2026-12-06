@@ -75,15 +75,16 @@ class TavernApiClient {
 
   Future<Map<String, dynamic>> postJson(
     String path,
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
     final resp = await http
         .post(
           _uri(path),
           headers: _headers(),
           body: jsonEncode(payload),
         )
-        .timeout(const Duration(seconds: 25));
+        .timeout(timeout);
     return _decodeResponse(resp);
   }
 
@@ -165,6 +166,25 @@ class TavernApiClient {
       return '$_baseUrl$rawUrl';
     }
     return rawUrl;
+  }
+
+  /// 直接上传 SillyTavern PNG 角色卡原图或 JSON 角色卡文件至后端解析入库
+  Future<Map<String, dynamic>> importCharacterCardBytes(
+    Uint8List bytes, {
+    required String filename,
+  }) async {
+    if (!hasToken) {
+      throw const ApiException('请先登录账号后再导入 PNG 角色卡文件');
+    }
+    final request =
+        http.MultipartRequest('POST', _uri('/api/characters/import-card'));
+    request.headers['Authorization'] = 'Bearer $_accessToken';
+    request.files.add(
+      http.MultipartFile.fromBytes('file', bytes, filename: filename),
+    );
+    final streamed = await request.send().timeout(const Duration(seconds: 45));
+    final resp = await http.Response.fromStream(streamed);
+    return _decodeResponse(resp);
   }
 
   /// 订阅后端异步生成任务 SSE 实时流

@@ -172,7 +172,7 @@ async def import_character_card_file(
         if not raw_card:
             raise HTTPException(
                 status_code=400,
-                detail="该 PNG 图片中未检测到有效的 Character Card V2/V3 元数据块",
+                detail="该 PNG 图片中未检测到 Character Card V2/V3 角色卡数据（若经微信/QQ转发未勾选原图，会导致元数据丢失）",
             )
         # 将 PNG 原图保存作为角色背景立绘
         settings = get_settings()
@@ -181,6 +181,11 @@ async def import_character_card_file(
         img_name = f"card_{uuid.uuid4().hex[:14]}.png"
         (upload_dir / img_name).write_bytes(raw_bytes)
         saved_portrait_url = f"/uploads/{img_name}"
+    elif filename.endswith((".jpg", ".jpeg", ".webp")) or raw_bytes[:3] == b"\xff\xd8\xff":
+        raise HTTPException(
+            status_code=400,
+            detail="检测到 JPG/WebP 图片而非原始 PNG 角色卡。微信/QQ保存时若未勾选「原图」会被转为 JPG 并清除角色卡数据，请上传原始 .png 文件",
+        )
     else:
         try:
             decoded = json.loads(raw_bytes.decode("utf-8"))

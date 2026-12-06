@@ -4,7 +4,11 @@ import '../../../../core/theme/tavern_theme.dart';
 /// 酒馆专属 RP 富文本排版渲染器
 /// - `*动作或旁白*`：斜体 + 柔和次级色
 /// - `「对话」` / `“对话”`：高亮对话色 + 清晰字重
-/// - 支持流式输出末尾光标呼吸点
+/// - 原生支持外部预设 / 角色卡常见的折叠块（默认收起，点击展开）：
+///   `<details><summary>标题</summary>内容</details>`、
+///   `<think>` / `<thinking>` / `<thought>` / `<cot>` / `<analysis>` /
+///   `<memory>` / `<update>` / `<stat>` / `<ooc>` / `<小剧场>` / `<状态栏>` / `<思考>` / `<记忆>`
+/// - 自动隐藏 `<!-- ... -->` 注释与流式未闭合标签
 class RichRpText extends StatelessWidget {
   const RichRpText({
     super.key,
@@ -25,10 +29,118 @@ class RichRpText extends StatelessWidget {
     r'(\*[^*\n]+\*|「[^」]+」|“[^”]+”)',
   );
 
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.tavernTokens;
+  static final RegExp _htmlCommentRe = RegExp(r'<!--[\s\S]*?-->');
 
+  /// 匹配 <details>...</details> 或常见预设/角色卡折叠标签块
+  static final RegExp _collapsibleBlockRe = RegExp(
+    r'<details\b[^>]*>([\s\S]*?)</details>|'
+    r'<(think|thinking|thought|cot|analysis|reasoning|memory|summary|update|table_update|stat|status_block|ooc|note|小剧场|状态栏|思考|记忆|内心|剧场)\b[^>]*>([\s\S]*?)</\2>',
+    caseSensitive: false,
+  );
+
+  static final RegExp _summaryTagRe = RegExp(
+    r'<summary\b[^>]*>([\s\S]*?)</summary>',
+    caseSensitive: false,
+  );
+
+  static final RegExp _stripSimpleHtmlRe = RegExp(
+    r'</?(?:div|p|br|span|b|i|strong|em|hr|ul|ol|li|pre|code|blockquote)\b[^>]*>',
+    caseSensitive: false,
+  );
+
+  static String _friendlyTitleForTag(String tag) {
+    return switch (tag.toLowerCase()) {
+      'think' || 'thinking' || 'thought' || 'cot' || 'analysis' || 'reasoning' || '思考' =>
+        '思维链 · 推理过程',
+      'memory' || '记忆' => '记忆摘要',
+      'summary' => '剧情总结',
+      'update' || 'table_update' || 'stat' || 'status_block' || '状态栏' =>
+        '状态 / 变量记录',
+      'ooc' || 'note' => '作者 / OOC 备注',
+      '小剧场' || '剧场' => '附加小剧场',
+      '内心' => '角色内心独白',
+      _ => tag,
+    };
+  }
+
+  static String _cleanInnerBlockText(String raw) {
+    return raw
+        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+        .replaceAll(_stripSimpleHtmlRe, '')
+        .trim();
+  }
+
+  List<_RpSegment> _parseSegments(String rawInput) {
+    final cleaned = rawInput.replaceAll(_htmlCommentRe, '');
+    final segments = <_RpSegment>[];
+    var cursor = 0;
+
+    for (final m in _collapsibleBlockRe.allMatches(cleaned)) {
+      if (m.start > cursor) {
+        final prose = cleaned.substring(cursor, m.start).trim();
+        if (prose.isNotEmpty) {
+          segments.add(_RpSegment.prose(prose));
+        }
+      }
+
+      if (m.group(1) != null) {
+        // <details>...</details>
+        var inner = m.group(1)!;
+        var title = '折叠内容';
+        final sumMatch = _summaryTagRe.firstMatch(inner);
+        if (sumMatch != null) {
+          final parsedTitle = _cleanInnerBlockText(sumMatch.group(1) ?? '');
+          if (parsedTitle.isNotEmpty) {
+            title = parsedTitle;
+          }
+          inner = inner.replaceFirst(_summaryTagRe, '');
+        }
+        final body = _cleanInnerBlockText(inner);
+        if (body.isNotEmpty) {
+          segments.add(_RpSegment.collapsible(title: title, body: body));
+        }
+      } else if (m.group(2) != null && m.group(3) != null) {
+        final tag = m.group(2)!;
+        final body = _cleanInnerBlockText(m.group(3)!);
+        if (body.isNotEmpty) {
+          segments.add(
+            _RpSegment.collapsible(
+              title: _friendlyTitleForTag(tag),
+              body: body,
+            ),
+          );
+        }
+      }
+      cursor = m.end;
+    }
+
+    if (cursor < cleaned.length) {
+      var tail = cleaned.substring(cursor);
+      // 流式输出时隐藏尾部尚未闭合的 <details / <thinking / <cot 等标签，避免闪烁
+      if (isStreaming) {
+        final unclosed = RegExp(
+          r'<(?:details|think|thinking|thought|cot|analysis|reasoning|memory|update|stat|状态栏|小剧场|思考|记忆)\b[^>]*$',
+          caseSensitive: false,
+        ).firstMatch(tail);
+        if (unclosed != null) {
+          tail = tail.substring(0, unclosed.start);
+        }
+      }
+      final trimmedTail = tail.trim();
+      if (trimmedTail.isNotEmpty) {
+        segments.add(_RpSegment.prose(trimmedTail));
+      }
+    }
+
+    return segments;
+  }
+
+  Widget _buildProseRichText(
+    BuildContext context,
+    String prose, {
+    required bool showStreamingCursor,
+  }) {
+    final tokens = context.tavernTokens;
     final baseStyle = TextStyle(
       fontSize: fontSize,
       height: lineHeight,
@@ -36,25 +148,17 @@ class RichRpText extends StatelessWidget {
       letterSpacing: 0.25,
     );
 
-    if (text.isEmpty && isStreaming) {
-      return Text(
-        '正在构思回复…',
-        style: baseStyle.copyWith(
-          color: tokens.secondaryText,
-          fontStyle: FontStyle.italic,
-        ),
-      );
-    }
-
     final spans = <InlineSpan>[];
     var cursor = 0;
 
-    for (final match in _tokenPattern.allMatches(text)) {
+    for (final match in _tokenPattern.allMatches(prose)) {
       if (match.start > cursor) {
-        spans.add(TextSpan(text: text.substring(cursor, match.start)));
+        spans.add(TextSpan(text: prose.substring(cursor, match.start)));
       }
       final segment = match.group(0)!;
-      if (segment.startsWith('*') && segment.endsWith('*') && segment.length > 2) {
+      if (segment.startsWith('*') &&
+          segment.endsWith('*') &&
+          segment.length > 2) {
         spans.add(
           TextSpan(
             text: segment.substring(1, segment.length - 1),
@@ -80,11 +184,11 @@ class RichRpText extends StatelessWidget {
       cursor = match.end;
     }
 
-    if (cursor < text.length) {
-      spans.add(TextSpan(text: text.substring(cursor)));
+    if (cursor < prose.length) {
+      spans.add(TextSpan(text: prose.substring(cursor)));
     }
 
-    if (isStreaming) {
+    if (showStreamingCursor) {
       spans.add(
         WidgetSpan(
           alignment: PlaceholderAlignment.middle,
@@ -107,6 +211,207 @@ class RichRpText extends StatelessWidget {
 
     return RichText(
       text: TextSpan(style: baseStyle, children: spans),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final baseStyle = TextStyle(
+      fontSize: fontSize,
+      height: lineHeight,
+      color: isUserMessage ? Colors.white : tokens.primaryText,
+      letterSpacing: 0.25,
+    );
+
+    if (text.isEmpty && isStreaming) {
+      return Text(
+        '正在构思回复…',
+        style: baseStyle.copyWith(
+          color: tokens.secondaryText,
+          fontStyle: FontStyle.italic,
+        ),
+      );
+    }
+
+    // 用户消息或不含任何标签的纯正文走快速路径，零额外开销
+    if (isUserMessage || !text.contains('<')) {
+      return _buildProseRichText(
+        context,
+        text,
+        showStreamingCursor: isStreaming,
+      );
+    }
+
+    final segments = _parseSegments(text);
+    if (segments.isEmpty) {
+      if (isStreaming) {
+        return Text(
+          '正在构思回复…',
+          style: baseStyle.copyWith(
+            color: tokens.secondaryText,
+            fontStyle: FontStyle.italic,
+          ),
+        );
+      }
+      return _buildProseRichText(
+        context,
+        text,
+        showStreamingCursor: false,
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < segments.length; i++) ...[
+          if (i > 0) const SizedBox(height: 8),
+          if (segments[i].isCollapsible)
+            _CollapsibleRpBlock(
+              title: segments[i].title!,
+              body: segments[i].content,
+              fontSize: (fontSize - 2.0).clamp(11.5, 15.0),
+            )
+          else
+            _buildProseRichText(
+              context,
+              segments[i].content,
+              showStreamingCursor: isStreaming && i == segments.length - 1,
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _RpSegment {
+  const _RpSegment._({
+    required this.isCollapsible,
+    required this.content,
+    this.title,
+  });
+
+  factory _RpSegment.prose(String text) => _RpSegment._(
+        isCollapsible: false,
+        content: text,
+      );
+
+  factory _RpSegment.collapsible({
+    required String title,
+    required String body,
+  }) =>
+      _RpSegment._(
+        isCollapsible: true,
+        title: title,
+        content: body,
+      );
+
+  final bool isCollapsible;
+  final String content;
+  final String? title;
+}
+
+/// 预设 / 角色卡内嵌折叠块卡片（默认收起，避免长思维链、状态表或小剧场刷屏）
+class _CollapsibleRpBlock extends StatefulWidget {
+  const _CollapsibleRpBlock({
+    required this.title,
+    required this.body,
+    required this.fontSize,
+  });
+
+  final String title;
+  final String body;
+  final double fontSize;
+
+  @override
+  State<_CollapsibleRpBlock> createState() => _CollapsibleRpBlockState();
+}
+
+class _CollapsibleRpBlockState extends State<_CollapsibleRpBlock> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return GestureDetector(
+      onTap: () => setState(() => _expanded = !_expanded),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7.5),
+        decoration: BoxDecoration(
+          color: tokens.isDark
+              ? Colors.black.withOpacityCompat(0.24)
+              : tokens.scaffoldBg.withOpacityCompat(0.85),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: tokens.accent.withOpacityCompat(0.24),
+            width: 0.85,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 13,
+                  color: tokens.accent,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    widget.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                ),
+                Text(
+                  _expanded ? '收起' : '展开',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: tokens.accent,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  _expanded
+                      ? Icons.keyboard_arrow_up_rounded
+                      : Icons.keyboard_arrow_down_rounded,
+                  size: 16,
+                  color: tokens.accent,
+                ),
+              ],
+            ),
+            AnimatedCrossFade(
+              duration: const Duration(milliseconds: 200),
+              crossFadeState: _expanded
+                  ? CrossFadeState.showSecond
+                  : CrossFadeState.showFirst,
+              firstChild: const SizedBox.shrink(),
+              secondChild: Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: SelectableText(
+                  widget.body,
+                  style: TextStyle(
+                    fontSize: widget.fontSize,
+                    height: 1.5,
+                    color: tokens.narrationText,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

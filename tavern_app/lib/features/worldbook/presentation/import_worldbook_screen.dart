@@ -71,7 +71,10 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
         return;
       }
       final raw = utf8.decode(bytes, allowMalformed: true);
-      _rawJsonCtrl.text = raw;
+      // 超大世界书文件直接走内存解析，不塞入 TextField 防止主线程卡死
+      if (raw.length <= 20000) {
+        _rawJsonCtrl.text = raw;
+      }
       final fallbackName = file.name.replaceAll(RegExp(r'\.json$', caseSensitive: false), '');
       _parseRawJson(raw, fallbackTitle: fallbackName);
     } catch (e) {
