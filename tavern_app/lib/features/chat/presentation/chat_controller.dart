@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
+import '../../worldbook/domain/worldbook_package.dart';
+import '../../worldbook/presentation/worldbook_controller.dart';
 import '../data/mock_chat_repository.dart';
 import '../domain/chat_message.dart';
 
@@ -67,6 +69,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     required String openingMessage,
     required String initialLocation,
     required int initialAffinity,
+    required List<WorldbookPackageModel> downloadedBooks,
   }) : super(
           ChatSessionState(
             characterId: characterId,
@@ -93,30 +96,27 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
                 createdAt: DateTime.now(),
               ),
             ],
-            lorebooks: const [
-              LorebookToggleItem(
+            lorebooks: [
+              const LorebookToggleItem(
                 id: 'lb_world',
                 title: '酒馆主世界观与人设设定',
                 keywords: '常驻激活',
                 enabled: true,
               ),
-              LorebookToggleItem(
+              const LorebookToggleItem(
                 id: 'lb_status',
                 title: '原生状态栏协议',
                 keywords: '常驻激活 · 好感度/地点',
                 enabled: true,
               ),
-              LorebookToggleItem(
-                id: 'lb_secret',
-                title: '隐藏支线与关键道具',
-                keywords: '预言, 契约, 旧事',
-                enabled: true,
-              ),
-              LorebookToggleItem(
-                id: 'lb_style',
-                title: '长文细腻心理描写增强',
-                keywords: '文风增强',
-                enabled: false,
+              // 自动合并当前账号从「世界书库」免费下载的所有角色世界书
+              ...downloadedBooks.map(
+                (b) => LorebookToggleItem(
+                  id: 'dl_${b.id}',
+                  title: '【书库】${b.title}',
+                  keywords: '含 ${b.entries.length} 词条 · 账号已入库',
+                  enabled: true,
+                ),
               ),
             ],
           ),
@@ -141,6 +141,30 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       createdAt: DateTime.now(),
     );
 
+    _appendAssistantReplyAfter(userMsg, text);
+  }
+
+  /// 发送用户语音消息（带时长与真机录音文件路径）
+  void sendVoiceMessage({
+    required int durationSec,
+    String? filePath,
+  }) {
+    if (state.isGenerating) return;
+    final cleanSec = durationSec.clamp(1, 60);
+
+    final voiceMsg = ChatMessage(
+      id: 'voice_${DateTime.now().microsecondsSinceEpoch}',
+      role: MessageRole.user,
+      branches: ['[语音消息 ${cleanSec}"]'],
+      voiceDurationSec: cleanSec,
+      voiceFilePath: filePath,
+      createdAt: DateTime.now(),
+    );
+
+    _appendAssistantReplyAfter(voiceMsg, 'voice_message_${cleanSec}s');
+  }
+
+  void _appendAssistantReplyAfter(ChatMessage userMsg, String promptKey) {
     final aiMsgId = 'ai_${DateTime.now().microsecondsSinceEpoch + 1}';
     final aiPlaceholder = ChatMessage(
       id: aiMsgId,
@@ -153,13 +177,13 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     state = state.copyWith(
       messages: [...state.messages, userMsg, aiPlaceholder],
       isGenerating: true,
-      contextTokensUsed: state.contextTokensUsed + (text.length * 2),
+      contextTokensUsed: state.contextTokensUsed + 64,
     );
 
     _startStreamingInto(
       messageId: aiMsgId,
       branchIndex: 0,
-      userPrompt: text,
+      userPrompt: promptKey,
     );
   }
 
@@ -322,7 +346,11 @@ final chatSessionProvider = StateNotifierProvider.family<
     }
   }
   final chatRepo = ref.watch(chatRepositoryProvider);
-  final userName = ref.watch(authControllerProvider).user?.nickname ?? '旅人';
+  final user = ref.watch(authControllerProvider).user;
+  final userId = user?.id ?? 'u_guest';
+  final userName = user?.nickname ?? '旅人';
+  final downloadedBooks =
+      ref.watch(worldbookLibraryProvider).booksForUser(userId);
 
   return ChatSessionController(
     characterId: characterId,
@@ -333,5 +361,6 @@ final chatSessionProvider = StateNotifierProvider.family<
     openingMessage: character?.openingMessage ?? '你好，{{user}}，欢迎来到酒馆。',
     initialLocation: character?.initialLocation ?? '酒馆内室',
     initialAffinity: character?.initialAffinity ?? 60,
+    downloadedBooks: downloadedBooks,
   );
 });

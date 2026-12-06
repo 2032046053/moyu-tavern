@@ -5,31 +5,101 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// 阅读排版模式
 enum ReadingMode {
   immersive, // 沉浸小说模式（全宽排版、对话高亮）
-  bubble, // 现代气泡模式（半透明毛玻璃气泡）
+  bubble, // 现代气泡模式（头像 + 气泡）
 }
 
-/// 风格预设枚举（默认：立绘氛围毛玻璃）
+/// 头像挂件样式枚举（对标 B站个性装扮头像框）
+enum AvatarFrameStyle {
+  sakuraMusic, // 音律樱粉双环星徽框
+  starlightGold, // 星渊金紫星轨框
+  azureHalo, // 碧蓝夏空光环框
+  cyberNeon, // 赛博电音霓虹框
+  crimsonSeal, // 绯月古卷朱印框
+  minimalist, // 极简无挂件
+}
+
+/// 全方位二次元特化主题与阅读风格枚举
 enum TavernThemePreset {
-  animeGlass, // 二次元立绘氛围风（默认）
-  midnight, // 深空暗夜
-  warmPaper, // 暖纸书卷
+  bilibiliSakura, // 音律炫彩 · 樱粉潮流（B站装扮风明亮特化）
+  animeGlass, // 星穹幻想 · 立绘毛玻璃（深邃二次元立绘风）
+  azureArchive, // 碧蓝夏空 · 清新海盐（清爽蓝白二次元特化）
+  cyberNeon, // 霓虹电音 · 赛博夜城（暗黑霓虹二次元特化）
+  crimsonScroll, // 绯月古卷 · 浮世茶烟（国风二次元暖白特化）
+  midnight, // 深空暗夜（纯享极简暗黑）
 }
 
 extension TavernThemePresetMeta on TavernThemePreset {
   String get label => switch (this) {
-        TavernThemePreset.animeGlass => '立绘毛玻璃',
-        TavernThemePreset.midnight => '深空暗夜',
-        TavernThemePreset.warmPaper => '暖纸书卷',
+        TavernThemePreset.bilibiliSakura => '音律樱粉',
+        TavernThemePreset.animeGlass => '星穹毛玻璃',
+        TavernThemePreset.azureArchive => '碧蓝夏空',
+        TavernThemePreset.cyberNeon => '赛博电音',
+        TavernThemePreset.crimsonScroll => '绯月古卷',
+        TavernThemePreset.midnight => '极简暗夜',
+      };
+
+  String get fullTitle => switch (this) {
+        TavernThemePreset.bilibiliSakura => '音律炫彩 · 樱粉潮流装扮',
+        TavernThemePreset.animeGlass => '星穹幻想 · 立绘毛玻璃装扮',
+        TavernThemePreset.azureArchive => '碧蓝夏空 · 清新海盐装扮',
+        TavernThemePreset.cyberNeon => '霓虹电音 · 赛博夜城装扮',
+        TavernThemePreset.crimsonScroll => '绯月古卷 · 浮世茶烟装扮',
+        TavernThemePreset.midnight => '深空暗夜 · 纯享极简阅读',
       };
 
   String get subtitle => switch (this) {
-        TavernThemePreset.animeGlass => '全屏角色底衬 · 半透明柔光',
-        TavernThemePreset.midnight => '纯粹暗黑 · 低干扰护眼',
-        TavernThemePreset.warmPaper => '暖纸质感 · 沉浸书卷排版',
+        TavernThemePreset.bilibiliSakura =>
+          'B站同款元气粉白配色 · 专属头图横幅 · 音律头像挂件',
+        TavernThemePreset.animeGlass =>
+          '全屏星渊立绘底衬 · 半透明深紫毛玻璃 · 星轨头像框',
+        TavernThemePreset.azureArchive =>
+          '清爽天青白底 · 学园蔚蓝几何背景特化 · 光环头像框',
+        TavernThemePreset.cyberNeon =>
+          '雨夜霓虹背景特化 · 电光青粉双色描边 · 赛博铭牌',
+        TavernThemePreset.crimsonScroll =>
+          '宣纸暖玉特化底纹 · 夜雪纸伞意境头图 · 朱印挂件',
+        TavernThemePreset.midnight => '无背景插画干扰 · 纯粹护眼暗黑模式',
+      };
+
+  /// 对标 B站装扮编号铭牌
+  String get serialCode => switch (this) {
+        TavernThemePreset.bilibiliSakura => 'CD.019001',
+        TavernThemePreset.animeGlass => 'ST.000721',
+        TavernThemePreset.azureArchive => 'BA.020415',
+        TavernThemePreset.cyberNeon => 'CB.077209',
+        TavernThemePreset.crimsonScroll => 'FY.008812',
+        TavernThemePreset.midnight => 'MN.000001',
+      };
+
+  String get badgeSeriesName => switch (this) {
+        TavernThemePreset.bilibiliSakura => '音律联觉限定',
+        TavernThemePreset.animeGlass => '星渊观测典藏',
+        TavernThemePreset.azureArchive => '夏空学园纪念',
+        TavernThemePreset.cyberNeon => '霓虹夜城特辑',
+        TavernThemePreset.crimsonScroll => '浮世茶烟绘卷',
+        TavernThemePreset.midnight => '静谧阅读基础',
+      };
+
+  String get bannerAsset => switch (this) {
+        TavernThemePreset.bilibiliSakura => 'assets/portraits/sakura_banner.jpg',
+        TavernThemePreset.animeGlass => 'assets/portraits/seraphina.jpg',
+        TavernThemePreset.azureArchive => 'assets/portraits/azure_banner.jpg',
+        TavernThemePreset.cyberNeon => 'assets/portraits/kuroha.jpg',
+        TavernThemePreset.crimsonScroll => 'assets/portraits/linwan.jpg',
+        TavernThemePreset.midnight => 'assets/portraits/seraphina.jpg',
+      };
+
+  AvatarFrameStyle get frameStyle => switch (this) {
+        TavernThemePreset.bilibiliSakura => AvatarFrameStyle.sakuraMusic,
+        TavernThemePreset.animeGlass => AvatarFrameStyle.starlightGold,
+        TavernThemePreset.azureArchive => AvatarFrameStyle.azureHalo,
+        TavernThemePreset.cyberNeon => AvatarFrameStyle.cyberNeon,
+        TavernThemePreset.crimsonScroll => AvatarFrameStyle.crimsonSeal,
+        TavernThemePreset.midnight => AvatarFrameStyle.minimalist,
       };
 }
 
-/// 颜色透明度兼容扩展（兼容所有 Flutter 3.x 版本，无弃用警告）
+/// 颜色透明度兼容扩展
 extension ColorAlphaCompat on Color {
   Color withOpacityCompat(double opacity) {
     final clamped = opacity.clamp(0.0, 1.0);
@@ -37,16 +107,16 @@ extension ColorAlphaCompat on Color {
   }
 }
 
-/// 全局外观与操控偏好状态
+/// 全局外观与操控偏好状态（默认启用 B站风「音律樱粉」或可随时切换全部 6 套主题）
 @immutable
 class UiPreferences {
   const UiPreferences({
-    this.preset = TavernThemePreset.animeGlass,
+    this.preset = TavernThemePreset.bilibiliSakura,
     this.readingMode = ReadingMode.immersive,
     this.fontSize = 15.5,
     this.lineHeight = 1.68,
-    this.backdropDim = 0.52, // 立绘底图压暗强度
-    this.glassBlur = 16.0, // 毛玻璃模糊半径
+    this.backdropDim = 0.48,
+    this.glassBlur = 15.0,
   });
 
   final TavernThemePreset preset;
@@ -100,7 +170,7 @@ final uiPreferencesProvider =
   UiPreferencesNotifier.new,
 );
 
-/// 自定义设计令牌（Design Tokens）
+/// 全方位二次元特化设计令牌（Design Tokens）
 @immutable
 class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
   const TavernThemeTokens({
@@ -115,7 +185,10 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
     required this.userBubbleBg,
     required this.aiBubbleBg,
     required this.accent,
+    required this.secondaryAccent,
+    required this.homePatternColors,
     required this.usePortraitBackdrop,
+    required this.hasHomeHeroBanner,
     required this.isDark,
   });
 
@@ -130,25 +203,113 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
   final Color userBubbleBg;
   final Color aiBubbleBg;
   final Color accent;
+  final Color secondaryAccent;
+  final List<Color> homePatternColors;
   final bool usePortraitBackdrop;
+  final bool hasHomeHeroBanner;
   final bool isDark;
 
+  /// 1. B站装扮同款：音律炫彩 · 樱粉潮流（元气白粉 + 顶部插画横幅 + 樱粉按钮）
+  static const bilibiliSakura = TavernThemeTokens(
+    scaffoldBg: Color(0xFFFFF6F9),
+    surfaceGlass: Color(0xD8FFFFFF),
+    surfaceElevated: Color(0xFFFFFFFF),
+    glassBorder: Color(0x38FB7299),
+    primaryText: Color(0xFF241C24),
+    secondaryText: Color(0xFF7D6B77),
+    narrationText: Color(0xFF5D4C57),
+    dialogueAccent: Color(0xFFD6336C),
+    userBubbleBg: Color(0xFFFB7299),
+    aiBubbleBg: Color(0xEBFFFFFF),
+    accent: Color(0xFFFB7299),
+    secondaryAccent: Color(0xFFFFB3C6),
+    homePatternColors: [Color(0xFFFFE4EE), Color(0xFFFFF6F9), Color(0xFFF6F0FF)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 2. 星穹幻想 · 立绘毛玻璃（深邃星夜紫）
   static const animeGlass = TavernThemeTokens(
     scaffoldBg: Color(0xFF0E101A),
     surfaceGlass: Color(0x7A161A2B),
-    surfaceElevated: Color(0xB81C2136),
+    surfaceElevated: Color(0xEB1C2136),
     glassBorder: Color(0x3DFFFFFF),
     primaryText: Color(0xFFF4F5FA),
     secondaryText: Color(0xFFB5BCD4),
     narrationText: Color(0xFFC3CAE0),
     dialogueAccent: Color(0xFFFFD8A8),
-    userBubbleBg: Color(0xCC6B5CE7),
-    aiBubbleBg: Color(0x8C171B2C),
+    userBubbleBg: Color(0xCC7C69EF),
+    aiBubbleBg: Color(0x96171B2C),
     accent: Color(0xFF9D8CFF),
+    secondaryAccent: Color(0xFFFBBF24),
+    homePatternColors: [Color(0xFF1F163D), Color(0xFF121526), Color(0xFF0E101A)],
     usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
     isDark: true,
   );
 
+  /// 3. 碧蓝夏空 · 清新海盐（蔚蓝学园清爽二次元风）
+  static const azureArchive = TavernThemeTokens(
+    scaffoldBg: Color(0xFFF2F8FF),
+    surfaceGlass: Color(0xDEFFFFFF),
+    surfaceElevated: Color(0xFFFFFFFF),
+    glassBorder: Color(0x362EA8FF),
+    primaryText: Color(0xFF1A293B),
+    secondaryText: Color(0xFF637B96),
+    narrationText: Color(0xFF475E78),
+    dialogueAccent: Color(0xFF0B72CC),
+    userBubbleBg: Color(0xFF2EA8FF),
+    aiBubbleBg: Color(0xEBFFFFFF),
+    accent: Color(0xFF2EA8FF),
+    secondaryAccent: Color(0xFF67E8F9),
+    homePatternColors: [Color(0xFFDCEEFF), Color(0xFFF2F8FF), Color(0xFFE8F7FF)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 4. 霓虹电音 · 赛博夜城（高对比青粉电音暗黑二次元风）
+  static const cyberNeon = TavernThemeTokens(
+    scaffoldBg: Color(0xFF090D16),
+    surfaceGlass: Color(0x94111827),
+    surfaceElevated: Color(0xF0131B2E),
+    glassBorder: Color(0x5200F0FF),
+    primaryText: Color(0xFFF0F9FF),
+    secondaryText: Color(0xFF94A3B8),
+    narrationText: Color(0xFFCBD5E1),
+    dialogueAccent: Color(0xFF22D3EE),
+    userBubbleBg: Color(0xFFE11D74),
+    aiBubbleBg: Color(0x9E0F172A),
+    accent: Color(0xFFFF2E93),
+    secondaryAccent: Color(0xFF00F0FF),
+    homePatternColors: [Color(0xFF1E1035), Color(0xFF0B192C), Color(0xFF090D16)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: true,
+  );
+
+  /// 5. 绯月古卷 · 浮世茶烟（国风二次元宣纸朱砂特化）
+  static const crimsonScroll = TavernThemeTokens(
+    scaffoldBg: Color(0xFFFAF4EC),
+    surfaceGlass: Color(0xE0FFFDF9),
+    surfaceElevated: Color(0xFFFFFDF9),
+    glassBorder: Color(0x33C94A4A),
+    primaryText: Color(0xFF2C221E),
+    secondaryText: Color(0xFF7D6B61),
+    narrationText: Color(0xFF5C4B42),
+    dialogueAccent: Color(0xFFB83232),
+    userBubbleBg: Color(0xFFC94A4A),
+    aiBubbleBg: Color(0xF0FFFDF9),
+    accent: Color(0xFFD94E4E),
+    secondaryAccent: Color(0xFFEAB308),
+    homePatternColors: [Color(0xFFF7E6DF), Color(0xFFFAF4EC), Color(0xFFF3ECE1)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 6. 极简深空暗夜（无背景画，纯享护眼）
   static const midnight = TavernThemeTokens(
     scaffoldBg: Color(0xFF0B0D12),
     surfaceGlass: Color(0xE6141720),
@@ -161,24 +322,11 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
     userBubbleBg: Color(0xFF3A4D8F),
     aiBubbleBg: Color(0xFF151923),
     accent: Color(0xFF7AA2F7),
+    secondaryAccent: Color(0xFF9ECE6A),
+    homePatternColors: [Color(0xFF0B0D12), Color(0xFF0B0D12), Color(0xFF0B0D12)],
     usePortraitBackdrop: false,
+    hasHomeHeroBanner: false,
     isDark: true,
-  );
-
-  static const warmPaper = TavernThemeTokens(
-    scaffoldBg: Color(0xFFF6F0E4),
-    surfaceGlass: Color(0xDEFCF9F2),
-    surfaceElevated: Color(0xFFFFFDF8),
-    glassBorder: Color(0x1F5A4632),
-    primaryText: Color(0xFF2D251E),
-    secondaryText: Color(0xFF7B6D5D),
-    narrationText: Color(0xFF5D5043),
-    dialogueAccent: Color(0xFF9C4221),
-    userBubbleBg: Color(0xFF7C5A43),
-    aiBubbleBg: Color(0xFFFDFBF7),
-    accent: Color(0xFFB55D3C),
-    usePortraitBackdrop: false,
-    isDark: false,
   );
 
   @override
@@ -194,7 +342,10 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
     Color? userBubbleBg,
     Color? aiBubbleBg,
     Color? accent,
+    Color? secondaryAccent,
+    List<Color>? homePatternColors,
     bool? usePortraitBackdrop,
+    bool? hasHomeHeroBanner,
     bool? isDark,
   }) {
     return TavernThemeTokens(
@@ -209,7 +360,10 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
       userBubbleBg: userBubbleBg ?? this.userBubbleBg,
       aiBubbleBg: aiBubbleBg ?? this.aiBubbleBg,
       accent: accent ?? this.accent,
+      secondaryAccent: secondaryAccent ?? this.secondaryAccent,
+      homePatternColors: homePatternColors ?? this.homePatternColors,
       usePortraitBackdrop: usePortraitBackdrop ?? this.usePortraitBackdrop,
+      hasHomeHeroBanner: hasHomeHeroBanner ?? this.hasHomeHeroBanner,
       isDark: isDark ?? this.isDark,
     );
   }
@@ -221,8 +375,9 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
       scaffoldBg: Color.lerp(scaffoldBg, other.scaffoldBg, t) ?? scaffoldBg,
       surfaceGlass:
           Color.lerp(surfaceGlass, other.surfaceGlass, t) ?? surfaceGlass,
-      surfaceElevated: Color.lerp(surfaceElevated, other.surfaceElevated, t) ??
-          surfaceElevated,
+      surfaceElevated:
+          Color.lerp(surfaceElevated, other.surfaceElevated, t) ??
+              surfaceElevated,
       glassBorder:
           Color.lerp(glassBorder, other.glassBorder, t) ?? glassBorder,
       primaryText:
@@ -231,26 +386,38 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
           Color.lerp(secondaryText, other.secondaryText, t) ?? secondaryText,
       narrationText:
           Color.lerp(narrationText, other.narrationText, t) ?? narrationText,
-      dialogueAccent: Color.lerp(dialogueAccent, other.dialogueAccent, t) ??
-          dialogueAccent,
+      dialogueAccent:
+          Color.lerp(dialogueAccent, other.dialogueAccent, t) ?? dialogueAccent,
       userBubbleBg:
           Color.lerp(userBubbleBg, other.userBubbleBg, t) ?? userBubbleBg,
       aiBubbleBg: Color.lerp(aiBubbleBg, other.aiBubbleBg, t) ?? aiBubbleBg,
       accent: Color.lerp(accent, other.accent, t) ?? accent,
+      secondaryAccent:
+          Color.lerp(secondaryAccent, other.secondaryAccent, t) ??
+              secondaryAccent,
+      homePatternColors:
+          t < 0.5 ? homePatternColors : other.homePatternColors,
       usePortraitBackdrop:
           t < 0.5 ? usePortraitBackdrop : other.usePortraitBackdrop,
+      hasHomeHeroBanner: t < 0.5 ? hasHomeHeroBanner : other.hasHomeHeroBanner,
       isDark: t < 0.5 ? isDark : other.isDark,
     );
   }
 }
 
-ThemeData buildTavernTheme(TavernThemePreset preset) {
-  final tokens = switch (preset) {
+TavernThemeTokens tokensForPreset(TavernThemePreset preset) {
+  return switch (preset) {
+    TavernThemePreset.bilibiliSakura => TavernThemeTokens.bilibiliSakura,
     TavernThemePreset.animeGlass => TavernThemeTokens.animeGlass,
+    TavernThemePreset.azureArchive => TavernThemeTokens.azureArchive,
+    TavernThemePreset.cyberNeon => TavernThemeTokens.cyberNeon,
+    TavernThemePreset.crimsonScroll => TavernThemeTokens.crimsonScroll,
     TavernThemePreset.midnight => TavernThemeTokens.midnight,
-    TavernThemePreset.warmPaper => TavernThemeTokens.warmPaper,
   };
+}
 
+ThemeData buildTavernTheme(TavernThemePreset preset) {
+  final tokens = tokensForPreset(preset);
   final brightness = tokens.isDark ? Brightness.dark : Brightness.light;
   final colorScheme = ColorScheme.fromSeed(
     seedColor: tokens.accent,
@@ -275,10 +442,10 @@ ThemeData buildTavernTheme(TavernThemePreset preset) {
 extension TavernThemeContext on BuildContext {
   TavernThemeTokens get tavernTokens =>
       Theme.of(this).extension<TavernThemeTokens>() ??
-      TavernThemeTokens.animeGlass;
+      TavernThemeTokens.bilibiliSakura;
 }
 
-/// 通用毛玻璃容器组件（核心氛围组件）
+/// 通用毛玻璃容器组件（内置透明 Material 画布确保水波纹清晰呈现）
 class GlassSurface extends StatelessWidget {
   const GlassSurface({
     super.key,
@@ -311,7 +478,7 @@ class GlassSurface extends StatelessWidget {
             borderRadius: borderRadius,
             border: Border.all(
               color: borderColor ?? tokens.glassBorder,
-              width: 0.9,
+              width: 0.95,
             ),
           ),
           child: Material(
@@ -319,6 +486,78 @@ class GlassSurface extends StatelessWidget {
             child: child,
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// B站装扮同款：粉丝专属装扮编号铭牌组件（如 CD.019001）
+class GarbSerialBadge extends StatelessWidget {
+  const GarbSerialBadge({
+    super.key,
+    required this.preset,
+    this.compact = false,
+  });
+
+  final TavernThemePreset preset;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = tokensForPreset(preset);
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 10,
+        vertical: compact ? 2.5 : 4,
+      ),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [
+            tokens.accent.withOpacityCompat(0.88),
+            tokens.secondaryAccent.withOpacityCompat(0.82),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: Colors.white.withOpacityCompat(0.55),
+          width: 0.8,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.auto_awesome_rounded,
+            size: 11,
+            color: Colors.white,
+          ),
+          const SizedBox(width: 4),
+          if (!compact) ...[
+            Text(
+              preset.badgeSeriesName,
+              style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+            Container(
+              width: 1,
+              height: 9,
+              margin: const EdgeInsets.symmetric(horizontal: 5),
+              color: Colors.white54,
+            ),
+          ],
+          Text(
+            preset.serialCode,
+            style: const TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              color: Colors.white,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ],
       ),
     );
   }

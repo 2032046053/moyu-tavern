@@ -196,12 +196,16 @@ class ChatScreen extends ConsumerWidget {
               ),
             ),
 
-            // 底部悬浮输入栏
+            // 底部悬浮输入栏（支持文字与语音双模发送）
             ChatInputBar(
               isGenerating: session.isGenerating,
               accentColor: activeChar.accentColor,
               blur: prefs.glassBlur,
               onSend: controller.sendUserMessage,
+              onSendVoice: (sec, path) => controller.sendVoiceMessage(
+                durationSec: sec,
+                filePath: path,
+              ),
               onStop: controller.stopGeneration,
             ),
           ],

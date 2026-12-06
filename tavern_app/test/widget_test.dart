@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tavern_app/main.dart';
 
 void main() {
-  testWidgets('QQ式左上角头像侧边抽屉与背景立绘书架全链路测试', (WidgetTester tester) async {
+  testWidgets('B站风多主题装扮、世界书库下载上架与语音发送全链路测试', (WidgetTester tester) async {
     await tester.pumpWidget(
       const ProviderScope(
         child: TavernApp(),
@@ -12,54 +12,63 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 1. 登录页通过游客进入首页
+    // 1. 游客进入首页，验证默认 B站风音律樱粉装扮编号与三栏底部导航
     await tester.ensureVisible(find.text('游客免登录抢先体验'));
     await tester.tap(find.text('游客免登录抢先体验'));
     await tester.pumpAndSettle();
 
-    // 2. 首页左上角显示昵称与在线状态，且首页不再直接放“创建酒馆”悬浮按钮
-    expect(find.text('旅人'), findsOneWidget);
-    expect(find.text('在线 · 墨屿酒馆'), findsOneWidget);
-    expect(find.text('塞拉菲娜'), findsOneWidget);
-    expect(find.text('创建专属酒馆'), findsNothing);
+    expect(find.text('CD.019001'), findsOneWidget);
+    expect(find.text('酒馆'), findsOneWidget);
+    expect(find.text('世界书库'), findsOneWidget);
+    expect(find.text('装扮'), findsOneWidget);
 
-    // 3. 点击左上角头像弹出 QQ 风格侧边栏，校验各项功能入口齐全
-    await tester.tap(find.byKey(const Key('open_left_drawer_avatar')));
+    // 2. 切换至「装扮」中心，体验换装功能
+    await tester.tap(find.text('装扮'));
     await tester.pumpAndSettle();
 
-    expect(find.text('切换账号'), findsOneWidget);
-    expect(find.text('创建专属酒馆'), findsOneWidget);
-    expect(find.text('导入角色卡'), findsOneWidget);
-    expect(find.text('旅人人设名片'), findsOneWidget);
-    expect(find.text('修改登录密码'), findsOneWidget);
-    expect(find.text('外观与全局设置'), findsOneWidget);
-
-    // 4. 从侧边栏点击「创建专属酒馆」进入创建页并新建角色
-    await tester.tap(find.text('创建专属酒馆'));
+    expect(find.text('音律炫彩 · 樱粉潮流装扮'), findsOneWidget);
+    expect(find.text('星穹幻想 · 立绘毛玻璃装扮'), findsOneWidget);
+    await tester.tap(find.text('立即换装').first);
     await tester.pumpAndSettle();
 
-    expect(find.text('实时海报预览'), findsOneWidget);
-
-    final nameField = find.byKey(const Key('create_tavern_name_field'));
-    await tester.scrollUntilVisible(
-      nameField,
-      180,
-      scrollable: find
-          .descendant(
-            of: find.byType(ListView).first,
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
-    await tester.enterText(
-      find.descendant(of: nameField, matching: find.byType(TextField)),
-      '白川 零',
-    );
-    await tester.pump();
-
-    await tester.tap(find.text('点亮招牌并进入酒馆'));
+    // 3. 切换至「世界书库」，测试免费下载新书入库（自动解锁配套新角色）与馆长上架入口
+    await tester.tap(find.text('世界书库'));
     await tester.pumpAndSettle();
 
-    expect(find.text('白川 零'), findsWidgets);
+    expect(find.text('音律联觉 · 地下乐队偶像企划书'), findsOneWidget);
+    await tester.tap(find.text('免费下载').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('✓ 已入库'), findsOneWidget);
+
+    // 打开馆长上架新书页面并返回
+    await tester.tap(find.text('上架新书'));
+    await tester.pumpAndSettle();
+    expect(find.text('上架角色世界书'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // 4. 回到「酒馆」书架，校验世界书配套角色「星野 奏」已加入书架，并进入聊天测试发送语音
+    await tester.tap(find.text('酒馆'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('星野 奏'), findsOneWidget);
+    await tester.tap(find.text('星野 奏'));
+    await tester.pumpAndSettle();
+
+    // 切换为语音模式 -> 点击开始录音 -> 点击发送语音
+    await tester.tap(find.byKey(const Key('toggle_voice_input_mode')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('按住说话 / 点击录音'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('hold_to_talk_button')));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('发送语音'));
+
+    // 等待模拟流式回复完成，确保无悬空 Timer
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+
+    expect(find.text('1"'), findsOneWidget);
   });
 }

@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-/// 角色原生状态栏数据（替代粗糙 HTML 状态栏）
+/// 角色原生状态栏数据
 @immutable
 class CharacterStatusData {
   const CharacterStatusData({
@@ -21,7 +21,7 @@ class CharacterStatusData {
 /// 消息角色类型
 enum MessageRole { user, assistant }
 
-/// 聊天消息实体（支持树状多分支 Swipe + 流式状态）
+/// 聊天消息实体（支持多分支 Swipe、流式状态与语音消息气泡）
 @immutable
 class ChatMessage {
   const ChatMessage({
@@ -31,6 +31,8 @@ class ChatMessage {
     this.activeBranchIndex = 0,
     this.isStreaming = false,
     this.statusData,
+    this.voiceDurationSec,
+    this.voiceFilePath,
     required this.createdAt,
   });
 
@@ -40,10 +42,15 @@ class ChatMessage {
   final int activeBranchIndex;
   final bool isStreaming;
   final CharacterStatusData? statusData;
+  final int? voiceDurationSec; // 非空代表这是一条语音消息（秒）
+  final String? voiceFilePath; // 真机录制的 .m4a 路径
   final DateTime createdAt;
 
-  String get content =>
-      branches.isEmpty ? '' : branches[activeBranchIndex.clamp(0, branches.length - 1)];
+  bool get isVoice => voiceDurationSec != null;
+
+  String get content => branches.isEmpty
+      ? ''
+      : branches[activeBranchIndex.clamp(0, branches.length - 1)];
 
   int get branchCount => branches.length;
 
@@ -60,12 +67,14 @@ class ChatMessage {
       activeBranchIndex: activeBranchIndex ?? this.activeBranchIndex,
       isStreaming: isStreaming ?? this.isStreaming,
       statusData: statusData ?? this.statusData,
+      voiceDurationSec: voiceDurationSec,
+      voiceFilePath: voiceFilePath,
       createdAt: createdAt,
     );
   }
 }
 
-/// 世界书条目（用于右侧会话抽屉快捷开关演示）
+/// 世界书条目（用于右侧会话抽屉快捷开关）
 @immutable
 class LorebookToggleItem {
   const LorebookToggleItem({

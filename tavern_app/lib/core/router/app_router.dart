@@ -7,6 +7,7 @@ import '../../features/characters/presentation/character_shelf_screen.dart';
 import '../../features/characters/presentation/create_tavern_screen.dart';
 import '../../features/chat/presentation/chat_screen.dart';
 import '../../features/settings/presentation/app_settings_screen.dart';
+import '../../features/worldbook/presentation/publish_worldbook_screen.dart';
 
 class _RouterRefreshNotifier extends ChangeNotifier {
   _RouterRefreshNotifier(Ref ref) {
@@ -55,6 +56,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/settings',
         name: 'settings',
         builder: (context, state) => const AppSettingsScreen(),
+      ),
+      GoRoute(
+        path: '/publish-worldbook',
+        name: 'publish_worldbook',
+        builder: (context, state) => const PublishWorldbookScreen(),
       ),
       GoRoute(
         path: '/create-tavern',

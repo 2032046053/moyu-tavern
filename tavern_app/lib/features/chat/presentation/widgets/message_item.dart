@@ -1,15 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../domain/chat_message.dart';
 import 'rich_rp_text.dart';
 import 'status_bar_card.dart';
 
-/// 单条聊天消息组件
-/// - 自动适配「沉浸小说模式」与「现代气泡模式」
-/// - 最新 AI 回复支持左右滑动（Swipe）切换分支
-/// - 长按弹出磨砂快捷菜单（复制 / 编辑 / 重生成 / 删除）
+/// 单条聊天消息组件（同时支持 RP 富文本与可播放动态声波语音气泡）
 class ChatMessageItem extends StatelessWidget {
   const ChatMessageItem({
     super.key,
@@ -44,14 +42,12 @@ class ChatMessageItem extends StatelessWidget {
         ? _buildImmersiveLayout(context, isUser)
         : _buildBubbleLayout(context, isUser);
 
-    // 仅对最新一条非流式 AI 消息启用左右滑切换分支
     if (isLatestAssistant && !message.isStreaming) {
       content = GestureDetector(
         onHorizontalDragEnd: (details) {
           final vx = details.primaryVelocity ?? 0;
           if (vx.abs() < 180) return;
           if (vx < 0) {
-            // 向左滑：下一分支；若已在最后一分支则直接生成新分支
             if (message.activeBranchIndex < message.branchCount - 1) {
               HapticFeedback.selectionClick();
               onSwipeBranch(1);
@@ -60,7 +56,6 @@ class ChatMessageItem extends StatelessWidget {
               onRegenerate();
             }
           } else if (vx > 0 && message.activeBranchIndex > 0) {
-            // 向右滑：上一分支
             HapticFeedback.selectionClick();
             onSwipeBranch(-1);
           }
@@ -81,7 +76,6 @@ class ChatMessageItem extends StatelessWidget {
     );
   }
 
-  /// 模式 A：沉浸小说阅读排版（全宽毛玻璃轻卡片）
   Widget _buildImmersiveLayout(BuildContext context, bool isUser) {
     final tokens = context.tavernTokens;
 
@@ -93,7 +87,7 @@ class ChatMessageItem extends StatelessWidget {
             maxWidth: MediaQuery.sizeOf(context).width * 0.80,
           ),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
               color: tokens.userBubbleBg,
               borderRadius: const BorderRadius.only(
@@ -103,16 +97,18 @@ class ChatMessageItem extends StatelessWidget {
                 bottomRight: Radius.circular(5),
               ),
               border: Border.all(
-                color: Colors.white.withOpacityCompat(0.16),
+                color: Colors.white.withOpacityCompat(0.20),
               ),
             ),
-            child: RichRpText(
-              text: message.content,
-              fontSize: prefs.fontSize,
-              lineHeight: prefs.lineHeight,
-              isStreaming: false,
-              isUserMessage: true,
-            ),
+            child: message.isVoice
+                ? _VoiceMessageBubbleBody(message: message)
+                : RichRpText(
+                    text: message.content,
+                    fontSize: prefs.fontSize,
+                    lineHeight: prefs.lineHeight,
+                    isStreaming: false,
+                    isUserMessage: true,
+                  ),
           ),
         ),
       );
@@ -141,7 +137,7 @@ class ChatMessageItem extends StatelessWidget {
                 characterName,
                 style: TextStyle(
                   fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
                   color: accentColor,
                   letterSpacing: 0.4,
                 ),
@@ -180,7 +176,6 @@ class ChatMessageItem extends StatelessWidget {
     );
   }
 
-  /// 模式 B：现代气泡对话排版
   Widget _buildBubbleLayout(BuildContext context, bool isUser) {
     final tokens = context.tavernTokens;
     final maxWidth = MediaQuery.sizeOf(context).width * 0.78;
@@ -217,18 +212,21 @@ class ChatMessageItem extends StatelessWidget {
                 ),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
-                  vertical: 11,
+                  vertical: 10,
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    RichRpText(
-                      text: message.content,
-                      fontSize: prefs.fontSize,
-                      lineHeight: prefs.lineHeight,
-                      isStreaming: message.isStreaming,
-                      isUserMessage: isUser,
-                    ),
+                    if (message.isVoice)
+                      _VoiceMessageBubbleBody(message: message)
+                    else
+                      RichRpText(
+                        text: message.content,
+                        fontSize: prefs.fontSize,
+                        lineHeight: prefs.lineHeight,
+                        isStreaming: message.isStreaming,
+                        isUserMessage: isUser,
+                      ),
                     if (!isUser &&
                         message.statusData != null &&
                         !message.isStreaming)
@@ -291,28 +289,30 @@ class ChatMessageItem extends StatelessWidget {
                       borderRadius: BorderRadius.circular(999),
                     ),
                   ),
-                  _ActionTile(
-                    icon: Icons.copy_rounded,
-                    label: '复制内容',
-                    onTap: () {
-                      Clipboard.setData(ClipboardData(text: message.content));
-                      Navigator.pop(sheetCtx);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('已复制到剪贴板'),
-                          duration: Duration(seconds: 1),
-                        ),
-                      );
-                    },
-                  ),
-                  _ActionTile(
-                    icon: Icons.edit_outlined,
-                    label: '编辑消息',
-                    onTap: () {
-                      Navigator.pop(sheetCtx);
-                      _showEditDialog(context);
-                    },
-                  ),
+                  if (!message.isVoice)
+                    _ActionTile(
+                      icon: Icons.copy_rounded,
+                      label: '复制内容',
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: message.content));
+                        Navigator.pop(sheetCtx);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('已复制到剪贴板'),
+                            duration: Duration(seconds: 1),
+                          ),
+                        );
+                      },
+                    ),
+                  if (!message.isVoice)
+                    _ActionTile(
+                      icon: Icons.edit_outlined,
+                      label: '编辑消息',
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        _showEditDialog(context);
+                      },
+                    ),
                   if (isLatestAssistant)
                     _ActionTile(
                       icon: Icons.refresh_rounded,
@@ -370,6 +370,134 @@ class ChatMessageItem extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// 语音气泡内容组件（带播放/停止控制与动态声波条）
+class _VoiceMessageBubbleBody extends StatefulWidget {
+  const _VoiceMessageBubbleBody({required this.message});
+
+  final ChatMessage message;
+
+  @override
+  State<_VoiceMessageBubbleBody> createState() =>
+      _VoiceMessageBubbleBodyState();
+}
+
+class _VoiceMessageBubbleBodyState extends State<_VoiceMessageBubbleBody>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _animCtrl;
+
+  bool get _isPlaying =>
+      VoiceService.instance.activePlayingId == widget.message.id;
+
+  @override
+  void initState() {
+    super.initState();
+    _animCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 560),
+    );
+  }
+
+  @override
+  void dispose() {
+    _animCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onPlayStateChanged() {
+    if (!mounted) return;
+    if (_isPlaying) {
+      _animCtrl.repeat(reverse: true);
+    } else {
+      _animCtrl.stop();
+      _animCtrl.value = 0;
+    }
+    setState(() {});
+  }
+
+  Future<void> _togglePlay() async {
+    HapticFeedback.selectionClick();
+    if (_isPlaying) {
+      await VoiceService.instance.stopPlaying(
+        onStateChanged: _onPlayStateChanged,
+      );
+    } else {
+      await VoiceService.instance.playVoice(
+        messageId: widget.message.id,
+        filePath: widget.message.voiceFilePath,
+        durationSec: widget.message.voiceDurationSec ?? 3,
+        onStateChanged: _onPlayStateChanged,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sec = widget.message.voiceDurationSec ?? 3;
+    final barCount = (6 + sec * 0.7).round().clamp(7, 16);
+    const heights = [0.42, 0.75, 0.55, 0.95, 0.62, 0.85, 0.48, 0.90];
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _togglePlay,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.white.withOpacityCompat(0.24),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              _isPlaying ? Icons.stop_rounded : Icons.play_arrow_rounded,
+              size: 18,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(width: 9),
+          AnimatedBuilder(
+            animation: _animCtrl,
+            builder: (_, __) {
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: List.generate(barCount, (index) {
+                  final base = heights[index % heights.length];
+                  final wave = _isPlaying
+                      ? (0.35 +
+                          0.65 *
+                              ((base + _animCtrl.value * (index.isEven ? 0.5 : -0.4))
+                                  .clamp(0.25, 1.0)))
+                      : base;
+                  return Container(
+                    width: 2.8,
+                    height: 18 * wave,
+                    margin: const EdgeInsets.symmetric(horizontal: 1.4),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacityCompat(0.92),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  );
+                }),
+              );
+            },
+          ),
+          const SizedBox(width: 9),
+          Text(
+            '$sec"',
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

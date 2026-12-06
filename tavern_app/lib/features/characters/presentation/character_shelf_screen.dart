@@ -4,12 +4,13 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../settings/presentation/theme_garb_store_view.dart';
+import '../../worldbook/presentation/worldbook_library_view.dart';
 import '../data/mock_character_repository.dart';
 import '../domain/character.dart';
 import 'widgets/qq_profile_drawer.dart';
 
-/// 首页：QQ 式左上角头像个人栏 + 搜索框 + 高清背景立绘角色书架
-/// 创建酒馆、设置、修改密码等功能已全部收纳至点击左上角头像弹出的左侧抽屉
+/// 首页主容器（B站风二次元特化背景头图 + QQ左上角挂件头像 + 底部「酒馆 / 世界书库 / 装扮」三栏导航）
 class CharacterShelfScreen extends ConsumerStatefulWidget {
   const CharacterShelfScreen({super.key});
 
@@ -19,6 +20,7 @@ class CharacterShelfScreen extends ConsumerStatefulWidget {
 }
 
 class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
+  int _activeTabIndex = 0; // 0: 酒馆书架, 1: 世界书库, 2: 个性装扮
   String _selectedTag = '全部';
   String _searchQuery = '';
   final TextEditingController _searchCtrl = TextEditingController();
@@ -59,8 +61,130 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
-    final characters = ref.watch(characterListProvider);
     final currentUser = ref.watch(authControllerProvider).user;
+
+    return Scaffold(
+      backgroundColor: tokens.scaffoldBg,
+      drawer: QqProfileSideDrawer(
+        onSelectHomeTab: (tabIdx) => setState(() => _activeTabIndex = tabIdx),
+      ),
+      bottomNavigationBar: _ThemedBottomNavBar(
+        currentIndex: _activeTabIndex,
+        blur: prefs.glassBlur,
+        onTap: (idx) => setState(() => _activeTabIndex = idx),
+      ),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          // 1. 首页全方位二次元背景特化层（顶部插画横幅 + 柔和色彩融合底纹）
+          _HomeSpecializedBackdrop(preset: prefs.preset),
+
+          // 2. 主内容区（固定 QQ+B站融合顶栏 + 当前选中 Tab 视图）
+          SafeArea(
+            bottom: false,
+            child: Column(
+              children: [
+                // 顶栏：左侧带装扮挂件的头像 + 昵称/在线状态 + 右侧 B站风装扮编号铭牌
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                  child: Builder(
+                    builder: (scaffoldCtx) => GlassSurface(
+                      blur: 14,
+                      borderRadius: BorderRadius.circular(20),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 7,
+                      ),
+                      child: Row(
+                        children: [
+                          GestureDetector(
+                            key: const Key('open_left_drawer_avatar'),
+                            onTap: () => Scaffold.of(scaffoldCtx).openDrawer(),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TavernUserAvatar(
+                                  source: currentUser?.avatarUrl,
+                                  fallbackText: currentUser?.nickname ?? '旅',
+                                  accentColor: tokens.accent,
+                                  radius: 19,
+                                  frameStyle: prefs.preset.frameStyle,
+                                ),
+                                const SizedBox(width: 10),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      currentUser?.nickname ?? '旅人',
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w800,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 1.5),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.circle,
+                                          size: 7,
+                                          color: Color(0xFF4ADE80),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          currentUser?.statusText ??
+                                              '在线 · 墨屿酒馆',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: tokens.secondaryText,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          const Spacer(),
+                          // 点击编号铭牌直接进入「装扮」中心
+                          GestureDetector(
+                            onTap: () => setState(() => _activeTabIndex = 2),
+                            child: GarbSerialBadge(
+                              preset: prefs.preset,
+                              compact: true,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+
+                // 子页面主体切换
+                Expanded(
+                  child: IndexedStack(
+                    index: _activeTabIndex,
+                    children: [
+                      _buildShelfTabBody(context, prefs),
+                      const WorldbookLibraryView(),
+                      const ThemeGarbStoreView(),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildShelfTabBody(BuildContext context, UiPreferences prefs) {
+    final tokens = context.tavernTokens;
+    final characters = ref.watch(characterListProvider);
 
     final allTags = <String>{'全部'};
     for (final c in characters) {
@@ -81,288 +205,348 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
           c.tags.any((t) => t.toLowerCase().contains(query));
     }).toList();
 
-    return Scaffold(
-      backgroundColor: tokens.scaffoldBg,
-      drawer: const QqProfileSideDrawer(),
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (tokens.usePortraitBackdrop)
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(0.7, -0.78),
-                  radius: 1.35,
-                  colors: [
-                    tokens.accent.withOpacityCompat(0.20),
-                    tokens.scaffoldBg,
+    return CustomScrollView(
+      physics: const BouncingScrollPhysics(),
+      slivers: [
+        // 搜索框
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 4, 18, 10),
+            child: GlassSurface(
+              blur: 14,
+              borderRadius: BorderRadius.circular(14),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: SizedBox(
+                height: 39,
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.search_rounded,
+                      size: 18,
+                      color: tokens.secondaryText,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _searchCtrl,
+                        onChanged: (v) => setState(() => _searchQuery = v),
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          color: tokens.primaryText,
+                        ),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: '搜索角色书、场景头衔或标签…',
+                          hintStyle: TextStyle(
+                            fontSize: 13,
+                            color:
+                                tokens.secondaryText.withOpacityCompat(0.75),
+                          ),
+                          border: InputBorder.none,
+                        ),
+                      ),
+                    ),
+                    if (_searchQuery.isNotEmpty)
+                      GestureDetector(
+                        onTap: () {
+                          _searchCtrl.clear();
+                          setState(() => _searchQuery = '');
+                        },
+                        child: Icon(
+                          Icons.cancel_rounded,
+                          size: 16,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
                   ],
                 ),
               ),
             ),
+          ),
+        ),
 
-          SafeArea(
-            child: CustomScrollView(
-              physics: const BouncingScrollPhysics(),
-              slivers: [
-                // 1. QQ 风格顶栏：左侧圆形头像 + 昵称 + 在线绿点状态
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
-                    child: Builder(
-                      builder: (scaffoldCtx) => Row(
-                        children: [
-                          GestureDetector(
-                            key: const Key('open_left_drawer_avatar'),
-                            onTap: () => Scaffold.of(scaffoldCtx).openDrawer(),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                TavernUserAvatar(
-                                  source: currentUser?.avatarUrl,
-                                  fallbackText: currentUser?.nickname ?? '旅',
-                                  accentColor: tokens.accent,
-                                  radius: 21,
-                                ),
-                                const SizedBox(width: 11),
-                                Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      currentUser?.nickname ?? '旅人',
-                                      style: TextStyle(
-                                        fontSize: 17.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: tokens.primaryText,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const Icon(
-                                          Icons.circle,
-                                          size: 7.5,
-                                          color: Color(0xFF4ADE80),
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Text(
-                                          currentUser?.statusText ??
-                                              '在线 · 墨屿酒馆',
-                                          style: TextStyle(
-                                            fontSize: 11.5,
-                                            color: tokens.secondaryText,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Spacer(),
-                          // 右上角轻量风格提示胶囊（点击也可打开侧边栏或切换风格）
-                          GestureDetector(
-                            onTap: () {
-                              final values = TavernThemePreset.values;
-                              final next = values[
-                                  (values.indexOf(prefs.preset) + 1) %
-                                      values.length];
-                              ref
-                                  .read(uiPreferencesProvider.notifier)
-                                  .setPreset(next);
-                            },
-                            child: GlassSurface(
-                              blur: 12,
-                              borderRadius: BorderRadius.circular(999),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 11,
-                                vertical: 6,
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.auto_awesome_rounded,
-                                    size: 13.5,
-                                    color: tokens.accent,
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    prefs.preset.label,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: tokens.primaryText,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
+        // 标签横向筛选栏
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height: 36,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              scrollDirection: Axis.horizontal,
+              itemCount: allTags.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final tag = allTags.elementAt(index);
+                final isSelected = tag == _selectedTag;
+                return GestureDetector(
+                  onTap: () => setState(() => _selectedTag = tag),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 13,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? tokens.accent
+                          : tokens.surfaceGlass,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: isSelected ? tokens.accent : tokens.glassBorder,
+                      ),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      tag,
+                      style: TextStyle(
+                        fontSize: 12.2,
+                        fontWeight:
+                            isSelected ? FontWeight.w700 : FontWeight.w500,
+                        color:
+                            isSelected ? Colors.white : tokens.primaryText,
                       ),
                     ),
                   ),
-                ),
-
-                // 2. QQ 风格圆角搜索栏
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
-                    child: GlassSurface(
-                      blur: 12,
-                      borderRadius: BorderRadius.circular(14),
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: SizedBox(
-                        height: 40,
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.search_rounded,
-                              size: 18,
-                              color: tokens.secondaryText,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: TextField(
-                                controller: _searchCtrl,
-                                onChanged: (v) =>
-                                    setState(() => _searchQuery = v),
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  color: tokens.primaryText,
-                                ),
-                                decoration: InputDecoration(
-                                  isDense: true,
-                                  hintText: '搜索角色书、场景头衔或标签…',
-                                  hintStyle: TextStyle(
-                                    fontSize: 13,
-                                    color: tokens.secondaryText
-                                        .withOpacityCompat(0.75),
-                                  ),
-                                  border: InputBorder.none,
-                                ),
-                              ),
-                            ),
-                            if (_searchQuery.isNotEmpty)
-                              GestureDetector(
-                                onTap: () {
-                                  _searchCtrl.clear();
-                                  setState(() => _searchQuery = '');
-                                },
-                                child: Icon(
-                                  Icons.cancel_rounded,
-                                  size: 16,
-                                  color: tokens.secondaryText,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-
-                // 3. 标签横向筛选栏
-                SliverToBoxAdapter(
-                  child: SizedBox(
-                    height: 38,
-                    child: ListView.separated(
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
-                      scrollDirection: Axis.horizontal,
-                      itemCount: allTags.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (context, index) {
-                        final tag = allTags.elementAt(index);
-                        final isSelected = tag == _selectedTag;
-                        return GestureDetector(
-                          onTap: () => setState(() => _selectedTag = tag),
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 200),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 13,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? tokens.accent.withOpacityCompat(0.24)
-                                  : tokens.surfaceGlass,
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: isSelected
-                                    ? tokens.accent
-                                    : tokens.glassBorder,
-                              ),
-                            ),
-                            alignment: Alignment.center,
-                            child: Text(
-                              tag,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: isSelected
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
-                                color: isSelected
-                                    ? tokens.primaryText
-                                    : tokens.secondaryText,
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-
-                const SliverToBoxAdapter(child: SizedBox(height: 14)),
-
-                // 4. 高清背景立绘角色书架列表
-                if (filtered.isEmpty)
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 64),
-                      child: Center(
-                        child: Text(
-                          '没有找到匹配的酒馆角色',
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: tokens.secondaryText,
-                          ),
-                        ),
-                      ),
-                    ),
-                  )
-                else
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 32),
-                    sliver: SliverList.separated(
-                      itemCount: filtered.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 18),
-                      itemBuilder: (context, index) {
-                        final character = filtered[index];
-                        return _CharacterPortraitCard(
-                          character: character,
-                          blur: prefs.glassBlur,
-                          onTap: () => context.push('/chat/${character.id}'),
-                          onLongPress: character.isCustom
-                              ? () => _confirmDeleteCustom(character)
-                              : null,
-                        );
-                      },
-                    ),
-                  ),
-              ],
+                );
+              },
             ),
           ),
-        ],
+        ),
+
+        const SliverToBoxAdapter(child: SizedBox(height: 14)),
+
+        if (filtered.isEmpty)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 64),
+              child: Center(
+                child: Text(
+                  '没有找到匹配的酒馆角色',
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ),
+            ),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 28),
+            sliver: SliverList.separated(
+              itemCount: filtered.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 18),
+              itemBuilder: (context, index) {
+                final character = filtered[index];
+                return _CharacterPortraitCard(
+                  character: character,
+                  blur: prefs.glassBlur,
+                  onTap: () => context.push('/chat/${character.id}'),
+                  onLongPress: character.isCustom
+                      ? () => _confirmDeleteCustom(character)
+                      : null,
+                );
+              },
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 首页全方位二次元背景特化组件
+/// 顶部展示当前装扮的高清二次元主题头图，向下平滑过渡到定制渐变底纹与柔光氛围球
+class _HomeSpecializedBackdrop extends StatelessWidget {
+  const _HomeSpecializedBackdrop({required this.preset});
+
+  final TavernThemePreset preset;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    if (!tokens.hasHomeHeroBanner) {
+      return ColoredBox(color: tokens.scaffoldBg);
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // 1. 全屏定制特化渐变底纹
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: tokens.homePatternColors,
+            ),
+          ),
+        ),
+
+        // 2. 顶部 265px 二次元装扮主题插画横幅（向下羽化融入背景）
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: 265,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Opacity(
+                opacity: tokens.isDark ? 0.42 : 0.34,
+                child: TavernPortraitImage(
+                  source: preset.bannerAsset,
+                  alignment: const Alignment(0, -0.45),
+                ),
+              ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const [0.0, 0.45, 1.0],
+                    colors: [
+                      tokens.scaffoldBg.withOpacityCompat(0.10),
+                      tokens.scaffoldBg.withOpacityCompat(0.58),
+                      tokens.scaffoldBg,
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // 3. 右下角微弱二次元主题色柔光氛围晕染
+        Positioned(
+          right: -60,
+          bottom: 80,
+          child: IgnorePointer(
+            child: Container(
+              width: 240,
+              height: 240,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: RadialGradient(
+                  colors: [
+                    tokens.accent.withOpacityCompat(tokens.isDark ? 0.16 : 0.12),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ThemedBottomNavBar extends StatelessWidget {
+  const _ThemedBottomNavBar({
+    required this.currentIndex,
+    required this.blur,
+    required this.onTap,
+  });
+
+  final int currentIndex;
+  final double blur;
+  final ValueChanged<int> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return GlassSurface(
+      blur: blur + 4,
+      color: tokens.surfaceElevated.withOpacityCompat(0.92),
+      borderRadius: const BorderRadius.only(
+        topLeft: Radius.circular(22),
+        topRight: Radius.circular(22),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 58,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              _NavItem(
+                icon: Icons.local_bar_outlined,
+                activeIcon: Icons.local_bar_rounded,
+                label: '酒馆',
+                selected: currentIndex == 0,
+                accent: tokens.accent,
+                onTap: () => onTap(0),
+              ),
+              _NavItem(
+                icon: Icons.auto_stories_outlined,
+                activeIcon: Icons.auto_stories_rounded,
+                label: '世界书库',
+                selected: currentIndex == 1,
+                accent: tokens.accent,
+                onTap: () => onTap(1),
+              ),
+              _NavItem(
+                icon: Icons.style_outlined,
+                activeIcon: Icons.style_rounded,
+                label: '装扮',
+                selected: currentIndex == 2,
+                accent: tokens.accent,
+                onTap: () => onTap(2),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 }
 
-/// 高清二次元背景立绘角色海报卡（彻底去除单字大水印，完整展现角色上半身立绘与神态）
+class _NavItem extends StatelessWidget {
+  const _NavItem({
+    required this.icon,
+    required this.activeIcon,
+    required this.label,
+    required this.selected,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final IconData activeIcon;
+  final String label;
+  final bool selected;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final color = selected ? accent : tokens.secondaryText;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(selected ? activeIcon : icon, size: 22, color: color),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 高清二次元背景立绘角色海报卡
 class _CharacterPortraitCard extends StatelessWidget {
   const _CharacterPortraitCard({
     required this.character,
@@ -388,14 +572,14 @@ class _CharacterPortraitCard extends StatelessWidget {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(24),
           border: Border.all(
-            color: character.accentColor.withOpacityCompat(0.42),
-            width: 1.05,
+            color: character.accentColor.withOpacityCompat(0.45),
+            width: 1.15,
           ),
           boxShadow: [
             BoxShadow(
-              color:
-                  Colors.black.withOpacityCompat(tokens.isDark ? 0.36 : 0.14),
-              blurRadius: 22,
+              color: (tokens.isDark ? Colors.black : character.accentColor)
+                  .withOpacityCompat(tokens.isDark ? 0.36 : 0.16),
+              blurRadius: 20,
               offset: const Offset(0, 10),
             ),
           ],
@@ -404,15 +588,12 @@ class _CharacterPortraitCard extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // 1. 全幅角色背景立绘（对齐人物面部与上半身视觉焦点）
             TavernPortraitImage(
               source: character.portraitAssetOrUrl ??
                   TavernPortraitImage.seraphinaPortrait,
               alignment: const Alignment(0, -0.45),
               fallbackColors: character.themeColors,
             ),
-
-            // 2. 轻柔底部渐变暗角（上半部分完全通透以凸显高清立绘）
             IgnorePointer(
               child: DecoratedBox(
                 decoration: BoxDecoration(
@@ -421,7 +602,7 @@ class _CharacterPortraitCard extends StatelessWidget {
                     end: Alignment.bottomCenter,
                     stops: const [0.0, 0.42, 0.75, 1.0],
                     colors: [
-                      Colors.black.withOpacityCompat(0.18),
+                      Colors.black.withOpacityCompat(0.16),
                       Colors.transparent,
                       Colors.black.withOpacityCompat(0.45),
                       Colors.black.withOpacityCompat(0.78),
@@ -430,8 +611,6 @@ class _CharacterPortraitCard extends StatelessWidget {
                 ),
               ),
             ),
-
-            // 3. 顶部轻量胶囊标签（世界书条目 & 最近活跃）
             Positioned(
               top: 12,
               left: 14,
@@ -495,8 +674,6 @@ class _CharacterPortraitCard extends StatelessWidget {
                 ],
               ),
             ),
-
-            // 4. 底部半透明毛玻璃角色名片条
             Positioned(
               left: 12,
               right: 12,

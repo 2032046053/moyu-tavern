@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
+import '../../core/theme/tavern_theme.dart';
 
-/// 统一角色立绘与头像图片组件
-/// 同时支持内置安装包高清立绘（assets/...）与网络自定义直链（https://...）
+/// 统一角色立绘与装扮横幅图片组件
 class TavernPortraitImage extends StatelessWidget {
   const TavernPortraitImage({
     super.key,
@@ -25,9 +25,13 @@ class TavernPortraitImage extends StatelessWidget {
   static const String kurohaPortrait = 'assets/portraits/kuroha.jpg';
   static const String linwanPortrait = 'assets/portraits/linwan.jpg';
   static const String crimsonPortrait = 'assets/portraits/crimson_umbrella.jpg';
+  static const String sakuraBanner = 'assets/portraits/sakura_banner.jpg';
+  static const String azureBanner = 'assets/portraits/azure_banner.jpg';
 
   static const List<({String label, String assetPath})> builtInPortraits = [
+    (label: '音律樱粉', assetPath: sakuraBanner),
     (label: '星渊占星', assetPath: seraphinaPortrait),
+    (label: '碧蓝夏空', assetPath: azureBanner),
     (label: '霓虹雨夜', assetPath: kurohaPortrait),
     (label: '夜雪纸伞', assetPath: linwanPortrait),
     (label: '绯夜暗伞', assetPath: crimsonPortrait),
@@ -66,7 +70,7 @@ class TavernPortraitImage extends StatelessWidget {
   }
 }
 
-/// 圆形二次元用户头像组件
+/// 圆形二次元头像组件（支持 B站个性装扮同款头像框挂件与角标徽章！）
 class TavernUserAvatar extends StatelessWidget {
   const TavernUserAvatar({
     super.key,
@@ -75,6 +79,7 @@ class TavernUserAvatar extends StatelessWidget {
     required this.accentColor,
     this.radius = 21,
     this.borderWidth = 1.6,
+    this.frameStyle,
   });
 
   final String? source;
@@ -82,6 +87,7 @@ class TavernUserAvatar extends StatelessWidget {
   final Color accentColor;
   final double radius;
   final double borderWidth;
+  final AvatarFrameStyle? frameStyle;
 
   @override
   Widget build(BuildContext context) {
@@ -90,7 +96,7 @@ class TavernUserAvatar extends StatelessWidget {
         ? TavernPortraitImage.defaultUserAvatar
         : source!.trim();
 
-    Widget fallback = Container(
+    final Widget fallback = Container(
       color: accentColor.withAlpha(64),
       alignment: Alignment.center,
       child: Text(
@@ -122,17 +128,113 @@ class TavernUserAvatar extends StatelessWidget {
       );
     }
 
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        border: Border.all(
-          color: Colors.white.withAlpha(110),
-          width: borderWidth,
+    final activeFrame = frameStyle;
+    if (activeFrame == null || activeFrame == AvatarFrameStyle.minimalist) {
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: Colors.white.withAlpha(130),
+            width: borderWidth,
+          ),
         ),
+        child: ClipOval(child: image),
+      );
+    }
+
+    // B站风炫彩双环头像挂件 + 右下角主题小徽章
+    final (List<Color> ringColors, IconData badgeIcon) = switch (activeFrame) {
+      AvatarFrameStyle.sakuraMusic => (
+          const [Color(0xFFFB7299), Color(0xFFFFC2D4), Color(0xFFA78BFA)],
+          Icons.music_note_rounded,
+        ),
+      AvatarFrameStyle.starlightGold => (
+          const [Color(0xFFFBBF24), Color(0xFF9D8CFF), Color(0xFF60A5FA)],
+          Icons.auto_awesome_rounded,
+        ),
+      AvatarFrameStyle.azureHalo => (
+          const [Color(0xFF2EA8FF), Color(0xFF67E8F9), Color(0xFFA5F3FC)],
+          Icons.wb_sunny_rounded,
+        ),
+      AvatarFrameStyle.cyberNeon => (
+          const [Color(0xFFFF2E93), Color(0xFF00F0FF), Color(0xFF8B5CF6)],
+          Icons.bolt_rounded,
+        ),
+      AvatarFrameStyle.crimsonSeal => (
+          const [Color(0xFFD94E4E), Color(0xFFF59E0B), Color(0xFFFCA5A5)],
+          Icons.local_florist_rounded,
+        ),
+      AvatarFrameStyle.minimalist => (
+          [accentColor, accentColor],
+          Icons.circle,
+        ),
+    };
+
+    final outerSize = size + 7;
+    final badgeSize = (radius * 0.68).clamp(13.0, 20.0);
+
+    return SizedBox(
+      width: outerSize,
+      height: outerSize,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: [
+          // 炫彩渐变外环挂件
+          Container(
+            width: outerSize,
+            height: outerSize,
+            padding: const EdgeInsets.all(2.4),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: SweepGradient(
+                colors: [...ringColors, ringColors.first],
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: ringColors.first.withAlpha(88),
+                  blurRadius: 8,
+                  spreadRadius: 0.5,
+                ),
+              ],
+            ),
+            child: Container(
+              padding: const EdgeInsets.all(1.3),
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white,
+              ),
+              child: ClipOval(child: image),
+            ),
+          ),
+          // 右下角挂件徽标（对标 B站大会员/装扮小角标）
+          Positioned(
+            right: -1,
+            bottom: -1,
+            child: Container(
+              width: badgeSize,
+              height: badgeSize,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [ringColors.first, ringColors[1]],
+                ),
+                border: Border.all(color: Colors.white, width: 1.3),
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                badgeIcon,
+                size: badgeSize * 0.62,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ],
       ),
-      child: ClipOval(child: image),
     );
   }
 }

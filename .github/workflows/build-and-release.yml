@@ -33,7 +33,7 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Prepare Android runner & permissions
+      - name: Prepare Android runner, permissions & native voice channel
         working-directory: tavern_app
         run: |
           if [ ! -d "android" ]; then
@@ -41,8 +41,140 @@ jobs:
           fi
           sed -i 's/android:label="tavern_app"/android:label="墨屿酒馆"/g' android/app/src/main/AndroidManifest.xml
           if ! grep -q "android.permission.INTERNET" android/app/src/main/AndroidManifest.xml; then
-            sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
+            sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
+          elif ! grep -q "android.permission.RECORD_AUDIO" android/app/src/main/AndroidManifest.xml; then
+            sed -i 's/<application/<uses-permission android:name="android.permission.RECORD_AUDIO"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
           fi
+
+          MAIN_KT=$(find android/app/src/main -name "MainActivity.kt" | head -n 1)
+          PKG_LINE=$(head -n 1 "$MAIN_KT")
+          cat > "$MAIN_KT" <<EOF
+          $PKG_LINE
+
+          import android.Manifest
+          import android.content.pm.PackageManager
+          import android.media.MediaPlayer
+          import android.media.MediaRecorder
+          import android.os.Build
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+          import java.io.File
+
+          class MainActivity : FlutterActivity() {
+              private val channelName = "icu.moyubooks.tavern/voice"
+              private var mediaRecorder: MediaRecorder? = null
+              private var mediaPlayer: MediaPlayer? = null
+              private var currentFilePath: String? = null
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+                      .setMethodCallHandler { call, result ->
+                          when (call.method) {
+                              "startRecording" -> {
+                                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                                      checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                                  ) {
+                                      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2001)
+                                      result.success(false)
+                                  } else {
+                                      try {
+                                          stopRecorderInternal()
+                                          val outFile = File(cacheDir, "voice_\${System.currentTimeMillis()}.m4a")
+                                          currentFilePath = outFile.absolutePath
+                                          val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                              MediaRecorder(this)
+                                          } else {
+                                              @Suppress("DEPRECATION")
+                                              MediaRecorder()
+                                          }
+                                          recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+                                          recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                                          recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                                          recorder.setAudioSamplingRate(44100)
+                                          recorder.setAudioEncodingBitRate(96000)
+                                          recorder.setOutputFile(outFile.absolutePath)
+                                          recorder.prepare()
+                                          recorder.start()
+                                          mediaRecorder = recorder
+                                          result.success(true)
+                                      } catch (e: Exception) {
+                                          stopRecorderInternal()
+                                          result.success(false)
+                                      }
+                                  }
+                              }
+                              "stopRecording" -> {
+                                  val savedPath = currentFilePath
+                                  val ok = stopRecorderInternal()
+                                  result.success(if (ok) savedPath else null)
+                              }
+                              "cancelRecording" -> {
+                                  val path = currentFilePath
+                                  stopRecorderInternal()
+                                  if (path != null) {
+                                      runCatching { File(path).delete() }
+                                  }
+                                  result.success(null)
+                              }
+                              "playAudio" -> {
+                                  val path = call.argument<String>("path")
+                                  if (path.isNullOrEmpty() || !File(path).exists()) {
+                                      result.success(false)
+                                  } else {
+                                      try {
+                                          stopPlayerInternal()
+                                          val player = MediaPlayer()
+                                          player.setDataSource(path)
+                                          player.prepare()
+                                          player.start()
+                                          mediaPlayer = player
+                                          result.success(true)
+                                      } catch (e: Exception) {
+                                          stopPlayerInternal()
+                                          result.success(false)
+                                      }
+                                  }
+                              }
+                              "stopAudio" -> {
+                                  stopPlayerInternal()
+                                  result.success(null)
+                              }
+                              else -> result.notImplemented()
+                          }
+                      }
+              }
+
+              private fun stopRecorderInternal(): Boolean {
+                  val recorder = mediaRecorder ?: return false
+                  mediaRecorder = null
+                  return try {
+                      recorder.stop()
+                      recorder.release()
+                      true
+                  } catch (e: Exception) {
+                      runCatching { recorder.release() }
+                      false
+                  }
+              }
+
+              private fun stopPlayerInternal() {
+                  val player = mediaPlayer ?: return
+                  mediaPlayer = null
+                  runCatching {
+                      if (player.isPlaying) player.stop()
+                  }
+                  runCatching { player.release() }
+              }
+
+              override fun onDestroy() {
+                  stopRecorderInternal()
+                  stopPlayerInternal()
+                  super.onDestroy()
+              }
+          }
+          EOF
 
       - name: Install dependencies, analyze & run widget tests
         working-directory: tavern_app
@@ -91,7 +223,7 @@ jobs:
           name: "墨屿酒馆 Android 预览版 (Build #${{ github.run_number }})"
           body: |
             - 自动构建号：`Build #${{ github.run_number }}`（提交 `${{ github.sha }}`）
-            - 已启用**固定正式签名密钥**与自动递增版本号：首次安装本包后，后续所有新版本均可直接**免卸载覆盖升级安装**，保留本地数据。
+            - 已启用**固定正式签名密钥**与自动递增版本号：可直接**免卸载覆盖升级安装**，保留本地数据。
           files: moyu-tavern-latest.apk
           prerelease: true
         env:
