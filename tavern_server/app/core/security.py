@@ -93,4 +93,20 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="当前账号不存在",
         )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="该账号已被管理员停用",
+        )
     return user
+
+
+def require_admin_user(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    if not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="仅限馆长管理员访问此后台接口",
+        )
+    return current_user

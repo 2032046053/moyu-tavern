@@ -25,6 +25,7 @@ class User(Base):
     avatar_url: Mapped[str] = mapped_column(String(512), default="")
     status_text: Mapped[str] = mapped_column(String(80), default="在线 · 墨屿酒馆")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     # 可选：用户自定义私有 API 渠道覆盖（为空则走服务器全局模型配置）
     custom_llm_base_url: Mapped[str] = mapped_column(String(256), default="")
@@ -72,6 +73,7 @@ class WorldbookPackage(Base):
     bundled_character_json: Mapped[str] = mapped_column(Text, default="")
     downloads_count: Mapped[int] = mapped_column(Integer, default=0)
     is_official: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_published: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

@@ -4,18 +4,20 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from .api.admin_routes import router as admin_router
 from .api.auth_routes import router as auth_router
 from .api.character_routes import router as character_router
 from .api.chat_routes import router as chat_router
 from .api.worldbook_routes import router as worldbook_router
 from .core.config import get_settings
-from .core.database import Base, SessionLocal, engine
+from .core.database import Base, SessionLocal, engine, run_lightweight_migrations
 from .services.seed_data import seed_defaults_if_empty
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
+    run_lightweight_migrations()
     db = SessionLocal()
     try:
         seed_defaults_if_empty(db)
@@ -51,6 +53,7 @@ def create_app() -> FastAPI:
     app.include_router(character_router)
     app.include_router(worldbook_router)
     app.include_router(chat_router)
+    app.include_router(admin_router)
 
     @app.get("/health", tags=["system"])
     def health_check():
@@ -60,6 +63,14 @@ def create_app() -> FastAPI:
             "version": settings.app_version,
             "llmConfigured": bool(settings.llm_api_key.strip()),
         }
+
+    # 独立网页版馆长管理后台（/admin），必须在 SPA 通配路由之前注册
+    admin_html = Path(__file__).resolve().parent / "admin_ui" / "index.html"
+
+    @app.get("/admin", include_in_schema=False)
+    @app.get("/admin/", include_in_schema=False)
+    def serve_admin_console():
+        return FileResponse(str(admin_html))
 
     # 若存在编译好的 Flutter Web 静态产物，则在根域名直接提供网页版访问！
     web_dist = Path(__file__).resolve().parent.parent / "static_web"

@@ -1,6 +1,6 @@
 from pathlib import Path
 from typing import Generator
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from .config import get_settings
 
@@ -23,6 +23,25 @@ def _build_engine():
 
 engine = _build_engine()
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+
+def run_lightweight_migrations() -> None:
+    """平滑自动补齐新增列（确保线上已有 SQLite / PostgreSQL 数据库零停机无损升级）。"""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    with engine.begin() as conn:
+        if "users" in tables:
+            user_cols = {c["name"] for c in inspector.get_columns("users")}
+            if "is_active" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1")
+                )
+        if "worldbook_packages" in tables:
+            wb_cols = {c["name"] for c in inspector.get_columns("worldbook_packages")}
+            if "is_published" not in wb_cols:
+                conn.execute(
+                    text("ALTER TABLE worldbook_packages ADD COLUMN is_published BOOLEAN NOT NULL DEFAULT 1")
+                )
 
 
 def get_db() -> Generator[Session, None, None]:

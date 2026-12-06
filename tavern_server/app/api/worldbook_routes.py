@@ -75,6 +75,7 @@ def _serialize_worldbook(
         "downloadsCount": wb.downloads_count,
         "bundledCharacter": bundled,
         "isDownloaded": wb.id in owned_ids,
+        "isPublished": wb.is_published,
     }
 
 
@@ -91,7 +92,9 @@ def list_worldbooks(
     owned_ids = set(owned_rows)
 
     books = db.scalars(
-        select(WorldbookPackage).order_by(WorldbookPackage.created_at.desc())
+        select(WorldbookPackage)
+        .where(WorldbookPackage.is_published.is_(True))
+        .order_by(WorldbookPackage.created_at.desc())
     ).all()
     return {
         "worldbooks": [_serialize_worldbook(b, owned_ids) for b in books]
@@ -175,6 +178,8 @@ def download_worldbook_to_account(
     wb = db.get(WorldbookPackage, book_id)
     if not wb:
         raise HTTPException(status_code=404, detail="该世界书不存在")
+    if not wb.is_published:
+        raise HTTPException(status_code=403, detail="该世界书已下架，暂不可下载")
 
     existing = db.scalar(
         select(UserWorldbookDownload).where(

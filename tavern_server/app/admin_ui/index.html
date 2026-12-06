@@ -1,0 +1,1942 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>墨屿酒馆 - 馆长管理后台</title>
+  <style>
+    :root {
+      --bg-base: #0d0f17;
+      --bg-panel: #151926;
+      --bg-card: #1b2032;
+      --bg-hover: #232a42;
+      --bg-input: #101420;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(251, 114, 153, 0.38);
+      --primary: #fb7299;
+      --primary-hover: #ff85a7;
+      --primary-soft: rgba(251, 114, 153, 0.14);
+      --accent: #7c6cff;
+      --accent-soft: rgba(124, 108, 255, 0.16);
+      --success: #2ecc71;
+      --success-soft: rgba(46, 204, 113, 0.15);
+      --warning: #f39c12;
+      --warning-soft: rgba(243, 156, 18, 0.16);
+      --danger: #ff5c6c;
+      --danger-soft: rgba(255, 92, 108, 0.15);
+      --text-main: #f3f5fb;
+      --text-sub: #9aa3ba;
+      --text-muted: #677189;
+      --radius-lg: 16px;
+      --radius-md: 11px;
+      --radius-sm: 8px;
+      --shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at 12% 0%, rgba(251, 114, 153, 0.12), transparent 36%),
+                  radial-gradient(circle at 88% 8%, rgba(124, 108, 255, 0.12), transparent 38%),
+                  var(--bg-base);
+      color: var(--text-main);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+
+    button, input, textarea, select {
+      font-family: inherit;
+      font-size: 14px;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      border: none;
+      background: none;
+      transition: all 0.18s ease;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* ───────── Toast 提示 ───────── */
+    #toast-box {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      pointer-events: none;
+    }
+
+    .toast {
+      pointer-events: auto;
+      min-width: 240px;
+      max-width: 400px;
+      padding: 12px 16px;
+      border-radius: var(--radius-md);
+      background: #20263b;
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      font-size: 13.5px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      animation: slideIn 0.2s ease;
+    }
+
+    .toast.ok { border-left: 4px solid var(--success); }
+    .toast.err { border-left: 4px solid var(--danger); }
+
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(-8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* ───────── 登录门禁页 ───────── */
+    .auth-wrap {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .auth-card {
+      width: 100%;
+      max-width: 430px;
+      background: rgba(21, 25, 38, 0.92);
+      backdrop-filter: blur(18px);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 34px 30px;
+      box-shadow: var(--shadow);
+    }
+
+    .brand-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+
+    .brand-logo {
+      width: 44px;
+      height: 44px;
+      border-radius: 13px;
+      background: linear-gradient(135deg, var(--primary), var(--accent));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 20px;
+      color: #fff;
+      box-shadow: 0 8px 22px rgba(251, 114, 153, 0.32);
+      flex-shrink: 0;
+    }
+
+    .brand-title h1 {
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+    }
+
+    .brand-title p {
+      font-size: 12.5px;
+      color: var(--text-sub);
+    }
+
+    .auth-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: var(--bg-input);
+      padding: 4px;
+      border-radius: var(--radius-md);
+      margin-bottom: 20px;
+      border: 1px solid var(--border);
+    }
+
+    .auth-tab {
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-sub);
+      text-align: center;
+    }
+
+    .auth-tab.active {
+      background: var(--bg-card);
+      color: var(--text-main);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+    }
+
+    .form-group {
+      margin-bottom: 15px;
+    }
+
+    .form-group label {
+      display: block;
+      font-size: 12.5px;
+      color: var(--text-sub);
+      margin-bottom: 6px;
+      font-weight: 500;
+    }
+
+    .input, .textarea, .select {
+      width: 100%;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      color: var(--text-main);
+      outline: none;
+      transition: border-color 0.18s;
+    }
+
+    .input:focus, .textarea:focus, .select:focus {
+      border-color: var(--primary);
+    }
+
+    .textarea {
+      min-height: 86px;
+      resize: vertical;
+      line-height: 1.55;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 9px 16px;
+      border-radius: var(--radius-sm);
+      font-weight: 600;
+      font-size: 13.5px;
+      white-space: nowrap;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--primary), #e85a86);
+      color: #fff;
+      box-shadow: 0 6px 18px rgba(251, 114, 153, 0.25);
+    }
+    .btn-primary:hover { filter: brightness(1.07); }
+
+    .btn-accent {
+      background: var(--accent-soft);
+      color: #b4abff;
+      border: 1px solid rgba(124, 108, 255, 0.34);
+    }
+    .btn-accent:hover { background: rgba(124, 108, 255, 0.26); }
+
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-main);
+      border: 1px solid var(--border);
+    }
+    .btn-ghost:hover { background: rgba(255, 255, 255, 0.1); }
+
+    .btn-success {
+      background: var(--success-soft);
+      color: #58e694;
+      border: 1px solid rgba(46, 204, 113, 0.32);
+    }
+    .btn-success:hover { background: rgba(46, 204, 113, 0.25); }
+
+    .btn-warning {
+      background: var(--warning-soft);
+      color: #ffbe55;
+      border: 1px solid rgba(243, 156, 18, 0.34);
+    }
+    .btn-warning:hover { background: rgba(243, 156, 18, 0.26); }
+
+    .btn-danger {
+      background: var(--danger-soft);
+      color: #ff828e;
+      border: 1px solid rgba(255, 92, 108, 0.32);
+    }
+    .btn-danger:hover { background: rgba(255, 92, 108, 0.25); }
+
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 12px;
+      border-radius: 6px;
+    }
+
+    .btn-block {
+      width: 100%;
+      padding: 11px;
+    }
+
+    .hint-box {
+      margin-top: 14px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: rgba(124, 108, 255, 0.1);
+      border: 1px solid rgba(124, 108, 255, 0.22);
+      font-size: 12px;
+      color: #c3bcff;
+    }
+
+    /* ───────── 主控制台布局 ───────── */
+    .admin-layout {
+      display: grid;
+      grid-template-columns: 248px 1fr;
+      min-height: 100vh;
+    }
+
+    .sidebar {
+      background: rgba(17, 21, 33, 0.96);
+      border-right: 1px solid var(--border);
+      padding: 22px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+    }
+
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 24px;
+    }
+
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 14px;
+      border-radius: var(--radius-md);
+      color: var(--text-sub);
+      font-weight: 600;
+      font-size: 14px;
+      text-align: left;
+    }
+
+    .nav-item:hover {
+      background: var(--bg-hover);
+      color: var(--text-main);
+    }
+
+    .nav-item.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border: 1px solid var(--border-strong);
+    }
+
+    .sidebar-foot {
+      border-top: 1px solid var(--border);
+      padding-top: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .admin-badge-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+    }
+
+    .admin-badge-card .name {
+      font-weight: 700;
+      font-size: 13.5px;
+    }
+
+    .admin-badge-card .email {
+      font-size: 11.5px;
+      color: var(--text-sub);
+      word-break: break-all;
+    }
+
+    .main-area {
+      padding: 28px 32px 48px;
+      max-width: 1400px;
+      width: 100%;
+    }
+
+    .page-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 22px;
+    }
+
+    .page-header h2 {
+      font-size: 22px;
+      font-weight: 700;
+    }
+
+    .page-header p {
+      font-size: 13px;
+      color: var(--text-sub);
+      margin-top: 2px;
+    }
+
+    /* ───────── 统计卡片 ───────── */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .stat-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+    }
+
+    .stat-card .label {
+      font-size: 12.5px;
+      color: var(--text-sub);
+      font-weight: 600;
+    }
+
+    .stat-card .value {
+      font-size: 30px;
+      font-weight: 800;
+      margin: 8px 0 6px;
+      letter-spacing: -0.5px;
+    }
+
+    .stat-card .sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* ───────── 工具栏 & 筛选条 ───────── */
+    .toolbar {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 14px 16px;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .toolbar-left, .toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .search-input {
+      width: 260px;
+      max-width: 100%;
+    }
+
+    .pill-group {
+      display: inline-flex;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .pill-btn {
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      color: var(--text-sub);
+      font-weight: 600;
+    }
+
+    .pill-btn.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+    }
+
+    /* ───────── 数据表格 ───────── */
+    .table-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 820px;
+    }
+
+    th {
+      text-align: left;
+      padding: 13px 16px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-sub);
+      background: rgba(255, 255, 255, 0.02);
+      border-bottom: 1px solid var(--border);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+
+    td {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+      font-size: 13.5px;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    tr:hover td {
+      background: rgba(255, 255, 255, 0.018);
+    }
+
+    .wb-cell {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .wb-cover {
+      width: 48px;
+      height: 62px;
+      border-radius: 8px;
+      object-fit: cover;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 18px;
+      color: #fff;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+
+    .tag-pub {
+      background: var(--success-soft);
+      color: #58e694;
+      border: 1px solid rgba(46, 204, 113, 0.3);
+    }
+
+    .tag-unpub {
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-sub);
+      border: 1px solid var(--border);
+    }
+
+    .tag-admin {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border: 1px solid var(--border-strong);
+    }
+
+    .tag-blocked {
+      background: var(--danger-soft);
+      color: #ff828e;
+      border: 1px solid rgba(255, 92, 108, 0.3);
+    }
+
+    .tag-char {
+      background: var(--accent-soft);
+      color: #bdb5ff;
+    }
+
+    .row-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .empty-state {
+      padding: 44px 20px;
+      text-align: center;
+      color: var(--text-sub);
+      font-size: 14px;
+    }
+
+    /* ───────── 弹窗 Modal ───────── */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 7, 12, 0.76);
+      backdrop-filter: blur(6px);
+      z-index: 1000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .modal {
+      width: 100%;
+      max-width: 780px;
+      max-height: 90vh;
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .modal.modal-sm {
+      max-width: 440px;
+    }
+
+    .modal-header {
+      padding: 18px 22px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .modal-header h3 {
+      font-size: 17px;
+      font-weight: 700;
+    }
+
+    .modal-body {
+      padding: 20px 22px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .modal-footer {
+      padding: 14px 22px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      background: rgba(0, 0, 0, 0.15);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    .entry-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      margin-bottom: 10px;
+    }
+
+    .entry-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .section-divider {
+      margin: 18px 0 12px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .upload-inline {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .switch-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      font-size: 13px;
+      user-select: none;
+    }
+
+    .switch-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--primary);
+    }
+
+    @media (max-width: 880px) {
+      .admin-layout {
+        grid-template-columns: 1fr;
+      }
+      .sidebar {
+        position: static;
+        height: auto;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      .nav-list {
+        flex-direction: row;
+        overflow-x: auto;
+        margin-top: 14px;
+      }
+      .main-area {
+        padding: 20px 16px 40px;
+      }
+      .grid-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="toast-box"></div>
+
+  <!-- ════════════════════ 1. 管理员登录 / 首次初始化门禁 ════════════════════ -->
+  <div id="auth-screen" class="auth-wrap">
+    <div class="auth-card">
+      <div class="brand-head">
+        <div class="brand-logo">墨</div>
+        <div class="brand-title">
+          <h1>墨屿酒馆 管理后台</h1>
+          <p>世界书上下架与全站用户管理中心</p>
+        </div>
+      </div>
+
+      <div class="auth-tabs">
+        <button id="tab-btn-login" class="auth-tab active" onclick="switchAuthMode('login')">管理员登录</button>
+        <button id="tab-btn-init" class="auth-tab" onclick="switchAuthMode('register')">首次馆长初始化</button>
+      </div>
+
+      <form id="auth-form" onsubmit="handleAuthSubmit(event)">
+        <div id="field-nickname" class="form-group hidden">
+          <label>馆长昵称</label>
+          <input id="auth-nickname" class="input" type="text" placeholder="例如：墨屿馆长" />
+        </div>
+        <div class="form-group">
+          <label>管理员邮箱</label>
+          <input id="auth-email" class="input" type="email" required placeholder="admin@moyubooks.icu" />
+        </div>
+        <div class="form-group">
+          <label>登录密码</label>
+          <input id="auth-password" class="input" type="password" required minlength="6" placeholder="请输入至少 6 位密码" />
+        </div>
+        <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-block">登录管理后台</button>
+      </form>
+
+      <div id="auth-hint" class="hint-box">
+        提示：若服务器刚刚部署尚未注册过任何用户，可切换至「首次馆长初始化」，全站第 1 个注册的账号会自动获得最高管理员权限。
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════ 2. 后台管理主界面 ════════════════════ -->
+  <div id="console-screen" class="admin-layout hidden">
+    <aside class="sidebar">
+      <div>
+        <div class="brand-head" style="margin-bottom: 8px;">
+          <div class="brand-logo">墨</div>
+          <div class="brand-title">
+            <h1 style="font-size: 16px;">墨屿馆长控制台</h1>
+            <p>Web Admin Console</p>
+          </div>
+        </div>
+
+        <nav class="nav-list">
+          <button class="nav-item active" data-tab="dashboard" onclick="switchTab('dashboard')">
+            <span>📊</span><span>数据概览</span>
+          </button>
+          <button class="nav-item" data-tab="worldbooks" onclick="switchTab('worldbooks')">
+            <span>📚</span><span>世界书上下架</span>
+          </button>
+          <button class="nav-item" data-tab="users" onclick="switchTab('users')">
+            <span>👥</span><span>用户管理</span>
+          </button>
+          <button class="nav-item" data-tab="llm" onclick="switchTab('llm')">
+            <span>⚙️</span><span>全局模型网关</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-foot">
+        <div class="admin-badge-card">
+          <div class="name" id="cur-admin-name">馆长</div>
+          <div class="email" id="cur-admin-email">-</div>
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <a href="/" target="_blank" class="btn btn-ghost btn-sm" style="flex:1; text-decoration:none;">前台预览</a>
+          <button class="btn btn-danger btn-sm" style="flex:1;" onclick="logoutAdmin()">退出登录</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <!-- ────── Tab: 数据概览 ────── -->
+      <section id="view-dashboard">
+        <div class="page-header">
+          <div>
+            <h2>全站运行概览</h2>
+            <p>实时掌握墨屿酒馆用户增长、世界书库上下架状态与对话活跃度</p>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button class="btn btn-ghost" onclick="loadDashboard()">刷新数据</button>
+            <button class="btn btn-primary" onclick="switchTab('worldbooks'); openWorldbookModal()">+ 新建上架世界书</button>
+          </div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="label">注册旅人总数</div>
+            <div class="value" id="st-users-total">-</div>
+            <div class="sub">
+              <span>正常: <b id="st-users-active">-</b></span>
+              <span>已停用: <b id="st-users-disabled">-</b></span>
+              <span>管理员: <b id="st-users-admin">-</b></span>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="label">世界书库馆藏</div>
+            <div class="value" id="st-wb-total">-</div>
+            <div class="sub">
+              <span style="color:#58e694;">上架中: <b id="st-wb-pub">-</b></span>
+              <span>已下架: <b id="st-wb-unpub">-</b></span>
+              <span>累计被领: <b id="st-wb-dl">-</b> 次</span>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="label">酒馆角色与对话</div>
+            <div class="value" id="st-char-total">-</div>
+            <div class="sub">
+              <span>会话数: <b id="st-chat-total">-</b></span>
+              <span>累计消息: <b id="st-msg-total">-</b> 条</span>
+            </div>
+          </div>
+
+          <div class="stat-card">
+            <div class="label">默认大模型网关</div>
+            <div class="value" id="st-llm-status" style="font-size:20px; margin-top:14px;">检测中</div>
+            <div class="sub">
+              <span id="st-llm-model">-</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-card" style="padding: 22px;">
+          <h3 style="font-size:16px; margin-bottom:12px;">快捷管理指引</h3>
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap:14px;">
+            <div class="entry-card" style="margin:0;">
+              <div style="font-weight:700; margin-bottom:6px;">📚 世界书即时上下架</div>
+              <p style="font-size:12.5px; color:var(--text-sub); margin-bottom:12px;">
+                在「世界书上下架」中点击下架后，APP 端世界书库会立即隐藏该书并禁止下载；已上架或重新上架的书可供所有旅人免费一键领取。支持直接导入 SillyTavern 世界书 JSON。
+              </p>
+              <button class="btn btn-accent btn-sm" onclick="switchTab('worldbooks')">前往管理世界书</button>
+            </div>
+            <div class="entry-card" style="margin:0;">
+              <div style="font-weight:700; margin-bottom:6px;">👥 账号封禁、授权与改密</div>
+              <p style="font-size:12.5px; color:var(--text-sub); margin-bottom:12px;">
+                在「用户管理」中可按昵称或邮箱检索旅人，支持一键停用违规账号（立即阻断登录与 API 调用）、重置密码、授予管理员或清理测试账号。
+              </p>
+              <button class="btn btn-accent btn-sm" onclick="switchTab('users')">前往管理用户</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ────── Tab: 世界书上下架管理 ────── -->
+      <section id="view-worldbooks" class="hidden">
+        <div class="page-header">
+          <div>
+            <h2>世界书库上下架管理</h2>
+            <p>管理官方与用户投稿的角色世界书，控制 APP 端书库展示、编辑设定词条与附赠角色</p>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <input type="file" id="quick-json-file" accept=".json,application/json" class="hidden" onchange="handleQuickJsonImport(event)" />
+            <button class="btn btn-accent" onclick="document.getElementById('quick-json-file').click()">导入酒馆 JSON 世界书</button>
+            <button class="btn btn-primary" onclick="openWorldbookModal()">+ 新建世界书</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <input id="wb-search" class="input search-input" type="text" placeholder="搜索书名 / 作者 / 简介..." onkeydown="if(event.key==='Enter') loadWorldbooks()" />
+            <button class="btn btn-ghost" onclick="loadWorldbooks()">搜索</button>
+            <div class="pill-group" id="wb-filter-pills">
+              <button class="pill-btn active" data-val="all" onclick="setWbFilter('all')">全部</button>
+              <button class="pill-btn" data-val="published" onclick="setWbFilter('published')">上架中</button>
+              <button class="pill-btn" data-val="unpublished" onclick="setWbFilter('unpublished')">已下架</button>
+            </div>
+          </div>
+          <div class="toolbar-right">
+            <span id="wb-count-label" style="font-size:12.5px; color:var(--text-sub);">共 0 本</span>
+          </div>
+        </div>
+
+        <div class="table-card">
+          <table>
+            <thead>
+              <tr>
+                <th>世界书信息</th>
+                <th>作者</th>
+                <th>词条与配套角色</th>
+                <th>累计领取</th>
+                <th>当前状态</th>
+                <th>上下架与操作</th>
+              </tr>
+            </thead>
+            <tbody id="wb-tbody">
+              <tr><td colspan="6" class="empty-state">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ────── Tab: 用户管理 ────── -->
+      <section id="view-users" class="hidden">
+        <div class="page-header">
+          <div>
+            <h2>全站用户管理</h2>
+            <p>检索注册旅人账号、启用或停用封禁、重置登录密码、分配管理员权限</p>
+          </div>
+          <div>
+            <button class="btn btn-primary" onclick="openCreateUserModal()">+ 手动新增用户</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <input id="user-search" class="input search-input" type="text" placeholder="搜索用户昵称或邮箱..." onkeydown="if(event.key==='Enter') loadUsers()" />
+            <button class="btn btn-ghost" onclick="loadUsers()">搜索</button>
+            <div class="pill-group" id="user-filter-pills">
+              <button class="pill-btn active" data-val="all" onclick="setUserFilter('all')">全部用户</button>
+              <button class="pill-btn" data-val="admin" onclick="setUserFilter('admin')">管理员</button>
+              <button class="pill-btn" data-val="blocked" onclick="setUserFilter('blocked')">已停用</button>
+            </div>
+          </div>
+          <div class="toolbar-right">
+            <span id="user-count-label" style="font-size:12.5px; color:var(--text-sub);">共 0 位用户</span>
+          </div>
+        </div>
+
+        <div class="table-card">
+          <table>
+            <thead>
+              <tr>
+                <th>旅人昵称 / 邮箱</th>
+                <th>角色身份</th>
+                <th>账号状态</th>
+                <th>书架资产</th>
+                <th>注册时间</th>
+                <th>管理操作</th>
+              </tr>
+            </thead>
+            <tbody id="user-tbody">
+              <tr><td colspan="6" class="empty-state">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ────── Tab: 全局模型网关配置 ────── -->
+      <section id="view-llm" class="hidden">
+        <div class="page-header">
+          <div>
+            <h2>全局默认大模型网关配置</h2>
+            <p>配置服务端兜底的 OpenAI 兼容接口（例如本机 CLIProxyAPI 或云端中转），未自填 Key 的 APP 用户将自动使用此通道</p>
+          </div>
+        </div>
+
+        <div class="table-card" style="padding: 24px; max-width: 680px;">
+          <form onsubmit="saveSystemLlm(event)">
+            <div class="form-group">
+              <label>OpenAI 兼容接口地址 (LLM_BASE_URL)</label>
+              <input id="llm-base-url" class="input" type="text" required placeholder="例如 http://127.0.0.1:8317/v1 或 https://api.openai.com/v1" />
+            </div>
+            <div class="form-group">
+              <label>默认模型名称 (LLM_MODEL)</label>
+              <input id="llm-model" class="input" type="text" required placeholder="例如 claude-3-7-sonnet-20250219 或 gpt-4o-mini" />
+            </div>
+            <div class="form-group">
+              <label>服务端 API 密钥 (LLM_API_KEY) <span id="llm-key-mask" style="color:var(--primary); margin-left:6px;"></span></label>
+              <input id="llm-api-key" class="input" type="password" placeholder="留空则保持原密钥不变；输入新密钥则覆盖保存" />
+            </div>
+            <div style="display:flex; gap:10px; align-items:center; margin-top:20px;">
+              <button type="submit" class="btn btn-primary">保存并写入服务器配置</button>
+              <button type="button" class="btn btn-danger" onclick="clearSystemLlmKey()">清空已存密钥</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ════════════════════ 弹窗 A：新建 / 编辑世界书 ════════════════════ -->
+  <div id="wb-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="wb-modal-title">新建世界书</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('wb-modal')">关闭</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="wb-edit-id" />
+
+        <div class="grid-2">
+          <div class="form-group">
+            <label>世界书名称 *</label>
+            <input id="wb-title" class="input" type="text" placeholder="例如：星渊观测塔完整编年史" />
+          </div>
+          <div class="form-group">
+            <label>署名作者</label>
+            <input id="wb-author" class="input" type="text" placeholder="墨屿馆长" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>世界书简介（展示在 APP 书库列表）</label>
+          <textarea id="wb-summary" class="textarea" style="min-height:66px;" placeholder="简要介绍这本世界书包含的世界观背景、触发关键词或故事舞台..."></textarea>
+        </div>
+
+        <div class="grid-2">
+          <div class="form-group">
+            <label>封面图 / 背景立绘 URL（支持直接上传图片）</label>
+            <div class="upload-inline">
+              <input id="wb-cover-url" class="input" type="text" placeholder="/uploads/... 或 https://..." />
+              <input type="file" id="wb-cover-file" accept="image/*" class="hidden" onchange="uploadImageToInput(event, 'wb-cover-url')" />
+              <button type="button" class="btn btn-ghost" onclick="document.getElementById('wb-cover-file').click()">上传图片</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>标签（英文或中文逗号分隔）与主题色</label>
+            <div class="upload-inline">
+              <input id="wb-tags" class="input" type="text" placeholder="官方精选, 奇幻, 免费获取" />
+              <input id="wb-accent" type="color" value="#fb7299" style="width:44px; height:38px; border:none; background:none; cursor:pointer;" />
+            </div>
+          </div>
+        </div>
+
+        <div style="margin: 6px 0 14px;">
+          <label class="switch-row">
+            <input type="checkbox" id="wb-is-published" checked />
+            <span>上架状态：勾选后立即在 APP「世界书库」公开展示供用户免费领取；取消勾选则保存为下架隐藏状态</span>
+          </label>
+        </div>
+
+        <!-- 设定词条列表 -->
+        <div class="section-divider">
+          <div>
+            <strong style="font-size:14.5px;">世界书设定词条 (<span id="wb-entry-count">0</span>)</strong>
+            <p style="font-size:12px; color:var(--text-sub);">对话提到触发词或勾选「常驻」时自动注入上下文</p>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <input type="file" id="modal-json-file" accept=".json,application/json" class="hidden" onchange="importEntriesFromJsonFile(event)" />
+            <button type="button" class="btn btn-accent btn-sm" onclick="document.getElementById('modal-json-file').click()">从 JSON 导入词条</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="addWbEntryRow()">+ 添加词条</button>
+          </div>
+        </div>
+        <div id="wb-entries-box"></div>
+
+        <!-- 可选附赠配套角色 -->
+        <div class="section-divider">
+          <label class="switch-row">
+            <input type="checkbox" id="wb-has-char" onchange="toggleBundledCharBox()" />
+            <strong style="font-size:14.5px;">附赠配套角色卡（用户领取世界书时自动解锁到首页书架）</strong>
+          </label>
+        </div>
+
+        <div id="wb-char-box" class="entry-card hidden">
+          <div class="grid-2">
+            <div class="form-group">
+              <label>配套角色姓名 *</label>
+              <input id="wb-char-name" class="input" type="text" placeholder="例如：塞拉菲娜" />
+            </div>
+            <div class="form-group">
+              <label>角色头衔 / 副标题</label>
+              <input id="wb-char-title" class="input" type="text" placeholder="例如：星渊观测塔 失眠占星师" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label>角色立绘 URL（留空默认复用世界书封面）</label>
+            <div class="upload-inline">
+              <input id="wb-char-portrait" class="input" type="text" placeholder="/uploads/... 或 https://..." />
+              <input type="file" id="wb-char-file" accept="image/*" class="hidden" onchange="uploadImageToInput(event, 'wb-char-portrait')" />
+              <button type="button" class="btn btn-ghost" onclick="document.getElementById('wb-char-file').click()">上传立绘</button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label>角色第一句开场白（支持 {{user}} 宏）</label>
+            <textarea id="wb-char-opening" class="textarea" style="min-height:68px;" placeholder="*她抬起眼眸望向你* 「欢迎来到这里，{{user}}。」"></textarea>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label>角色核心性格与背景 Prompt (System Persona)</label>
+            <textarea id="wb-char-persona" class="textarea" placeholder="描述角色性格、说话口吻、背景秘密与行为准则..."></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeModal('wb-modal')">取消</button>
+        <button class="btn btn-primary" onclick="saveWorldbook()">保存世界书</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════ 弹窗 B：手动新增用户 ════════════════════ -->
+  <div id="create-user-modal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3>手动创建新用户</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('create-user-modal')">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>用户昵称 *</label>
+          <input id="cu-nickname" class="input" type="text" placeholder="例如：星海旅人" />
+        </div>
+        <div class="form-group">
+          <label>登录邮箱 *</label>
+          <input id="cu-email" class="input" type="email" placeholder="user@example.com" />
+        </div>
+        <div class="form-group">
+          <label>初始登录密码（至少 6 位）*</label>
+          <input id="cu-password" class="input" type="text" placeholder="请输入初始密码" />
+        </div>
+        <label class="switch-row">
+          <input type="checkbox" id="cu-is-admin" />
+          <span>授予管理员权限（允许登录此后台）</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeModal('create-user-modal')">取消</button>
+        <button class="btn btn-primary" onclick="submitCreateUser()">创建账号</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════ 弹窗 C：重置用户密码 / 编辑昵称 ════════════════════ -->
+  <div id="reset-pwd-modal" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h3>重置用户登录密码</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('reset-pwd-modal')">关闭</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="rp-user-id" />
+        <p id="rp-user-label" style="font-size:13px; color:var(--text-sub); margin-bottom:14px;"></p>
+        <div class="form-group" style="margin-bottom:0;">
+          <label>新密码（至少 6 位）</label>
+          <input id="rp-new-password" class="input" type="text" placeholder="输入新的登录密码" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeModal('reset-pwd-modal')">取消</button>
+        <button class="btn btn-primary" onclick="submitResetPassword()">确认重置密码</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const TOKEN_KEY = 'moyu_admin_token';
+    let authMode = 'login';
+    let currentAdmin = null;
+    let wbFilter = 'all';
+    let userFilter = 'all';
+    let wbCache = [];
+    let userCache = [];
+    let editingEntries = [];
+
+    function toast(msg, type = 'ok') {
+      const box = document.getElementById('toast-box');
+      const el = document.createElement('div');
+      el.className = `toast ${type}`;
+      el.textContent = msg;
+      box.appendChild(el);
+      setTimeout(() => el.remove(), 3400);
+    }
+
+    function esc(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function fmtTime(iso) {
+      if (!iso) return '-';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    async function api(path, opts = {}) {
+      const token = localStorage.getItem(TOKEN_KEY) || '';
+      const headers = Object.assign({}, opts.headers || {});
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      if (opts.body && !(opts.body instanceof FormData) && !headers['Content-Type']) {
+        headers['Content-Type'] = 'application/json';
+      }
+      const res = await fetch(path, Object.assign({}, opts, { headers }));
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (_) {
+        data = {};
+      }
+      if (!res.ok) {
+        if (res.status === 401) {
+          localStorage.removeItem(TOKEN_KEY);
+        }
+        throw new Error(data.detail || `请求失败 (HTTP ${res.status})`);
+      }
+      return data;
+    }
+
+    /* ─────────────── 登录与会话恢复 ─────────────── */
+    function switchAuthMode(mode) {
+      authMode = mode;
+      document.getElementById('tab-btn-login').classList.toggle('active', mode === 'login');
+      document.getElementById('tab-btn-init').classList.toggle('active', mode === 'register');
+      document.getElementById('field-nickname').classList.toggle('hidden', mode !== 'register');
+      document.getElementById('auth-submit-btn').textContent =
+        mode === 'login' ? '登录管理后台' : '注册并初始化馆长账号';
+    }
+
+    async function handleAuthSubmit(e) {
+      e.preventDefault();
+      const email = document.getElementById('auth-email').value.trim();
+      const password = document.getElementById('auth-password').value;
+      const nickname = document.getElementById('auth-nickname').value.trim() || '墨屿馆长';
+
+      try {
+        const endpoint = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+        const payload = authMode === 'login'
+          ? { email, password }
+          : { nickname, email, password };
+        const res = await api(endpoint, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        if (!res.user || !res.user.isAdmin) {
+          toast('该账号不是管理员，请使用馆长管理员账号登录', 'err');
+          return;
+        }
+        localStorage.setItem(TOKEN_KEY, res.accessToken);
+        currentAdmin = res.user;
+        enterConsole();
+        toast(`欢迎回来，${res.user.nickname}`);
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function tryRestoreSession() {
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (!token) return;
+      try {
+        const res = await api('/api/auth/me');
+        if (res.user && res.user.isAdmin) {
+          currentAdmin = res.user;
+          enterConsole();
+        } else {
+          localStorage.removeItem(TOKEN_KEY);
+        }
+      } catch (_) {
+        localStorage.removeItem(TOKEN_KEY);
+      }
+    }
+
+    function enterConsole() {
+      document.getElementById('auth-screen').classList.add('hidden');
+      document.getElementById('console-screen').classList.remove('hidden');
+      document.getElementById('cur-admin-name').textContent = `${currentAdmin.nickname} (管理员)`;
+      document.getElementById('cur-admin-email').textContent = currentAdmin.email;
+      loadDashboard();
+    }
+
+    function logoutAdmin() {
+      localStorage.removeItem(TOKEN_KEY);
+      currentAdmin = null;
+      document.getElementById('console-screen').classList.add('hidden');
+      document.getElementById('auth-screen').classList.remove('hidden');
+    }
+
+    /* ─────────────── 导航切换 ─────────────── */
+    function switchTab(tab) {
+      document.querySelectorAll('.nav-item').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.tab === tab);
+      });
+      ['dashboard', 'worldbooks', 'users', 'llm'].forEach((t) => {
+        document.getElementById(`view-${t}`).classList.toggle('hidden', t !== tab);
+      });
+      if (tab === 'dashboard') loadDashboard();
+      if (tab === 'worldbooks') loadWorldbooks();
+      if (tab === 'users') loadUsers();
+      if (tab === 'llm') loadSystemLlm();
+    }
+
+    /* ─────────────── 1. 数据概览 ─────────────── */
+    async function loadDashboard() {
+      try {
+        const s = await api('/api/admin/stats');
+        document.getElementById('st-users-total').textContent = s.users.total;
+        document.getElementById('st-users-active').textContent = s.users.active;
+        document.getElementById('st-users-disabled').textContent = s.users.disabled;
+        document.getElementById('st-users-admin').textContent = s.users.admins;
+
+        document.getElementById('st-wb-total').textContent = s.worldbooks.total;
+        document.getElementById('st-wb-pub').textContent = s.worldbooks.published;
+        document.getElementById('st-wb-unpub').textContent = s.worldbooks.unpublished;
+        document.getElementById('st-wb-dl').textContent = s.worldbooks.totalDownloads;
+
+        document.getElementById('st-char-total').textContent = s.tavern.characters;
+        document.getElementById('st-chat-total').textContent = s.tavern.chats;
+        document.getElementById('st-msg-total').textContent = s.tavern.messages;
+
+        const llmEl = document.getElementById('st-llm-status');
+        llmEl.textContent = s.llm.configured ? '🟢 已接入密钥' : '⚪ 待配置密钥';
+        document.getElementById('st-llm-model').textContent = `模型: ${s.llm.model}`;
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    /* ─────────────── 2. 世界书上下架管理 ─────────────── */
+    function setWbFilter(val) {
+      wbFilter = val;
+      document.querySelectorAll('#wb-filter-pills .pill-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.val === val);
+      });
+      loadWorldbooks();
+    }
+
+    async function loadWorldbooks() {
+      const q = document.getElementById('wb-search').value.trim();
+      try {
+        const res = await api(`/api/admin/worldbooks?publish_status=${encodeURIComponent(wbFilter)}&q=${encodeURIComponent(q)}`);
+        wbCache = res.worldbooks || [];
+        document.getElementById('wb-count-label').textContent = `共 ${wbCache.length} 本世界书`;
+        renderWorldbooksTable();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    function renderWorldbooksTable() {
+      const tbody = document.getElementById('wb-tbody');
+      if (!wbCache.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-state">暂无符合条件的世界书，点击右上角即可新建或从 JSON 导入</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = wbCache.map((wb) => {
+        const coverHtml = wb.coverUrl && !wb.coverUrl.startsWith('asset:')
+          ? `<img class="wb-cover" src="${esc(wb.coverUrl)}" alt="cover" />`
+          : `<div class="wb-cover" style="background:${esc(wb.accentHex || '#fb7299')}">${esc((wb.title || '书')[0])}</div>`;
+
+        const tagsHtml = (wb.tags || []).slice(0, 3)
+          .map((t) => `<span class="tag tag-unpub" style="margin-right:4px;">${esc(t)}</span>`)
+          .join('');
+
+        const charBadge = wb.bundledCharacter && wb.bundledCharacter.name
+          ? `<div style="margin-top:4px;"><span class="tag tag-char">附赠角色: ${esc(wb.bundledCharacter.name)}</span></div>`
+          : `<div style="margin-top:4px; font-size:12px; color:var(--text-muted);">纯世界观设定集</div>`;
+
+        const statusBadge = wb.isPublished
+          ? '<span class="tag tag-pub">上架中</span>'
+          : '<span class="tag tag-unpub">已下架</span>';
+
+        const toggleBtn = wb.isPublished
+          ? `<button class="btn btn-warning btn-sm" onclick="toggleWbPublish('${esc(wb.id)}', false)">下架隐藏</button>`
+          : `<button class="btn btn-success btn-sm" onclick="toggleWbPublish('${esc(wb.id)}', true)">立即上架</button>`;
+
+        return `
+          <tr>
+            <td>
+              <div class="wb-cell">
+                ${coverHtml}
+                <div>
+                  <div style="font-weight:700; font-size:14.5px; margin-bottom:3px;">${esc(wb.title)}</div>
+                  <div style="font-size:12px; color:var(--text-sub); max-width:300px; margin-bottom:5px;">${esc(wb.summary || '暂无简介')}</div>
+                  <div>${tagsHtml}</div>
+                </div>
+              </div>
+            </td>
+            <td>
+              <div style="font-weight:600;">${esc(wb.author)}</div>
+              <div style="font-size:11.5px; color:var(--text-muted);">${fmtTime(wb.createdAt)}</div>
+            </td>
+            <td>
+              <div style="font-weight:600;">${wb.entriesCount} 条设定词条</div>
+              ${charBadge}
+            </td>
+            <td><b>${wb.downloadsCount}</b> 次</td>
+            <td>${statusBadge}</td>
+            <td>
+              <div class="row-actions">
+                ${toggleBtn}
+                <button class="btn btn-ghost btn-sm" onclick="openWorldbookModal('${esc(wb.id)}')">编辑</button>
+                <button class="btn btn-danger btn-sm" onclick="deleteWorldbook('${esc(wb.id)}', '${esc(wb.title)}')">删除</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function toggleWbPublish(bookId, nextPublished) {
+      try {
+        await api(`/api/admin/worldbooks/${bookId}/publish`, {
+          method: 'PATCH',
+          body: JSON.stringify({ isPublished: nextPublished }),
+        });
+        toast(nextPublished ? '世界书已上架，APP 书库现已可见' : '世界书已下架，APP 书库已隐藏');
+        loadWorldbooks();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function deleteWorldbook(bookId, title) {
+      if (!confirm(`确定要彻底删除世界书《${title}》吗？删除后不可恢复。`)) return;
+      try {
+        await api(`/api/admin/worldbooks/${bookId}`, { method: 'DELETE' });
+        toast('世界书已删除');
+        loadWorldbooks();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    function openWorldbookModal(bookId = '') {
+      const existing = bookId ? wbCache.find((b) => b.id === bookId) : null;
+      document.getElementById('wb-modal-title').textContent = existing ? '编辑世界书与上下架设置' : '新建并上架世界书';
+      document.getElementById('wb-edit-id').value = existing ? existing.id : '';
+      document.getElementById('wb-title').value = existing ? existing.title : '';
+      document.getElementById('wb-author').value = existing ? existing.author : (currentAdmin?.nickname || '墨屿馆长');
+      document.getElementById('wb-summary').value = existing ? existing.summary : '';
+      document.getElementById('wb-cover-url').value = existing ? existing.coverUrl : '';
+      document.getElementById('wb-tags').value = existing ? (existing.tags || []).join(', ') : '官方精选, 免费获取';
+      document.getElementById('wb-accent').value = (existing && existing.accentHex && existing.accentHex.startsWith('#')) ? existing.accentHex : '#fb7299';
+      document.getElementById('wb-is-published').checked = existing ? Boolean(existing.isPublished) : true;
+
+      editingEntries = existing && existing.entries && existing.entries.length
+        ? JSON.parse(JSON.stringify(existing.entries))
+        : [{ title: '世界核心法则', keywords: '常驻设定', content: '', isConstant: true }];
+      renderWbEntryInputs();
+
+      const bc = existing ? existing.bundledCharacter : null;
+      const hasChar = Boolean(bc && bc.name);
+      document.getElementById('wb-has-char').checked = hasChar;
+      document.getElementById('wb-char-name').value = hasChar ? (bc.name || '') : '';
+      document.getElementById('wb-char-title').value = hasChar ? (bc.title || '') : '';
+      document.getElementById('wb-char-portrait').value = hasChar ? (bc.portrait_url || bc.portraitUrl || '') : '';
+      document.getElementById('wb-char-opening').value = hasChar ? (bc.opening_message || bc.openingMessage || '') : '';
+      document.getElementById('wb-char-persona').value = hasChar ? (bc.system_persona || bc.systemPersona || '') : '';
+      toggleBundledCharBox();
+
+      document.getElementById('wb-modal').classList.remove('hidden');
+    }
+
+    function toggleBundledCharBox() {
+      const checked = document.getElementById('wb-has-char').checked;
+      document.getElementById('wb-char-box').classList.toggle('hidden', !checked);
+    }
+
+    function syncEntriesFromDom() {
+      const cards = document.querySelectorAll('#wb-entries-box .entry-card');
+      editingEntries = Array.from(cards).map((card, i) => ({
+        id: card.dataset.id || `entry_${i + 1}`,
+        title: card.querySelector('.e-title').value,
+        keywords: card.querySelector('.e-keys').value,
+        isConstant: card.querySelector('.e-const').checked,
+        content: card.querySelector('.e-content').value,
+      }));
+    }
+
+    function renderWbEntryInputs() {
+      document.getElementById('wb-entry-count').textContent = editingEntries.length;
+      const box = document.getElementById('wb-entries-box');
+      box.innerHTML = editingEntries.map((e, idx) => `
+        <div class="entry-card" data-id="${esc(e.id || `entry_${idx + 1}`)}">
+          <div class="entry-head">
+            <strong style="font-size:13px; color:var(--primary);">词条 #${idx + 1}</strong>
+            <div style="display:flex; align-items:center; gap:12px;">
+              <label class="switch-row" style="font-size:12px;">
+                <input type="checkbox" class="e-const" ${e.isConstant ? 'checked' : ''} />
+                <span>常驻注入 (Constant)</span>
+              </label>
+              ${editingEntries.length > 1 ? `<button type="button" class="btn btn-danger btn-sm" onclick="removeWbEntryRow(${idx})">移除</button>` : ''}
+            </div>
+          </div>
+          <div class="grid-2" style="margin-bottom:10px;">
+            <input class="input e-title" type="text" placeholder="词条标题（如：星轨观测仪）" value="${esc(e.title || '')}" />
+            <input class="input e-keys" type="text" placeholder="触发关键词，逗号分隔（如：星轨, 观测塔）" value="${esc(e.keywords || '')}" />
+          </div>
+          <textarea class="textarea e-content" style="min-height:72px;" placeholder="输入该词条被激活时注入给 AI 的详细设定正文...">${esc(e.content || '')}</textarea>
+        </div>
+      `).join('');
+    }
+
+    function addWbEntryRow() {
+      syncEntriesFromDom();
+      editingEntries.push({ title: '', keywords: '', content: '', isConstant: false });
+      renderWbEntryInputs();
+    }
+
+    function removeWbEntryRow(idx) {
+      syncEntriesFromDom();
+      editingEntries.splice(idx, 1);
+      renderWbEntryInputs();
+    }
+
+    function parseSillyTavernLorebookJson(rawObj) {
+      // 兼容 SillyTavern 世界书格式 { entries: { "0": {...} } }、数组格式及角色卡内嵌 character_book
+      let rawEntries = [];
+      const bookNode = rawObj?.data?.character_book || rawObj?.character_book || rawObj;
+      if (Array.isArray(bookNode?.entries)) {
+        rawEntries = bookNode.entries;
+      } else if (bookNode?.entries && typeof bookNode.entries === 'object') {
+        rawEntries = Object.values(bookNode.entries);
+      } else if (Array.isArray(rawObj)) {
+        rawEntries = rawObj;
+      }
+
+      return rawEntries
+        .map((item, i) => {
+          const keys = Array.isArray(item.keys)
+            ? item.keys.join(', ')
+            : Array.isArray(item.key)
+              ? item.key.join(', ')
+              : String(item.keywords || item.key || '');
+          const title = String(item.comment || item.title || item.name || keys.split(',')[0] || `词条 ${i + 1}`).trim();
+          const content = String(item.content || item.entry || '').trim();
+          const isConstant = Boolean(item.constant || item.isConstant);
+          return { id: `imp_${i + 1}`, title, keywords: keys || '常驻设定', content, isConstant };
+        })
+        .filter((e) => e.content.length > 0);
+    }
+
+    function importEntriesFromJsonFile(event) {
+      const file = event.target.files[0];
+      event.target.value = '';
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const obj = JSON.parse(reader.result);
+          const parsed = parseSillyTavernLorebookJson(obj);
+          if (!parsed.length) {
+            toast('未在该 JSON 文件中识别到有效词条内容', 'err');
+            return;
+          }
+          editingEntries = parsed;
+          if (!document.getElementById('wb-title').value.trim()) {
+            document.getElementById('wb-title').value = (obj.name || obj?.data?.name || file.name.replace(/\.json$/i, '')).trim();
+          }
+          if (!document.getElementById('wb-summary').value.trim() && obj.description) {
+            document.getElementById('wb-summary').value = String(obj.description).slice(0, 240);
+          }
+          renderWbEntryInputs();
+          toast(`成功解析导入 ${parsed.length} 条世界书词条`);
+        } catch (err) {
+          toast('JSON 解析失败：' + err.message, 'err');
+        }
+      };
+      reader.readAsText(file, 'utf-8');
+    }
+
+    function handleQuickJsonImport(event) {
+      const file = event.target.files[0];
+      event.target.value = '';
+      if (!file) return;
+      openWorldbookModal('');
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const obj = JSON.parse(reader.result);
+          const parsed = parseSillyTavernLorebookJson(obj);
+          if (!parsed.length) {
+            toast('未识别到有效设定词条，请手动填写', 'err');
+            return;
+          }
+          editingEntries = parsed;
+          document.getElementById('wb-title').value = (obj.name || obj?.data?.name || file.name.replace(/\.json$/i, '')).trim();
+          if (obj?.data?.first_mes && obj?.data?.name) {
+            document.getElementById('wb-has-char').checked = true;
+            document.getElementById('wb-char-name').value = obj.data.name;
+            document.getElementById('wb-char-opening').value = obj.data.first_mes;
+            document.getElementById('wb-char-persona').value = obj.data.description || '';
+            toggleBundledCharBox();
+          }
+          renderWbEntryInputs();
+          toast(`已载入《${document.getElementById('wb-title').value}》共 ${parsed.length} 条词条，确认后点击保存即可上架`);
+        } catch (err) {
+          toast('JSON 解析失败：' + err.message, 'err');
+        }
+      };
+      reader.readAsText(file, 'utf-8');
+    }
+
+    async function uploadImageToInput(event, targetInputId) {
+      const file = event.target.files[0];
+      event.target.value = '';
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const res = await api('/api/admin/upload-image', { method: 'POST', body: fd });
+        document.getElementById(targetInputId).value = res.url;
+        toast('图片上传成功');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function saveWorldbook() {
+      syncEntriesFromDom();
+      const editId = document.getElementById('wb-edit-id').value.trim();
+      const title = document.getElementById('wb-title').value.trim();
+      if (!title) {
+        toast('请填写世界书名称', 'err');
+        return;
+      }
+
+      const validEntries = editingEntries
+        .map((e) => ({
+          id: e.id,
+          title: (e.title || '').trim() || '设定词条',
+          keywords: (e.keywords || '').trim() || '常驻设定',
+          content: (e.content || '').trim(),
+          isConstant: Boolean(e.isConstant),
+        }))
+        .filter((e) => e.content.length > 0);
+
+      if (!validEntries.length) {
+        toast('请至少填写 1 条非空的世界书设定词条内容', 'err');
+        return;
+      }
+
+      const tags = document.getElementById('wb-tags').value
+        .split(/[,，]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      let bundledCharacter = null;
+      if (document.getElementById('wb-has-char').checked) {
+        const cname = document.getElementById('wb-char-name').value.trim();
+        if (!cname) {
+          toast('已开启附赠配套角色，请填写角色姓名', 'err');
+          return;
+        }
+        bundledCharacter = {
+          name: cname,
+          title: document.getElementById('wb-char-title').value.trim() || `${title} 配套角色`,
+          portraitUrl: document.getElementById('wb-char-portrait').value.trim(),
+          openingMessage: document.getElementById('wb-char-opening').value.trim(),
+          systemPersona: document.getElementById('wb-char-persona').value.trim(),
+          accentHex: document.getElementById('wb-accent').value,
+        };
+      }
+
+      const payload = {
+        title,
+        author: document.getElementById('wb-author').value.trim() || '墨屿馆长',
+        summary: document.getElementById('wb-summary').value.trim(),
+        coverUrl: document.getElementById('wb-cover-url').value.trim(),
+        accentHex: document.getElementById('wb-accent').value,
+        tags: tags.length ? tags : ['官方精选', '免费获取'],
+        entries: validEntries,
+        bundledCharacter,
+        isPublished: document.getElementById('wb-is-published').checked,
+      };
+
+      try {
+        if (editId) {
+          await api(`/api/admin/worldbooks/${editId}`, {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+          });
+          toast('世界书修改已保存');
+        } else {
+          await api('/api/admin/worldbooks', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          toast(payload.isPublished ? '新世界书已创建并上架' : '新世界书已保存至草稿（未上架）');
+        }
+        closeModal('wb-modal');
+        loadWorldbooks();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    /* ─────────────── 3. 用户管理 ─────────────── */
+    function setUserFilter(val) {
+      userFilter = val;
+      document.querySelectorAll('#user-filter-pills .pill-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.val === val);
+      });
+      loadUsers();
+    }
+
+    async function loadUsers() {
+      const q = document.getElementById('user-search').value.trim();
+      try {
+        const res = await api(`/api/admin/users?role_filter=${encodeURIComponent(userFilter)}&q=${encodeURIComponent(q)}`);
+        userCache = res.users || [];
+        document.getElementById('user-count-label').textContent = `共 ${userCache.length} 位用户`;
+        renderUsersTable();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    function renderUsersTable() {
+      const tbody = document.getElementById('user-tbody');
+      if (!userCache.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-state">暂无匹配的用户记录</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = userCache.map((u) => {
+        const isSelf = currentAdmin && u.id === currentAdmin.id;
+        const roleTag = u.isAdmin
+          ? '<span class="tag tag-admin">管理员</span>'
+          : '<span class="tag tag-unpub">普通旅人</span>';
+
+        const activeTag = u.isActive
+          ? '<span class="tag tag-pub">正常启用</span>'
+          : '<span class="tag tag-blocked">已停用封禁</span>';
+
+        const blockBtn = isSelf
+          ? ''
+          : u.isActive
+            ? `<button class="btn btn-warning btn-sm" onclick="toggleUserActive('${esc(u.id)}', false)">停用账号</button>`
+            : `<button class="btn btn-success btn-sm" onclick="toggleUserActive('${esc(u.id)}', true)">解除停用</button>`;
+
+        const adminBtn = isSelf
+          ? ''
+          : u.isAdmin
+            ? `<button class="btn btn-ghost btn-sm" onclick="toggleUserAdmin('${esc(u.id)}', false)">取消管理员</button>`
+            : `<button class="btn btn-accent btn-sm" onclick="toggleUserAdmin('${esc(u.id)}', true)">设为管理员</button>`;
+
+        const delBtn = isSelf
+          ? ''
+          : `<button class="btn btn-danger btn-sm" onclick="deleteUser('${esc(u.id)}', '${esc(u.nickname)}')">删除</button>`;
+
+        return `
+          <tr>
+            <td>
+              <div style="font-weight:700;">${esc(u.nickname)} ${isSelf ? '<span style="color:var(--primary); font-size:11.5px;">(当前登录)</span>' : ''}</div>
+              <div style="font-size:12px; color:var(--text-sub);">${esc(u.email)}</div>
+            </td>
+            <td>${roleTag}</td>
+            <td>${activeTag}</td>
+            <td style="font-size:12.5px; color:var(--text-sub);">
+              已领世界书 <b>${u.downloadedBooksCount}</b> 本 / 自建角色 <b>${u.customCharactersCount}</b> 位
+            </td>
+            <td style="font-size:12px; color:var(--text-muted);">${fmtTime(u.createdAt)}</td>
+            <td>
+              <div class="row-actions">
+                ${blockBtn}
+                <button class="btn btn-ghost btn-sm" onclick="openResetPwdModal('${esc(u.id)}', '${esc(u.nickname)}', '${esc(u.email)}')">重置密码</button>
+                ${adminBtn}
+                ${delBtn}
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function toggleUserActive(userId, nextActive) {
+      try {
+        await api(`/api/admin/users/${userId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ isActive: nextActive }),
+        });
+        toast(nextActive ? '账号已恢复启用' : '账号已停用，其登录与会话已被拦截');
+        loadUsers();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function toggleUserAdmin(userId, nextAdmin) {
+      if (!confirm(nextAdmin ? '确定授予该用户后台管理员权限吗？' : '确定取消该用户的管理员权限吗？')) return;
+      try {
+        await api(`/api/admin/users/${userId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ isAdmin: nextAdmin }),
+        });
+        toast('管理员权限已更新');
+        loadUsers();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    function openCreateUserModal() {
+      document.getElementById('cu-nickname').value = '';
+      document.getElementById('cu-email').value = '';
+      document.getElementById('cu-password').value = '';
+      document.getElementById('cu-is-admin').checked = false;
+      document.getElementById('create-user-modal').classList.remove('hidden');
+    }
+
+    async function submitCreateUser() {
+      const nickname = document.getElementById('cu-nickname').value.trim();
+      const email = document.getElementById('cu-email').value.trim();
+      const password = document.getElementById('cu-password').value;
+      const isAdmin = document.getElementById('cu-is-admin').checked;
+      if (!nickname || !email || password.length < 6) {
+        toast('请完整填写昵称、邮箱及至少 6 位密码', 'err');
+        return;
+      }
+      try {
+        await api('/api/admin/users', {
+          method: 'POST',
+          body: JSON.stringify({ nickname, email, password, isAdmin }),
+        });
+        toast('新用户账号已创建');
+        closeModal('create-user-modal');
+        loadUsers();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    function openResetPwdModal(userId, nickname, email) {
+      document.getElementById('rp-user-id').value = userId;
+      document.getElementById('rp-user-label').textContent = `正在为「${nickname}」(${email}) 重置登录密码：`;
+      document.getElementById('rp-new-password').value = '';
+      document.getElementById('reset-pwd-modal').classList.remove('hidden');
+    }
+
+    async function submitResetPassword() {
+      const userId = document.getElementById('rp-user-id').value;
+      const newPassword = document.getElementById('rp-new-password').value;
+      if (!newPassword || newPassword.length < 6) {
+        toast('新密码长度至少需要 6 位', 'err');
+        return;
+      }
+      try {
+        await api(`/api/admin/users/${userId}/reset-password`, {
+          method: 'POST',
+          body: JSON.stringify({ newPassword }),
+        });
+        toast('用户密码已成功重置');
+        closeModal('reset-pwd-modal');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function deleteUser(userId, nickname) {
+      if (!confirm(`确定要彻底删除用户「${nickname}」及其自建角色与会话数据吗？此操作不可恢复。`)) return;
+      try {
+        await api(`/api/admin/users/${userId}`, { method: 'DELETE' });
+        toast('该用户账号已删除');
+        loadUsers();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    /* ─────────────── 4. 全局模型配置 ─────────────── */
+    async function loadSystemLlm() {
+      try {
+        const res = await api('/api/admin/system-llm');
+        document.getElementById('llm-base-url').value = res.llmBaseUrl || '';
+        document.getElementById('llm-model').value = res.llmModel || '';
+        document.getElementById('llm-api-key').value = '';
+        document.getElementById('llm-key-mask').textContent = res.hasApiKey
+          ? `(当前已配置: ${res.maskedApiKey})`
+          : '(当前未配置密钥)';
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function saveSystemLlm(e) {
+      e.preventDefault();
+      try {
+        await api('/api/admin/system-llm', {
+          method: 'PUT',
+          body: JSON.stringify({
+            llmBaseUrl: document.getElementById('llm-base-url').value.trim(),
+            llmModel: document.getElementById('llm-model').value.trim(),
+            llmApiKey: document.getElementById('llm-api-key').value.trim(),
+            clearApiKey: false,
+          }),
+        });
+        toast('全局模型配置已生效并持久化保存');
+        loadSystemLlm();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function clearSystemLlmKey() {
+      if (!confirm('确定要清空服务端保存的默认 API 密钥吗？')) return;
+      try {
+        await api('/api/admin/system-llm', {
+          method: 'PUT',
+          body: JSON.stringify({
+            llmBaseUrl: document.getElementById('llm-base-url').value.trim(),
+            llmModel: document.getElementById('llm-model').value.trim(),
+            llmApiKey: '',
+            clearApiKey: true,
+          }),
+        });
+        toast('服务端默认密钥已清空');
+        loadSystemLlm();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    function closeModal(id) {
+      document.getElementById(id).classList.add('hidden');
+    }
+
+    tryRestoreSession();
+  </script>
+</body>
+</html>

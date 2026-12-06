@@ -30,6 +30,9 @@ venv/
 !.env.example
 *.sqlite3
 *.db
+tavern_server/static_web/
+tavern_server/uploads/
+tavern_server/data/
 
 # OS
 .DS_Store

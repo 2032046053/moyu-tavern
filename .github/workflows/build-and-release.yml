@@ -17,6 +17,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      - name: Detect Flutter client changes
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "build_client=true" >> "$GITHUB_OUTPUT"
+          elif git rev-parse HEAD~1 >/dev/null 2>&1 && ! git diff --name-only HEAD~1 HEAD | grep -q '^tavern_app/'; then
+            echo "build_client=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build_client=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Python 3.12 & run backend pytest suite
         uses: actions/setup-python@v5
@@ -32,18 +45,21 @@ jobs:
           PYTHONPATH=. pytest -v
 
       - name: Set up Java 17
+        if: steps.changes.outputs.build_client == 'true'
         uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Set up Flutter (Stable)
+        if: steps.changes.outputs.build_client == 'true'
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
 
       - name: Prepare Android runner, icons, permissions & native voice channel
+        if: steps.changes.outputs.build_client == 'true'
         working-directory: tavern_app
         run: |
           if [ ! -d "android" ]; then
@@ -193,6 +209,7 @@ jobs:
           EOF
 
       - name: Install dependencies, analyze & run widget tests
+        if: steps.changes.outputs.build_client == 'true'
         working-directory: tavern_app
         run: |
           flutter pub get
@@ -200,6 +217,7 @@ jobs:
           flutter test
 
       - name: Build Flutter Web & Sign Release APK
+        if: steps.changes.outputs.build_client == 'true'
         working-directory: tavern_app
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -232,6 +250,7 @@ jobs:
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
+          BUILD_CLIENT: ${{ steps.changes.outputs.build_client }}
         run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
@@ -247,21 +266,28 @@ jobs:
             git -C /opt/moyu-tavern fetch origin main
             git -C /opt/moyu-tavern reset --hard origin/main
             /opt/moyu-tavern/tavern_server/.venv/bin/pip install -r /opt/moyu-tavern/tavern_server/requirements.txt -q
-            rm -rf /opt/moyu-tavern/tavern_server/static_web
-            mkdir -p /opt/moyu-tavern/tavern_server/static_web
           '
 
-          tar -C tavern_app/build/web -czf - . | ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'tar -C /opt/moyu-tavern/tavern_server/static_web -xzf -'
+          if [ "$BUILD_CLIENT" = "true" ] && [ -d "tavern_app/build/web" ]; then
+            ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
+              set -e
+              rm -rf /opt/moyu-tavern/tavern_server/static_web
+              mkdir -p /opt/moyu-tavern/tavern_server/static_web
+            '
+            tar -C tavern_app/build/web -czf - . | ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'tar -C /opt/moyu-tavern/tavern_server/static_web -xzf -'
+          fi
 
           ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
             set -e
             sudo systemctl restart moyu-tavern.service
             sleep 2
             curl -fsS http://127.0.0.1:8000/health
+            curl -fsSI http://127.0.0.1:8000/admin | head -n 1
           '
           rm -f ~/.ssh/vps_key
 
       - name: Upload APK to Actions Artifacts
+        if: steps.changes.outputs.build_client == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: moyu-tavern-apk
@@ -269,6 +295,7 @@ jobs:
           retention-days: 14
 
       - name: Update Rolling GitHub Release (latest)
+        if: steps.changes.outputs.build_client == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest

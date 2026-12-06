@@ -54,6 +54,7 @@ def _serialize_user(user: User) -> dict:
         "avatarUrl": user.avatar_url,
         "statusText": user.status_text,
         "isAdmin": user.is_admin,
+        "isActive": user.is_active,
         "hasCustomLlm": bool(user.custom_llm_api_key),
         "customLlmBaseUrl": user.custom_llm_base_url,
         "customLlmModel": user.custom_llm_model,
@@ -99,6 +100,11 @@ def login_user(req: LoginRequest, db: Session = Depends(get_db)):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="账号或密码不正确",
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="该账号已被管理员停用",
         )
     token = create_access_token(user.id)
     return {"accessToken": token, "user": _serialize_user(user)}

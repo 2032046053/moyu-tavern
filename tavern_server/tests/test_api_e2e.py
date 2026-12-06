@@ -12,7 +12,12 @@ os.environ["JWT_SECRET"] = "unit-test-secret-key-2026"
 
 import httpx  # noqa: E402
 import pytest  # noqa: E402
-from app.core.database import Base, SessionLocal, engine  # noqa: E402
+from app.core.database import (  # noqa: E402
+    Base,
+    SessionLocal,
+    engine,
+    run_lightweight_migrations,
+)
 from app.engine.card_parser import embed_chara_into_png  # noqa: E402
 from app.engine.lorebook_engine import activate_lorebook_entries  # noqa: E402
 from app.engine.macro_and_status import extract_clean_reply_and_status  # noqa: E402
@@ -47,6 +52,7 @@ def _make_minimal_1x1_png() -> bytes:
 @pytest.fixture(scope="module", autouse=True)
 def setup_test_db():
     Base.metadata.create_all(bind=engine)
+    run_lightweight_migrations()
     db = SessionLocal()
     try:
         seed_defaults_if_empty(db)
@@ -229,3 +235,82 @@ async def test_full_tavern_backend_e2e_flow():
         assert last_ai_msg["status"] == "done"
         assert "<status>" not in last_ai_msg["branches"][0]
         assert last_ai_msg["statusData"]["affinity"] == 72
+
+        # 7. 验证网页版管理后台 HTML 页面与管理员权限门禁
+        admin_page = await client.get("/admin")
+        assert admin_page.status_code == 200
+        assert "墨屿酒馆 - 馆长管理后台" in admin_page.text
+
+        forbidden_res = await client.get("/api/admin/stats", headers=user_headers)
+        assert forbidden_res.status_code == 403
+
+        stats_res = await client.get("/api/admin/stats", headers=admin_headers)
+        assert stats_res.status_code == 200
+        assert stats_res.json()["users"]["total"] == 2
+
+        # 8. 管理员后台下架世界书 -> 普通用户书库立即隐藏且禁止下载；重新上架后恢复可见
+        unpub_res = await client.patch(
+            f"/api/admin/worldbooks/{new_book_id}/publish",
+            headers=admin_headers,
+            json={"isPublished": False},
+        )
+        assert unpub_res.status_code == 200
+        assert unpub_res.json()["worldbook"]["isPublished"] is False
+
+        user_wb_list = await client.get("/api/worldbooks", headers=user_headers)
+        visible_ids = {b["id"] for b in user_wb_list.json()["worldbooks"]}
+        assert new_book_id not in visible_ids
+
+        blocked_dl = await client.post(
+            f"/api/worldbooks/{new_book_id}/download",
+            headers=user_headers,
+        )
+        assert blocked_dl.status_code == 403
+
+        repub_res = await client.patch(
+            f"/api/admin/worldbooks/{new_book_id}/publish",
+            headers=admin_headers,
+            json={"isPublished": True},
+        )
+        assert repub_res.status_code == 200
+        user_wb_list_after = await client.get("/api/worldbooks", headers=user_headers)
+        assert new_book_id in {b["id"] for b in user_wb_list_after.json()["worldbooks"]}
+
+        # 9. 管理员后台用户管理：停用封禁用户 -> 登录与会话拦截 -> 重置密码并恢复启用
+        player_id = reg2.json()["user"]["id"]
+        ban_res = await client.patch(
+            f"/api/admin/users/{player_id}",
+            headers=admin_headers,
+            json={"isActive": False},
+        )
+        assert ban_res.status_code == 200
+        assert ban_res.json()["user"]["isActive"] is False
+
+        me_after_ban = await client.get("/api/auth/me", headers=user_headers)
+        assert me_after_ban.status_code == 403
+
+        login_banned = await client.post(
+            "/api/auth/login",
+            json={"email": "player@moyubooks.icu", "password": "userpass123"},
+        )
+        assert login_banned.status_code == 403
+
+        rst_res = await client.post(
+            f"/api/admin/users/{player_id}/reset-password",
+            headers=admin_headers,
+            json={"newPassword": "newpassword888"},
+        )
+        assert rst_res.status_code == 200
+
+        unban_res = await client.patch(
+            f"/api/admin/users/{player_id}",
+            headers=admin_headers,
+            json={"isActive": True},
+        )
+        assert unban_res.status_code == 200
+
+        relogin = await client.post(
+            "/api/auth/login",
+            json={"email": "player@moyubooks.icu", "password": "newpassword888"},
+        )
+        assert relogin.status_code == 200
