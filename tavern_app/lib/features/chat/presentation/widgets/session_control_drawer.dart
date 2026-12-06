@@ -5,6 +5,7 @@ import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../auth/presentation/auth_controller.dart';
 import '../../../characters/domain/character.dart';
+import '../../../presets/presentation/preset_controller.dart';
 import '../../../settings/presentation/model_switcher_sheet.dart';
 import '../../../worldbook/domain/worldbook_package.dart';
 import '../../../worldbook/presentation/worldbook_controller.dart';
@@ -539,7 +540,71 @@ class SessionControlDrawer extends ConsumerWidget {
 
               const SizedBox(height: 14),
 
-              // 5. 采样温度
+              // 5. 提示词预设 (Chat Completion Preset)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const _SectionTitle(title: '提示词预设 (Preset)'),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      Navigator.pop(context);
+                      context.push(
+                        '/presets?characterId=${character.id}&presetId=${session.presetId}',
+                      );
+                    },
+                    icon: const Icon(Icons.tune_rounded, size: 14),
+                    label: const Text(
+                      '编排与参数',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Builder(
+                builder: (ctx) {
+                  final presets = ref.watch(presetLibraryProvider).presets;
+                  return Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: presets.map((p) {
+                      final selected = p.id == session.presetId;
+                      return ChoiceChip(
+                        label: Text(
+                          p.name,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w400,
+                            color: selected
+                                ? tokens.primaryText
+                                : tokens.secondaryText,
+                          ),
+                        ),
+                        selected: selected,
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        selectedColor:
+                            character.accentColor.withOpacityCompat(0.24),
+                        onSelected: (_) => sessionNotifier.updatePreset(
+                          p.id,
+                          presetName: p.name,
+                        ),
+                      );
+                    }).toList(),
+                  );
+                },
+              ),
+
+              const SizedBox(height: 14),
+
+              // 6. 采样温度
               _SliderRow(
                 label: '生成温度 (Temperature)',
                 valueText: session.temperature.toStringAsFixed(2),

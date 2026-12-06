@@ -719,3 +719,125 @@ async def test_full_tavern_backend_e2e_flow():
         assert fin_sum["netRevenue"] == 80.0
         assert fin_sum["totalGiftAndVoucher"] == 20.0
         assert fin_sum["usageCalls"] >= 1
+
+        # 13. 提示词预设系统：内置列表、SillyTavern JSON 导入、深度注入、导出与会话绑定
+        presets_res = await client.get("/api/presets", headers=player_new_headers)
+        assert presets_res.status_code == 200
+        builtin_ids = {p["id"] for p in presets_res.json()["presets"]}
+        assert {"preset_default", "preset_literary", "preset_cot"}.issubset(builtin_ids)
+
+        st_preset_json = json.dumps(
+            {
+                "name": "ST 老玩家破甲测试预设",
+                "temperature": 0.91,
+                "top_p": 0.94,
+                "openai_max_tokens": 3000,
+                "prompts": [
+                    {
+                        "identifier": "main",
+                        "name": "主规则",
+                        "role": "system",
+                        "content": "你是 {{char}}，与 {{user}} 深度扮演。",
+                    },
+                    {
+                        "identifier": "worldInfoBefore",
+                        "name": "World Info (before)",
+                        "marker": True,
+                    },
+                    {
+                        "identifier": "charDescription",
+                        "name": "Char Description",
+                        "marker": True,
+                    },
+                    {
+                        "identifier": "chatHistory",
+                        "name": "Chat History",
+                        "marker": True,
+                    },
+                    {
+                        "identifier": "jb_depth1",
+                        "name": "后置破甲指令",
+                        "role": "system",
+                        "injection_position": 1,
+                        "injection_depth": 1,
+                        "content": "[深度1提醒：请保持 {{char}} 语气，不许说教。]",
+                    },
+                ],
+                "prompt_order": [
+                    {
+                        "character_id": 100001,
+                        "order": [
+                            {"identifier": "main", "enabled": True},
+                            {"identifier": "worldInfoBefore", "enabled": True},
+                            {"identifier": "charDescription", "enabled": True},
+                            {"identifier": "chatHistory", "enabled": True},
+                            {"identifier": "jb_depth1", "enabled": True},
+                        ],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        imp_preset = await client.post(
+            "/api/presets/import",
+            headers=player_new_headers,
+            json={"rawJson": st_preset_json},
+        )
+        assert imp_preset.status_code == 200
+        imported_p = imp_preset.json()["preset"]
+        assert imported_p["name"] == "ST 老玩家破甲测试预设"
+        assert imported_p["sampling"]["temperature"] == 0.91
+        assert imported_p["sampling"]["max_tokens"] == 3000
+
+        # 验证深度注入拼装与中转 system 降级兼容
+        from app.engine.prompt_builder import build_tavern_messages
+        from app.services.llm_client import prepare_cache_aware_payload
+
+        assembled = build_tavern_messages(
+            char_name="塞拉菲娜",
+            char_title="占星师",
+            system_persona="银白长发占星师",
+            user_name="旅人",
+            user_persona="深夜访客",
+            enable_status_bar=False,
+            initial_location="观测塔",
+            current_affinity=65,
+            candidate_lore_entries=[],
+            history=[
+                {"role": "assistant", "content": "欢迎来到塔顶。"},
+                {"role": "user", "content": "今晚星象如何？"},
+            ],
+            preset=imported_p,
+        )
+        assert assembled[0]["role"] == "system"
+        assert "深度1提醒" in assembled[-2]["content"]
+        assert assembled[-1]["content"] == "今晚星象如何？"
+
+        gem_payload, _ = prepare_cache_aware_payload(
+            messages=assembled,
+            model="gemini-2.5-pro",
+            base_url="https://api.example.com/v1",
+            temperature=0.91,
+            sampling=imported_p["sampling"],
+        )
+        assert gem_payload["messages"][0]["role"] == "system"
+        assert gem_payload["messages"][-2]["role"] == "user"
+        assert "[System Note]" in gem_payload["messages"][-2]["content"]
+        assert gem_payload["max_tokens"] == 3000
+
+        # 绑定预设到当前会话并核验导出
+        bind_p = await client.patch(
+            f"/api/chats/{chat_id}/settings",
+            headers=player_new_headers,
+            json={"presetId": imported_p["id"]},
+        )
+        assert bind_p.status_code == 200
+        assert bind_p.json()["presetId"] == imported_p["id"]
+        assert bind_p.json()["temperature"] == 0.91
+
+        exp_p = await client.get(
+            f"/api/presets/{imported_p['id']}/export",
+            headers=player_new_headers,
+        )
+        assert exp_p.status_code == 200
+        assert "ST 老玩家破甲测试预设" in exp_p.json()["exportJson"]

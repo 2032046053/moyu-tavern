@@ -6,6 +6,7 @@ import '../../features/auth/presentation/auth_screen.dart';
 import '../../features/characters/presentation/character_shelf_screen.dart';
 import '../../features/characters/presentation/create_tavern_screen.dart';
 import '../../features/chat/presentation/chat_screen.dart';
+import '../../features/presets/presentation/preset_manager_screen.dart';
 import '../../features/settings/presentation/app_settings_screen.dart';
 import '../../features/wallet/presentation/wallet_screen.dart';
 import '../../features/worldbook/presentation/import_worldbook_screen.dart';
@@ -62,6 +63,18 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/wallet',
         name: 'wallet',
         builder: (context, state) => const WalletScreen(),
+      ),
+      GoRoute(
+        path: '/presets',
+        name: 'presets',
+        builder: (context, state) {
+          final charId = state.uri.queryParameters['characterId'];
+          final presetId = state.uri.queryParameters['presetId'];
+          return PresetManagerScreen(
+            characterId: charId,
+            initialPresetId: presetId,
+          );
+        },
       ),
       GoRoute(
         path: '/import-worldbook',

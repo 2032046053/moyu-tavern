@@ -13,12 +13,14 @@ from ..engine.model_context import (
     estimate_messages_tokens,
     infer_model_context_tokens,
 )
+from ..engine.preset_engine import get_default_preset_dict, normalize_prompts, normalize_sampling
 from ..engine.prompt_builder import build_tavern_messages
 from ..models.entities import (
     Character,
     ChatMessageEntity,
     ChatSession,
     OfficialModel,
+    PromptPreset,
     User,
     UserWorldbookDownload,
     WorldbookPackage,
@@ -53,8 +55,30 @@ class UpdateSessionWorldbooksRequest(BaseModel):
 class UpdateChatSettingsRequest(BaseModel):
     temperature: Optional[float] = None
     contextLimitTokens: Optional[int] = None  # 0 = 自动跟随当前模型
+    presetId: Optional[str] = None
     disabledLorebookIds: Optional[List[str]] = None
     boundWorldbooks: Optional[List[SessionWorldbookBindingInput]] = None
+
+
+def _resolve_session_preset(
+    db: Session,
+    current_user: User,
+    session: ChatSession,
+) -> tuple[str, str, Dict[str, Any]]:
+    pid = (session.preset_id or "").strip() or "preset_default"
+    entity = db.get(PromptPreset, pid)
+    if entity and (entity.is_official or entity.owner_id == current_user.id):
+        try:
+            sampling = normalize_sampling(json.loads(entity.sampling_json or "{}"))
+        except Exception:
+            sampling = normalize_sampling({})
+        try:
+            prompts = normalize_prompts(json.loads(entity.prompts_json or "[]"))
+        except Exception:
+            prompts = normalize_prompts([])
+        return entity.id, entity.name, {"sampling": sampling, "prompts": prompts}
+    default_p = get_default_preset_dict()
+    return default_p["id"], default_p["name"], default_p
 
 
 def _resolve_active_official_model(
@@ -444,6 +468,9 @@ def get_or_create_chat_session(
         session=session,
         character=character,
     )
+    preset_id, preset_name, preset_dict = _resolve_session_preset(
+        db, current_user, session
+    )
     preview_prompt = build_tavern_messages(
         char_name=character.name,
         char_title=character.title,
@@ -456,6 +483,7 @@ def get_or_create_chat_session(
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
         max_context_chars=budget["maxContextChars"],
+        preset=preset_dict,
     )
     used_tokens = estimate_messages_tokens(preview_prompt)
 
@@ -464,6 +492,8 @@ def get_or_create_chat_session(
             "id": session.id,
             "characterId": session.character_id,
             "temperature": session.temperature,
+            "presetId": preset_id,
+            "presetName": preset_name,
             "activeModel": budget["activeModel"],
             "modelContextLimit": budget["modelContextLimit"],
             "contextLimitTokens": budget["contextLimitTokens"],
@@ -562,6 +592,7 @@ async def send_chat_message(
     current_aff = _latest_affinity(all_msgs, character.initial_affinity)
     budget = _resolve_context_budget(db, current_user, session)
 
+    _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
     prompt_messages = build_tavern_messages(
         char_name=character.name,
         char_title=character.title,
@@ -574,6 +605,7 @@ async def send_chat_message(
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
         max_context_chars=budget["maxContextChars"],
+        preset=preset_dict,
     )
     used_tokens = estimate_messages_tokens(prompt_messages)
 
@@ -582,6 +614,7 @@ async def send_chat_message(
         branch_index=0,
         prompt_messages=prompt_messages,
         temperature=session.temperature,
+        sampling=preset_dict.get("sampling"),
         user_id=current_user.id,
         char_name=character.name,
         default_location=character.initial_location,
@@ -647,6 +680,7 @@ async def regenerate_last_reply(
     current_aff = _latest_affinity(prior_msgs, character.initial_affinity)
     budget = _resolve_context_budget(db, current_user, session)
 
+    _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
     prompt_messages = build_tavern_messages(
         char_name=character.name,
         char_title=character.title,
@@ -659,6 +693,7 @@ async def regenerate_last_reply(
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
         max_context_chars=budget["maxContextChars"],
+        preset=preset_dict,
     )
 
     official_model = budget["officialModel"]
@@ -678,6 +713,7 @@ async def regenerate_last_reply(
         branch_index=new_branch_idx,
         prompt_messages=prompt_messages,
         temperature=session.temperature,
+        sampling=preset_dict.get("sampling"),
         user_id=current_user.id,
         char_name=character.name,
         default_location=character.initial_location,
@@ -752,8 +788,28 @@ def update_chat_settings(
     if not session or session.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="会话不存在")
 
+    if req.presetId is not None:
+        pid = req.presetId.strip()
+        if pid:
+            p_entity = db.get(PromptPreset, pid)
+            if not p_entity or (
+                not p_entity.is_official and p_entity.owner_id != current_user.id
+            ):
+                raise HTTPException(status_code=404, detail="预设不存在或无权使用")
+            session.preset_id = p_entity.id
+            # 若未显式覆盖温度，则同步应用新预设的默认温度
+            if req.temperature is None:
+                try:
+                    p_samp = normalize_sampling(
+                        json.loads(p_entity.sampling_json or "{}")
+                    )
+                    session.temperature = float(p_samp.get("temperature", 0.85))
+                except Exception:
+                    pass
+        else:
+            session.preset_id = ""
     if req.temperature is not None:
-        session.temperature = max(0.1, min(1.5, req.temperature))
+        session.temperature = max(0.0, min(2.0, req.temperature))
     if req.contextLimitTokens is not None:
         session.context_limit_tokens = (
             0
@@ -777,8 +833,12 @@ def update_chat_settings(
 
     db.commit()
     budget = _resolve_context_budget(db, current_user, session)
+    preset_id, preset_name, _pdict = _resolve_session_preset(db, current_user, session)
     return {
         "ok": True,
+        "temperature": session.temperature,
+        "presetId": preset_id,
+        "presetName": preset_name,
         "activeModel": budget["activeModel"],
         "modelContextLimit": budget["modelContextLimit"],
         "contextLimitTokens": budget["contextLimitTokens"],

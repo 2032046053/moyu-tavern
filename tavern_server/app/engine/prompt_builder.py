@@ -1,9 +1,16 @@
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from .lorebook_engine import resolve_lorebook_zones
 from .macro_and_status import expand_macros
+from .preset_engine import get_default_preset_dict, normalize_prompts
 
 # 分块截断步长（每次超限时按固定 8 条消息 = 4 轮对话整块丢弃，避免逐条挤出导致前缀平移击穿 KV Cache）
 CHUNK_EVICTION_STRIDE = 8
+
+STATIC_STATUS_BAR_PROTOCOL = (
+    "【原生状态栏输出协议】\n"
+    "在每轮角色回复正文的最末尾，另起一行附加一段单行 JSON 状态块（使用 <status> 标签包裹，正文中不要提及此标签）：\n"
+    '<status>{"timeText":"当前时刻与天气","location":"当前所处地点","mood":"角色当前心境","affinity":0到100之间的整数,"innerThought":"角色此刻未说出口的一句真实内心独白"}</status>'
+)
 
 
 def _format_lore_lines(
@@ -54,6 +61,78 @@ def _chunked_evict_history(
     return clean_history[start_idx:]
 
 
+def _append_or_merge_prefix(
+    messages: List[Dict[str, str]],
+    role: str,
+    content: str,
+) -> None:
+    """将前缀区连续的 system 消息自动合并进 messages[0]，保证静态系统前缀单一稳定，最大化 KV-Cache 命中率。"""
+    text = content.strip()
+    if not text:
+        return
+    if (
+        role == "system"
+        and messages
+        and messages[-1]["role"] == "system"
+    ):
+        messages[-1]["content"] = messages[-1]["content"] + "\n\n" + text
+    else:
+        messages.append({"role": role, "content": text})
+
+
+def _resolve_slot_text(
+    identifier: str,
+    *,
+    char_name: str,
+    char_title: str,
+    system_persona: str,
+    user_name: str,
+    user_persona: str,
+    enable_status_bar: bool,
+    initial_location: str,
+    current_affinity: int,
+    static_entries: List[Dict[str, Any]],
+    dynamic_entries: List[Dict[str, Any]],
+) -> str:
+    if identifier == "char_description":
+        parts = [f"角色名称：{char_name}（{char_title}）"]
+        if system_persona.strip():
+            parts.append(expand_macros(system_persona.strip(), char_name, user_name))
+        return "【角色与酒馆设定】\n" + "\n".join(parts)
+
+    if identifier == "user_persona":
+        if not user_persona.strip():
+            return ""
+        return f"【旅人（{user_name}）人设】\n{user_persona.strip()}"
+
+    if identifier == "world_info_before":
+        if not static_entries:
+            return ""
+        return (
+            "【静态区 · 常驻加载世界书】\n"
+            + _format_lore_lines(static_entries, char_name, user_name)
+        )
+
+    if identifier == "status_bar_protocol":
+        return STATIC_STATUS_BAR_PROTOCOL if enable_status_bar else ""
+
+    if identifier == "world_info_after":
+        if not dynamic_entries:
+            return ""
+        return (
+            "【动态区 · 按需触发世界书设定】\n"
+            "以下设定因本轮对话命中关键词而临时唤醒，请自然融入当前剧情演绎：\n"
+            + _format_lore_lines(dynamic_entries, char_name, user_name)
+        )
+
+    if identifier == "dynamic_status":
+        if not enable_status_bar:
+            return ""
+        return f"【动态状态参考】当前场景：{initial_location} | 当前好感度：{current_affinity}"
+
+    return ""
+
+
 def build_tavern_messages(
     *,
     char_name: str,
@@ -67,19 +146,20 @@ def build_tavern_messages(
     candidate_lore_entries: List[Dict[str, Any]],
     history: List[Dict[str, str]],
     max_context_chars: int = 24000,
+    preset: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, str]]:
-    """严格遵循 KV-Cache 友好的「从静到动」Prompt 组装顺序：
-    1. 静态区（messages[0] system 前缀，100% 字节级稳定，严禁混入动态时间/好感度/随机宏）：
-       - 固定系统指令与排版规范
-       - 角色卡核心设定（Description / Personality / Scenario）
-       - 旅人静态人设
-       - 静态区常驻世界书（Constant Lorebook）
-       - 固定状态栏输出格式协议（不含任何动态数值）
-    2. 历史对话记录（Append-Only + 超限时确定性分块截断 Chunked Eviction）
-    3. 动态区（Depth=1，严格后置紧贴最新用户输入之前）：
-       - 关键词按需触发的动态世界书（Triggered Lorebook）
-       - 本轮动态状态栏变量（当前好感度、当前场景）
+    """基于预设编排管道（Prompt Orchestration Pipeline）与 KV-Cache 静态前缀保护组装最终 messages：
+    1. 遍历 preset.prompts：
+       - 跳过 enabled == False 的条目。
+       - injection_position == 1 的条目收集为深度注入队列（Depth Injection），稍后按 depth 精准插入对话流。
+       - chat_history 之前的相对条目依次展开（连续 system 合并进 messages[0] 形成字节级稳定的静态前缀）。
+    2. chat_history 插槽执行 Append-Only + 分块截断（Chunked Eviction）。
+    3. 按 injection_depth 将动态世界书、动态状态与后置强指令（JB/CoT）精准 splice 注入到历史消息末尾倒数第 N 层。
+    4. 追加 chat_history 之后的相对条目。
     """
+    active_preset = preset if isinstance(preset, dict) else get_default_preset_dict()
+    prompts = normalize_prompts(active_preset.get("prompts"))
+
     recent_text = "\n".join(m.get("content", "") for m in history[-8:])
     zones = resolve_lorebook_zones(
         all_entries=candidate_lore_entries,
@@ -88,82 +168,94 @@ def build_tavern_messages(
     static_entries = zones["static"]
     dynamic_entries = zones["dynamic"]
 
-    # ───────── 1. 静态区（100% Static Prefix，跨轮次字节级稳定） ─────────
-    system_blocks: List[str] = [
-        f"你正在进行沉浸式角色扮演，扮演角色「{char_name}」（{char_title}），与旅人「{user_name}」互动。",
-        "写作排版规范：\n"
-        "1. 使用 *星号包裹动作、神态、环境与心理描写*，使用「直角引号包裹角色说出的台词」。\n"
-        "2. 严禁代替用户（旅人）说话或替用户做决定，保持角色性格与口吻连贯自然、富有画面感。",
-    ]
+    prefix_messages: List[Dict[str, str]] = []
+    suffix_messages: List[Dict[str, str]] = []
+    # (depth, order_index, role, content)
+    depth_injections: List[tuple[int, int, str, str]] = []
 
-    if system_persona.strip():
-        system_blocks.append(
-            "【角色与酒馆设定】\n"
-            + expand_macros(system_persona.strip(), char_name, user_name)
-        )
+    seen_history_slot = False
+    for idx, entry in enumerate(prompts):
+        if not entry.get("enabled", True):
+            continue
 
-    if user_persona.strip():
-        system_blocks.append(f"【旅人（{user_name}）人设】\n{user_persona.strip()}")
+        ident = str(entry.get("identifier") or "")
+        role = str(entry.get("role") or "system")
+        is_slot = bool(entry.get("is_slot", False))
+        inj_pos = int(entry.get("injection_position", 0))
+        inj_depth = max(0, int(entry.get("injection_depth", 0)))
 
-    if static_entries:
-        system_blocks.append(
-            "【静态区 · 常驻加载世界书】\n"
-            + _format_lore_lines(static_entries, char_name, user_name)
-        )
+        if ident == "chat_history":
+            seen_history_slot = True
+            continue
 
-    if enable_status_bar:
-        # 静态协议模板：严禁在此插入动态 affinity 或时间，防止每轮好感度变化击穿全局 KV Cache
-        system_blocks.append(
-            "【原生状态栏输出协议】\n"
-            "在每轮角色回复正文的最末尾，另起一行附加一段单行 JSON 状态块（使用 <status> 标签包裹，正文中不要提及此标签）：\n"
-            '<status>{"timeText":"当前时刻与天气","location":"当前所处地点","mood":"角色当前心境","affinity":0到100之间的整数,"innerThought":"角色此刻未说出口的一句真实内心独白"}</status>'
-        )
+        if is_slot:
+            text = _resolve_slot_text(
+                ident,
+                char_name=char_name,
+                char_title=char_title,
+                system_persona=system_persona,
+                user_name=user_name,
+                user_persona=user_persona,
+                enable_status_bar=enable_status_bar,
+                initial_location=initial_location,
+                current_affinity=current_affinity,
+                static_entries=static_entries,
+                dynamic_entries=dynamic_entries,
+            )
+        else:
+            text = expand_macros(
+                str(entry.get("content") or "").strip(),
+                char_name,
+                user_name,
+            )
 
-    messages: List[Dict[str, str]] = [
-        {"role": "system", "content": "\n\n".join(system_blocks)}
-    ]
+        if not text.strip():
+            continue
 
-    # ───────── 2. 动态区内容组装（严格后置在 Depth=1，绝不污染静态前缀） ─────────
-    dynamic_blocks: List[str] = []
-    if dynamic_entries:
-        dynamic_blocks.append(
-            "【动态区 · 按需触发世界书设定】\n"
-            "以下设定因本轮对话命中关键词而临时唤醒，请自然融入当前剧情演绎：\n"
-            + _format_lore_lines(dynamic_entries, char_name, user_name)
-        )
-    if enable_status_bar:
-        dynamic_blocks.append(
-            f"【动态状态参考】当前场景：{initial_location} | 当前好感度：{current_affinity}"
-        )
+        if inj_pos == 1:
+            depth_injections.append((inj_depth, idx, role, text.strip()))
+        elif not seen_history_slot:
+            _append_or_merge_prefix(prefix_messages, role, text)
+        else:
+            suffix_messages.append({"role": role, "content": text.strip()})
 
-    dynamic_msg: Dict[str, str] | None = (
-        {"role": "system", "content": "\n\n".join(dynamic_blocks)}
-        if dynamic_blocks
-        else None
-    )
-
-    # ───────── 3. 历史对话记录（Append-Only + 确定性分块截断） ─────────
+    # 历史消息清理 + 确定性分块截断
     clean_history = [
         {"role": item["role"], "content": item.get("content", "").strip()}
         for item in history
         if item.get("content", "").strip()
     ]
-    fixed_overhead = len(messages[0]["content"]) + (
-        len(dynamic_msg["content"]) if dynamic_msg else 0
+    fixed_overhead = (
+        sum(len(m["content"]) for m in prefix_messages)
+        + sum(len(m["content"]) for m in suffix_messages)
+        + sum(len(item[3]) for item in depth_injections)
     )
     history_budget = max(2000, max_context_chars - fixed_overhead)
     selected_history = _chunked_evict_history(clean_history, history_budget)
 
-    # ───────── 4. 动态区插入于 Depth=1（紧贴最新一轮用户消息之前） ─────────
-    if dynamic_msg is not None:
-        if selected_history and selected_history[-1]["role"] == "user":
-            messages.extend(selected_history[:-1])
-            messages.append(dynamic_msg)
-            messages.append(selected_history[-1])
-        else:
-            messages.extend(selected_history)
-            messages.append(dynamic_msg)
-    else:
-        messages.extend(selected_history)
+    # 深度注入（Depth Injection）：
+    # 先合并同一 depth + 同一 role 的注入块，再按 depth 从大到小插入（避免下标偏移）
+    history_stream: List[Dict[str, str]] = list(selected_history)
+    if depth_injections:
+        grouped_by_depth: Dict[int, List[Dict[str, str]]] = {}
+        for d, _ord, role, text in depth_injections:
+            bucket = grouped_by_depth.setdefault(d, [])
+            if bucket and bucket[-1]["role"] == role:
+                bucket[-1]["content"] = bucket[-1]["content"] + "\n\n" + text
+            else:
+                bucket.append({"role": role, "content": text})
 
+        for d in sorted(grouped_by_depth.keys(), reverse=True):
+            items_to_insert = grouped_by_depth[d]
+            insert_at = max(0, len(history_stream) - d)
+            history_stream[insert_at:insert_at] = items_to_insert
+
+    messages = prefix_messages + history_stream + suffix_messages
+    if not messages:
+        messages = [
+            {
+                "role": "system",
+                "content": f"你正在扮演角色「{char_name}」，与「{user_name}」进行沉浸式角色扮演。",
+            }
+        ]
     return messages

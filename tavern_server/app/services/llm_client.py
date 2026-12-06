@@ -23,20 +23,32 @@ def prepare_cache_aware_payload(
     model: str,
     base_url: str,
     temperature: float,
+    sampling: Optional[Dict[str, Any]] = None,
 ) -> tuple[Dict[str, Any], Dict[str, str]]:
-    """根据上游模型与 API 协议自动注入厂商级 KV-Cache 优化参数：
+    """根据上游模型与 API 协议自动注入厂商级 KV-Cache 优化参数与预设采样参数：
     - Anthropic / Claude（含 OpenRouter 透传）：
       断点 1 置于 messages[0] 静态系统前缀结尾；
       断点 2 置于动态区之前的倒数第 2 条历史消息，锁定整段 Append-Only 对话历史。
+    - 角色映射兼容：若开启 squash_mid_system 或上游模型不支持对话中间插 system（如部分 Gemini 接口），
+      自动将非首条 system 降级为 user 并包裹 [System Note] 标签。
     - OpenRouter：附带站点标识与路由粘性兼容参数，避免多节点漂移丢失缓存。
     - OpenAI / DeepSeek / Moonshot / Gemini：保持标准稳定前缀，原生触发自动前缀缓存。
     """
     m_lower = (model or "").lower()
     url_lower = (base_url or "").lower()
     is_claude = "claude" in m_lower
+    is_gemini = "gemini" in m_lower
     is_openrouter = "openrouter.ai" in url_lower
+    samp = sampling if isinstance(sampling, dict) else {}
+    squash_mid_system = bool(samp.get("squash_mid_system", False)) or is_gemini
 
-    out_messages: List[Dict[str, Any]] = [dict(m) for m in messages]
+    out_messages: List[Dict[str, Any]] = []
+    for idx, m in enumerate(messages):
+        item = dict(m)
+        if idx > 0 and squash_mid_system and item.get("role") == "system":
+            item["role"] = "user"
+            item["content"] = f"[System Note]\n{item.get('content') or ''}"
+        out_messages.append(item)
     extra_headers: Dict[str, str] = {}
 
     if is_claude and out_messages:
@@ -65,6 +77,20 @@ def prepare_cache_aware_payload(
         "stream": True,
         "stream_options": {"include_usage": True},
     }
+
+    # 注入预设采样参数包（仅透传有效非默认值，避免部分中转/上游拒绝未知字段）
+    if samp.get("top_p") is not None and 0 < float(samp["top_p"]) < 1.0:
+        payload["top_p"] = float(samp["top_p"])
+    if samp.get("max_tokens") is not None and int(samp["max_tokens"]) >= 128:
+        payload["max_tokens"] = int(samp["max_tokens"])
+    if samp.get("frequency_penalty") is not None and float(samp["frequency_penalty"]) != 0.0:
+        payload["frequency_penalty"] = float(samp["frequency_penalty"])
+    if samp.get("presence_penalty") is not None and float(samp["presence_penalty"]) != 0.0:
+        payload["presence_penalty"] = float(samp["presence_penalty"])
+    if samp.get("top_k") is not None and int(samp["top_k"]) > 0:
+        payload["top_k"] = int(samp["top_k"])
+    if samp.get("min_p") is not None and float(samp["min_p"]) > 0.0:
+        payload["min_p"] = float(samp["min_p"])
 
     if is_openrouter:
         extra_headers["HTTP-Referer"] = "https://tavern.moyubooks.icu"
@@ -120,6 +146,7 @@ def _extract_usage_from_chunk(chunk_obj: Dict[str, Any]) -> Optional[Dict[str, i
 async def stream_llm_completion(
     messages: List[Dict[str, str]],
     temperature: float = 0.85,
+    sampling: Optional[Dict[str, Any]] = None,
     user: Optional[User] = None,
     official_model: Optional[OfficialModel] = None,
     usage_out: Optional[Dict[str, int]] = None,
@@ -169,6 +196,7 @@ async def stream_llm_completion(
         model=model,
         base_url=base_url,
         temperature=temperature,
+        sampling=sampling,
     )
     headers = {
         "Authorization": f"Bearer {api_key}",

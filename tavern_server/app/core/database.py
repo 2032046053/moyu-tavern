@@ -76,6 +76,10 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE chat_sessions ADD COLUMN context_limit_tokens INTEGER NOT NULL DEFAULT 0")
                 )
+            if "preset_id" not in chat_cols:
+                conn.execute(
+                    text("ALTER TABLE chat_sessions ADD COLUMN preset_id VARCHAR(48) NOT NULL DEFAULT ''")
+                )
 
 
 def get_db() -> Generator[Session, None, None]:

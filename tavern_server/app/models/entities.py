@@ -106,6 +106,7 @@ class ChatSession(Base):
     context_limit_tokens: Mapped[int] = mapped_column(Integer, default=0)  # 0 = 自动跟随当前模型
     disabled_lorebooks_json: Mapped[str] = mapped_column(Text, default="[]")
     bound_worldbooks_json: Mapped[str] = mapped_column(Text, default="[]")
+    preset_id: Mapped[str] = mapped_column(String(48), default="")  # "" = 使用默认官方预设
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -189,3 +190,19 @@ class VoucherRedemption(Base):
     voucher_id: Mapped[str] = mapped_column(String(48), ForeignKey("redeem_vouchers.id"), index=True, nullable=False)
     user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
     redeemed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class PromptPreset(Base):
+    """对话预设（Prompt Orchestration Pipeline + 采样参数包，兼容 SillyTavern JSON）。"""
+
+    __tablename__ = "prompt_presets"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("pst"))
+    owner_id: Mapped[Optional[str]] = mapped_column(String(40), ForeignKey("users.id"), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    sampling_json: Mapped[str] = mapped_column(Text, default="{}")
+    prompts_json: Mapped[str] = mapped_column(Text, default="[]")
+    is_official: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

@@ -1,0 +1,1156 @@
+import 'dart:convert';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/theme/tavern_theme.dart';
+import '../../chat/presentation/chat_controller.dart';
+import '../domain/prompt_preset.dart';
+import 'preset_controller.dart';
+
+/// 墨屿酒馆 · 提示词预设管理中心（Prompt Orchestration Pipeline + 采样参数包）
+/// 支持：官方内置切换、拖拽排序、条目开关与编辑（含 Depth 深度注入）、采样参数精调、SillyTavern JSON 导入导出。
+class PresetManagerScreen extends ConsumerStatefulWidget {
+  const PresetManagerScreen({
+    super.key,
+    this.characterId,
+    this.initialPresetId,
+  });
+
+  /// 若从某个角色聊天室进入，可一键将当前编辑/选中的预设应用到该会话
+  final String? characterId;
+  final String? initialPresetId;
+
+  @override
+  ConsumerState<PresetManagerScreen> createState() =>
+      _PresetManagerScreenState();
+}
+
+class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabController;
+  PromptPresetModel? _editing;
+  bool _dirty = false;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: 2, vsync: this);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await ref.read(presetLibraryProvider.notifier).refresh();
+      if (!mounted) return;
+      _selectInitial();
+    });
+  }
+
+  void _selectInitial() {
+    final presets = ref.read(presetLibraryProvider).presets;
+    if (presets.isEmpty) return;
+    final targetId = widget.initialPresetId ??
+        (widget.characterId != null
+            ? ref.read(chatSessionProvider(widget.characterId!)).presetId
+            : null);
+    final found = presets.firstWhere(
+      (p) => p.id == targetId,
+      orElse: () => presets.first,
+    );
+    setState(() {
+      _editing = found;
+      _dirty = false;
+    });
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
+  }
+
+  void _selectPreset(PromptPresetModel preset) {
+    setState(() {
+      _editing = preset;
+      _dirty = false;
+    });
+  }
+
+  void _updateEditing(PromptPresetModel next) {
+    setState(() {
+      _editing = next;
+      _dirty = true;
+    });
+  }
+
+  Future<void> _saveCurrent({bool applyToChat = false}) async {
+    final current = _editing;
+    if (current == null || _saving) return;
+    setState(() => _saving = true);
+    try {
+      PromptPresetModel finalPreset = current;
+      if (_dirty) {
+        finalPreset =
+            await ref.read(presetLibraryProvider.notifier).savePreset(current);
+        setState(() {
+          _editing = finalPreset;
+          _dirty = false;
+        });
+      }
+      if (applyToChat && widget.characterId != null) {
+        await ref
+            .read(chatSessionProvider(widget.characterId!).notifier)
+            .updatePreset(finalPreset.id, presetName: finalPreset.name);
+      }
+      if (!mounted) return;
+      final msg = applyToChat && widget.characterId != null
+          ? '已应用预设「${finalPreset.name}」到当前会话'
+          : (current.isOfficial && finalPreset.id != current.id
+              ? '官方预设不可覆盖，已另存为「${finalPreset.name}」'
+              : '已保存预设「${finalPreset.name}」');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg)),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('保存失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _openImportDialog() async {
+    final nameCtrl = TextEditingController();
+    final jsonCtrl = TextEditingController();
+    bool importing = false;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final tokens = ctx.tavernTokens;
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+              ),
+              child: Container(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+                ),
+                decoration: BoxDecoration(
+                  color: tokens.surfaceElevated,
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 22),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '导入 SillyTavern / 墨屿预设 JSON',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final picked =
+                                    await FilePicker.platform.pickFiles(
+                                  type: FileType.custom,
+                                  allowedExtensions: ['json'],
+                                  withData: true,
+                                );
+                                if (picked == null || picked.files.isEmpty) {
+                                  return;
+                                }
+                                final f = picked.files.first;
+                                if (f.bytes == null) return;
+                                final text = utf8.decode(
+                                  f.bytes!,
+                                  allowMalformed: true,
+                                );
+                                setSheetState(() {
+                                  jsonCtrl.text = text;
+                                  if (nameCtrl.text.trim().isEmpty) {
+                                    nameCtrl.text = f.name
+                                        .replaceAll(RegExp(r'\.json$', caseSensitive: false), '');
+                                  }
+                                });
+                              },
+                              icon: const Icon(Icons.upload_file_rounded,
+                                  size: 16),
+                              label: const Text('选择文件'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '自动解析 SillyTavern 的 prompts / prompt_order / 采样参数与深度注入字段，零改动一键迁移。',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: nameCtrl,
+                          decoration: const InputDecoration(
+                            labelText: '预设名称（留空则自动读取 JSON 内名称）',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: jsonCtrl,
+                          maxLines: 8,
+                          decoration: const InputDecoration(
+                            labelText: '粘贴预设 JSON 内容',
+                            hintText: '{"prompts": [...], "prompt_order": [...]}',
+                            border: OutlineInputBorder(),
+                            alignLabelWithHint: true,
+                          ),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontFamily: 'monospace',
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: importing
+                                ? null
+                                : () async {
+                                    if (jsonCtrl.text.trim().isEmpty) return;
+                                    setSheetState(() => importing = true);
+                                    try {
+                                      final created = await ref
+                                          .read(presetLibraryProvider.notifier)
+                                          .importPresetJson(
+                                            jsonCtrl.text.trim(),
+                                            customName: nameCtrl.text.trim(),
+                                          );
+                                      if (!sheetCtx.mounted) return;
+                                      Navigator.pop(sheetCtx);
+                                      _selectPreset(created);
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              '成功导入预设「${created.name}」（共 ${created.prompts.length} 条目）',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    } catch (e) {
+                                      setSheetState(() => importing = false);
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(content: Text('导入失败：$e')),
+                                        );
+                                      }
+                                    }
+                                  },
+                            icon: importing
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.download_done_rounded,
+                                    size: 18),
+                            label: Text(importing ? '正在解析导入...' : '解析并导入预设'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _exportCurrent() async {
+    final current = _editing;
+    if (current == null) return;
+    try {
+      final jsonStr =
+          await ref.read(presetLibraryProvider.notifier).exportPresetJson(current);
+      await Clipboard.setData(ClipboardData(text: jsonStr));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已将「${current.name}」的 JSON 配置复制到剪贴板'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导出失败：$e')),
+      );
+    }
+  }
+
+  Future<void> _openCreateCloneDialog() async {
+    final nameCtrl = TextEditingController(
+      text: _editing != null ? '${_editing!.name} 副本' : '我的自定义预设',
+    );
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('新建 / 复制预设'),
+        content: TextField(
+          controller: nameCtrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '新预设名称',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('创建'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || nameCtrl.text.trim().isEmpty) return;
+    try {
+      final created = await ref.read(presetLibraryProvider.notifier).createPreset(
+            name: nameCtrl.text.trim(),
+            cloneFromId: _editing?.id,
+          );
+      _selectPreset(created);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('创建失败：$e')),
+      );
+    }
+  }
+
+  Future<void> _openEntryEditor({int? index}) async {
+    final current = _editing;
+    if (current == null) return;
+    final existing = index != null ? current.prompts[index] : null;
+    final isSlot = existing?.isSlot ?? false;
+
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final contentCtrl = TextEditingController(text: existing?.content ?? '');
+    String role = existing?.role ?? 'system';
+    int injPos = existing?.injectionPosition ?? 0;
+    int injDepth = existing?.injectionDepth ?? 1;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final tokens = ctx.tavernTokens;
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+              ),
+              child: Container(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.86,
+                ),
+                decoration: BoxDecoration(
+                  color: tokens.surfaceElevated,
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 22),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                existing == null
+                                    ? '添加自定义提示词条目'
+                                    : (isSlot ? '调整系统插槽位置' : '编辑提示词条目'),
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ),
+                            if (existing != null && !isSlot)
+                              IconButton(
+                                tooltip: '删除该条目',
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  color: Colors.redAccent,
+                                ),
+                                onPressed: () {
+                                  final nextList = [...current.prompts]
+                                    ..removeAt(index!);
+                                  _updateEditing(
+                                    current.copyWith(prompts: nextList),
+                                  );
+                                  Navigator.pop(sheetCtx);
+                                },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: nameCtrl,
+                          enabled: !isSlot,
+                          decoration: const InputDecoration(
+                            labelText: '条目名称',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          '消息角色 (Role)',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          children: ['system', 'user', 'assistant'].map((r) {
+                            return ChoiceChip(
+                              label: Text(r.toUpperCase()),
+                              selected: role == r,
+                              onSelected: (_) => setSheetState(() => role = r),
+                            );
+                          }).toList(),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          '注入模式 (Position)',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        SegmentedButton<int>(
+                          segments: const [
+                            ButtonSegment(
+                              value: 0,
+                              label: Text('按列表相对顺序'),
+                            ),
+                            ButtonSegment(
+                              value: 1,
+                              label: Text('按深度 (Depth) 插入对话流'),
+                            ),
+                          ],
+                          selected: {injPos},
+                          onSelectionChanged: (s) =>
+                              setSheetState(() => injPos = s.first),
+                        ),
+                        if (injPos == 1) ...[
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '插入深度 Depth = $injDepth（0=最末尾，1=最新用户消息之前）',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                onPressed: injDepth > 0
+                                    ? () => setSheetState(() => injDepth--)
+                                    : null,
+                                icon: const Icon(Icons.remove_circle_outline),
+                              ),
+                              Text(
+                                '$injDepth',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                              IconButton(
+                                onPressed: injDepth < 20
+                                    ? () => setSheetState(() => injDepth++)
+                                    : null,
+                                icon: const Icon(Icons.add_circle_outline),
+                              ),
+                            ],
+                          ),
+                        ],
+                        if (!isSlot) ...[
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: contentCtrl,
+                            maxLines: 7,
+                            decoration: const InputDecoration(
+                              labelText: '提示词内容（支持 {{char}}、{{user}} 宏替换）',
+                              border: OutlineInputBorder(),
+                              alignLabelWithHint: true,
+                            ),
+                          ),
+                        ] else ...[
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: tokens.accent.withOpacityCompat(0.08),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '这是一个系统动态插槽（${existing?.identifier}），发送请求时会自动填入对应的角色设定、世界书或历史对话内容。',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 16),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton(
+                            onPressed: () {
+                              final finalName = nameCtrl.text.trim().isEmpty
+                                  ? '自定义指令'
+                                  : nameCtrl.text.trim();
+                              final entry = PromptEntry(
+                                identifier: existing?.identifier ??
+                                    'custom_${DateTime.now().millisecondsSinceEpoch}',
+                                name: finalName,
+                                role: role,
+                                enabled: existing?.enabled ?? true,
+                                isSlot: isSlot,
+                                injectionPosition: injPos,
+                                injectionDepth: injPos == 1 ? injDepth : 0,
+                                content: isSlot ? '' : contentCtrl.text,
+                              );
+                              final nextList = [...current.prompts];
+                              if (index != null) {
+                                nextList[index] = entry;
+                              } else {
+                                nextList.add(entry);
+                              }
+                              _updateEditing(
+                                current.copyWith(prompts: nextList),
+                              );
+                              Navigator.pop(sheetCtx);
+                            },
+                            child: const Text('确认修改'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final libState = ref.watch(presetLibraryProvider);
+    final presets = libState.presets;
+    final current = _editing ?? (presets.isNotEmpty ? presets.first : null);
+
+    return Scaffold(
+      backgroundColor: tokens.scaffoldBg,
+      appBar: AppBar(
+        backgroundColor: tokens.surfaceElevated,
+        foregroundColor: tokens.primaryText,
+        elevation: 0,
+        title: const Text(
+          '提示词预设中心 (Preset)',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+        ),
+        actions: [
+          IconButton(
+            tooltip: '导入 SillyTavern JSON',
+            onPressed: _openImportDialog,
+            icon: const Icon(Icons.file_upload_outlined),
+          ),
+          IconButton(
+            tooltip: '导出 JSON 到剪贴板',
+            onPressed: _exportCurrent,
+            icon: const Icon(Icons.ios_share_rounded),
+          ),
+          IconButton(
+            tooltip: '新建 / 复制当前预设',
+            onPressed: _openCreateCloneDialog,
+            icon: const Icon(Icons.add_circle_outline_rounded),
+          ),
+        ],
+        bottom: TabBar(
+          controller: _tabController,
+          labelColor: tokens.accent,
+          unselectedLabelColor: tokens.secondaryText,
+          indicatorColor: tokens.accent,
+          tabs: const [
+            Tab(text: 'Prompt 编排管道'),
+            Tab(text: '采样参数与兼容'),
+          ],
+        ),
+      ),
+      body: current == null
+          ? const Center(child: CircularProgressIndicator())
+          : Column(
+              children: [
+                // 顶部预设选择器条
+                Container(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+                  color: tokens.surfaceElevated,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              key: ValueKey(current.id),
+                              initialValue: presets.any((p) => p.id == current.id)
+                                  ? current.id
+                                  : presets.first.id,
+                              isExpanded: true,
+                              decoration: InputDecoration(
+                                labelText: '当前编辑预设',
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              items: presets.map((p) {
+                                return DropdownMenuItem<String>(
+                                  value: p.id,
+                                  child: Text(
+                                    '${p.isOfficial ? "[官方] " : "[我的] "}${p.name}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                );
+                              }).toList(),
+                              onChanged: (id) {
+                                if (id == null) return;
+                                final target =
+                                    presets.firstWhere((p) => p.id == id);
+                                _selectPreset(target);
+                              },
+                            ),
+                          ),
+                          if (!current.isOfficial) ...[
+                            const SizedBox(width: 8),
+                            IconButton(
+                              tooltip: '删除此自定义预设',
+                              onPressed: () async {
+                                await ref
+                                    .read(presetLibraryProvider.notifier)
+                                    .deletePreset(current.id);
+                                if (!mounted) return;
+                                final remaining =
+                                    ref.read(presetLibraryProvider).presets;
+                                if (remaining.isNotEmpty) {
+                                  _selectPreset(remaining.first);
+                                }
+                              },
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                color: Colors.redAccent,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (current.description.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          current.description,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildPromptPipelineTab(tokens, current),
+                      _buildSamplingTab(tokens, current),
+                    ],
+                  ),
+                ),
+                // 底部保存 / 应用操作栏
+                SafeArea(
+                  top: false,
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceElevated,
+                      border: Border(
+                        top: BorderSide(color: tokens.glassBorder),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        if (_dirty)
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _saving
+                                  ? null
+                                  : () => _saveCurrent(applyToChat: false),
+                              icon: const Icon(Icons.save_outlined, size: 17),
+                              label: Text(
+                                current.isOfficial ? '另存为我的预设' : '保存修改',
+                              ),
+                            ),
+                          ),
+                        if (_dirty && widget.characterId != null)
+                          const SizedBox(width: 10),
+                        if (widget.characterId != null)
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: _saving
+                                  ? null
+                                  : () => _saveCurrent(applyToChat: true),
+                              icon: const Icon(Icons.check_circle_outline,
+                                  size: 17),
+                              label: Text(
+                                _dirty ? '保存并应用到当前会话' : '应用到当前会话',
+                              ),
+                            ),
+                          )
+                        else if (!_dirty)
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _openImportDialog,
+                              icon: const Icon(Icons.file_upload_outlined,
+                                  size: 17),
+                              label: const Text('导入 SillyTavern 预设 JSON'),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _buildPromptPipelineTab(
+    TavernThemeTokens tokens,
+    PromptPresetModel current,
+  ) {
+    final entries = current.prompts;
+    return Column(
+      children: [
+        // KV-Cache 提示条
+        Container(
+          margin: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: tokens.accent.withOpacityCompat(0.09),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: tokens.accent.withOpacityCompat(0.25)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.bolt_rounded, size: 16, color: tokens.accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '长按拖拽可调顺序：静态设定排在「历史对话插槽」上方自动锁定 KV Cache；动态指令/破甲建议用 Depth 0~2 后置注入。',
+                  style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ReorderableListView.builder(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 80),
+            itemCount: entries.length,
+            onReorder: (oldIndex, newIndex) {
+              if (newIndex > oldIndex) newIndex -= 1;
+              final list = [...entries];
+              final item = list.removeAt(oldIndex);
+              list.insert(newIndex, item);
+              _updateEditing(current.copyWith(prompts: list));
+            },
+            itemBuilder: (context, index) {
+              final e = entries[index];
+              final roleColor = switch (e.role) {
+                'user' => const Color(0xFF00A1D6),
+                'assistant' => const Color(0xFF8B5CF6),
+                _ => tokens.accent,
+              };
+              return Card(
+                key: ValueKey('${e.identifier}_$index'),
+                margin: const EdgeInsets.only(bottom: 8),
+                color: e.enabled
+                    ? tokens.surfaceElevated
+                    : tokens.surfaceElevated.withOpacityCompat(0.55),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(
+                    color: e.isSlot
+                        ? tokens.accent.withOpacityCompat(0.35)
+                        : tokens.glassBorder,
+                  ),
+                ),
+                child: ListTile(
+                  contentPadding: const EdgeInsets.fromLTRB(10, 4, 8, 4),
+                  onTap: () => _openEntryEditor(index: index),
+                  leading: ReorderableDragStartListener(
+                    index: index,
+                    child: Icon(
+                      Icons.drag_indicator_rounded,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                  title: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: roleColor.withOpacityCompat(0.14),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          e.role == 'system'
+                              ? 'SYS'
+                              : (e.role == 'user' ? 'USR' : 'AST'),
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: roleColor,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          e.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: e.enabled
+                                ? tokens.primaryText
+                                : tokens.secondaryText,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: (e.isSlot
+                                    ? Colors.teal
+                                    : Colors.blueGrey)
+                                .withOpacityCompat(0.12),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            e.isSlot ? '系统插槽' : '自定义提示词',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: e.isSlot
+                                  ? Colors.teal
+                                  : tokens.secondaryText,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: (e.injectionPosition == 1
+                                    ? Colors.deepOrange
+                                    : tokens.accent)
+                                .withOpacityCompat(0.12),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            e.injectionPosition == 1
+                                ? '深度注入 @D${e.injectionDepth}'
+                                : '相对顺序',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: e.injectionPosition == 1
+                                  ? Colors.deepOrange
+                                  : tokens.accent,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  trailing: Switch(
+                    value: e.enabled,
+                    activeColor: tokens.accent,
+                    onChanged: (val) {
+                      final list = [...entries];
+                      list[index] = e.copyWith(enabled: val);
+                      _updateEditing(current.copyWith(prompts: list));
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+          child: SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () => _openEntryEditor(),
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('添加自定义提示词条目（文风 / 破甲 / 思维链）'),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSamplingTab(
+    TavernThemeTokens tokens,
+    PromptPresetModel current,
+  ) {
+    final s = current.sampling;
+
+    Widget sliderTile({
+      required String title,
+      required String subtitle,
+      required String valueText,
+      required double value,
+      required double min,
+      required double max,
+      required int divisions,
+      required ValueChanged<double> onChanged,
+    }) {
+      return Container(
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+        decoration: BoxDecoration(
+          color: tokens.surfaceElevated,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: tokens.glassBorder),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ),
+                Text(
+                  valueText,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.accent,
+                  ),
+                ),
+              ],
+            ),
+            Text(
+              subtitle,
+              style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+            ),
+            Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              divisions: divisions,
+              activeColor: tokens.accent,
+              onChanged: onChanged,
+            ),
+          ],
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
+      children: [
+        sliderTile(
+          title: '温度 (Temperature)',
+          subtitle: '越高文风越发散富有创造力；越低越严谨稳定',
+          valueText: s.temperature.toStringAsFixed(2),
+          value: s.temperature,
+          min: 0.0,
+          max: 2.0,
+          divisions: 40,
+          onChanged: (v) => _updateEditing(
+            current.copyWith(sampling: s.copyWith(temperature: v)),
+          ),
+        ),
+        sliderTile(
+          title: '核采样 (Top P)',
+          subtitle: '控制候选词概率截断范围，推荐 0.85 ~ 0.98',
+          valueText: s.topP.toStringAsFixed(2),
+          value: s.topP,
+          min: 0.1,
+          max: 1.0,
+          divisions: 18,
+          onChanged: (v) => _updateEditing(
+            current.copyWith(sampling: s.copyWith(topP: v)),
+          ),
+        ),
+        sliderTile(
+          title: '最大回复长度 (Max Tokens)',
+          subtitle: '单次回复允许生成的最大 Token 上限',
+          valueText: '${s.maxTokens}',
+          value: s.maxTokens.toDouble(),
+          min: 256,
+          max: 8192,
+          divisions: 31,
+          onChanged: (v) => _updateEditing(
+            current.copyWith(
+              sampling: s.copyWith(maxTokens: (v / 256).round() * 256),
+            ),
+          ),
+        ),
+        sliderTile(
+          title: '存在惩罚 (Presence Penalty)',
+          subtitle: '适度提高可减少模型反复车轱辘话，鼓励引入新意象',
+          valueText: s.presencePenalty.toStringAsFixed(2),
+          value: s.presencePenalty,
+          min: -1.0,
+          max: 1.5,
+          divisions: 50,
+          onChanged: (v) => _updateEditing(
+            current.copyWith(sampling: s.copyWith(presencePenalty: v)),
+          ),
+        ),
+        sliderTile(
+          title: '频率惩罚 (Frequency Penalty)',
+          subtitle: '降低高频词组重复出现概率',
+          valueText: s.frequencyPenalty.toStringAsFixed(2),
+          value: s.frequencyPenalty,
+          min: -1.0,
+          max: 1.5,
+          divisions: 50,
+          onChanged: (v) => _updateEditing(
+            current.copyWith(sampling: s.copyWith(frequencyPenalty: v)),
+          ),
+        ),
+        sliderTile(
+          title: 'Top K（0 = 不启用）',
+          subtitle: '仅部分模型/中转支持（如 Claude / Gemini / OpenRouter）',
+          valueText: '${s.topK}',
+          value: s.topK.toDouble(),
+          min: 0,
+          max: 120,
+          divisions: 24,
+          onChanged: (v) => _updateEditing(
+            current.copyWith(sampling: s.copyWith(topK: v.round())),
+          ),
+        ),
+        Container(
+          decoration: BoxDecoration(
+            color: tokens.surfaceElevated,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: tokens.glassBorder),
+          ),
+          child: SwitchListTile(
+            title: Text(
+              '中转兼容：中间 System 消息降级为 User',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: tokens.primaryText,
+              ),
+            ),
+            subtitle: Text(
+              '若上游接口禁止对话中间出现 role: system，开启后自动包裹 [System Note] 转为 user 发送（Gemini 系列默认已自动兼容）。',
+              style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+            ),
+            value: s.squashMidSystem,
+            activeColor: tokens.accent,
+            onChanged: (val) => _updateEditing(
+              current.copyWith(sampling: s.copyWith(squashMidSystem: val)),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

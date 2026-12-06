@@ -1,7 +1,8 @@
 import json
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from ..models.entities import Character, WorldbookPackage
+from ..engine.preset_engine import build_builtin_presets
+from ..models.entities import Character, PromptPreset, WorldbookPackage
 
 
 def seed_defaults_if_empty(db: Session) -> None:
@@ -161,3 +162,19 @@ def seed_defaults_if_empty(db: Session) -> None:
         ]
         db.add_all(wb_defaults)
         db.commit()
+
+    # 幂等补齐官方内置提示词预设（支持存量数据库无损升级）
+    for preset in build_builtin_presets():
+        if not db.get(PromptPreset, preset["id"]):
+            db.add(
+                PromptPreset(
+                    id=preset["id"],
+                    owner_id=None,
+                    name=preset["name"],
+                    description=preset["description"],
+                    sampling_json=json.dumps(preset["sampling"], ensure_ascii=False),
+                    prompts_json=json.dumps(preset["prompts"], ensure_ascii=False),
+                    is_official=True,
+                )
+            )
+    db.commit()

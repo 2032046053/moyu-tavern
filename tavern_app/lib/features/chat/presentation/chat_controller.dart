@@ -33,6 +33,8 @@ class ChatSessionState {
     this.embeddedConstantCount = 0,
     this.embeddedSelectiveCount = 0,
     this.temperature = 0.85,
+    this.presetId = 'preset_default',
+    this.presetName = '墨屿通用 · 平衡沉浸',
     this.activeModelName = '默认模型',
     this.modelContextLimit = 131072,
     this.contextTokensUsed = 640,
@@ -51,6 +53,8 @@ class ChatSessionState {
   final int embeddedConstantCount;
   final int embeddedSelectiveCount;
   final double temperature;
+  final String presetId;
+  final String presetName;
   final String activeModelName;
   final int modelContextLimit;
   final int contextTokensUsed;
@@ -79,6 +83,8 @@ class ChatSessionState {
     int? embeddedConstantCount,
     int? embeddedSelectiveCount,
     double? temperature,
+    String? presetId,
+    String? presetName,
     String? activeModelName,
     int? modelContextLimit,
     int? contextTokensUsed,
@@ -100,6 +106,8 @@ class ChatSessionState {
       embeddedSelectiveCount:
           embeddedSelectiveCount ?? this.embeddedSelectiveCount,
       temperature: temperature ?? this.temperature,
+      presetId: presetId ?? this.presetId,
+      presetName: presetName ?? this.presetName,
       activeModelName: activeModelName ?? this.activeModelName,
       modelContextLimit: modelContextLimit ?? this.modelContextLimit,
       contextTokensUsed: contextTokensUsed ?? this.contextTokensUsed,
@@ -269,6 +277,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         remoteChatId: chatObj?['id']?.toString(),
         temperature:
             (chatObj?['temperature'] as num?)?.toDouble() ?? state.temperature,
+        presetId: (chatObj?['presetId'] ?? state.presetId).toString(),
+        presetName: (chatObj?['presetName'] ?? state.presetName).toString(),
         activeModelName:
             (chatObj?['activeModel'] ?? state.activeModelName).toString(),
         modelContextLimit:
@@ -720,6 +730,30 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         );
       }
     } catch (_) {}
+  }
+
+  /// 切换当前会话绑定的提示词预设（Prompt Pipeline + 采样参数包）
+  Future<void> updatePreset(String presetId, {String? presetName}) async {
+    state = state.copyWith(
+      presetId: presetId,
+      presetName: presetName ?? state.presetName,
+    );
+    if (TavernApiClient.instance.hasToken && state.remoteChatId != null) {
+      try {
+        final res = await TavernApiClient.instance.patchJson(
+          '/api/chats/${state.remoteChatId}/settings',
+          {'presetId': presetId},
+        );
+        if (!mounted) return;
+        state = state.copyWith(
+          presetId: (res['presetId'] ?? presetId).toString(),
+          presetName:
+              (res['presetName'] ?? presetName ?? state.presetName).toString(),
+          temperature:
+              (res['temperature'] as num?)?.toDouble() ?? state.temperature,
+        );
+      } catch (_) {}
+    }
   }
 
   void setTemperature(double value) {

@@ -8,6 +8,7 @@ from .api.admin_routes import router as admin_router
 from .api.auth_routes import router as auth_router
 from .api.character_routes import router as character_router
 from .api.chat_routes import router as chat_router
+from .api.preset_routes import router as preset_router
 from .api.wallet_routes import router as wallet_router
 from .api.worldbook_routes import router as worldbook_router
 from .core.config import get_settings
@@ -54,6 +55,7 @@ def create_app() -> FastAPI:
     app.include_router(character_router)
     app.include_router(worldbook_router)
     app.include_router(chat_router)
+    app.include_router(preset_router)
     app.include_router(wallet_router)
     app.include_router(admin_router)
 

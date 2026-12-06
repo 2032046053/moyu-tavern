@@ -1,0 +1,640 @@
+import copy
+import json
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+
+
+DEFAULT_SAMPLING: Dict[str, Any] = {
+    "temperature": 0.85,
+    "top_p": 0.92,
+    "top_k": 0,
+    "min_p": 0.0,
+    "frequency_penalty": 0.0,
+    "presence_penalty": 0.0,
+    "max_tokens": 2048,
+    "squash_mid_system": False,
+}
+
+# 合法的系统插槽标识符
+SLOT_IDENTIFIERS = {
+    "world_info_before",
+    "char_description",
+    "user_persona",
+    "status_bar_protocol",
+    "chat_history",
+    "world_info_after",
+    "dynamic_status",
+}
+
+# SillyTavern 常见内置 marker identifier 映射到墨屿插槽
+_ST_MARKER_MAP = {
+    "worldInfoBefore": ("world_info_before", "世界书（静态常驻前置）"),
+    "worldInfoAfter": ("world_info_after", "世界书（动态按需触发）"),
+    "charDescription": ("char_description", "角色卡核心设定插槽"),
+    "personaDescription": ("user_persona", "旅人人设插槽"),
+    "chatHistory": ("chat_history", "历史对话记录插槽"),
+}
+
+
+def build_builtin_presets() -> List[Dict[str, Any]]:
+    """返回 3 套开箱即用、遵循 KV-Cache 静态前缀保护原则的官方内置预设。"""
+    return [
+        {
+            "id": "preset_default",
+            "name": "墨屿通用 · 平衡沉浸",
+            "description": "默认均衡文风，静态设定前置锁定 KV Cache，动态世界书与强指令后置在 Depth=1。",
+            "isOfficial": True,
+            "sampling": {
+                **DEFAULT_SAMPLING,
+                "temperature": 0.85,
+                "top_p": 0.92,
+                "max_tokens": 2048,
+            },
+            "prompts": [
+                {
+                    "identifier": "main_system",
+                    "name": "主系统指令与排版规范",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": False,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": (
+                        "你正在进行沉浸式角色扮演，扮演角色「{{char}}」，与旅人「{{user}}」互动。\n"
+                        "写作排版规范：\n"
+                        "1. 使用 *星号包裹动作、神态、环境与心理描写*，使用「直角引号包裹角色说出的台词」。\n"
+                        "2. 严禁代替 {{user}} 说话、行动或替 {{user}} 做决定（Anti-Godmodding），保持角色性格与口吻连贯自然、富有画面感。"
+                    ),
+                },
+                {
+                    "identifier": "char_description",
+                    "name": "角色卡核心设定插槽",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "user_persona",
+                    "name": "旅人人设插槽",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "world_info_before",
+                    "name": "世界书（静态常驻区）",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "status_bar_protocol",
+                    "name": "状态栏协议插槽（静态）",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "chat_history",
+                    "name": "历史对话记录插槽",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "world_info_after",
+                    "name": "世界书（动态按需触发）",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 1,
+                    "injection_depth": 1,
+                    "content": "",
+                },
+                {
+                    "identifier": "dynamic_status",
+                    "name": "本轮动态状态变量",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 1,
+                    "injection_depth": 1,
+                    "content": "",
+                },
+            ],
+        },
+        {
+            "id": "preset_literary",
+            "name": "细腻文学 · 电影镜头",
+            "description": "强化环境光影、微表情与感官描写，慢节奏长文输出，严格禁止说教与总结陈词。",
+            "isOfficial": True,
+            "sampling": {
+                **DEFAULT_SAMPLING,
+                "temperature": 0.92,
+                "top_p": 0.95,
+                "presence_penalty": 0.15,
+                "max_tokens": 3072,
+            },
+            "prompts": [
+                {
+                    "identifier": "main_system",
+                    "name": "文学叙事核心指令",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": False,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": (
+                        "你是一位擅长细腻心理与电影镜头感的轻小说作家，正在以第三人称/贴近视角演绎角色「{{char}}」，与「{{user}}」共同推进故事。\n"
+                        "叙事要求：\n"
+                        "1. 使用 *星号包裹光影、气味、肢体微动作与呼吸停顿*，使用「直角引号包裹自然克制的台词」。\n"
+                        "2. 放慢时间流速，注重细节留白与情绪递进，禁止在结尾进行说教、升华或总结式旁白。\n"
+                        "3. 绝对禁止代写 {{user}} 的台词、动作或心理。"
+                    ),
+                },
+                {
+                    "identifier": "char_description",
+                    "name": "角色卡核心设定插槽",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "user_persona",
+                    "name": "旅人人设插槽",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "world_info_before",
+                    "name": "世界书（静态常驻区）",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "status_bar_protocol",
+                    "name": "状态栏协议插槽（静态）",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "chat_history",
+                    "name": "历史对话记录插槽",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "world_info_after",
+                    "name": "世界书（动态按需触发）",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 1,
+                    "injection_depth": 1,
+                    "content": "",
+                },
+                {
+                    "identifier": "dynamic_status",
+                    "name": "本轮动态状态变量",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 1,
+                    "injection_depth": 1,
+                    "content": "",
+                },
+                {
+                    "identifier": "post_history_instructions",
+                    "name": "后置文风锚点（Depth 1）",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": False,
+                    "injection_position": 1,
+                    "injection_depth": 1,
+                    "content": (
+                        "[叙事提醒：保持 {{char}} 鲜活的个人口癖与微动作，本轮正文不少于 300 字，结尾自然留白等待 {{user}} 回应，严禁代写 {{user}}。]"
+                    ),
+                },
+            ],
+        },
+        {
+            "id": "preset_cot",
+            "name": "深度扮演 · 思维链 CoT",
+            "description": "先在 <think> 内推演角色动机、情绪暗流与伏笔（自动隐藏不污染正文），再输出高张力正文。",
+            "isOfficial": True,
+            "sampling": {
+                **DEFAULT_SAMPLING,
+                "temperature": 0.82,
+                "top_p": 0.9,
+                "max_tokens": 4096,
+            },
+            "prompts": [
+                {
+                    "identifier": "main_system",
+                    "name": "深度扮演主指令",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": False,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": (
+                        "你现在完全沉浸为「{{char}}」，与「{{user}}」在虚构故事中实时互动。\n"
+                        "核心原则：\n"
+                        "1. 一切以角色当下真实的欲望、性格缺陷与立场为第一驱动，绝不跳出角色进行道德说教。\n"
+                        "2. 使用 *星号描写动作、表情与环境*，使用「直角引号包裹对白」，严禁替 {{user}} 行动或发言。"
+                    ),
+                },
+                {
+                    "identifier": "char_description",
+                    "name": "角色卡核心设定插槽",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "user_persona",
+                    "name": "旅人人设插槽",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "world_info_before",
+                    "name": "世界书（静态常驻区）",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "status_bar_protocol",
+                    "name": "状态栏协议插槽（静态）",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "chat_history",
+                    "name": "历史对话记录插槽",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 0,
+                    "injection_depth": 0,
+                    "content": "",
+                },
+                {
+                    "identifier": "world_info_after",
+                    "name": "世界书（动态按需触发）",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 1,
+                    "injection_depth": 1,
+                    "content": "",
+                },
+                {
+                    "identifier": "dynamic_status",
+                    "name": "本轮动态状态变量",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": True,
+                    "injection_position": 1,
+                    "injection_depth": 1,
+                    "content": "",
+                },
+                {
+                    "identifier": "cot_instruction",
+                    "name": "隐式思维链推演（CoT）",
+                    "role": "system",
+                    "enabled": True,
+                    "is_slot": False,
+                    "injection_position": 1,
+                    "injection_depth": 0,
+                    "content": (
+                        "在正式输出正文前，先用 <think>...</think> 简短推演（3~5行）：\n"
+                        "1. {{user}} 刚才的言行触发了 {{char}} 怎样的真实情绪与潜台词？\n"
+                        "2. {{char}} 接下来会采取什么符合人设的反应与细节动作？\n"
+                        "随后闭合 </think> 标签，直接开始沉浸式正文演绎。"
+                    ),
+                },
+            ],
+        },
+    ]
+
+
+def get_default_preset_dict() -> Dict[str, Any]:
+    return copy.deepcopy(build_builtin_presets()[0])
+
+
+def normalize_sampling(raw: Any) -> Dict[str, Any]:
+    base = dict(DEFAULT_SAMPLING)
+    if not isinstance(raw, dict):
+        return base
+
+    def _f(key: str, default: float, lo: float, hi: float) -> float:
+        try:
+            val = float(raw.get(key, default))
+        except Exception:
+            val = default
+        return round(max(lo, min(hi, val)), 4)
+
+    def _i(key: str, default: int, lo: int, hi: int) -> int:
+        try:
+            val = int(raw.get(key, default))
+        except Exception:
+            val = default
+        return max(lo, min(hi, val))
+
+    base["temperature"] = _f("temperature", 0.85, 0.0, 2.0)
+    base["top_p"] = _f("top_p", 0.92, 0.05, 1.0)
+    base["top_k"] = _i("top_k", 0, 0, 200)
+    base["min_p"] = _f("min_p", 0.0, 0.0, 1.0)
+    base["frequency_penalty"] = _f("frequency_penalty", 0.0, -2.0, 2.0)
+    base["presence_penalty"] = _f("presence_penalty", 0.0, -2.0, 2.0)
+    base["max_tokens"] = _i("max_tokens", 2048, 128, 32768)
+    base["squash_mid_system"] = bool(raw.get("squash_mid_system", False))
+    return base
+
+
+def normalize_prompts(raw: Any) -> List[Dict[str, Any]]:
+    if not isinstance(raw, list):
+        return get_default_preset_dict()["prompts"]
+
+    normalized: List[Dict[str, Any]] = []
+    seen_ids = set()
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            continue
+        ident = str(item.get("identifier") or f"entry_{idx}_{uuid.uuid4().hex[:6]}").strip()
+        if ident in seen_ids:
+            ident = f"{ident}_{idx}"
+        seen_ids.add(ident)
+
+        role = str(item.get("role") or "system").strip().lower()
+        if role not in ("system", "user", "assistant"):
+            role = "system"
+
+        is_slot = bool(item.get("is_slot", False)) or (ident in SLOT_IDENTIFIERS)
+        try:
+            inj_pos = int(item.get("injection_position", 0))
+        except Exception:
+            inj_pos = 0
+        inj_pos = 1 if inj_pos == 1 else 0
+
+        try:
+            inj_depth = max(0, min(50, int(item.get("injection_depth", 0))))
+        except Exception:
+            inj_depth = 0
+
+        normalized.append(
+            {
+                "identifier": ident,
+                "name": str(item.get("name") or ident).strip()[:80],
+                "role": role,
+                "enabled": item.get("enabled") is not False,
+                "is_slot": is_slot,
+                "injection_position": inj_pos,
+                "injection_depth": inj_depth,
+                "content": str(item.get("content") or ""),
+            }
+        )
+
+    # 确保至少包含 chat_history 插槽，防止导入不完整配置导致丢对话
+    if not any(p["identifier"] == "chat_history" for p in normalized):
+        normalized.append(
+            {
+                "identifier": "chat_history",
+                "name": "历史对话记录插槽",
+                "role": "system",
+                "enabled": True,
+                "is_slot": True,
+                "injection_position": 0,
+                "injection_depth": 0,
+                "content": "",
+            }
+        )
+    return normalized
+
+
+def parse_imported_preset_json(
+    raw_text: str,
+    fallback_name: str = "导入预设",
+) -> Tuple[str, str, Dict[str, Any], List[Dict[str, Any]]]:
+    """同时兼容：
+    1. 墨屿原生预设 JSON（preset_name / name, sampling, prompts）
+    2. SillyTavern Chat Completion Preset JSON（prompts + prompt_order + top-level sampling 字段）
+    返回 (name, description, sampling, prompts)
+    """
+    data = json.loads(raw_text)
+    if not isinstance(data, dict):
+        raise ValueError("预设 JSON 根节点必须是对象（{...}）")
+
+    name = (
+        str(data.get("preset_name") or data.get("name") or fallback_name).strip()
+        or fallback_name
+    )[:100]
+    description = str(data.get("description") or "由外部预设 JSON 导入").strip()[:400]
+
+    # 1. 解析采样参数（兼容嵌套 sampling 与 SillyTavern 顶层扁平字段）
+    sampling_src = data.get("sampling") if isinstance(data.get("sampling"), dict) else {}
+    merged_sampling = {
+        "temperature": sampling_src.get("temperature", data.get("temperature", 0.85)),
+        "top_p": sampling_src.get("top_p", data.get("top_p", 0.92)),
+        "top_k": sampling_src.get("top_k", data.get("top_k", 0)),
+        "min_p": sampling_src.get("min_p", data.get("min_p", 0.0)),
+        "frequency_penalty": sampling_src.get(
+            "frequency_penalty", data.get("frequency_penalty", 0.0)
+        ),
+        "presence_penalty": sampling_src.get(
+            "presence_penalty", data.get("presence_penalty", 0.0)
+        ),
+        "max_tokens": sampling_src.get(
+            "max_tokens",
+            data.get("openai_max_tokens", data.get("max_tokens", 2048)),
+        ),
+        "squash_mid_system": sampling_src.get(
+            "squash_mid_system", data.get("squash_system_messages", False)
+        ),
+    }
+    sampling = normalize_sampling(merged_sampling)
+
+    raw_prompts = data.get("prompts")
+    if not isinstance(raw_prompts, list) or not raw_prompts:
+        raise ValueError("未在 JSON 中找到有效的 prompts 列表")
+
+    # 2. 判断是否为 SillyTavern 格式（存在 prompt_order 或 marker 字段）
+    prompt_order_raw = data.get("prompt_order")
+    order_entries: List[Dict[str, Any]] = []
+    if isinstance(prompt_order_raw, list) and prompt_order_raw:
+        # 优先取 character_id == 100001（ST 默认全局顺序），否则取最后一项
+        chosen = None
+        for blk in prompt_order_raw:
+            if isinstance(blk, dict) and blk.get("character_id") == 100001:
+                chosen = blk
+                break
+        if chosen is None:
+            for blk in reversed(prompt_order_raw):
+                if isinstance(blk, dict) and isinstance(blk.get("order"), list):
+                    chosen = blk
+                    break
+        if chosen and isinstance(chosen.get("order"), list):
+            order_entries = [x for x in chosen["order"] if isinstance(x, dict)]
+
+    by_ident: Dict[str, Dict[str, Any]] = {}
+    for idx, p in enumerate(raw_prompts):
+        if not isinstance(p, dict):
+            continue
+        ident = str(p.get("identifier") or f"p_{idx}").strip()
+        by_ident[ident] = p
+
+    converted: List[Dict[str, Any]] = []
+    seen_slots = set()
+
+    def _convert_one(p: Dict[str, Any], enabled_override: Optional[bool] = None) -> Optional[Dict[str, Any]]:
+        raw_ident = str(p.get("identifier") or "").strip()
+        is_marker = bool(p.get("marker", False))
+
+        # 合并 ST 的 charPersonality / scenario 到 char_description，避免重复插槽
+        if raw_ident in ("charPersonality", "scenario", "dialogueExamples"):
+            return None
+
+        if raw_ident in _ST_MARKER_MAP:
+            mapped_id, mapped_name = _ST_MARKER_MAP[raw_ident]
+            if mapped_id in seen_slots:
+                return None
+            seen_slots.add(mapped_id)
+            return {
+                "identifier": mapped_id,
+                "name": mapped_name,
+                "role": "system",
+                "enabled": enabled_override if enabled_override is not None else (p.get("enabled") is not False),
+                "is_slot": True,
+                "injection_position": 1 if mapped_id == "world_info_after" else 0,
+                "injection_depth": 1 if mapped_id == "world_info_after" else 0,
+                "content": "",
+            }
+
+        # 跳过无法识别且无内容的空 marker
+        content = str(p.get("content") or "")
+        if is_marker and not content.strip() and raw_ident not in SLOT_IDENTIFIERS:
+            return None
+
+        enabled = enabled_override if enabled_override is not None else (p.get("enabled") is not False)
+        return {
+            "identifier": raw_ident or f"entry_{len(converted)}",
+            "name": str(p.get("name") or raw_ident or f"条目 {len(converted) + 1}").strip(),
+            "role": str(p.get("role") or "system").strip().lower(),
+            "enabled": enabled,
+            "is_slot": bool(p.get("is_slot", False)) or (raw_ident in SLOT_IDENTIFIERS),
+            "injection_position": int(p.get("injection_position", 0) or 0),
+            "injection_depth": int(p.get("injection_depth", 0) or 0),
+            "content": content,
+        }
+
+    if order_entries:
+        used_idents = set()
+        for o in order_entries:
+            ident = str(o.get("identifier") or "").strip()
+            if not ident or ident not in by_ident:
+                continue
+            used_idents.add(ident)
+            c = _convert_one(by_ident[ident], enabled_override=bool(o.get("enabled", True)))
+            if c:
+                converted.append(c)
+        # 补充未在 order 中列出但启用的条目
+        for ident, p in by_ident.items():
+            if ident in used_idents:
+                continue
+            c = _convert_one(p)
+            if c:
+                converted.append(c)
+    else:
+        for p in raw_prompts:
+            if not isinstance(p, dict):
+                continue
+            c = _convert_one(p)
+            if c:
+                converted.append(c)
+
+    # 自动补齐状态栏协议与动态状态插槽（若导入的 ST 预设中没有）
+    existing_ids = {p["identifier"] for p in converted}
+    if "status_bar_protocol" not in existing_ids:
+        # 插在 chat_history 之前，保护静态前缀
+        hist_idx = next(
+            (i for i, p in enumerate(converted) if p["identifier"] == "chat_history"),
+            len(converted),
+        )
+        converted.insert(
+            hist_idx,
+            {
+                "identifier": "status_bar_protocol",
+                "name": "状态栏协议插槽（静态）",
+                "role": "system",
+                "enabled": True,
+                "is_slot": True,
+                "injection_position": 0,
+                "injection_depth": 0,
+                "content": "",
+            },
+        )
+    if "dynamic_status" not in existing_ids:
+        converted.append(
+            {
+                "identifier": "dynamic_status",
+                "name": "本轮动态状态变量",
+                "role": "system",
+                "enabled": True,
+                "is_slot": True,
+                "injection_position": 1,
+                "injection_depth": 1,
+                "content": "",
+            }
+        )
+
+    return name, description, sampling, normalize_prompts(converted)

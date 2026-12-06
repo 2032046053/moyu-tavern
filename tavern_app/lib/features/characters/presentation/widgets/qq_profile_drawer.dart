@@ -329,6 +329,16 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     },
                   ),
                   _DrawerMenuItem(
+                    icon: Icons.tune_rounded,
+                    iconColor: const Color(0xFF10B981),
+                    title: '提示词预设中心',
+                    subtitle: '编排管道 · 深度注入 · 导入 SillyTavern JSON',
+                    onTap: () {
+                      Navigator.pop(context);
+                      context.push('/presets');
+                    },
+                  ),
+                  _DrawerMenuItem(
                     icon: Icons.library_books_rounded,
                     iconColor: const Color(0xFF3B82F6),
                     title: '导入世界书',
