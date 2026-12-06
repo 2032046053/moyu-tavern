@@ -46,6 +46,12 @@ jobs:
             sed -i 's/<application/<uses-permission android:name="android.permission.RECORD_AUDIO"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
           fi
 
+          # 替换为自定义 App 图标（樱粉头图裁切）
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            mkdir -p android/app/src/main/res/mipmap-$d
+            cp assets/icon/ic_launcher_$d.png android/app/src/main/res/mipmap-$d/ic_launcher.png
+          done
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26 android/app/src/main/res/mipmap-anydpi
           MAIN_KT=$(find android/app/src/main -name "MainActivity.kt" | head -n 1)
           PKG_LINE=$(head -n 1 "$MAIN_KT")
           cat > "$MAIN_KT" <<EOF
