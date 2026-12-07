@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../auth/presentation/auth_controller.dart';
+import 'custom_background_sheet.dart';
 
 /// B站个性装扮风：全方位二次元主题装扮屋
 /// 每套主题同步特化：首页插画横幅、背景色纹、头像框挂件、粉丝编号铭牌与全局气泡配色
@@ -40,6 +41,21 @@ class ThemeGarbStoreView extends ConsumerWidget {
                 ),
               ),
             ],
+          ),
+        ),
+        // 自定义背景快捷入口卡片（支持自定义首页背景与全局聊天室背景）
+        Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: _CustomBackgroundBannerCard(
+            prefs: prefs,
+            onTapHome: () => showCustomBackgroundSheet(
+              context,
+              initialScope: CustomBackgroundScope.home,
+            ),
+            onTapChat: () => showCustomBackgroundSheet(
+              context,
+              initialScope: CustomBackgroundScope.globalChat,
+            ),
           ),
         ),
         ...TavernThemePreset.values.map((preset) {
@@ -284,6 +300,207 @@ class _ColorDot extends StatelessWidget {
         shape: BoxShape.circle,
         color: color,
         border: Border.all(color: Colors.white70, width: 1),
+      ),
+    );
+  }
+}
+
+class _CustomBackgroundBannerCard extends StatelessWidget {
+  const _CustomBackgroundBannerCard({
+    required this.prefs,
+    required this.onTapHome,
+    required this.onTapChat,
+  });
+
+  final UiPreferences prefs;
+  final VoidCallback onTapHome;
+  final VoidCallback onTapChat;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final hasHome = prefs.customHomeBackgroundUrl?.trim().isNotEmpty ?? false;
+    final hasChat = prefs.customChatBackgroundUrl?.trim().isNotEmpty ?? false;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+      decoration: BoxDecoration(
+        color: tokens.surfaceElevated,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: prefs.hasAnyCustomBackground
+              ? tokens.accent.withOpacityCompat(0.5)
+              : tokens.glassBorder,
+          width: prefs.hasAnyCustomBackground ? 1.2 : 0.85,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacityCompat(0.06),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: tokens.accent.withOpacityCompat(0.14),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(
+                  Icons.wallpaper_rounded,
+                  size: 19,
+                  color: tokens.accent,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '自定义专属背景',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      '上传相册壁纸、粘贴图片链接或选用内置高清插画',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _BgEntryTile(
+                  label: '首页背景',
+                  subtitle: hasHome ? '已自定义' : '跟随主题',
+                  imageUrl: prefs.customHomeBackgroundUrl,
+                  accent: tokens.accent,
+                  onTap: onTapHome,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _BgEntryTile(
+                  label: '聊天室背景',
+                  subtitle: hasChat ? '已自定义' : '跟随角色立绘',
+                  imageUrl: prefs.customChatBackgroundUrl,
+                  accent: tokens.accent,
+                  onTap: onTapChat,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BgEntryTile extends StatelessWidget {
+  const _BgEntryTile({
+    required this.label,
+    required this.subtitle,
+    required this.imageUrl,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String label;
+  final String subtitle;
+  final String? imageUrl;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final hasImg = imageUrl != null && imageUrl!.trim().isNotEmpty;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Container(
+        height: 62,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: tokens.surfaceGlass,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: hasImg ? accent.withOpacityCompat(0.45) : tokens.glassBorder,
+          ),
+        ),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(9),
+              child: SizedBox(
+                width: 42,
+                height: 42,
+                child: hasImg
+                    ? TavernPortraitImage(
+                        source: imageUrl,
+                        alignment: Alignment.center,
+                      )
+                    : Container(
+                        color: accent.withOpacityCompat(0.12),
+                        child: Icon(
+                          Icons.add_photo_alternate_outlined,
+                          size: 19,
+                          color: accent,
+                        ),
+                      ),
+              ),
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.8,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: hasImg ? accent : tokens.secondaryText,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

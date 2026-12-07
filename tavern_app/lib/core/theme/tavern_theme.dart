@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// 阅读排版模式
 enum ReadingMode {
@@ -147,7 +149,7 @@ extension ColorAlphaCompat on Color {
   }
 }
 
-/// 全局外观与操控偏好状态（默认启用 B站风「音律樱粉」或可随时切换全部 6 套主题）
+/// 全局外观与操控偏好状态（支持自定义首页与聊天室背景，并本地持久化）
 @immutable
 class UiPreferences {
   const UiPreferences({
@@ -157,6 +159,9 @@ class UiPreferences {
     this.lineHeight = 1.68,
     this.backdropDim = 0.48,
     this.glassBlur = 15.0,
+    this.customHomeBackgroundUrl,
+    this.customChatBackgroundUrl,
+    this.chatBackgroundByCharacter = const {},
   });
 
   final TavernThemePreset preset;
@@ -165,6 +170,23 @@ class UiPreferences {
   final double lineHeight;
   final double backdropDim;
   final double glassBlur;
+  final String? customHomeBackgroundUrl;
+  final String? customChatBackgroundUrl;
+  final Map<String, String> chatBackgroundByCharacter;
+
+  /// 解析某角色聊天室实际生效的自定义背景（角色专属 > 全局聊天背景 > null 回退立绘）
+  String? resolveChatBackground(String characterId) {
+    final perChar = chatBackgroundByCharacter[characterId]?.trim();
+    if (perChar != null && perChar.isNotEmpty) return perChar;
+    final globalChat = customChatBackgroundUrl?.trim();
+    if (globalChat != null && globalChat.isNotEmpty) return globalChat;
+    return null;
+  }
+
+  bool get hasAnyCustomBackground =>
+      (customHomeBackgroundUrl?.trim().isNotEmpty ?? false) ||
+      (customChatBackgroundUrl?.trim().isNotEmpty ?? false) ||
+      chatBackgroundByCharacter.isNotEmpty;
 
   UiPreferences copyWith({
     TavernThemePreset? preset,
@@ -173,6 +195,11 @@ class UiPreferences {
     double? lineHeight,
     double? backdropDim,
     double? glassBlur,
+    String? customHomeBackgroundUrl,
+    bool clearCustomHomeBackground = false,
+    String? customChatBackgroundUrl,
+    bool clearCustomChatBackground = false,
+    Map<String, String>? chatBackgroundByCharacter,
   }) {
     return UiPreferences(
       preset: preset ?? this.preset,
@@ -181,16 +208,110 @@ class UiPreferences {
       lineHeight: lineHeight ?? this.lineHeight,
       backdropDim: backdropDim ?? this.backdropDim,
       glassBlur: glassBlur ?? this.glassBlur,
+      customHomeBackgroundUrl: clearCustomHomeBackground
+          ? null
+          : (customHomeBackgroundUrl ?? this.customHomeBackgroundUrl),
+      customChatBackgroundUrl: clearCustomChatBackground
+          ? null
+          : (customChatBackgroundUrl ?? this.customChatBackgroundUrl),
+      chatBackgroundByCharacter:
+          chatBackgroundByCharacter ?? this.chatBackgroundByCharacter,
     );
   }
 }
 
 class UiPreferencesNotifier extends Notifier<UiPreferences> {
-  @override
-  UiPreferences build() => const UiPreferences();
+  static const _kPresetKey = 'moyu_ui_preset';
+  static const _kHomeBgKey = 'moyu_custom_home_bg';
+  static const _kChatBgKey = 'moyu_custom_chat_bg';
+  static const _kChatBgMapKey = 'moyu_custom_chat_bg_map';
+  static const _kBackdropDimKey = 'moyu_ui_backdrop_dim';
 
-  void setPreset(TavernThemePreset preset) =>
-      state = state.copyWith(preset: preset);
+  bool _hydrated = false;
+
+  @override
+  UiPreferences build() {
+    if (!_hydrated) {
+      _hydrated = true;
+      Future.microtask(_hydrateFromStorage);
+    }
+    return const UiPreferences();
+  }
+
+  Future<void> _hydrateFromStorage() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final presetName = sp.getString(_kPresetKey);
+      TavernThemePreset? savedPreset;
+      if (presetName != null && presetName.isNotEmpty) {
+        for (final p in TavernThemePreset.values) {
+          if (p.name == presetName) {
+            savedPreset = p;
+            break;
+          }
+        }
+      }
+
+      final homeBg = sp.getString(_kHomeBgKey)?.trim();
+      final chatBg = sp.getString(_kChatBgKey)?.trim();
+      final savedDim = sp.getDouble(_kBackdropDimKey);
+
+      final mapRaw = sp.getString(_kChatBgMapKey);
+      final parsedMap = <String, String>{};
+      if (mapRaw != null && mapRaw.isNotEmpty) {
+        final decoded = jsonDecode(mapRaw);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final k = entry.key.toString().trim();
+            final v = entry.value.toString().trim();
+            if (k.isNotEmpty && v.isNotEmpty) {
+              parsedMap[k] = v;
+            }
+          }
+        }
+      }
+
+      state = state.copyWith(
+        preset: savedPreset ?? state.preset,
+        backdropDim: savedDim?.clamp(0.15, 0.85) ?? state.backdropDim,
+        customHomeBackgroundUrl: (homeBg != null && homeBg.isNotEmpty)
+            ? homeBg
+            : null,
+        clearCustomHomeBackground: homeBg == null || homeBg.isEmpty,
+        customChatBackgroundUrl: (chatBg != null && chatBg.isNotEmpty)
+            ? chatBg
+            : null,
+        clearCustomChatBackground: chatBg == null || chatBg.isEmpty,
+        chatBackgroundByCharacter:
+            parsedMap.isNotEmpty ? parsedMap : state.chatBackgroundByCharacter,
+      );
+    } catch (_) {
+      // 测试环境或受限 Web 环境下静默降级为内存态
+    }
+  }
+
+  Future<void> _persistString(String key, String? value) async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      if (value == null || value.trim().isEmpty) {
+        await sp.remove(key);
+      } else {
+        await sp.setString(key, value.trim());
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistDouble(String key, double value) async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setDouble(key, value);
+    } catch (_) {}
+  }
+
+  void setPreset(TavernThemePreset preset) {
+    state = state.copyWith(preset: preset);
+    _persistString(_kPresetKey, preset.name);
+  }
 
   void setReadingMode(ReadingMode mode) =>
       state = state.copyWith(readingMode: mode);
@@ -198,11 +319,59 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   void setFontSize(double size) =>
       state = state.copyWith(fontSize: size.clamp(13.0, 21.0));
 
-  void setBackdropDim(double dim) =>
-      state = state.copyWith(backdropDim: dim.clamp(0.15, 0.85));
+  void setBackdropDim(double dim) {
+    final clamped = dim.clamp(0.15, 0.85);
+    state = state.copyWith(backdropDim: clamped);
+    _persistDouble(_kBackdropDimKey, clamped);
+  }
 
   void setGlassBlur(double blur) =>
       state = state.copyWith(glassBlur: blur.clamp(4.0, 28.0));
+
+  void setCustomHomeBackground(String? url) {
+    final clean = url?.trim() ?? '';
+    if (clean.isEmpty) {
+      state = state.copyWith(clearCustomHomeBackground: true);
+      _persistString(_kHomeBgKey, null);
+    } else {
+      state = state.copyWith(customHomeBackgroundUrl: clean);
+      _persistString(_kHomeBgKey, clean);
+    }
+  }
+
+  void setCustomChatBackground(String? url) {
+    final clean = url?.trim() ?? '';
+    if (clean.isEmpty) {
+      state = state.copyWith(clearCustomChatBackground: true);
+      _persistString(_kChatBgKey, null);
+    } else {
+      state = state.copyWith(customChatBackgroundUrl: clean);
+      _persistString(_kChatBgKey, clean);
+    }
+  }
+
+  void setCharacterChatBackground(String characterId, String? url) {
+    final next = Map<String, String>.from(state.chatBackgroundByCharacter);
+    final clean = url?.trim() ?? '';
+    if (clean.isEmpty) {
+      next.remove(characterId);
+    } else {
+      next[characterId] = clean;
+    }
+    state = state.copyWith(chatBackgroundByCharacter: next);
+    _persistString(_kChatBgMapKey, next.isEmpty ? null : jsonEncode(next));
+  }
+
+  void clearAllCustomBackgrounds() {
+    state = state.copyWith(
+      clearCustomHomeBackground: true,
+      clearCustomChatBackground: true,
+      chatBackgroundByCharacter: const {},
+    );
+    _persistString(_kHomeBgKey, null);
+    _persistString(_kChatBgKey, null);
+    _persistString(_kChatBgMapKey, null);
+  }
 }
 
 final uiPreferencesProvider =

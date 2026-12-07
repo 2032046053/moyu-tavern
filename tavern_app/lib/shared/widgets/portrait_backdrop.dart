@@ -3,44 +3,69 @@ import '../../core/theme/tavern_theme.dart';
 import '../../features/characters/domain/character.dart';
 import 'tavern_portrait_image.dart';
 
-/// 全屏角色立绘氛围底衬组件
-/// - 在「立绘毛玻璃」风格下：展示高清二次元角色立绘 + 上下柔化渐变压暗遮罩，保证前景文字清晰易读
-/// - 在「深空暗夜 / 暖纸书卷」风格下：平滑切换为纯粹单色阅读底色
+/// 全屏角色立绘 / 用户自定义背景氛围底衬组件
+/// - 若用户设置了自定义聊天背景：无论浅色还是暗黑主题均渲染该自定义背景，并叠加自适应可读性柔化遮罩
+/// - 未设置自定义背景时：在「立绘毛玻璃」风格下展示角色立绘，在浅色/极简风格下展示纯净主题底色
 class PortraitBackdrop extends StatelessWidget {
   const PortraitBackdrop({
     super.key,
     required this.character,
     required this.dimOpacity,
     required this.child,
+    this.customBackgroundUrl,
   });
 
   final CharacterCardModel character;
   final double dimOpacity;
+  final String? customBackgroundUrl;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final cleanCustom = customBackgroundUrl?.trim();
+    final hasCustomBg = cleanCustom != null && cleanCustom.isNotEmpty;
 
-    if (!tokens.usePortraitBackdrop) {
+    if (!hasCustomBg && !tokens.usePortraitBackdrop) {
       return ColoredBox(
         color: tokens.scaffoldBg,
         child: child,
       );
     }
 
+    final imageSource = hasCustomBg
+        ? cleanCustom
+        : (character.portraitAssetOrUrl ??
+            TavernPortraitImage.seraphinaPortrait);
+
+    // 浅色主题下使用与主题底色融合的柔雾遮罩，暗黑主题下使用深色压暗渐变，确保对话文字清晰可读
+    final overlayBase = tokens.isDark ? Colors.black : tokens.scaffoldBg;
+    final topAlpha = tokens.isDark
+        ? (dimOpacity + 0.10).clamp(0.0, 0.92)
+        : (dimOpacity + 0.14).clamp(0.22, 0.90);
+    final midAlpha = tokens.isDark
+        ? (dimOpacity * 0.72).clamp(0.0, 0.85)
+        : (dimOpacity * 0.82).clamp(0.18, 0.86);
+    final lowAlpha = tokens.isDark
+        ? (dimOpacity + 0.12).clamp(0.0, 0.92)
+        : (dimOpacity + 0.16).clamp(0.24, 0.92);
+    final bottomAlpha = tokens.isDark
+        ? (dimOpacity + 0.28).clamp(0.0, 0.96)
+        : (dimOpacity + 0.24).clamp(0.32, 0.95);
+
     return Stack(
       fit: StackFit.expand,
       children: [
-        // 1. 全屏高清角色立绘（内置 assets 或自定义网络立绘）
+        // 1. 全屏背景图（用户自定义背景或角色立绘）
         TavernPortraitImage(
-          source: character.portraitAssetOrUrl ??
-              TavernPortraitImage.seraphinaPortrait,
-          alignment: const Alignment(0, -0.30),
+          source: imageSource,
+          alignment: hasCustomBg
+              ? Alignment.center
+              : const Alignment(0, -0.30),
           fallbackColors: character.themeColors,
         ),
 
-        // 2. 柔化渐变压暗遮罩（可在设置与右侧抽屉实时调节透明度）
+        // 2. 柔化渐变可读性遮罩（可在设置与右侧抽屉实时调节浓度）
         IgnorePointer(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -49,14 +74,10 @@ class PortraitBackdrop extends StatelessWidget {
                 end: Alignment.bottomCenter,
                 stops: const [0.0, 0.32, 0.72, 1.0],
                 colors: [
-                  Colors.black
-                      .withOpacityCompat((dimOpacity + 0.10).clamp(0.0, 0.92)),
-                  Colors.black
-                      .withOpacityCompat((dimOpacity * 0.72).clamp(0.0, 0.85)),
-                  Colors.black
-                      .withOpacityCompat((dimOpacity + 0.12).clamp(0.0, 0.92)),
-                  Colors.black
-                      .withOpacityCompat((dimOpacity + 0.28).clamp(0.0, 0.96)),
+                  overlayBase.withOpacityCompat(topAlpha),
+                  overlayBase.withOpacityCompat(midAlpha),
+                  overlayBase.withOpacityCompat(lowAlpha),
+                  overlayBase.withOpacityCompat(bottomAlpha),
                 ],
               ),
             ),

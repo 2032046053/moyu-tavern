@@ -6,6 +6,7 @@ import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../auth/presentation/change_password_sheet.dart';
 import '../../auth/presentation/user_profile_sheet.dart';
+import 'custom_background_sheet.dart';
 import 'model_switcher_sheet.dart';
 
 /// 全局设置与外观偏好页面（含云端大模型 API 渠道配置）
@@ -301,11 +302,36 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
 
           const SizedBox(height: 16),
 
-          // 3. 阅读排版与立绘细节参数
+          // 3. 阅读排版与自定义背景微调
           _SettingsGroupCard(
-            title: '对话排版与毛玻璃微调',
+            title: '自定义背景与对话排版',
             blur: prefs.glassBlur,
             children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: Icon(Icons.wallpaper_rounded, color: tokens.accent),
+                title: Text(
+                  '自定义首页 / 聊天室背景图',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                subtitle: Text(
+                  prefs.hasAnyCustomBackground
+                      ? '已设置自定义背景（支持相册上传、图片链接与内置壁纸）'
+                      : '上传相册图片或粘贴链接，打造专属酒馆氛围',
+                  style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                ),
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  color: tokens.secondaryText,
+                ),
+                onTap: () => showCustomBackgroundSheet(context),
+              ),
+              const Divider(height: 18),
               SegmentedButton<ReadingMode>(
                 segments: const [
                   ButtonSegment(

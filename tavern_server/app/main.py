@@ -68,8 +68,28 @@ def create_app() -> FastAPI:
             "llmConfigured": bool(settings.llm_api_key.strip()),
         }
 
-    # 独立网页版馆长管理后台（/admin），必须在 SPA 通配路由之前注册
-    admin_html = Path(__file__).resolve().parent / "admin_ui" / "index.html"
+    # 独立网页版馆长管理后台（/admin）与统一站点图标，必须在 SPA 通配路由之前注册
+    admin_ui_dir = Path(__file__).resolve().parent / "admin_ui"
+    admin_html = admin_ui_dir / "index.html"
+    app_favicon = admin_ui_dir / "favicon.png"
+
+    _icon_no_cache_headers = {
+        "Cache-Control": "no-cache, must-revalidate",
+    }
+
+    @app.get("/favicon.png", include_in_schema=False)
+    @app.get("/favicon.ico", include_in_schema=False)
+    @app.get("/admin/favicon.png", include_in_schema=False)
+    @app.get("/icons/Icon-192.png", include_in_schema=False)
+    @app.get("/icons/Icon-512.png", include_in_schema=False)
+    @app.get("/icons/Icon-maskable-192.png", include_in_schema=False)
+    @app.get("/icons/Icon-maskable-512.png", include_in_schema=False)
+    def serve_app_favicon():
+        return FileResponse(
+            str(app_favicon),
+            media_type="image/png",
+            headers=_icon_no_cache_headers,
+        )
 
     @app.get("/admin", include_in_schema=False)
     @app.get("/admin/", include_in_schema=False)
@@ -129,6 +149,19 @@ def create_app() -> FastAPI:
             html = html.replace(
                 "flutter_bootstrap.js",
                 f"flutter_bootstrap.js?v={ver}",
+            )
+            icon_ver = (
+                str(int(app_favicon.stat().st_mtime))
+                if app_favicon.is_file()
+                else ver
+            )
+            html = html.replace(
+                'href="favicon.png"',
+                f'href="favicon.png?v={icon_ver}"',
+            )
+            html = html.replace(
+                "<title>tavern_app</title>",
+                "<title>墨屿酒馆</title>",
             )
             return HTMLResponse(content=html, headers=_no_cache_headers)
 

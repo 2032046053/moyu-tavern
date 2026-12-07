@@ -1,0 +1,602 @@
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/network/tavern_api_client.dart';
+import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/tavern_portrait_image.dart';
+
+/// 自定义背景生效范围
+enum CustomBackgroundScope {
+  home, // 首页背景
+  globalChat, // 全部聊天室默认背景
+  characterChat, // 仅当前角色聊天室背景
+}
+
+/// 打开「自定义背景」底部配置弹窗
+/// 支持：从相册/本地上传图片、粘贴图片 URL、挑选内置高清壁纸、实时调节背景遮罩浓度、一键恢复默认
+Future<void> showCustomBackgroundSheet(
+  BuildContext context, {
+  String? characterId,
+  String? characterName,
+  CustomBackgroundScope? initialScope,
+}) {
+  final defaultScope = initialScope ??
+      (characterId != null
+          ? CustomBackgroundScope.characterChat
+          : CustomBackgroundScope.home);
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => _CustomBackgroundSheet(
+      characterId: characterId,
+      characterName: characterName,
+      initialScope: defaultScope,
+    ),
+  );
+}
+
+class _CustomBackgroundSheet extends ConsumerStatefulWidget {
+  const _CustomBackgroundSheet({
+    required this.initialScope,
+    this.characterId,
+    this.characterName,
+  });
+
+  final CustomBackgroundScope initialScope;
+  final String? characterId;
+  final String? characterName;
+
+  @override
+  ConsumerState<_CustomBackgroundSheet> createState() =>
+      _CustomBackgroundSheetState();
+}
+
+class _CustomBackgroundSheetState
+    extends ConsumerState<_CustomBackgroundSheet> {
+  late CustomBackgroundScope _scope;
+  final TextEditingController _urlCtrl = TextEditingController();
+  bool _uploading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scope = widget.initialScope;
+    _syncUrlField();
+  }
+
+  @override
+  void dispose() {
+    _urlCtrl.dispose();
+    super.dispose();
+  }
+
+  String? _currentUrlForScope(UiPreferences prefs) {
+    return switch (_scope) {
+      CustomBackgroundScope.home => prefs.customHomeBackgroundUrl,
+      CustomBackgroundScope.globalChat => prefs.customChatBackgroundUrl,
+      CustomBackgroundScope.characterChat => widget.characterId != null
+          ? prefs.chatBackgroundByCharacter[widget.characterId!]
+          : null,
+    };
+  }
+
+  void _syncUrlField() {
+    final prefs = ref.read(uiPreferencesProvider);
+    final cur = _currentUrlForScope(prefs) ?? '';
+    // data: URI 太长，不直接塞进输入框，避免影响阅读
+    _urlCtrl.text = cur.startsWith('data:image/') ? '' : cur;
+  }
+
+  void _applyUrl(String? url) {
+    final notifier = ref.read(uiPreferencesProvider.notifier);
+    switch (_scope) {
+      case CustomBackgroundScope.home:
+        notifier.setCustomHomeBackground(url);
+        break;
+      case CustomBackgroundScope.globalChat:
+        notifier.setCustomChatBackground(url);
+        break;
+      case CustomBackgroundScope.characterChat:
+        if (widget.characterId != null) {
+          notifier.setCharacterChatBackground(widget.characterId!, url);
+        }
+        break;
+    }
+    _syncUrlField();
+  }
+
+  String _scopeTitle(CustomBackgroundScope scope) {
+    return switch (scope) {
+      CustomBackgroundScope.home => '首页背景',
+      CustomBackgroundScope.globalChat => '全部聊天室',
+      CustomBackgroundScope.characterChat =>
+        widget.characterName != null && widget.characterName!.isNotEmpty
+            ? '仅「${widget.characterName}」'
+            : '当前聊天室',
+    };
+  }
+
+  Future<void> _pickAndUploadImage() async {
+    if (_uploading) return;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        withData: true,
+      );
+      if (result == null || result.files.isEmpty) return;
+      final file = result.files.first;
+      final bytes = file.bytes;
+      if (bytes == null || bytes.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('未能读取所选图片内容，请重试')),
+          );
+        }
+        return;
+      }
+
+      setState(() => _uploading = true);
+      final uploadedUrl = await TavernApiClient.instance.uploadImageBytes(
+        bytes,
+        filename: file.name,
+      );
+      if (!mounted) return;
+      _applyUrl(uploadedUrl);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已应用自定义${_scopeTitle(_scope)}')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('上传背景图失败：$e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _uploading = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final prefs = ref.watch(uiPreferencesProvider);
+    final prefsNotifier = ref.read(uiPreferencesProvider.notifier);
+    final currentUrl = _currentUrlForScope(prefs);
+    final hasCurrent = currentUrl != null && currentUrl.trim().isNotEmpty;
+
+    final scopes = <CustomBackgroundScope>[
+      if (widget.characterId != null) CustomBackgroundScope.characterChat,
+      CustomBackgroundScope.globalChat,
+      CustomBackgroundScope.home,
+    ];
+
+    final veilBase = tokens.isDark ? Colors.black : tokens.scaffoldBg;
+
+    return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+      ),
+      decoration: BoxDecoration(
+        color: tokens.surfaceElevated,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border.all(color: tokens.glassBorder),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 顶部拖拽条
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: tokens.secondaryText.withOpacityCompat(0.32),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+
+                // 标题栏
+                Row(
+                  children: [
+                    Icon(Icons.wallpaper_rounded,
+                        size: 20, color: tokens.accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '自定义背景',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
+                      ),
+                    ),
+                    if (prefs.hasAnyCustomBackground)
+                      TextButton(
+                        onPressed: () {
+                          prefsNotifier.clearAllCustomBackgrounds();
+                          _syncUrlField();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('已恢复全部默认背景')),
+                          );
+                        },
+                        child: const Text(
+                          '全部恢复默认',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.pop(context),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 20,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 10),
+
+                // 生效范围切换
+                SegmentedButton<CustomBackgroundScope>(
+                  segments: scopes
+                      .map(
+                        (s) => ButtonSegment<CustomBackgroundScope>(
+                          value: s,
+                          label: Text(
+                            _scopeTitle(s),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  selected: {_scope},
+                  onSelectionChanged: (set) {
+                    setState(() => _scope = set.first);
+                    _syncUrlField();
+                  },
+                ),
+
+                const SizedBox(height: 14),
+
+                // 实时效果预览框
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
+                    height: 148,
+                    decoration: BoxDecoration(
+                      color: tokens.scaffoldBg,
+                      border: Border.all(color: tokens.glassBorder),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (hasCurrent)
+                          TavernPortraitImage(
+                            source: currentUrl,
+                            alignment: Alignment.center,
+                            fit: BoxFit.cover,
+                          )
+                        else
+                          Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.image_outlined,
+                                  size: 32,
+                                  color: tokens.secondaryText
+                                      .withOpacityCompat(0.6),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  '当前使用默认背景',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (hasCurrent)
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  veilBase.withOpacityCompat(
+                                    (prefs.backdropDim * 0.85).clamp(0.15, 0.86),
+                                  ),
+                                  veilBase.withOpacityCompat(
+                                    (prefs.backdropDim + 0.14).clamp(0.24, 0.92),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        if (hasCurrent)
+                          Positioned(
+                            left: 12,
+                            right: 12,
+                            bottom: 10,
+                            child: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: tokens.surfaceElevated
+                                        .withOpacityCompat(0.86),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: tokens.glassBorder,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '实时效果预览 · ${_scopeTitle(_scope)}',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: tokens.primaryText,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 12),
+
+                // 上传图片 + 恢复默认按钮行
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: tokens.accent,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: _uploading ? null : _pickAndUploadImage,
+                        icon: _uploading
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.add_photo_alternate_rounded,
+                                size: 18,
+                              ),
+                        label: Text(
+                          _uploading ? '正在上传图片…' : '从相册 / 本地选择图片',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                    if (hasCurrent) ...[
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 11,
+                          ),
+                          side: BorderSide(color: tokens.glassBorder),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: () {
+                          _applyUrl(null);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('已恢复${_scopeTitle(_scope)}为默认'),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.restore_rounded, size: 17),
+                        label: const Text('恢复默认'),
+                      ),
+                    ],
+                  ],
+                ),
+
+                const SizedBox(height: 12),
+
+                // 粘贴图片 URL
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _urlCtrl,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: tokens.primaryText,
+                        ),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: '或粘贴图片链接（https://...）',
+                          hintStyle: TextStyle(
+                            fontSize: 12.5,
+                            color: tokens.secondaryText,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonal(
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                      onPressed: () {
+                        final raw = _urlCtrl.text.trim();
+                        if (raw.isEmpty) {
+                          _applyUrl(null);
+                          return;
+                        }
+                        _applyUrl(raw);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('已应用链接作为${_scopeTitle(_scope)}'),
+                          ),
+                        );
+                      },
+                      child: const Text('应用'),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 14),
+
+                // 背景遮罩浓度滑块
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '背景遮罩浓度（兼顾画面与文字清晰度）',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                    Text(
+                      '${(prefs.backdropDim * 100).round()}%',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+                Slider(
+                  value: prefs.backdropDim,
+                  min: 0.15,
+                  max: 0.85,
+                  activeColor: tokens.accent,
+                  onChanged: prefsNotifier.setBackdropDim,
+                ),
+
+                const SizedBox(height: 4),
+
+                // 内置高清壁纸快选
+                Text(
+                  '或快速选用内置高清壁纸',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 82,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: TavernPortraitImage.builtInPortraits.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 10),
+                    itemBuilder: (context, index) {
+                      final item = TavernPortraitImage.builtInPortraits[index];
+                      final selected = currentUrl == item.assetPath;
+                      return GestureDetector(
+                        onTap: () => _applyUrl(item.assetPath),
+                        child: Container(
+                          width: 112,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: selected
+                                  ? tokens.accent
+                                  : tokens.glassBorder,
+                              width: selected ? 2 : 1,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              TavernPortraitImage(
+                                source: item.assetPath,
+                                alignment: const Alignment(0, -0.35),
+                              ),
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 3,
+                                  ),
+                                  color: Colors.black.withOpacityCompat(0.55),
+                                  child: Text(
+                                    item.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

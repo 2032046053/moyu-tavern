@@ -6,6 +6,7 @@ import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../auth/presentation/auth_controller.dart';
 import '../../../characters/domain/character.dart';
 import '../../../presets/presentation/preset_controller.dart';
+import '../../../settings/presentation/custom_background_sheet.dart';
 import '../../../settings/presentation/model_switcher_sheet.dart';
 import '../../../worldbook/domain/worldbook_package.dart';
 import '../../../worldbook/presentation/worldbook_controller.dart';
@@ -407,6 +408,74 @@ class SessionControlDrawer extends ConsumerWidget {
                     prefsNotifier.setReadingMode(set.first),
               ),
 
+              const SizedBox(height: 14),
+
+              // 自定义聊天背景入口
+              InkWell(
+                borderRadius: BorderRadius.circular(13),
+                onTap: () {
+                  Navigator.pop(context);
+                  showCustomBackgroundSheet(
+                    context,
+                    characterId: character.id,
+                    characterName: character.name,
+                    initialScope: CustomBackgroundScope.characterChat,
+                  );
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.surfaceGlass,
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(color: tokens.glassBorder),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.wallpaper_rounded,
+                        size: 18,
+                        color: character.accentColor,
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '自定义聊天背景',
+                              style: TextStyle(
+                                fontSize: 13.2,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                            Text(
+                              prefs.resolveChatBackground(character.id) != null
+                                  ? '已启用自定义背景 · 点击更换或恢复默认'
+                                  : '支持相册上传、图片链接或内置壁纸',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: tokens.secondaryText,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
               const SizedBox(height: 16),
 
               // 3. 细节微调滑块
@@ -419,9 +488,10 @@ class SessionControlDrawer extends ConsumerWidget {
                 accentColor: character.accentColor,
                 onChanged: prefsNotifier.setFontSize,
               ),
-              if (tokens.usePortraitBackdrop) ...[
+              if (tokens.usePortraitBackdrop ||
+                  prefs.resolveChatBackground(character.id) != null) ...[
                 _SliderRow(
-                  label: '立绘遮罩压暗',
+                  label: '背景遮罩浓度',
                   valueText: '${(prefs.backdropDim * 100).round()}%',
                   value: prefs.backdropDim,
                   min: 0.15,

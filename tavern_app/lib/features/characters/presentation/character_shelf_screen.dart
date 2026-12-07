@@ -157,8 +157,12 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // 1. 首页全方位二次元背景特化层（顶部插画横幅 + 柔和色彩融合底纹）
-          _HomeSpecializedBackdrop(preset: prefs.preset),
+          // 1. 首页背景层（支持用户自定义全屏背景，或默认二次元装扮特化横幅与底纹）
+          _HomeSpecializedBackdrop(
+            preset: prefs.preset,
+            customBackgroundUrl: prefs.customHomeBackgroundUrl,
+            dimOpacity: prefs.backdropDim,
+          ),
 
           // 2. 主内容区（固定 QQ+B站融合顶栏 + 当前选中 Tab 视图）
           SafeArea(
@@ -437,13 +441,54 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
 /// 首页全方位二次元背景特化组件
 /// 顶部展示当前装扮的高清二次元主题头图，向下平滑过渡到定制渐变底纹与柔光氛围球
 class _HomeSpecializedBackdrop extends StatelessWidget {
-  const _HomeSpecializedBackdrop({required this.preset});
+  const _HomeSpecializedBackdrop({
+    required this.preset,
+    this.customBackgroundUrl,
+    this.dimOpacity = 0.48,
+  });
 
   final TavernThemePreset preset;
+  final String? customBackgroundUrl;
+  final double dimOpacity;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final cleanCustom = customBackgroundUrl?.trim();
+    if (cleanCustom != null && cleanCustom.isNotEmpty) {
+      final veilBase = tokens.isDark ? Colors.black : tokens.scaffoldBg;
+      final topAlpha = tokens.isDark
+          ? (dimOpacity + 0.08).clamp(0.15, 0.88)
+          : (dimOpacity * 0.85).clamp(0.18, 0.84);
+      final bottomAlpha = tokens.isDark
+          ? (dimOpacity + 0.22).clamp(0.25, 0.94)
+          : (dimOpacity + 0.14).clamp(0.28, 0.90);
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          TavernPortraitImage(
+            source: cleanCustom,
+            alignment: Alignment.center,
+            fit: BoxFit.cover,
+          ),
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    veilBase.withOpacityCompat(topAlpha),
+                    veilBase.withOpacityCompat(bottomAlpha),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
     if (!tokens.hasHomeHeroBanner) {
       return ColoredBox(color: tokens.scaffoldBg);
     }

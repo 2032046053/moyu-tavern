@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>墨屿酒馆 - 馆长管理后台</title>
+  <link rel="icon" type="image/png" href="/admin/favicon.png" />
+  <link rel="apple-touch-icon" href="/admin/favicon.png" />
   <style>
     :root {
       --bg-base: #0d0f17;
@@ -872,7 +874,7 @@
             <div class="entry-card" style="margin:0;">
               <div style="font-weight:700; margin-bottom:6px;">📚 世界书即时上下架</div>
               <p style="font-size:12.5px; color:var(--text-sub); margin-bottom:12px;">
-                在「世界书上下架」中点击下架后，APP 端世界书库会立即隐藏该书并禁止下载；已上架或重新上架的书可供所有旅人免费一键领取。支持直接导入 SillyTavern 世界书 JSON。
+                在「世界书上下架」中点击下架后，APP 端世界书库会立即隐藏该书并禁止下载；已上架或重新上架的书可供所有旅人免费一键领取。支持直接导入 SillyTavern PNG/JSON 角色卡与世界书。
               </p>
               <button class="btn btn-accent btn-sm" onclick="switchTab('worldbooks')">前往管理世界书</button>
             </div>
@@ -895,8 +897,8 @@
             <p>管理官方与用户投稿的角色世界书，控制 APP 端书库展示、编辑设定词条与附赠角色</p>
           </div>
           <div style="display:flex; gap:10px; flex-wrap:wrap;">
-            <input type="file" id="quick-json-file" accept=".json,application/json" class="hidden" onchange="handleQuickJsonImport(event)" />
-            <button class="btn btn-accent" onclick="document.getElementById('quick-json-file').click()">导入酒馆 JSON 世界书</button>
+            <input type="file" id="quick-json-file" accept=".png,.json,image/png,application/json" class="hidden" onchange="handleQuickImportFile(event)" />
+            <button class="btn btn-accent" onclick="document.getElementById('quick-json-file').click()">导入 PNG/JSON 角色卡或世界书</button>
             <button class="btn btn-primary" onclick="openWorldbookModal()">+ 新建世界书</button>
           </div>
         </div>
@@ -1205,8 +1207,8 @@
             <p style="font-size:12px; color:var(--text-sub);">对话提到触发词或勾选「常驻」时自动注入上下文</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <input type="file" id="modal-json-file" accept=".json,application/json" class="hidden" onchange="importEntriesFromJsonFile(event)" />
-            <button type="button" class="btn btn-accent btn-sm" onclick="document.getElementById('modal-json-file').click()">选择 .json 文件导入</button>
+            <input type="file" id="modal-json-file" accept=".png,.json,image/png,application/json" class="hidden" onchange="importEntriesFromFile(event)" />
+            <button type="button" class="btn btn-accent btn-sm" onclick="document.getElementById('modal-json-file').click()">导入 PNG / JSON 角色卡或世界书</button>
             <button type="button" class="btn btn-ghost btn-sm" onclick="openPasteJsonModal()">粘贴 JSON 文本</button>
             <button type="button" class="btn btn-ghost btn-sm" onclick="addWbEntryRow()">+ 添加词条</button>
           </div>
@@ -1668,7 +1670,7 @@
     function renderWorldbooksTable() {
       const tbody = document.getElementById('wb-tbody');
       if (!wbCache.length) {
-        tbody.innerHTML = '<tr><td colspan="6" class="empty-state">暂无符合条件的世界书，点击右上角即可新建或从 JSON 导入</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-state">暂无符合条件的世界书，点击右上角即可新建或导入 PNG/JSON 角色卡与世界书</td></tr>';
         return;
       }
 
@@ -1846,6 +1848,7 @@
       }
 
       return rawEntries
+        .filter((item) => item && typeof item === 'object' && item.enabled !== false && !item.disable)
         .map((item, i) => {
           const keys = Array.isArray(item.keys)
             ? item.keys.join(', ')
@@ -1854,7 +1857,7 @@
               : String(item.keywords || item.key || '');
           const title = String(item.comment || item.title || item.name || keys.split(',')[0] || `词条 ${i + 1}`).trim();
           const content = String(item.content || item.entry || '').trim();
-          const isConstant = Boolean(item.constant || item.isConstant);
+          const isConstant = Boolean(item.constant || item.isConstant) || !keys.trim();
           return { id: `imp_${i + 1}`, title, keywords: keys || '常驻设定', content, isConstant };
         })
         .filter((e) => e.content.length > 0);
@@ -1868,19 +1871,30 @@
       const desc = String(node.description || '').trim();
       const personality = String(node.personality || '').trim();
       const scenario = String(node.scenario || '').trim();
+      const mesExample = String(node.mes_example || '').trim();
+      const systemPrompt = String(node.system_prompt || '').trim();
       const creatorNotes = String(node.creator_notes || node.title || '').trim();
       const tags = Array.isArray(node.tags) ? node.tags.map((t) => String(t).trim()).filter(Boolean) : [];
 
       // 判断是否包含真实的角色卡信息（区别于仅含 name + entries 的纯世界书）
       const looksLikeChar = Boolean(
-        name && (firstMes || personality || scenario || (rawObj.spec && String(rawObj.spec).includes('chara_card')))
+        name && (
+          firstMes ||
+          personality ||
+          scenario ||
+          mesExample ||
+          (rawObj.spec && String(rawObj.spec).toLowerCase().includes('chara_card')) ||
+          (node.character_book && desc)
+        )
       );
       if (!looksLikeChar) return null;
 
       const personaParts = [];
+      if (systemPrompt) personaParts.push(systemPrompt);
       if (desc) personaParts.push(desc);
-      if (personality) personaParts.push(`【性格特征】\n${personality}`);
-      if (scenario) personaParts.push(`【初始场景】\n${scenario}`);
+      if (personality) personaParts.push(`性格特征：${personality}`);
+      if (scenario) personaParts.push(`当前场景：${scenario}`);
+      if (mesExample) personaParts.push(`对话示例：\n${mesExample}`);
 
       return {
         name,
@@ -1984,37 +1998,90 @@
       }
     }
 
-    function importEntriesFromJsonFile(event) {
-      const file = event.target.files[0];
-      event.target.value = '';
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          const obj = JSON.parse(reader.result);
-          applyImportedJsonObject(obj, file.name);
-        } catch (err) {
-          toast('JSON 解析失败：' + err.message, 'err');
+    function applyParsedImportResult(res) {
+      if (!res || (!res.entries?.length && !res.bundledCharacter)) {
+        toast('未识别到有效的世界书词条或角色卡数据', 'err');
+        return false;
+      }
+
+      if (res.title && !document.getElementById('wb-title').value.trim()) {
+        document.getElementById('wb-title').value = res.title;
+      }
+      if (res.summary && !document.getElementById('wb-summary').value.trim()) {
+        document.getElementById('wb-summary').value = res.summary;
+      }
+      if (res.coverUrl && !document.getElementById('wb-cover-url').value.trim()) {
+        document.getElementById('wb-cover-url').value = res.coverUrl;
+      }
+      if (Array.isArray(res.tags) && res.tags.length) {
+        document.getElementById('wb-tags').value = res.tags.slice(0, 5).join(', ');
+      }
+
+      if (Array.isArray(res.entries) && res.entries.length) {
+        editingEntries = res.entries;
+        renderWbEntryInputs();
+      }
+
+      const bc = res.bundledCharacter;
+      if (bc && bc.name) {
+        document.getElementById('wb-has-char').checked = true;
+        document.getElementById('wb-char-name').value = bc.name || '';
+        document.getElementById('wb-char-title').value = bc.title || '';
+        if (bc.portraitUrl) {
+          document.getElementById('wb-char-portrait').value = bc.portraitUrl;
         }
-      };
-      reader.readAsText(file, 'utf-8');
+        document.getElementById('wb-char-opening').value = bc.openingMessage || '';
+        document.getElementById('wb-char-persona').value = bc.systemPersona || '';
+        toggleBundledCharBox();
+      }
+
+      const cnt = (res.entries || []).length;
+      if (res.sourceType === 'png_character_card') {
+        const suffix = res.autoGeneratedEntry
+          ? '（已自动提取原图封面/立绘并生成 1 条核心常驻词条）'
+          : `（已自动提取原图封面/立绘与 ${cnt} 条内嵌世界书词条）`;
+        toast(`已解析 PNG 角色卡「${bc?.name || res.title}」${suffix}`);
+      } else if (bc && bc.name) {
+        const suffix = res.autoGeneratedEntry
+          ? '并生成 1 条核心常驻词条'
+          : `与 ${cnt} 条世界书词条`;
+        toast(`已解析 JSON 角色卡「${bc.name}」${suffix}`);
+      } else {
+        toast(`已导入纯世界书，共 ${cnt} 条词条`);
+      }
+      return true;
     }
 
-    function handleQuickJsonImport(event) {
+    async function uploadAndParseImportFile(file, { openModalFirst = false } = {}) {
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const res = await api('/api/admin/worldbooks/parse-import', {
+          method: 'POST',
+          body: fd,
+        });
+        if (openModalFirst) {
+          openWorldbookModal('');
+        }
+        applyParsedImportResult(res);
+      } catch (err) {
+        toast(err.message || '文件解析失败', 'err');
+      }
+    }
+
+    function importEntriesFromFile(event) {
       const file = event.target.files[0];
       event.target.value = '';
       if (!file) return;
-      openWorldbookModal('');
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          const obj = JSON.parse(reader.result);
-          applyImportedJsonObject(obj, file.name);
-        } catch (err) {
-          toast('JSON 解析失败：' + err.message, 'err');
-        }
-      };
-      reader.readAsText(file, 'utf-8');
+      uploadAndParseImportFile(file, { openModalFirst: false });
+    }
+
+    function handleQuickImportFile(event) {
+      const file = event.target.files[0];
+      event.target.value = '';
+      if (!file) return;
+      uploadAndParseImportFile(file, { openModalFirst: true });
     }
 
     async function uploadImageToInput(event, targetInputId) {

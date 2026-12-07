@@ -12,6 +12,10 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import hash_password, require_admin_user
+from ..engine.card_parser import (
+    extract_png_chara_json,
+    normalize_character_card_dict,
+)
 from ..engine.model_context import infer_model_context_tokens
 from ..models.entities import (
     Character,
@@ -349,6 +353,262 @@ def admin_delete_worldbook(
     db.delete(wb)
     db.commit()
     return {"ok": True}
+
+
+def _extract_admin_import_entries(raw_obj: Any) -> List[Dict[str, Any]]:
+    """从纯 SillyTavern 世界书或角色卡内嵌 character_book 中提取标准化词条列表。"""
+    raw_entries: List[Any] = []
+    if isinstance(raw_obj, dict):
+        book_node: Any = raw_obj
+        if isinstance(raw_obj.get("data"), dict) and isinstance(
+            raw_obj["data"].get("character_book"), dict
+        ):
+            book_node = raw_obj["data"]["character_book"]
+        elif isinstance(raw_obj.get("character_book"), dict):
+            book_node = raw_obj["character_book"]
+
+        entries_field = book_node.get("entries") if isinstance(book_node, dict) else None
+        if isinstance(entries_field, dict):
+            raw_entries = list(entries_field.values())
+        elif isinstance(entries_field, list):
+            raw_entries = entries_field
+    elif isinstance(raw_obj, list):
+        raw_entries = raw_obj
+
+    normalized: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_entries):
+        if not isinstance(item, dict):
+            continue
+        if item.get("enabled") is False or bool(item.get("disable", False)):
+            continue
+        content = str(item.get("content") or item.get("entry") or "").strip()
+        if not content:
+            continue
+
+        raw_keys = (
+            item.get("keys")
+            if "keys" in item
+            else item.get("key", item.get("keywords", ""))
+        )
+        if isinstance(raw_keys, list):
+            keys_str = ", ".join(str(k).strip() for k in raw_keys if str(k).strip())
+        else:
+            keys_str = str(raw_keys or "").strip()
+
+        is_const = bool(item.get("constant") or item.get("isConstant")) or not keys_str
+        title = str(
+            item.get("comment")
+            or item.get("title")
+            or item.get("name")
+            or (keys_str.split(",")[0].strip() if keys_str else f"词条 {idx + 1}")
+        ).strip()
+
+        normalized.append(
+            {
+                "id": str(item.get("uid") or item.get("id") or f"imp_{idx + 1}"),
+                "title": title or f"词条 {idx + 1}",
+                "keywords": keys_str or "常驻设定",
+                "content": content,
+                "isConstant": is_const,
+            }
+        )
+    return normalized
+
+
+def _looks_like_character_card(raw_obj: Any, is_png: bool) -> bool:
+    """判断解析出的对象是否为 SillyTavern / Character Card V1/V2/V3 角色卡。"""
+    if not isinstance(raw_obj, dict):
+        return False
+    if is_png:
+        return True
+    node = raw_obj.get("data") if isinstance(raw_obj.get("data"), dict) else raw_obj
+    name = str(node.get("name") or "").strip()
+    if not name:
+        return False
+    spec = str(raw_obj.get("spec") or "").lower()
+    if "chara_card" in spec:
+        return True
+    has_char_fields = any(
+        str(node.get(k) or "").strip()
+        for k in ("first_mes", "firstMessage", "personality", "scenario", "mes_example")
+    )
+    if has_char_fields:
+        return True
+    # 若同时带有 character_book 与 description，也视为角色卡
+    if isinstance(node.get("character_book"), dict) and str(node.get("description") or "").strip():
+        return True
+    return False
+
+
+@router.post("/worldbooks/parse-import")
+async def admin_parse_worldbook_or_card_import(
+    file: UploadFile = File(...),
+    _: User = Depends(require_admin_user),
+):
+    """管理后台统一解析上传的 PNG 角色卡、JSON 角色卡（V1/V2/V3）或纯 SillyTavern 世界书 JSON。"""
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+
+    filename = file.filename or ""
+    lower_name = filename.lower()
+    is_png = lower_name.endswith(".png") or raw_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+    is_other_img = lower_name.endswith((".jpg", ".jpeg", ".webp")) or raw_bytes[:3] == b"\xff\xd8\xff"
+
+    saved_cover_url = ""
+    raw_obj: Any = None
+
+    if is_png:
+        raw_obj = extract_png_chara_json(raw_bytes)
+        if not raw_obj:
+            raise HTTPException(
+                status_code=400,
+                detail="该 PNG 图片中未检测到 Character Card V2/V3 角色卡数据（若经微信/QQ转发未勾选原图，会导致元数据丢失）",
+            )
+        # 将 PNG 原图保存到 uploads 目录，自动作为世界书封面与配套角色立绘
+        settings = get_settings()
+        upload_dir = Path(settings.upload_dir)
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        img_name = f"admin_card_{uuid.uuid4().hex[:14]}.png"
+        (upload_dir / img_name).write_bytes(raw_bytes)
+        saved_cover_url = f"/uploads/{img_name}"
+    elif is_other_img:
+        raise HTTPException(
+            status_code=400,
+            detail="检测到 JPG/WebP 图片而非原始 PNG 角色卡。微信/QQ保存时若未勾选「原图」会被转为 JPG 并清除角色卡数据，请上传原始 .png 文件",
+        )
+    else:
+        try:
+            raw_obj = json.loads(raw_bytes.decode("utf-8-sig"))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"无法识别的文件格式，请上传 .png 角色卡原图或有效 .json 文件（{exc}）",
+            ) from exc
+
+    entries = _extract_admin_import_entries(raw_obj)
+    bundled_character: Optional[Dict[str, Any]] = None
+    inferred_tags: List[str] = []
+    char_summary = ""
+
+    if _looks_like_character_card(raw_obj, is_png=is_png):
+        # 兼容部分第三方 JSON 使用 firstMessage 替代 first_mes
+        card_payload = raw_obj
+        if isinstance(raw_obj, dict):
+            node = raw_obj.get("data") if isinstance(raw_obj.get("data"), dict) else raw_obj
+            if not node.get("first_mes") and node.get("firstMessage"):
+                card_payload = json.loads(json.dumps(raw_obj, ensure_ascii=False))
+                target_node = (
+                    card_payload["data"]
+                    if isinstance(card_payload.get("data"), dict)
+                    else card_payload
+                )
+                target_node["first_mes"] = target_node.get("firstMessage", "")
+
+        try:
+            norm = normalize_character_card_dict(card_payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        # 若前面未从 character_book 提取到词条，兜底使用 card_parser 的内嵌词条
+        if not entries and norm.get("embedded_entries"):
+            entries = norm["embedded_entries"]
+
+        node = raw_obj.get("data") if isinstance(raw_obj.get("data"), dict) else raw_obj
+        char_summary = str(
+            node.get("creator_notes")
+            or node.get("description")
+            or node.get("scenario")
+            or norm.get("tagline")
+            or ""
+        ).strip()
+        inferred_tags = [t for t in (norm.get("tags") or []) if t and t != "导入角色"][:5]
+
+        bundled_character = {
+            "name": norm["name"],
+            "title": norm["title"] if norm["title"] != "导入酒馆角色" else f"{norm['name']} 配套角色",
+            "openingMessage": norm["opening_message"],
+            "systemPersona": norm["system_persona"],
+            "portraitUrl": saved_cover_url,
+            "tags": norm["tags"],
+        }
+
+    if not entries and not bundled_character:
+        raise HTTPException(
+            status_code=400,
+            detail="未在文件中识别到有效的世界书词条或角色卡数据",
+        )
+
+    auto_generated_entry = False
+    if not entries and bundled_character:
+        # 角色卡未附带 character_book 时，自动提炼 1 条核心常驻词条以便直接上架
+        entries = [
+            {
+                "id": "imp_char_core",
+                "title": f"{bundled_character['name']} 核心世界观设定",
+                "keywords": "常驻设定",
+                "content": (
+                    bundled_character["systemPersona"]
+                    or bundled_character["openingMessage"]
+                    or f"{bundled_character['name']} 角色核心设定。"
+                ),
+                "isConstant": True,
+            }
+        ]
+        auto_generated_entry = True
+
+    clean_stem = Path(filename).stem.strip() if filename else ""
+    book_name = ""
+    book_desc = ""
+    if isinstance(raw_obj, dict):
+        cb = (
+            raw_obj.get("data", {}).get("character_book")
+            if isinstance(raw_obj.get("data"), dict)
+            else raw_obj.get("character_book")
+        )
+        if isinstance(cb, dict):
+            book_name = str(cb.get("name") or "").strip()
+            book_desc = str(cb.get("description") or "").strip()
+
+    if book_name:
+        inferred_title = book_name
+    elif bundled_character:
+        inferred_title = f"{bundled_character['name']} 角色世界书"
+    elif isinstance(raw_obj, dict):
+        inferred_title = str(
+            raw_obj.get("name") or raw_obj.get("title") or clean_stem or ""
+        ).strip()
+    else:
+        inferred_title = clean_stem
+
+    inferred_summary = (
+        book_desc
+        or (
+            str(raw_obj.get("description") or raw_obj.get("summary") or "").strip()
+            if isinstance(raw_obj, dict) and not bundled_character
+            else ""
+        )
+        or char_summary
+    )[:240]
+
+    if is_png:
+        source_type = "png_character_card"
+    elif bundled_character:
+        source_type = "json_character_card"
+    else:
+        source_type = "json_worldbook"
+
+    return {
+        "sourceType": source_type,
+        "title": inferred_title,
+        "summary": inferred_summary,
+        "coverUrl": saved_cover_url,
+        "tags": inferred_tags,
+        "entries": entries,
+        "entriesCount": len(entries),
+        "autoGeneratedEntry": auto_generated_entry,
+        "bundledCharacter": bundled_character,
+    }
 
 
 # ───────────────────────── 3. 注册用户全生命周期管理 ─────────────────────────
