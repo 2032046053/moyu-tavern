@@ -23,6 +23,7 @@ from ..models.entities import (
     ChatSession,
     OfficialModel,
     RedeemVoucher,
+    SiteSetting,
     User,
     UserWorldbookDownload,
     VoucherRedemption,
@@ -628,6 +629,7 @@ def _serialize_admin_user(
         "statusText": u.status_text,
         "isAdmin": u.is_admin,
         "isActive": u.is_active,
+        "twoFactorEnabled": bool(u.totp_enabled),
         "walletBalance": round(float(u.wallet_balance or 0.0), 4),
         "llmChannelMode": u.llm_channel_mode or "custom",
         "hasCustomLlm": bool(u.custom_llm_api_key),
@@ -749,6 +751,23 @@ def admin_reset_user_password(
     if not target:
         raise HTTPException(status_code=404, detail="该用户不存在")
     target.password_hash = hash_password(req.newPassword)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/users/{user_id}/reset-2fa")
+def admin_reset_user_2fa(
+    user_id: str,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """管理员紧急为用户解绑关闭 2FA（用于用户丢失验证器手机且遗失备用码时）。"""
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="该用户不存在")
+    target.totp_enabled = False
+    target.totp_secret = ""
+    target.totp_backup_codes_json = "[]"
     db.commit()
     return {"ok": True}
 
@@ -1372,3 +1391,76 @@ def admin_delete_official_model(
     db.delete(m)
     db.commit()
     return {"ok": True}
+
+
+# ───────────────────────── 8. 站长 QQ 与官方 QQ 群配置 ─────────────────────────
+
+_COMMUNITY_SETTING_KEY = "community_contact"
+
+_DEFAULT_COMMUNITY_CONTACT: Dict[str, str] = {
+    "ownerQq": "",
+    "ownerQqName": "墨屿站长",
+    "qqGroupNumber": "",
+    "qqGroupName": "墨屿酒馆官方交流群",
+    "qqGroupJoinUrl": "",
+    "notice": "反馈建议、兑换券咨询或结识同好欢迎加群联系",
+}
+
+
+class AdminCommunityContactRequest(BaseModel):
+    ownerQq: str = Field(default="", max_length=40)
+    ownerQqName: str = Field(default="墨屿站长", max_length=60)
+    qqGroupNumber: str = Field(default="", max_length=40)
+    qqGroupName: str = Field(default="墨屿酒馆官方交流群", max_length=80)
+    qqGroupJoinUrl: str = Field(default="", max_length=512)
+    notice: str = Field(default="", max_length=300)
+
+
+def get_community_contact_dict(db: Session) -> Dict[str, str]:
+    row = db.get(SiteSetting, _COMMUNITY_SETTING_KEY)
+    result = dict(_DEFAULT_COMMUNITY_CONTACT)
+    if row and row.value_json:
+        try:
+            saved = json.loads(row.value_json)
+            if isinstance(saved, dict):
+                for k in _DEFAULT_COMMUNITY_CONTACT:
+                    if k in saved and saved[k] is not None:
+                        result[k] = str(saved[k]).strip()
+        except Exception:
+            pass
+    return result
+
+
+@router.get("/community-contact")
+def admin_get_community_contact(
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    return {"contact": get_community_contact_dict(db)}
+
+
+@router.put("/community-contact")
+def admin_update_community_contact(
+    req: AdminCommunityContactRequest,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    payload = {
+        "ownerQq": req.ownerQq.strip(),
+        "ownerQqName": req.ownerQqName.strip() or "墨屿站长",
+        "qqGroupNumber": req.qqGroupNumber.strip(),
+        "qqGroupName": req.qqGroupName.strip() or "墨屿酒馆官方交流群",
+        "qqGroupJoinUrl": req.qqGroupJoinUrl.strip(),
+        "notice": req.notice.strip(),
+    }
+    row = db.get(SiteSetting, _COMMUNITY_SETTING_KEY)
+    if not row:
+        row = SiteSetting(
+            key=_COMMUNITY_SETTING_KEY,
+            value_json=json.dumps(payload, ensure_ascii=False),
+        )
+        db.add(row)
+    else:
+        row.value_json = json.dumps(payload, ensure_ascii=False)
+    db.commit()
+    return {"contact": payload}

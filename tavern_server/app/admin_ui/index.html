@@ -761,6 +761,10 @@
           <label>登录密码</label>
           <input id="auth-password" class="input" type="password" required minlength="6" placeholder="请输入至少 6 位密码" />
         </div>
+        <div id="field-2fa" class="form-group hidden">
+          <label>双重验证动态码 (2FA)</label>
+          <input id="auth-2fa-code" class="input" type="text" placeholder="请输入 6 位动态验证码或 XXXX-XXXX 备用码" />
+        </div>
         <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-block">登录管理后台</button>
       </form>
 
@@ -803,6 +807,9 @@
           </button>
           <button class="nav-item" data-tab="llm" onclick="switchTab('llm')">
             <span>⚙️</span><span>全局模型网关</span>
+          </button>
+          <button class="nav-item" data-tab="community" onclick="switchTab('community')">
+            <span>💬</span><span>站长与QQ群</span>
           </button>
         </nav>
       </div>
@@ -1146,6 +1153,59 @@
             <div style="display:flex; gap:10px; align-items:center; margin-top:20px;">
               <button type="submit" class="btn btn-primary">保存并写入服务器配置</button>
               <button type="button" class="btn btn-danger" onclick="clearSystemLlmKey()">清空已存密钥</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- ────── Tab: 站长 QQ 与官方 QQ 群配置 ────── -->
+      <section id="view-community" class="hidden">
+        <div class="page-header">
+          <div>
+            <h2>站长 QQ 与官方 QQ 群配置</h2>
+            <p>配置后将实时同步至 APP / 网页端左侧抽屉，方便玩家一键复制号码、添加站长 QQ 或加入官方交流群</p>
+          </div>
+          <div>
+            <button class="btn btn-ghost" onclick="loadCommunityContact()">刷新配置</button>
+          </div>
+        </div>
+
+        <div class="table-card" style="padding: 24px; max-width: 700px;">
+          <form onsubmit="saveCommunityContact(event)">
+            <div class="grid-2">
+              <div class="form-group">
+                <label>站长 QQ 号（留空则前台隐藏站长卡片）</label>
+                <input id="comm-owner-qq" class="input" type="text" placeholder="例如：2032046053" />
+              </div>
+              <div class="form-group">
+                <label>站长称呼 / 展示名称</label>
+                <input id="comm-owner-name" class="input" type="text" placeholder="例如：墨屿站长" />
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label>官方 QQ 群号（留空则前台隐藏 QQ 群卡片）</label>
+                <input id="comm-group-num" class="input" type="text" placeholder="例如：123456789" />
+              </div>
+              <div class="form-group">
+                <label>官方 QQ 群名称</label>
+                <input id="comm-group-name" class="input" type="text" placeholder="例如：墨屿酒馆官方交流群" />
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>QQ 群一键加群链接（选填，可在 QQ 群分享获取 https://qm.qq.com/q/...）</label>
+              <input id="comm-group-url" class="input" type="text" placeholder="留空时用户也可一键复制群号前往 QQ 搜索加群" />
+            </div>
+
+            <div class="form-group">
+              <label>引导公告 / 底部说明</label>
+              <textarea id="comm-notice" class="textarea" style="min-height:76px;" placeholder="例如：反馈建议、兑换券咨询、分享角色卡或结识同好，欢迎加入官方交流群联系站长！"></textarea>
+            </div>
+
+            <div style="display:flex; gap:10px; align-items:center; margin-top:18px;">
+              <button type="submit" class="btn btn-primary">保存并同步至全站抽屉</button>
             </div>
           </form>
         </div>
@@ -1539,8 +1599,13 @@
     }
 
     /* ─────────────── 登录与会话恢复 ─────────────── */
+    let pendingAdmin2faToken = '';
+
     function switchAuthMode(mode) {
       authMode = mode;
+      pendingAdmin2faToken = '';
+      document.getElementById('field-2fa').classList.add('hidden');
+      document.getElementById('auth-2fa-code').value = '';
       document.getElementById('tab-btn-login').classList.toggle('active', mode === 'login');
       document.getElementById('tab-btn-init').classList.toggle('active', mode === 'register');
       document.getElementById('field-nickname').classList.toggle('hidden', mode !== 'register');
@@ -1553,20 +1618,49 @@
       const email = document.getElementById('auth-email').value.trim();
       const password = document.getElementById('auth-password').value;
       const nickname = document.getElementById('auth-nickname').value.trim() || '墨屿馆长';
+      const twoFaCode = document.getElementById('auth-2fa-code').value.trim();
 
       try {
-        const endpoint = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
-        const payload = authMode === 'login'
-          ? { email, password }
-          : { nickname, email, password };
-        const res = await api(endpoint, {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
+        let res;
+        if (pendingAdmin2faToken) {
+          if (!twoFaCode) {
+            toast('请输入 6 位动态验证码或备用恢复码', 'err');
+            return;
+          }
+          res = await api('/api/auth/login/verify-2fa', {
+            method: 'POST',
+            body: JSON.stringify({
+              twoFactorToken: pendingAdmin2faToken,
+              code: twoFaCode,
+            }),
+          });
+        } else {
+          const endpoint = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+          const payload = authMode === 'login'
+            ? { email, password }
+            : { nickname, email, password };
+          res = await api(endpoint, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+        }
+
+        if (res.requires2fa && res.twoFactorToken) {
+          pendingAdmin2faToken = res.twoFactorToken;
+          document.getElementById('field-2fa').classList.remove('hidden');
+          document.getElementById('auth-2fa-code').focus();
+          document.getElementById('auth-submit-btn').textContent = '验证 2FA 并登录后台';
+          toast('该管理员账号已开启 2FA，请输入动态验证码');
+          return;
+        }
+
         if (!res.user || !res.user.isAdmin) {
           toast('该账号不是管理员，请使用馆长管理员账号登录', 'err');
           return;
         }
+        pendingAdmin2faToken = '';
+        document.getElementById('field-2fa').classList.add('hidden');
+        document.getElementById('auth-2fa-code').value = '';
         localStorage.setItem(TOKEN_KEY, res.accessToken);
         currentAdmin = res.user;
         enterConsole();
@@ -1612,7 +1706,7 @@
       document.querySelectorAll('.nav-item').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.tab === tab);
       });
-      ['dashboard', 'worldbooks', 'users', 'finance', 'vouchers', 'official-models', 'llm'].forEach((t) => {
+      ['dashboard', 'worldbooks', 'users', 'finance', 'vouchers', 'official-models', 'llm', 'community'].forEach((t) => {
         document.getElementById(`view-${t}`).classList.toggle('hidden', t !== tab);
       });
       if (tab === 'dashboard') loadDashboard();
@@ -1622,6 +1716,7 @@
       if (tab === 'vouchers') loadVouchers();
       if (tab === 'official-models') loadOfficialModels();
       if (tab === 'llm') loadSystemLlm();
+      if (tab === 'community') loadCommunityContact();
     }
 
     /* ─────────────── 1. 数据概览 ─────────────── */
@@ -2220,6 +2315,14 @@
           ? '<span class="tag tag-pub">正常启用</span>'
           : '<span class="tag tag-blocked">已停用封禁</span>';
 
+        const twoFaTag = u.twoFactorEnabled
+          ? '<div style="margin-top:4px;"><span class="tag tag-pub" style="background:rgba(16,185,129,0.16); color:#34d399;">2FA 已开启</span></div>'
+          : '';
+
+        const reset2faBtn = u.twoFactorEnabled
+          ? `<button class="btn btn-warning btn-sm" onclick="resetUser2fa('${esc(u.id)}', '${esc(u.nickname)}')">重置 2FA</button>`
+          : '';
+
         const blockBtn = isSelf
           ? ''
           : u.isActive
@@ -2243,7 +2346,7 @@
               <div style="font-size:12px; color:var(--text-sub);">${esc(u.email)}</div>
             </td>
             <td>${roleTag}</td>
-            <td>${activeTag}</td>
+            <td>${activeTag}${twoFaTag}</td>
             <td style="font-size:12.5px; color:var(--text-sub);">
               <div style="color:#58e694; font-weight:700; margin-bottom:2px;">余额 ¥${Number(u.walletBalance || 0).toFixed(2)}</div>
               世界书 <b>${u.downloadedBooksCount}</b> 本 / 自建角色 <b>${u.customCharactersCount}</b> 位
@@ -2253,6 +2356,7 @@
               <div class="row-actions">
                 <button class="btn btn-success btn-sm" onclick="openWalletAdjustModal('${esc(u.id)}')">钱包调账</button>
                 ${blockBtn}
+                ${reset2faBtn}
                 <button class="btn btn-ghost btn-sm" onclick="openResetPwdModal('${esc(u.id)}', '${esc(u.nickname)}', '${esc(u.email)}')">重置密码</button>
                 ${adminBtn}
                 ${delBtn}
@@ -2261,6 +2365,17 @@
           </tr>
         `;
       }).join('');
+    }
+
+    async function resetUser2fa(userId, nickname) {
+      if (!confirm(`确定强制关闭并重置「${nickname}」的双重验证 (2FA) 吗？`)) return;
+      try {
+        await api(`/api/admin/users/${userId}/reset-2fa`, { method: 'POST' });
+        toast(`已为「${nickname}」重置关闭 2FA`);
+        loadUsers();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
     }
 
     async function toggleUserActive(userId, nextActive) {
@@ -2751,6 +2866,43 @@
         await api(`/api/admin/official-models/${id}`, { method: 'DELETE' });
         toast('官方模型已删除');
         loadOfficialModels();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    /* ─────────────── 8. 站长 QQ 与官方 QQ 群配置 ─────────────── */
+    async function loadCommunityContact() {
+      try {
+        const res = await api('/api/admin/community-contact');
+        const c = res.contact || {};
+        document.getElementById('comm-owner-qq').value = c.ownerQq || '';
+        document.getElementById('comm-owner-name').value = c.ownerQqName || '墨屿站长';
+        document.getElementById('comm-group-num').value = c.qqGroupNumber || '';
+        document.getElementById('comm-group-name').value = c.qqGroupName || '墨屿酒馆官方交流群';
+        document.getElementById('comm-group-url').value = c.qqGroupJoinUrl || '';
+        document.getElementById('comm-notice').value = c.notice || '';
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function saveCommunityContact(event) {
+      event.preventDefault();
+      const payload = {
+        ownerQq: document.getElementById('comm-owner-qq').value.trim(),
+        ownerQqName: document.getElementById('comm-owner-name').value.trim() || '墨屿站长',
+        qqGroupNumber: document.getElementById('comm-group-num').value.trim(),
+        qqGroupName: document.getElementById('comm-group-name').value.trim() || '墨屿酒馆官方交流群',
+        qqGroupJoinUrl: document.getElementById('comm-group-url').value.trim(),
+        notice: document.getElementById('comm-notice').value.trim(),
+      };
+      try {
+        await api('/api/admin/community-contact', {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        toast('站长 QQ 与官方 QQ 群配置已保存并实时同步到前台');
       } catch (err) {
         toast(err.message, 'err');
       }

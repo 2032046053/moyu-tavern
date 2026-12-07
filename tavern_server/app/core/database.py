@@ -56,6 +56,18 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE users ADD COLUMN official_model_id VARCHAR(48) NOT NULL DEFAULT ''")
                 )
+            if "totp_enabled" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN totp_enabled BOOLEAN NOT NULL DEFAULT 0")
+                )
+            if "totp_secret" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN totp_secret VARCHAR(64) NOT NULL DEFAULT ''")
+                )
+            if "totp_backup_codes_json" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN totp_backup_codes_json TEXT NOT NULL DEFAULT '[]'")
+                )
         if "worldbook_packages" in tables:
             wb_cols = {c["name"] for c in inspector.get_columns("worldbook_packages")}
             if "is_published" not in wb_cols:

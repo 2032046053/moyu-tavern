@@ -1,11 +1,15 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 import re
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from .api.admin_routes import router as admin_router
+from sqlalchemy.orm import Session
+from .api.admin_routes import (
+    get_community_contact_dict,
+    router as admin_router,
+)
 from .api.auth_routes import router as auth_router
 from .api.character_routes import router as character_router
 from .api.chat_routes import router as chat_router
@@ -13,7 +17,13 @@ from .api.preset_routes import router as preset_router
 from .api.wallet_routes import router as wallet_router
 from .api.worldbook_routes import router as worldbook_router
 from .core.config import get_settings
-from .core.database import Base, SessionLocal, engine, run_lightweight_migrations
+from .core.database import (
+    Base,
+    SessionLocal,
+    engine,
+    get_db,
+    run_lightweight_migrations,
+)
 from .services.seed_data import seed_defaults_if_empty
 
 
@@ -137,6 +147,11 @@ def create_app() -> FastAPI:
             "version": settings.app_version,
             "llmConfigured": bool(settings.llm_api_key.strip()),
         }
+
+    @app.get("/api/community/contact", tags=["system"])
+    def public_community_contact(db: Session = Depends(get_db)):
+        """公开获取站长 QQ 与官方 QQ 群配置（供 APP / 网页端抽屉实时展示）。"""
+        return {"contact": get_community_contact_dict(db)}
 
     # 独立网页版馆长管理后台（/admin）与统一站点图标，必须在 SPA 通配路由之前注册
     admin_ui_dir = Path(__file__).resolve().parent / "admin_ui"

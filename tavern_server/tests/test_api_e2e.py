@@ -955,3 +955,123 @@ async def test_full_tavern_backend_e2e_flow():
         )
         assert plain_png_res.status_code == 400
         assert "Character Card" in plain_png_res.json()["detail"]
+
+        # 15. 站长 QQ 与官方 QQ 群配置（管理后台更新 + 前台公开实时读取）
+        save_comm = await client.put(
+            "/api/admin/community-contact",
+            headers=admin_headers,
+            json={
+                "ownerQq": "2032046053",
+                "ownerQqName": "墨屿馆长",
+                "qqGroupNumber": "987654321",
+                "qqGroupName": "墨屿酒馆官方交流群",
+                "qqGroupJoinUrl": "https://qm.qq.com/q/example",
+                "notice": "欢迎加群交流角色卡与世界书",
+            },
+        )
+        assert save_comm.status_code == 200
+        assert save_comm.json()["contact"]["ownerQq"] == "2032046053"
+
+        # 普通用户无权修改
+        forbid_comm = await client.put(
+            "/api/admin/community-contact",
+            headers=player_new_headers,
+            json={"ownerQq": "111"},
+        )
+        assert forbid_comm.status_code == 403
+
+        # 公开接口实时可读最新站长 QQ 与群号
+        pub_comm = await client.get("/api/community/contact")
+        assert pub_comm.status_code == 200
+        comm_data = pub_comm.json()["contact"]
+        assert comm_data["ownerQq"] == "2032046053"
+        assert comm_data["qqGroupNumber"] == "987654321"
+        assert comm_data["qqGroupJoinUrl"] == "https://qm.qq.com/q/example"
+
+        # 16. 账号双重验证 (2FA / TOTP) 全链路测试
+        from app.core.security import generate_totp_code
+
+        tfa_setup = await client.post(
+            "/api/auth/2fa/setup",
+            headers=player_new_headers,
+        )
+        assert tfa_setup.status_code == 200
+        tfa_secret = tfa_setup.json()["secret"]
+        assert tfa_setup.json()["otpauthUri"].startswith("otpauth://totp/")
+
+        # 用实时生成的 6 位动态码开启 2FA
+        totp_now = generate_totp_code(tfa_secret)
+        tfa_enable = await client.post(
+            "/api/auth/2fa/enable",
+            headers=player_new_headers,
+            json={"code": totp_now},
+        )
+        assert tfa_enable.status_code == 200
+        assert tfa_enable.json()["user"]["twoFactorEnabled"] is True
+        backup_codes = tfa_enable.json()["backupCodes"]
+        assert len(backup_codes) == 8
+
+        # 开启 2FA 后登录应先返回 requires2fa 与临时挑战 token
+        login_step1 = await client.post(
+            "/api/auth/login",
+            json={
+                "email": "player@moyubooks.icu",
+                "password": "newuserpass456",
+            },
+        )
+        assert login_step1.status_code == 200
+        assert login_step1.json()["requires2fa"] is True
+        challenge_tok = login_step1.json()["twoFactorToken"]
+
+        # 临时挑战 token 绝不能直接访问正式受保护接口
+        spoof_me = await client.get(
+            "/api/auth/me",
+            headers={"Authorization": f"Bearer {challenge_tok}"},
+        )
+        assert spoof_me.status_code == 401
+
+        # 错误验证码应被拦截
+        bad_verify = await client.post(
+            "/api/auth/login/verify-2fa",
+            json={"twoFactorToken": challenge_tok, "code": "000000"},
+        )
+        assert bad_verify.status_code == 401
+
+        # 使用正确 6 位动态码完成登录
+        good_verify = await client.post(
+            "/api/auth/login/verify-2fa",
+            json={
+                "twoFactorToken": challenge_tok,
+                "code": generate_totp_code(tfa_secret),
+            },
+        )
+        assert good_verify.status_code == 200
+        assert good_verify.json()["accessToken"]
+
+        # 使用一次性备用恢复码登录（成功后该备用码立即作废，二次复用应失败）
+        first_backup = backup_codes[0]
+        backup_login = await client.post(
+            "/api/auth/login/verify-2fa",
+            json={"twoFactorToken": challenge_tok, "code": first_backup},
+        )
+        assert backup_login.status_code == 200
+        assert backup_login.json()["usedBackupCode"] is True
+        assert backup_login.json()["remainingBackupCodes"] == 7
+
+        reuse_backup = await client.post(
+            "/api/auth/login/verify-2fa",
+            json={"twoFactorToken": challenge_tok, "code": first_backup},
+        )
+        assert reuse_backup.status_code == 401
+
+        # 关闭 2FA（需当前密码 + 动态码）
+        disable_res = await client.post(
+            "/api/auth/2fa/disable",
+            headers=player_new_headers,
+            json={
+                "password": "newuserpass456",
+                "code": generate_totp_code(tfa_secret),
+            },
+        )
+        assert disable_res.status_code == 200
+        assert disable_res.json()["user"]["twoFactorEnabled"] is False

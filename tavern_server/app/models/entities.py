@@ -39,6 +39,11 @@ class User(Base):
     llm_channel_mode: Mapped[str] = mapped_column(String(20), default="custom")  # "official" | "custom"
     official_model_id: Mapped[str] = mapped_column(String(48), default="")
 
+    # 双重验证 (2FA / TOTP)
+    totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    totp_secret: Mapped[str] = mapped_column(String(64), default="")
+    totp_backup_codes_json: Mapped[str] = mapped_column(Text, default="[]")
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -205,4 +210,14 @@ class PromptPreset(Base):
     prompts_json: Mapped[str] = mapped_column(Text, default="[]")
     is_official: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class SiteSetting(Base):
+    """全站动态键值对配置表（如站长QQ、官方QQ群等由管理后台实时编辑的设置）。"""
+
+    __tablename__ = "site_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value_json: Mapped[str] = mapped_column(Text, default="{}")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

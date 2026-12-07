@@ -10,10 +10,17 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import (
+    build_otpauth_uri,
+    create_2fa_challenge_token,
     create_access_token,
+    decode_2fa_challenge_token,
+    generate_backup_codes,
+    generate_totp_secret,
     get_current_user,
+    hash_backup_code,
     hash_password,
     verify_password,
+    verify_totp_code,
 )
 from ..engine.model_context import infer_model_context_tokens
 from ..models.entities import User
@@ -30,6 +37,25 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+    totpCode: str = ""
+
+
+class Verify2faLoginRequest(BaseModel):
+    twoFactorToken: str
+    code: str
+
+
+class Enable2faRequest(BaseModel):
+    code: str
+
+
+class Disable2faRequest(BaseModel):
+    password: str
+    code: str
+
+
+class RegenerateBackupCodesRequest(BaseModel):
+    code: str
 
 
 class UpdateProfileRequest(BaseModel):
@@ -81,7 +107,38 @@ def _serialize_user(user: User) -> dict:
         "walletBalance": round(float(user.wallet_balance or 0.0), 4),
         "llmChannelMode": user.llm_channel_mode or "custom",
         "officialModelId": user.official_model_id or "",
+        "twoFactorEnabled": bool(user.totp_enabled),
     }
+
+
+def _load_backup_hashes(user: User) -> List[str]:
+    try:
+        arr = json.loads(user.totp_backup_codes_json or "[]")
+        if isinstance(arr, list):
+            return [str(x) for x in arr if str(x).strip()]
+    except Exception:
+        pass
+    return []
+
+
+def _verify_user_2fa_code(user: User, code: str, db: Session) -> tuple[bool, bool]:
+    """校验用户 6 位 TOTP 动态码或一次性备用恢复码。返回 (是否通过, 是否消耗了备用码)。"""
+    clean = (code or "").strip()
+    if not clean:
+        return False, False
+    if verify_totp_code(user.totp_secret, clean):
+        return True, False
+
+    # 校验备用恢复码（一次性核销）
+    hashes = _load_backup_hashes(user)
+    target_hash = hash_backup_code(clean)
+    for idx, h in enumerate(hashes):
+        if h == target_hash:
+            remaining = hashes[:idx] + hashes[idx + 1 :]
+            user.totp_backup_codes_json = json.dumps(remaining, ensure_ascii=False)
+            db.commit()
+            return True, True
+    return False, False
 
 
 @router.post("/register")
@@ -129,8 +186,161 @@ def login_user(req: LoginRequest, db: Session = Depends(get_db)):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="该账号已被管理员停用",
         )
+
+    if user.totp_enabled and user.totp_secret:
+        if not req.totpCode.strip():
+            return {
+                "requires2fa": True,
+                "twoFactorToken": create_2fa_challenge_token(user.id),
+                "message": "该账号已开启双重验证，请输入 6 位动态验证码或备用恢复码",
+            }
+        ok, used_backup = _verify_user_2fa_code(user, req.totpCode, db)
+        if not ok:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="动态验证码或备用恢复码不正确",
+            )
+        token = create_access_token(user.id)
+        return {
+            "accessToken": token,
+            "user": _serialize_user(user),
+            "usedBackupCode": used_backup,
+            "remainingBackupCodes": len(_load_backup_hashes(user)),
+        }
+
     token = create_access_token(user.id)
     return {"accessToken": token, "user": _serialize_user(user)}
+
+
+@router.post("/login/verify-2fa")
+def verify_2fa_login(req: Verify2faLoginRequest, db: Session = Depends(get_db)):
+    user_id = decode_2fa_challenge_token(req.twoFactorToken)
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="双重验证会话已过期，请重新输入账号密码登录",
+        )
+    user = db.get(User, user_id)
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="该账号不可用",
+        )
+    if not user.totp_enabled or not user.totp_secret:
+        token = create_access_token(user.id)
+        return {"accessToken": token, "user": _serialize_user(user)}
+
+    ok, used_backup = _verify_user_2fa_code(user, req.code, db)
+    if not ok:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="动态验证码或备用恢复码不正确，请重试",
+        )
+    token = create_access_token(user.id)
+    return {
+        "accessToken": token,
+        "user": _serialize_user(user),
+        "usedBackupCode": used_backup,
+        "remainingBackupCodes": len(_load_backup_hashes(user)),
+    }
+
+
+@router.get("/2fa/status")
+def get_2fa_status(current_user: User = Depends(get_current_user)):
+    return {
+        "enabled": bool(current_user.totp_enabled),
+        "remainingBackupCodes": len(_load_backup_hashes(current_user)),
+    }
+
+
+@router.post("/2fa/setup")
+def setup_2fa(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """生成新的 TOTP 密钥与 otpauth URI（用户验证 6 位动态码后才正式启用）。"""
+    if current_user.totp_enabled:
+        raise HTTPException(status_code=400, detail="当前账号已开启双重验证，请先关闭后再重新绑定")
+    secret = generate_totp_secret()
+    current_user.totp_secret = secret
+    db.commit()
+    return {
+        "secret": secret,
+        "issuer": "MoyuTavern",
+        "accountName": current_user.email,
+        "otpauthUri": build_otpauth_uri(secret, current_user.email, issuer="MoyuTavern"),
+    }
+
+
+@router.post("/2fa/enable")
+def enable_2fa(
+    req: Enable2faRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """验证 6 位 TOTP 动态码并正式启用双重验证，同时签发 8 组一次性备用恢复码。"""
+    if current_user.totp_enabled:
+        raise HTTPException(status_code=400, detail="当前账号已开启双重验证")
+    if not current_user.totp_secret:
+        raise HTTPException(status_code=400, detail="请先获取验证器密钥后再绑定")
+    if not verify_totp_code(current_user.totp_secret, req.code):
+        raise HTTPException(status_code=400, detail="6 位动态验证码不正确，请确认手机时间准确后重试")
+
+    backup_codes = generate_backup_codes(8)
+    current_user.totp_enabled = True
+    current_user.totp_backup_codes_json = json.dumps(
+        [hash_backup_code(c) for c in backup_codes],
+        ensure_ascii=False,
+    )
+    db.commit()
+    db.refresh(current_user)
+    return {
+        "ok": True,
+        "backupCodes": backup_codes,
+        "user": _serialize_user(current_user),
+    }
+
+
+@router.post("/2fa/disable")
+def disable_2fa(
+    req: Disable2faRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """核验当前密码 + 动态码（或备用码）后关闭双重验证。"""
+    if not current_user.totp_enabled:
+        raise HTTPException(status_code=400, detail="当前账号未开启双重验证")
+    if not verify_password(req.password, current_user.password_hash):
+        raise HTTPException(status_code=400, detail="当前登录密码不正确")
+    ok, _ = _verify_user_2fa_code(current_user, req.code, db)
+    if not ok:
+        raise HTTPException(status_code=400, detail="动态验证码或备用恢复码不正确")
+
+    current_user.totp_enabled = False
+    current_user.totp_secret = ""
+    current_user.totp_backup_codes_json = "[]"
+    db.commit()
+    db.refresh(current_user)
+    return {"ok": True, "user": _serialize_user(current_user)}
+
+
+@router.post("/2fa/regenerate-backup-codes")
+def regenerate_2fa_backup_codes(
+    req: RegenerateBackupCodesRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not current_user.totp_enabled or not current_user.totp_secret:
+        raise HTTPException(status_code=400, detail="当前账号尚未开启双重验证")
+    if not verify_totp_code(current_user.totp_secret, req.code):
+        raise HTTPException(status_code=400, detail="6 位动态验证码不正确")
+    backup_codes = generate_backup_codes(8)
+    current_user.totp_backup_codes_json = json.dumps(
+        [hash_backup_code(c) for c in backup_codes],
+        ensure_ascii=False,
+    )
+    db.commit()
+    return {"ok": True, "backupCodes": backup_codes}
 
 
 @router.get("/me")

@@ -7,6 +7,7 @@ import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/ios_pwa_install_guide.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../auth/presentation/change_password_sheet.dart';
+import '../../auth/presentation/two_factor_sheet.dart';
 import '../../auth/presentation/user_profile_sheet.dart';
 import 'custom_background_sheet.dart';
 import 'model_switcher_sheet.dart';
@@ -451,6 +452,36 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                   color: tokens.secondaryText,
                 ),
                 onTap: () => showUserProfileSheet(context),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: Icon(
+                  Icons.verified_user_outlined,
+                  color: user?.twoFactorEnabled == true
+                      ? const Color(0xFF10B981)
+                      : tokens.accent,
+                ),
+                title: Text(
+                  '双重验证 (2FA) 账号保护',
+                  style: TextStyle(fontSize: 14, color: tokens.primaryText),
+                ),
+                subtitle: Text(
+                  user?.twoFactorEnabled == true
+                      ? '已开启 TOTP 动态验证器保护'
+                      : '未开启 · 建议绑定验证器提升账号安全',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: user?.twoFactorEnabled == true
+                        ? const Color(0xFF10B981)
+                        : tokens.secondaryText,
+                  ),
+                ),
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  color: tokens.secondaryText,
+                ),
+                onTap: () => showTwoFactorSettingsSheet(context),
               ),
               ListTile(
                 contentPadding: EdgeInsets.zero,

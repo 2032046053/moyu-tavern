@@ -21,6 +21,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmController = TextEditingController();
+  final _totpController = TextEditingController();
 
   @override
   void dispose() {
@@ -28,6 +29,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
     _emailController.dispose();
     _passwordController.dispose();
     _confirmController.dispose();
+    _totpController.dispose();
     super.dispose();
   }
 
@@ -39,7 +41,13 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
 
   Future<void> _submit() async {
     FocusScope.of(context).unfocus();
+    final authState = ref.read(authControllerProvider);
     final notifier = ref.read(authControllerProvider.notifier);
+
+    if (authState.requires2fa) {
+      await notifier.verifyTwoFactorLogin(_totpController.text);
+      return;
+    }
 
     if (_isRegisterMode) {
       await notifier.register(
@@ -49,10 +57,13 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
         confirmPassword: _confirmController.text,
       );
     } else {
-      await notifier.login(
+      final ok = await notifier.login(
         email: _emailController.text,
         password: _passwordController.text,
       );
+      if (!ok && ref.read(authControllerProvider).requires2fa) {
+        _totpController.clear();
+      }
     }
   }
 
@@ -194,113 +205,153 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            // 登录 / 注册切换滑槽
-                            Container(
-                              padding: const EdgeInsets.all(4),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withOpacityCompat(
-                                  tokens.isDark ? 0.28 : 0.06,
-                                ),
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: Row(
+                            if (authState.requires2fa) ...[
+                              Row(
                                 children: [
-                                  Expanded(
-                                    child: _ModeTabButton(
-                                      label: '账号登录',
-                                      selected: !_isRegisterMode,
-                                      accent: tokens.accent,
-                                      onTap: () => _toggleMode(false),
-                                    ),
+                                  Icon(
+                                    Icons.verified_user_rounded,
+                                    size: 20,
+                                    color: tokens.accent,
                                   ),
+                                  const SizedBox(width: 8),
                                   Expanded(
-                                    child: _ModeTabButton(
-                                      label: '注册新旅人',
-                                      selected: _isRegisterMode,
-                                      accent: tokens.accent,
-                                      onTap: () => _toggleMode(true),
+                                    child: Text(
+                                      '双重验证 (2FA) 安全核验',
+                                      style: TextStyle(
+                                        fontSize: 15.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: tokens.primaryText,
+                                      ),
                                     ),
                                   ),
                                 ],
                               ),
-                            ),
-                            const SizedBox(height: 18),
-
-                            // 注册专属：酒馆昵称
-                            AnimatedSize(
-                              duration: const Duration(milliseconds: 220),
-                              curve: Curves.easeOutCubic,
-                              child: _isRegisterMode
-                                  ? Padding(
-                                      padding: const EdgeInsets.only(bottom: 13),
-                                      child: _GlassTextField(
-                                        controller: _nicknameController,
-                                        hintText: '酒馆昵称（对话中 {{user}} 的称呼）',
-                                        prefixIcon: Icons.badge_outlined,
-                                      ),
-                                    )
-                                  : const SizedBox.shrink(),
-                            ),
-
-                            // 邮箱输入
-                            _GlassTextField(
-                              controller: _emailController,
-                              hintText: '邮箱地址（如 name@moyubooks.icu）',
-                              prefixIcon: Icons.alternate_email_rounded,
-                              keyboardType: TextInputType.emailAddress,
-                            ),
-                            const SizedBox(height: 13),
-
-                            // 密码输入
-                            _GlassTextField(
-                              controller: _passwordController,
-                              hintText: '登录密码（至少 6 位）',
-                              prefixIcon: Icons.lock_outline_rounded,
-                              obscureText: _obscurePassword,
-                              suffixIcon: IconButton(
-                                icon: Icon(
-                                  _obscurePassword
-                                      ? Icons.visibility_off_outlined
-                                      : Icons.visibility_outlined,
-                                  size: 18,
+                              const SizedBox(height: 6),
+                              Text(
+                                '请打开手机验证器 APP（如 Google / Microsoft Authenticator / Apple 密码），输入 6 位动态验证码，或输入 8 位备用恢复码。',
+                                style: TextStyle(
+                                  fontSize: 12.2,
+                                  height: 1.5,
                                   color: tokens.secondaryText,
                                 ),
-                                onPressed: () => setState(
-                                  () => _obscurePassword = !_obscurePassword,
+                              ),
+                              const SizedBox(height: 14),
+                              _GlassTextField(
+                                controller: _totpController,
+                                hintText: '6 位动态验证码 或 XXXX-XXXX 备用码',
+                                prefixIcon: Icons.pin_outlined,
+                              ),
+                            ] else ...[
+                              // 登录 / 注册切换滑槽
+                              Container(
+                                padding: const EdgeInsets.all(4),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withOpacityCompat(
+                                    tokens.isDark ? 0.28 : 0.06,
+                                  ),
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: _ModeTabButton(
+                                        label: '账号登录',
+                                        selected: !_isRegisterMode,
+                                        accent: tokens.accent,
+                                        onTap: () => _toggleMode(false),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: _ModeTabButton(
+                                        label: '注册新旅人',
+                                        selected: _isRegisterMode,
+                                        accent: tokens.accent,
+                                        onTap: () => _toggleMode(true),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ),
+                              const SizedBox(height: 18),
 
-                            // 注册专属：确认密码
-                            AnimatedSize(
-                              duration: const Duration(milliseconds: 220),
-                              curve: Curves.easeOutCubic,
-                              child: _isRegisterMode
-                                  ? Padding(
-                                      padding: const EdgeInsets.only(top: 13),
-                                      child: _GlassTextField(
-                                        controller: _confirmController,
-                                        hintText: '再次确认密码',
-                                        prefixIcon:
-                                            Icons.verified_user_outlined,
-                                        obscureText: _obscureConfirm,
-                                        suffixIcon: IconButton(
-                                          icon: Icon(
-                                            _obscureConfirm
-                                                ? Icons.visibility_off_outlined
-                                                : Icons.visibility_outlined,
-                                            size: 18,
-                                            color: tokens.secondaryText,
-                                          ),
-                                          onPressed: () => setState(
-                                            () => _obscureConfirm =
-                                                !_obscureConfirm,
+                              // 注册专属：酒馆昵称
+                              AnimatedSize(
+                                duration: const Duration(milliseconds: 220),
+                                curve: Curves.easeOutCubic,
+                                child: _isRegisterMode
+                                    ? Padding(
+                                        padding:
+                                            const EdgeInsets.only(bottom: 13),
+                                        child: _GlassTextField(
+                                          controller: _nicknameController,
+                                          hintText: '酒馆昵称（对话中 {{user}} 的称呼）',
+                                          prefixIcon: Icons.badge_outlined,
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(),
+                              ),
+
+                              // 邮箱输入
+                              _GlassTextField(
+                                controller: _emailController,
+                                hintText: '邮箱地址（如 name@moyubooks.icu）',
+                                prefixIcon: Icons.alternate_email_rounded,
+                                keyboardType: TextInputType.emailAddress,
+                              ),
+                              const SizedBox(height: 13),
+
+                              // 密码输入
+                              _GlassTextField(
+                                controller: _passwordController,
+                                hintText: '登录密码（至少 6 位）',
+                                prefixIcon: Icons.lock_outline_rounded,
+                                obscureText: _obscurePassword,
+                                suffixIcon: IconButton(
+                                  icon: Icon(
+                                    _obscurePassword
+                                        ? Icons.visibility_off_outlined
+                                        : Icons.visibility_outlined,
+                                    size: 18,
+                                    color: tokens.secondaryText,
+                                  ),
+                                  onPressed: () => setState(
+                                    () => _obscurePassword = !_obscurePassword,
+                                  ),
+                                ),
+                              ),
+
+                              // 注册专属：确认密码
+                              AnimatedSize(
+                                duration: const Duration(milliseconds: 220),
+                                curve: Curves.easeOutCubic,
+                                child: _isRegisterMode
+                                    ? Padding(
+                                        padding: const EdgeInsets.only(top: 13),
+                                        child: _GlassTextField(
+                                          controller: _confirmController,
+                                          hintText: '再次确认密码',
+                                          prefixIcon:
+                                              Icons.verified_user_outlined,
+                                          obscureText: _obscureConfirm,
+                                          suffixIcon: IconButton(
+                                            icon: Icon(
+                                              _obscureConfirm
+                                                  ? Icons
+                                                      .visibility_off_outlined
+                                                  : Icons.visibility_outlined,
+                                              size: 18,
+                                              color: tokens.secondaryText,
+                                            ),
+                                            onPressed: () => setState(
+                                              () => _obscureConfirm =
+                                                  !_obscureConfirm,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    )
-                                  : const SizedBox.shrink(),
-                            ),
+                                      )
+                                    : const SizedBox.shrink(),
+                              ),
+                            ],
 
                             // 错误提示条
                             if (authState.errorMessage != null) ...[
@@ -353,9 +404,11 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                                         ),
                                       )
                                     : Text(
-                                        _isRegisterMode
-                                            ? '创建账号并推门入座'
-                                            : '进入墨屿酒馆',
+                                        authState.requires2fa
+                                            ? '验证并登录'
+                                            : (_isRegisterMode
+                                                ? '创建账号并推门入座'
+                                                : '进入墨屿酒馆'),
                                         style: const TextStyle(
                                           fontSize: 15,
                                           fontWeight: FontWeight.w600,
@@ -364,6 +417,24 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                                       ),
                               ),
                             ),
+                            if (authState.requires2fa) ...[
+                              const SizedBox(height: 6),
+                              TextButton(
+                                onPressed: () {
+                                  _totpController.clear();
+                                  ref
+                                      .read(authControllerProvider.notifier)
+                                      .cancelTwoFactorLogin();
+                                },
+                                child: Text(
+                                  '返回重新输入账号密码',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ),
+                            ],
 
                             const SizedBox(height: 12),
 

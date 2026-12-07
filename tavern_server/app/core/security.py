@@ -1,8 +1,12 @@
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import secrets
-from typing import Optional
+import struct
+import time
+from typing import List, Optional
+from urllib.parse import quote
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -67,9 +71,124 @@ def decode_access_token(token: str) -> Optional[str]:
             settings.jwt_secret,
             algorithms=[settings.jwt_algorithm],
         )
+        # 严格拒绝 2FA 临时挑战令牌冒充正式登录凭证
+        if payload.get("typ") == "2fa_challenge":
+            return None
         return str(payload.get("sub") or "") or None
     except jwt.PyJWTError:
         return None
+
+
+def create_2fa_challenge_token(user_id: str) -> str:
+    """签发 5 分钟有效的 2FA 登录二次验证临时令牌。"""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": user_id,
+        "typ": "2fa_challenge",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=5)).timestamp()),
+    }
+    return jwt.encode(
+        payload,
+        settings.jwt_secret,
+        algorithm=settings.jwt_algorithm,
+    )
+
+
+def decode_2fa_challenge_token(token: str) -> Optional[str]:
+    settings = get_settings()
+    try:
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=[settings.jwt_algorithm],
+        )
+        if payload.get("typ") != "2fa_challenge":
+            return None
+        return str(payload.get("sub") or "") or None
+    except jwt.PyJWTError:
+        return None
+
+
+# ───────────────────────── RFC 6238 TOTP (2FA) 引擎 ─────────────────────────
+
+
+def generate_totp_secret() -> str:
+    """生成 160-bit Base32 密钥（32 字符，兼容全部主流验证器 APP）。"""
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def build_otpauth_uri(
+    secret: str,
+    account_email: str,
+    issuer: str = "MoyuTavern",
+) -> str:
+    label = quote(f"{issuer}:{account_email}")
+    iss = quote(issuer)
+    return (
+        f"otpauth://totp/{label}?secret={secret}&issuer={iss}"
+        "&algorithm=SHA1&digits=6&period=30"
+    )
+
+
+def generate_totp_code(
+    secret: str,
+    for_time: Optional[int] = None,
+    period: int = 30,
+    digits: int = 6,
+) -> str:
+    cleaned = secret.strip().replace(" ", "").upper()
+    padded = cleaned + "=" * (-len(cleaned) % 8)
+    key = base64.b32decode(padded, casefold=True)
+    ts = int(time.time()) if for_time is None else int(for_time)
+    counter = ts // period
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = (
+        ((digest[offset] & 0x7F) << 24)
+        | ((digest[offset + 1] & 0xFF) << 16)
+        | ((digest[offset + 2] & 0xFF) << 8)
+        | (digest[offset + 3] & 0xFF)
+    )
+    return str(code_int % (10**digits)).zfill(digits)
+
+
+def verify_totp_code(
+    secret: str,
+    code: str,
+    valid_window: int = 1,
+    for_time: Optional[int] = None,
+) -> bool:
+    clean_code = "".join(ch for ch in (code or "") if ch.isdigit())
+    if len(clean_code) != 6 or not secret.strip():
+        return False
+    now_ts = int(time.time()) if for_time is None else int(for_time)
+    try:
+        for delta in range(-valid_window, valid_window + 1):
+            expected = generate_totp_code(secret, for_time=now_ts + delta * 30)
+            if hmac.compare_digest(clean_code, expected):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def generate_backup_codes(count: int = 8) -> List[str]:
+    """生成 8 组形如 XXXX-XXXX 的一次性备用恢复码（避开易混淆字符 0/O/1/I）。"""
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    codes: List[str] = []
+    for _ in range(count):
+        part1 = "".join(secrets.choice(alphabet) for _ in range(4))
+        part2 = "".join(secrets.choice(alphabet) for _ in range(4))
+        codes.append(f"{part1}-{part2}")
+    return codes
+
+
+def hash_backup_code(code: str) -> str:
+    normalized = "".join(ch for ch in (code or "").upper() if ch.isalnum())
+    return hashlib.sha256(f"moyu_2fa_backup:{normalized}".encode("utf-8")).hexdigest()
 
 
 def get_current_user(

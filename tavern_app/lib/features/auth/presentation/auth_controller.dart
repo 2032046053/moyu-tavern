@@ -53,6 +53,7 @@ class TavernUser {
     this.walletBalance = 0.0,
     this.llmChannelMode = 'custom',
     this.officialModelId = '',
+    this.twoFactorEnabled = false,
   });
 
   final String id;
@@ -70,6 +71,7 @@ class TavernUser {
   final double walletBalance;
   final String llmChannelMode;
   final String officialModelId;
+  final bool twoFactorEnabled;
 
   factory TavernUser.fromJson(Map<String, dynamic> json) {
     final rawAvatar = (json['avatarUrl'] ?? '').toString().trim();
@@ -97,6 +99,7 @@ class TavernUser {
       walletBalance: (json['walletBalance'] as num?)?.toDouble() ?? 0.0,
       llmChannelMode: (json['llmChannelMode'] ?? 'custom').toString(),
       officialModelId: (json['officialModelId'] ?? '').toString(),
+      twoFactorEnabled: json['twoFactorEnabled'] == true,
     );
   }
 
@@ -114,6 +117,7 @@ class TavernUser {
     double? walletBalance,
     String? llmChannelMode,
     String? officialModelId,
+    bool? twoFactorEnabled,
   }) {
     return TavernUser(
       id: id,
@@ -131,6 +135,7 @@ class TavernUser {
       walletBalance: walletBalance ?? this.walletBalance,
       llmChannelMode: llmChannelMode ?? this.llmChannelMode,
       officialModelId: officialModelId ?? this.officialModelId,
+      twoFactorEnabled: twoFactorEnabled ?? this.twoFactorEnabled,
     );
   }
 }
@@ -141,13 +146,17 @@ class AuthState {
     this.user,
     this.isSubmitting = false,
     this.errorMessage,
+    this.pending2faToken,
   });
 
   final TavernUser? user;
   final bool isSubmitting;
   final String? errorMessage;
+  final String? pending2faToken;
 
   bool get isAuthenticated => user != null;
+  bool get requires2fa =>
+      pending2faToken != null && pending2faToken!.isNotEmpty;
 
   AuthState copyWith({
     TavernUser? user,
@@ -155,11 +164,16 @@ class AuthState {
     bool? isSubmitting,
     String? errorMessage,
     bool clearError = false,
+    String? pending2faToken,
+    bool clearPending2fa = false,
   }) {
     return AuthState(
       user: clearUser ? null : (user ?? this.user),
       isSubmitting: isSubmitting ?? this.isSubmitting,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      pending2faToken: clearPending2fa
+          ? null
+          : (pending2faToken ?? this.pending2faToken),
     );
   }
 }
@@ -226,12 +240,25 @@ class AuthController extends Notifier<AuthState> {
       return false;
     }
 
-    state = state.copyWith(isSubmitting: true, clearError: true);
+    state = state.copyWith(
+      isSubmitting: true,
+      clearError: true,
+      clearPending2fa: true,
+    );
     try {
       final res = await TavernApiClient.instance.postJson('/api/auth/login', {
         'email': cleanEmail,
         'password': password,
       });
+      if (res['requires2fa'] == true) {
+        final challenge = (res['twoFactorToken'] ?? '').toString();
+        state = state.copyWith(
+          isSubmitting: false,
+          pending2faToken: challenge,
+          clearError: true,
+        );
+        return false;
+      }
       final token = (res['accessToken'] ?? '').toString();
       final userMap = res['user'] as Map<String, dynamic>;
       await _persistToken(token);
@@ -247,6 +274,123 @@ class AuthController extends Notifier<AuthState> {
         errorMessage: '无法连接服务器，请检查网络 ($e)',
       );
       return false;
+    }
+  }
+
+  Future<bool> verifyTwoFactorLogin(String code) async {
+    final challenge = state.pending2faToken ?? '';
+    if (challenge.isEmpty) {
+      state = state.copyWith(errorMessage: '验证会话已失效，请重新登录');
+      return false;
+    }
+    final cleanCode = code.trim();
+    if (cleanCode.isEmpty) {
+      state = state.copyWith(errorMessage: '请输入 6 位动态验证码或备用恢复码');
+      return false;
+    }
+
+    state = state.copyWith(isSubmitting: true, clearError: true);
+    try {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/auth/login/verify-2fa',
+        {
+          'twoFactorToken': challenge,
+          'code': cleanCode,
+        },
+      );
+      final token = (res['accessToken'] ?? '').toString();
+      final userMap = res['user'] as Map<String, dynamic>;
+      await _persistToken(token);
+      state = AuthState(user: TavernUser.fromJson(userMap));
+      _syncRemoteCatalogs();
+      return true;
+    } on ApiException catch (e) {
+      state = state.copyWith(isSubmitting: false, errorMessage: e.message);
+      return false;
+    } catch (e) {
+      state = state.copyWith(
+        isSubmitting: false,
+        errorMessage: '双重验证失败，请检查网络 ($e)',
+      );
+      return false;
+    }
+  }
+
+  void cancelTwoFactorLogin() {
+    state = state.copyWith(clearPending2fa: true, clearError: true);
+  }
+
+  Future<({Map<String, dynamic>? data, String? error})> setupTwoFactor() async {
+    try {
+      final res = await TavernApiClient.instance.postJson('/api/auth/2fa/setup', {});
+      return (data: res, error: null);
+    } on ApiException catch (e) {
+      return (data: null, error: e.message);
+    } catch (e) {
+      return (data: null, error: '请求失败：$e');
+    }
+  }
+
+  Future<({List<String>? backupCodes, String? error})> enableTwoFactor(
+    String code,
+  ) async {
+    try {
+      final res = await TavernApiClient.instance.postJson('/api/auth/2fa/enable', {
+        'code': code.trim(),
+      });
+      final userMap = res['user'];
+      if (userMap is Map<String, dynamic>) {
+        state = state.copyWith(user: TavernUser.fromJson(userMap));
+      }
+      final rawCodes = res['backupCodes'];
+      final codes = rawCodes is List
+          ? rawCodes.map((e) => e.toString()).toList()
+          : const <String>[];
+      return (backupCodes: codes, error: null);
+    } on ApiException catch (e) {
+      return (backupCodes: null, error: e.message);
+    } catch (e) {
+      return (backupCodes: null, error: '开启 2FA 失败：$e');
+    }
+  }
+
+  Future<String?> disableTwoFactor({
+    required String password,
+    required String code,
+  }) async {
+    try {
+      final res = await TavernApiClient.instance.postJson('/api/auth/2fa/disable', {
+        'password': password,
+        'code': code.trim(),
+      });
+      final userMap = res['user'];
+      if (userMap is Map<String, dynamic>) {
+        state = state.copyWith(user: TavernUser.fromJson(userMap));
+      }
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return '关闭 2FA 失败：$e';
+    }
+  }
+
+  Future<({List<String>? backupCodes, String? error})>
+      regenerateTwoFactorBackupCodes(String code) async {
+    try {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/auth/2fa/regenerate-backup-codes',
+        {'code': code.trim()},
+      );
+      final rawCodes = res['backupCodes'];
+      final codes = rawCodes is List
+          ? rawCodes.map((e) => e.toString()).toList()
+          : const <String>[];
+      return (backupCodes: codes, error: null);
+    } on ApiException catch (e) {
+      return (backupCodes: null, error: e.message);
+    } catch (e) {
+      return (backupCodes: null, error: '重新生成恢复码失败：$e');
     }
   }
 

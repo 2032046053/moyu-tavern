@@ -5,7 +5,9 @@ import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../auth/presentation/auth_controller.dart';
 import '../../../auth/presentation/change_password_sheet.dart';
+import '../../../auth/presentation/two_factor_sheet.dart';
 import '../../../auth/presentation/user_profile_sheet.dart';
+import '../../../settings/presentation/community_contact_sheet.dart';
 import '../../data/mock_character_repository.dart';
 
 /// B站个性装扮头图 + QQ 左侧个人中心抽屉融合版
@@ -23,6 +25,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
     final prefs = ref.watch(uiPreferencesProvider);
     final user = ref.watch(authControllerProvider).user;
     final tavernCount = ref.watch(characterListProvider).length;
+    final communityContact = ref.watch(communityContactProvider).valueOrNull;
 
     return Drawer(
       width: MediaQuery.sizeOf(context).width * 0.86,
@@ -411,6 +414,20 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     },
                   ),
                   _DrawerMenuItem(
+                    icon: Icons.verified_user_rounded,
+                    iconColor: user?.twoFactorEnabled == true
+                        ? const Color(0xFF10B981)
+                        : const Color(0xFF6366F1),
+                    title: '双重验证 (2FA)',
+                    subtitle: user?.twoFactorEnabled == true
+                        ? '已开启 TOTP 动态码保护'
+                        : '绑定验证器 APP，防止账号被盗',
+                    onTap: () {
+                      Navigator.pop(context);
+                      showTwoFactorSettingsSheet(context);
+                    },
+                  ),
+                  _DrawerMenuItem(
                     icon: Icons.lock_reset_rounded,
                     iconColor: const Color(0xFF10B981),
                     title: '修改登录密码',
@@ -418,6 +435,17 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     onTap: () {
                       Navigator.pop(context);
                       showChangePasswordSheet(context);
+                    },
+                  ),
+                  _DrawerMenuItem(
+                    icon: Icons.groups_rounded,
+                    iconColor: const Color(0xFF0EA5E9),
+                    title: '站长 QQ 与官方 QQ 群',
+                    subtitle: communityContact?.drawerSubtitle ??
+                        '加官方交流群 · 联系站长反馈建议',
+                    onTap: () {
+                      Navigator.pop(context);
+                      showCommunityContactSheet(context, ref);
                     },
                   ),
                   _DrawerMenuItem(
