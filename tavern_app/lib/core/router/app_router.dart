@@ -8,6 +8,7 @@ import '../../features/characters/presentation/create_tavern_screen.dart';
 import '../../features/chat/presentation/chat_screen.dart';
 import '../../features/presets/presentation/preset_manager_screen.dart';
 import '../../features/settings/presentation/app_settings_screen.dart';
+import '../../features/settings/presentation/new_player_guide_screen.dart';
 import '../../features/wallet/presentation/wallet_screen.dart';
 import '../../features/worldbook/presentation/import_worldbook_screen.dart';
 
@@ -58,6 +59,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/settings',
         name: 'settings',
         builder: (context, state) => const AppSettingsScreen(),
+      ),
+      GoRoute(
+        path: '/guide',
+        name: 'guide',
+        builder: (context, state) => const NewPlayerGuideScreen(),
       ),
       GoRoute(
         path: '/wallet',

@@ -421,6 +421,16 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     },
                   ),
                   _DrawerMenuItem(
+                    icon: Icons.menu_book_rounded,
+                    iconColor: const Color(0xFF06B6D4),
+                    title: '新手指南与使用说明书',
+                    subtitle: '3 分钟上手 · 角色卡导入 · 省费秘诀与 FAQ',
+                    onTap: () {
+                      Navigator.pop(context);
+                      context.push('/guide');
+                    },
+                  ),
+                  _DrawerMenuItem(
                     icon: Icons.tune_rounded,
                     iconColor: const Color(0xFF6366F1),
                     title: '外观与全局设置',

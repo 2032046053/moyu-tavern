@@ -409,9 +409,31 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
 
           // 4. 账号与安全管理
           _SettingsGroupCard(
-            title: '账号与安全',
+            title: '帮助、账号与安全',
             blur: prefs.glassBlur,
             children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: Icon(Icons.menu_book_rounded, color: tokens.accent),
+                title: Text(
+                  '墨屿酒馆 · 新手指南与使用说明书',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                subtitle: Text(
+                  '3 分钟快速开玩、角色卡/世界书防踩坑与省费 FAQ',
+                  style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                ),
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  color: tokens.secondaryText,
+                ),
+                onTap: () => context.push('/guide'),
+              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 dense: true,
