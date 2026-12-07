@@ -270,37 +270,97 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
 
           const SizedBox(height: 16),
 
-          // 2. 视觉风格偏好选择
+          // 2. 视觉风格偏好选择（支持随时在设置里切换账号性别并跳转对应主题与图标）
           _SettingsGroupCard(
-            title: '主题与视觉风格',
+            title: user?.gender == 'female'
+                ? '主题与视觉风格（女生专属 · 心动男神）'
+                : user?.gender == 'male'
+                    ? '主题与视觉风格（男生专属 · 少女与经典）'
+                    : '主题与视觉风格',
             blur: prefs.glassBlur,
-            children: TavernThemePreset.values.map((preset) {
-              final selected = prefs.preset == preset;
-              return ListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                leading: Icon(
-                  selected
-                      ? Icons.radio_button_checked_rounded
-                      : Icons.radio_button_off_rounded,
-                  color: selected ? tokens.accent : tokens.secondaryText,
-                  size: 20,
+            children: [
+              Text(
+                '账号性别与主题分区（切换后自动跳转对应风格与 APP 图标）',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: tokens.secondaryText,
                 ),
-                title: Text(
-                  preset.label,
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                    color: tokens.primaryText,
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(
+                    value: 'male',
+                    label: Text('男生', style: TextStyle(fontSize: 12.5)),
+                    icon: Icon(Icons.male_rounded, size: 16),
                   ),
-                ),
-                subtitle: Text(
-                  preset.subtitle,
-                  style: TextStyle(fontSize: 12, color: tokens.secondaryText),
-                ),
-                onTap: () => prefsNotifier.setPreset(preset),
-              );
-            }).toList(),
+                  ButtonSegment(
+                    value: 'female',
+                    label: Text('女生', style: TextStyle(fontSize: 12.5)),
+                    icon: Icon(Icons.female_rounded, size: 16),
+                  ),
+                  ButtonSegment(
+                    value: '',
+                    label: Text('全部', style: TextStyle(fontSize: 12.5)),
+                    icon: Icon(Icons.auto_awesome_outlined, size: 15),
+                  ),
+                ],
+                selected: {
+                  (user?.gender == 'male' || user?.gender == 'female')
+                      ? user!.gender
+                      : '',
+                },
+                onSelectionChanged: (selected) async {
+                  final nextGender = selected.first;
+                  final err = await ref
+                      .read(authControllerProvider.notifier)
+                      .updateGender(nextGender);
+                  if (!context.mounted) return;
+                  final label = nextGender == 'female'
+                      ? '已切换为「女生 · 心动男神主题与金发帅哥图标」'
+                      : nextGender == 'male'
+                          ? '已切换为「男生 · 少女与经典主题」'
+                          : '已切换为「显示全部 16 套主题」';
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(err ?? label)),
+                  );
+                },
+              ),
+              const Divider(height: 20),
+              ...TavernThemePreset.values.where((preset) {
+                if (user?.gender == 'female') return preset.isHusbandTheme;
+                if (user?.gender == 'male') return !preset.isHusbandTheme;
+                return true;
+              }).map((preset) {
+                final selected = prefs.preset == preset;
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  leading: Icon(
+                    selected
+                        ? Icons.radio_button_checked_rounded
+                        : Icons.radio_button_off_rounded,
+                    color: selected ? tokens.accent : tokens.secondaryText,
+                    size: 20,
+                  ),
+                  title: Text(
+                    preset.label,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight:
+                          selected ? FontWeight.w600 : FontWeight.w400,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                  subtitle: Text(
+                    preset.subtitle,
+                    style:
+                        TextStyle(fontSize: 12, color: tokens.secondaryText),
+                  ),
+                  onTap: () => prefsNotifier.setPreset(preset),
+                );
+              }),
+            ],
           ),
 
           const SizedBox(height: 16),
@@ -334,11 +394,112 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                 ),
                 onTap: () => showCustomBackgroundSheet(context),
               ),
-              if (kIsWeb)
+              const Divider(height: 18),
+              // 切换应用图标（金发少女默认款 / 金发二次元帅哥心动款）
+              Text(
+                '切换应用图标 (APP Icon)',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: tokens.primaryText,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '网页端点击后实时切换浏览器标签页图标，应用内登录徽章同步联动',
+                style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: AppIconStyle.values.map((style) {
+                  final selected = prefs.appIconStyle == style;
+                  return Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        right: style == AppIconStyle.values.first ? 10 : 0,
+                      ),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () {
+                          prefsNotifier.setAppIconStyle(style);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('已切换应用图标为「${style.label}」'),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? tokens.accent.withOpacityCompat(0.12)
+                                : tokens.surfaceGlass,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: selected
+                                  ? tokens.accent
+                                  : tokens.glassBorder,
+                              width: selected ? 1.6 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(11),
+                                child: Image.asset(
+                                  style.previewAsset,
+                                  width: 44,
+                                  height: 44,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      style.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      selected ? '使用中 ✓' : '点击切换',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: selected
+                                            ? FontWeight.w700
+                                            : FontWeight.w400,
+                                        color: selected
+                                            ? tokens.accent
+                                            : tokens.secondaryText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+              if (kIsWeb) ...[
+                const Divider(height: 18),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   dense: true,
-                  leading: Icon(Icons.phone_iphone_rounded, color: tokens.accent),
+                  leading:
+                      Icon(Icons.phone_iphone_rounded, color: tokens.accent),
                   title: Text(
                     '安装到 iPhone / iPad 桌面（iOS 全屏 APP）',
                     style: TextStyle(
@@ -349,7 +510,8 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                   ),
                   subtitle: Text(
                     '查看 Safari 添加到主屏幕 3 步指南，免签名、永不过期',
-                    style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                    style:
+                        TextStyle(fontSize: 12, color: tokens.secondaryText),
                   ),
                   trailing: Icon(
                     Icons.chevron_right_rounded,
@@ -357,6 +519,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                   ),
                   onTap: () => showIosPwaInstallGuideSheet(context),
                 ),
+              ],
               const Divider(height: 18),
               SegmentedButton<ReadingMode>(
                 segments: const [

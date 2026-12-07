@@ -2,19 +2,40 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
+import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
 import 'custom_background_sheet.dart';
 
 /// B站个性装扮风：全方位二次元主题装扮屋
 /// 每套主题同步特化：首页插画横幅、背景色纹、头像框挂件、粉丝编号铭牌与全局气泡配色
-class ThemeGarbStoreView extends ConsumerWidget {
+class ThemeGarbStoreView extends ConsumerStatefulWidget {
   const ThemeGarbStoreView({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ThemeGarbStoreView> createState() => _ThemeGarbStoreViewState();
+}
+
+class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
+  String? _manualCategory; // 用户手动切换的分类覆盖；null 表示自动跟随账号性别隔开展示
+
+  @override
+  Widget build(BuildContext context) {
     final activeTokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
     final user = ref.watch(authControllerProvider).user;
+    final gender = user?.gender ?? '';
+
+    // 按账号性别自动隔离默认展示：女生默认只看心动男神，男生默认只看二次元少女/经典
+    final defaultCategory = gender == 'female'
+        ? 'husband'
+        : (gender == 'male' ? 'girl' : 'all');
+    final activeCategory = _manualCategory ?? defaultCategory;
+
+    final filteredPresets = TavernThemePreset.values.where((preset) {
+      if (activeCategory == 'husband') return preset.isHusbandTheme;
+      if (activeCategory == 'girl') return !preset.isHusbandTheme;
+      return true;
+    }).toList();
 
     return ListView(
       physics: const BouncingScrollPhysics(),
@@ -32,7 +53,11 @@ class ThemeGarbStoreView extends ConsumerWidget {
               const SizedBox(width: 7),
               Expanded(
                 child: Text(
-                  '选择二次元特化装扮（全站背景、挂件与气泡联动换肤）',
+                  gender == 'female'
+                      ? '已为你专属甄选「心动男神」装扮系列（支持全站特效换肤）'
+                      : gender == 'male'
+                          ? '已为你专属甄选「二次元少女 / 经典」装扮系列'
+                          : '选择二次元特化装扮（全站背景、挂件与气泡联动换肤）',
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
@@ -45,7 +70,7 @@ class ThemeGarbStoreView extends ConsumerWidget {
         ),
         // 自定义背景快捷入口卡片（支持自定义首页背景与全局聊天室背景）
         Padding(
-          padding: const EdgeInsets.only(bottom: 16),
+          padding: const EdgeInsets.only(bottom: 12),
           child: _CustomBackgroundBannerCard(
             prefs: prefs,
             onTapHome: () => showCustomBackgroundSheet(
@@ -58,7 +83,46 @@ class ThemeGarbStoreView extends ConsumerWidget {
             ),
           ),
         ),
-        ...TavernThemePreset.values.map((preset) {
+        // 分类筛选胶囊：按性别默认隔开，也支持按需切换查看全部
+        Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final item in gender == 'female'
+                  ? const [
+                      (key: 'husband', label: '女生专属 · 心动男神 (7)'),
+                      (key: 'all', label: '全部装扮'),
+                    ]
+                  : gender == 'male'
+                      ? const [
+                          (key: 'girl', label: '男生专属 · 少女/经典 (9)'),
+                          (key: 'all', label: '全部装扮'),
+                        ]
+                      : const [
+                          (key: 'all', label: '全部装扮'),
+                          (key: 'husband', label: '心动男神 (7)'),
+                          (key: 'girl', label: '二次元少女 / 经典'),
+                        ])
+                ChoiceChip(
+                  label: Text(
+                    item.label,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: activeCategory == item.key
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                    ),
+                  ),
+                  selected: activeCategory == item.key,
+                  selectedColor: activeTokens.accent.withOpacityCompat(0.20),
+                  onSelected: (_) => setState(() => _manualCategory = item.key),
+                ),
+            ],
+          ),
+        ),
+        ...filteredPresets.map((preset) {
           final isEquipped = prefs.preset == preset;
           final previewTokens = tokensForPreset(preset);
           return Padding(
@@ -166,6 +230,41 @@ class _GarbSkinCard extends StatelessWidget {
                         Colors.black.withOpacityCompat(0.54),
                         Colors.black.withOpacityCompat(0.82),
                       ],
+                    ),
+                  ),
+                ),
+                // 皮肤专属动态粒子氛围特效预览
+                ThemeAmbientOverlay(
+                  effectType: preset.ambientEffect,
+                  primaryColor: previewTokens.accent,
+                  secondaryColor: previewTokens.secondaryAccent,
+                  particleCount: 10,
+                  isDark: true,
+                ),
+                // 右上角专属特效徽标胶囊
+                Positioned(
+                  top: 10,
+                  right: 10,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withOpacityCompat(0.46),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Colors.white.withOpacityCompat(0.24),
+                        width: 0.7,
+                      ),
+                    ),
+                    child: Text(
+                      preset.effectBadgeLabel,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
                 ),

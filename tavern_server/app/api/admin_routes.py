@@ -83,6 +83,7 @@ class AdminUpsertWorldbookRequest(BaseModel):
     entries: List[AdminWorldbookEntry]
     bundledCharacter: Optional[AdminBundledCharacter] = None
     isPublished: bool = True
+    targetGender: str = "male"  # "male" | "female" | "all"
 
 
 class AdminTogglePublishRequest(BaseModel):
@@ -189,8 +190,14 @@ def _serialize_admin_wb(wb: WorldbookPackage) -> Dict[str, Any]:
         "downloadsCount": wb.downloads_count,
         "isOfficial": wb.is_official,
         "isPublished": wb.is_published,
+        "targetGender": (wb.target_gender or "male"),
         "createdAt": wb.created_at.isoformat(),
     }
+
+
+def _normalize_target_gender(raw: str) -> str:
+    clean = (raw or "").strip().lower()
+    return clean if clean in ("male", "female", "all") else "male"
 
 
 def _build_bundled_char_json(
@@ -235,6 +242,7 @@ def _normalize_entries(entries: List[AdminWorldbookEntry]) -> List[Dict[str, Any
 def admin_list_worldbooks(
     q: str = Query(default=""),
     publish_status: str = Query(default="all"),  # all | published | unpublished
+    target_gender: str = Query(default="all"),  # all | male | female
     _: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
@@ -247,6 +255,11 @@ def admin_list_worldbooks(
         stmt = stmt.where(WorldbookPackage.is_published.is_(True))
     elif publish_status == "unpublished":
         stmt = stmt.where(WorldbookPackage.is_published.is_(False))
+
+    if target_gender == "male":
+        stmt = stmt.where(WorldbookPackage.target_gender == "male")
+    elif target_gender == "female":
+        stmt = stmt.where(WorldbookPackage.target_gender == "female")
 
     keyword = q.strip()
     if keyword:
@@ -285,6 +298,7 @@ def admin_create_worldbook(
         downloads_count=0,
         is_official=True,
         is_published=req.isPublished,
+        target_gender=_normalize_target_gender(req.targetGender),
     )
     db.add(wb)
     db.commit()
@@ -314,6 +328,7 @@ def admin_update_worldbook(
     wb.entries_json = json.dumps(_normalize_entries(req.entries), ensure_ascii=False)
     wb.bundled_character_json = _build_bundled_char_json(req)
     wb.is_published = req.isPublished
+    wb.target_gender = _normalize_target_gender(req.targetGender)
 
     db.commit()
     db.refresh(wb)

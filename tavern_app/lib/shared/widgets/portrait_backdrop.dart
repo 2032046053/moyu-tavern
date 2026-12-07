@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme/tavern_theme.dart';
 import '../../features/characters/domain/character.dart';
 import 'tavern_portrait_image.dart';
+import 'theme_ambient_effects.dart';
 
 /// 全屏角色立绘 / 用户自定义背景氛围底衬组件
 /// - 若用户设置了自定义聊天背景：无论浅色还是暗黑主题均渲染该自定义背景，并叠加自适应可读性柔化遮罩
@@ -13,11 +14,13 @@ class PortraitBackdrop extends StatelessWidget {
     required this.dimOpacity,
     required this.child,
     this.customBackgroundUrl,
+    this.ambientEffect = ThemeAmbientEffectType.none,
   });
 
   final CharacterCardModel character;
   final double dimOpacity;
   final String? customBackgroundUrl;
+  final ThemeAmbientEffectType ambientEffect;
   final Widget child;
 
   @override
@@ -84,7 +87,17 @@ class PortraitBackdrop extends StatelessWidget {
           ),
         ),
 
-        // 3. 页面前景内容
+        // 3. 轻柔主题氛围粒子特效层（不遮挡阅读，提升沉浸精致感）
+        if (ambientEffect != ThemeAmbientEffectType.none)
+          ThemeAmbientOverlay(
+            effectType: ambientEffect,
+            primaryColor: tokens.accent,
+            secondaryColor: tokens.secondaryAccent,
+            particleCount: 12,
+            isDark: tokens.isDark,
+          ),
+
+        // 4. 页面前景内容
         child,
       ],
     );

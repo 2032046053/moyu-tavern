@@ -923,6 +923,11 @@
               <button class="pill-btn" data-val="published" onclick="setWbFilter('published')">上架中</button>
               <button class="pill-btn" data-val="unpublished" onclick="setWbFilter('unpublished')">已下架</button>
             </div>
+            <div class="pill-group" id="wb-gender-pills">
+              <button class="pill-btn active" data-val="all" onclick="setWbGenderFilter('all')">全部板块</button>
+              <button class="pill-btn" data-val="male" onclick="setWbGenderFilter('male')">♂ 男生板块</button>
+              <button class="pill-btn" data-val="female" onclick="setWbGenderFilter('female')">♀ 女生板块</button>
+            </div>
           </div>
           <div class="toolbar-right">
             <span id="wb-count-label" style="font-size:12.5px; color:var(--text-sub);">共 0 本</span>
@@ -1222,6 +1227,15 @@
       </div>
       <div class="modal-body">
         <input type="hidden" id="wb-edit-id" />
+
+        <div class="form-group">
+          <label>所属男女板块（控制前台男生 / 女生账号在世界书库中看到的分区）*</label>
+          <select id="wb-target-gender" class="select">
+            <option value="male">♂ 男生板块（男生账号书库展示）</option>
+            <option value="female">♀ 女生板块（女生账号书库展示）</option>
+            <option value="all">✨ 男女通用（全部账号书库均展示）</option>
+          </select>
+        </div>
 
         <div class="grid-2">
           <div class="form-group">
@@ -1746,6 +1760,8 @@
     }
 
     /* ─────────────── 2. 世界书上下架管理 ─────────────── */
+    let wbGenderFilter = 'all';
+
     function setWbFilter(val) {
       wbFilter = val;
       document.querySelectorAll('#wb-filter-pills .pill-btn').forEach((b) => {
@@ -1754,10 +1770,18 @@
       loadWorldbooks();
     }
 
+    function setWbGenderFilter(val) {
+      wbGenderFilter = val;
+      document.querySelectorAll('#wb-gender-pills .pill-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.val === val);
+      });
+      loadWorldbooks();
+    }
+
     async function loadWorldbooks() {
       const q = document.getElementById('wb-search').value.trim();
       try {
-        const res = await api(`/api/admin/worldbooks?publish_status=${encodeURIComponent(wbFilter)}&q=${encodeURIComponent(q)}`);
+        const res = await api(`/api/admin/worldbooks?publish_status=${encodeURIComponent(wbFilter)}&target_gender=${encodeURIComponent(wbGenderFilter)}&q=${encodeURIComponent(q)}`);
         wbCache = res.worldbooks || [];
         document.getElementById('wb-count-label').textContent = `共 ${wbCache.length} 本世界书`;
         renderWorldbooksTable();
@@ -1790,6 +1814,12 @@
           ? '<span class="tag tag-pub">上架中</span>'
           : '<span class="tag tag-unpub">已下架</span>';
 
+        const genderBadge = wb.targetGender === 'female'
+          ? '<span class="tag" style="background:rgba(251,114,153,0.18); color:#ff85a7; margin-right:4px;">♀ 女生板块</span>'
+          : wb.targetGender === 'all'
+            ? '<span class="tag" style="background:rgba(124,108,255,0.18); color:#b4abff; margin-right:4px;">✨ 男女通用</span>'
+            : '<span class="tag" style="background:rgba(59,130,246,0.18); color:#60a5fa; margin-right:4px;">♂ 男生板块</span>';
+
         const toggleBtn = wb.isPublished
           ? `<button class="btn btn-warning btn-sm" onclick="toggleWbPublish('${esc(wb.id)}', false)">下架隐藏</button>`
           : `<button class="btn btn-success btn-sm" onclick="toggleWbPublish('${esc(wb.id)}', true)">立即上架</button>`;
@@ -1802,7 +1832,7 @@
                 <div>
                   <div style="font-weight:700; font-size:14.5px; margin-bottom:3px;">${esc(wb.title)}</div>
                   <div style="font-size:12px; color:var(--text-sub); max-width:300px; margin-bottom:5px;">${esc(wb.summary || '暂无简介')}</div>
-                  <div>${tagsHtml}</div>
+                  <div>${genderBadge}${tagsHtml}</div>
                 </div>
               </div>
             </td>
@@ -1856,6 +1886,9 @@
       const existing = bookId ? wbCache.find((b) => b.id === bookId) : null;
       document.getElementById('wb-modal-title').textContent = existing ? '编辑世界书与上下架设置' : '新建并上架世界书';
       document.getElementById('wb-edit-id').value = existing ? existing.id : '';
+      document.getElementById('wb-target-gender').value = existing
+        ? (existing.targetGender || 'male')
+        : (wbGenderFilter === 'female' ? 'female' : 'male');
       document.getElementById('wb-title').value = existing ? existing.title : '';
       document.getElementById('wb-author').value = existing ? existing.author : (currentAdmin?.nickname || '墨屿馆长');
       document.getElementById('wb-summary').value = existing ? existing.summary : '';
@@ -2565,6 +2598,7 @@
         entries: validEntries,
         bundledCharacter,
         isPublished: document.getElementById('wb-is-published').checked,
+        targetGender: document.getElementById('wb-target-gender').value || 'male',
       };
 
       try {

@@ -96,6 +96,7 @@ class WorldbookPackageModel {
     this.bundledCharacter,
     this.isOfficial = true,
     this.isPrivate = false,
+    this.targetGender = 'male',
   });
 
   final String id;
@@ -110,6 +111,7 @@ class WorldbookPackageModel {
   final CharacterCardModel? bundledCharacter; // 可选配套新角色（下载世界书时可同步领入书架）
   final bool isOfficial;
   final bool isPrivate; // true 表示用户个人导入的私有世界书
+  final String targetGender; // "male" | "female" | "all"
 
   int get constantCount =>
       entries.where((e) => e.enabled && e.isConstant).length;
@@ -120,6 +122,7 @@ class WorldbookPackageModel {
   WorldbookPackageModel copyWith({
     int? downloadsCount,
     bool? isPrivate,
+    String? targetGender,
   }) {
     return WorldbookPackageModel(
       id: id,
@@ -134,6 +137,7 @@ class WorldbookPackageModel {
       bundledCharacter: bundledCharacter,
       isOfficial: isOfficial,
       isPrivate: isPrivate ?? this.isPrivate,
+      targetGender: targetGender ?? this.targetGender,
     );
   }
 }

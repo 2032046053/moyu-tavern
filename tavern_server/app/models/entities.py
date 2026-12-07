@@ -24,6 +24,7 @@ class User(Base):
     user_persona: Mapped[str] = mapped_column(Text, default="")
     avatar_url: Mapped[str] = mapped_column(String(512), default="")
     status_text: Mapped[str] = mapped_column(String(80), default="在线 · 墨屿酒馆")
+    gender: Mapped[str] = mapped_column(String(16), default="")  # "" | "male" | "female"
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
@@ -87,6 +88,7 @@ class WorldbookPackage(Base):
     is_official: Mapped[bool] = mapped_column(Boolean, default=True)
     is_published: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     is_private: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    target_gender: Mapped[str] = mapped_column(String(16), default="male", index=True)  # "male" | "female" | "all"
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

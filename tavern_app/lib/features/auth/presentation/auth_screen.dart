@@ -16,6 +16,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   bool _isRegisterMode = false;
   bool _obscurePassword = true;
   bool _obscureConfirm = true;
+  String _selectedGender = 'female'; // 默认提供清晰选择，用户可点选男生/女生
 
   final _nicknameController = TextEditingController();
   final _emailController = TextEditingController();
@@ -55,6 +56,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
         email: _emailController.text,
         password: _passwordController.text,
         confirmPassword: _confirmController.text,
+        gender: _selectedGender,
       );
     } else {
       final ok = await notifier.login(
@@ -143,23 +145,15 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      // 品牌徽章
+                      // 品牌徽章（联动当前选中的应用图标：少女款 / 金发帅哥款）
                       Container(
-                        width: 68,
-                        height: 68,
+                        width: 72,
+                        height: 72,
                         decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [
-                              tokens.accent.withOpacityCompat(0.85),
-                              tokens.accent.withOpacityCompat(0.32),
-                            ],
-                          ),
+                          borderRadius: BorderRadius.circular(20),
                           border: Border.all(
-                            color: Colors.white.withOpacityCompat(0.32),
-                            width: 1.2,
+                            color: Colors.white.withOpacityCompat(0.45),
+                            width: 1.5,
                           ),
                           boxShadow: [
                             BoxShadow(
@@ -169,11 +163,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                             ),
                           ],
                         ),
-                        alignment: Alignment.center,
-                        child: const Icon(
-                          Icons.local_bar_rounded,
-                          color: Colors.white,
-                          size: 30,
+                        clipBehavior: Clip.antiAlias,
+                        child: Image.asset(
+                          (_isRegisterMode && _selectedGender == 'female')
+                              ? AppIconStyle.blondePrince.previewAsset
+                              : (_isRegisterMode && _selectedGender == 'male')
+                                  ? AppIconStyle.girl.previewAsset
+                                  : prefs.appIconStyle.previewAsset,
+                          fit: BoxFit.cover,
                         ),
                       ),
                       const SizedBox(height: 16),
@@ -274,7 +271,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                               ),
                               const SizedBox(height: 18),
 
-                              // 注册专属：酒馆昵称
+                              // 注册专属：酒馆昵称 + 性别选择（自动定制专属主题与 APP 图标）
                               AnimatedSize(
                                 duration: const Duration(milliseconds: 220),
                                 curve: Curves.easeOutCubic,
@@ -282,10 +279,51 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                                     ? Padding(
                                         padding:
                                             const EdgeInsets.only(bottom: 13),
-                                        child: _GlassTextField(
-                                          controller: _nicknameController,
-                                          hintText: '酒馆昵称（对话中 {{user}} 的称呼）',
-                                          prefixIcon: Icons.badge_outlined,
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            _GlassTextField(
+                                              controller: _nicknameController,
+                                              hintText:
+                                                  '酒馆昵称（对话中 {{user}} 的称呼）',
+                                              prefixIcon: Icons.badge_outlined,
+                                            ),
+                                            const SizedBox(height: 11),
+                                            Row(
+                                              children: [
+                                                Expanded(
+                                                  child: _GenderChoiceTile(
+                                                    label: '我是男生',
+                                                    sub: '少女主题 · 默认图标',
+                                                    icon: Icons.male_rounded,
+                                                    selected: _selectedGender ==
+                                                        'male',
+                                                    accent:
+                                                        const Color(0xFF3B82F6),
+                                                    onTap: () => setState(() =>
+                                                        _selectedGender =
+                                                            'male'),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 10),
+                                                Expanded(
+                                                  child: _GenderChoiceTile(
+                                                    label: '我是女生',
+                                                    sub: '男神主题 · 帅哥图标',
+                                                    icon: Icons.female_rounded,
+                                                    selected: _selectedGender ==
+                                                        'female',
+                                                    accent:
+                                                        const Color(0xFFFB7299),
+                                                    onTap: () => setState(() =>
+                                                        _selectedGender =
+                                                            'female'),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ],
                                         ),
                                       )
                                     : const SizedBox.shrink(),
@@ -639,4 +677,81 @@ class _StarlightPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class _GenderChoiceTile extends StatelessWidget {
+  const _GenderChoiceTile({
+    required this.label,
+    required this.sub,
+    required this.icon,
+    required this.selected,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String label;
+  final String sub;
+  final IconData icon;
+  final bool selected;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return InkWell(
+      borderRadius: BorderRadius.circular(13),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected
+              ? accent.withOpacityCompat(tokens.isDark ? 0.24 : 0.14)
+              : tokens.surfaceGlass,
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(
+            color: selected ? accent : tokens.glassBorder,
+            width: selected ? 1.5 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              icon,
+              size: 19,
+              color: selected ? accent : tokens.secondaryText,
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: selected ? tokens.primaryText : tokens.secondaryText,
+                    ),
+                  ),
+                  Text(
+                    sub,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: selected ? accent : tokens.secondaryText,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

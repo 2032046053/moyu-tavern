@@ -3,6 +3,36 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../shared/widgets/theme_ambient_effects.dart';
+import '../platform/app_icon_helper.dart';
+
+/// 可选应用图标样式（支持在设置中一键切换少女款 / 金发二次元帅哥款）
+enum AppIconStyle {
+  girl, // 默认金发眼镜少女图标
+  blondePrince, // 金发二次元帅哥图标
+}
+
+extension AppIconStyleMeta on AppIconStyle {
+  String get label => switch (this) {
+        AppIconStyle.girl => '金发少女 · 默认款',
+        AppIconStyle.blondePrince => '金发帅哥 · 心动款',
+      };
+
+  String get subtitle => switch (this) {
+        AppIconStyle.girl => '经典元气二次元少女图标',
+        AppIconStyle.blondePrince => '温柔金发碧眼二次元男神图标',
+      };
+
+  String get previewAsset => switch (this) {
+        AppIconStyle.girl => 'assets/portraits/app_icon_girl.png',
+        AppIconStyle.blondePrince => 'assets/portraits/golden_prince.jpg',
+      };
+
+  String get webFaviconUrl => switch (this) {
+        AppIconStyle.girl => '/favicon.png',
+        AppIconStyle.blondePrince => '/app-icon-prince.jpg',
+      };
+}
 
 /// 阅读排版模式
 enum ReadingMode {
@@ -17,6 +47,12 @@ enum AvatarFrameStyle {
   snowKitsune, // 霜雪狐娘冰紫雪花框
   peachBlossom, // 蜜桃精灵暖桃繁花框
   immortalJade, // 青莲谪仙天青玉莲框
+  royalGold, // 银曜执事皇室鎏金框
+  crimsonRose, // 绯夜公爵暗红玫瑰框
+  sunlitCrown, // 圣光王子曜金彩窗框
+  emeraldSpade, // 诡牌赌徒翡翠黑金框
+  fallenHalo, // 堕羽圣徒霓虹圣环框
+  crimsonBlade, // 雨夜浪客霜刃红瞳框
   starlightGold, // 星渊金紫星轨框
   azureHalo, // 碧蓝夏空光环框
   cyberNeon, // 赛博电音霓虹框
@@ -31,6 +67,12 @@ enum TavernThemePreset {
   snowFox, // 霜雪狐娘 · 幻紫绒耳（雪境灵狐紫白特化）
   peachSprite, // 蜜桃精灵 · 盛夏软萌（暖桃温室清新特化）
   immortalSage, // 青莲谪仙 · 水墨清霜（古风谪仙男子天青玉白特化）
+  silverButler, // 银曜执事 · 鎏金花房（金发碧眼温柔皇室执事男神特化）
+  crimsonDuke, // 绯夜公爵 · 玫瑰月夜（银发红瞳哥特贵公子暗黑浪漫特化）
+  goldenPrince, // 圣光王子 · 曜金彩窗（金发蓝绿瞳治愈系美男暖阳特化）
+  velvetGambler, // 诡牌赌徒 · 翡翠筹码（金发黑金扑克轻奢坏笑美男特化）
+  fallenSeraph, // 堕羽圣徒 · 绯色神明（金环羽翼暗黑病娇艺术美男特化）
+  rainRonin, // 雨夜浪客 · 霜刃红瞳（雨夜斗笠银发红瞳战损破碎美男特化）
   animeGlass, // 星穹幻想 · 立绘毛玻璃（深邃二次元立绘风）
   azureArchive, // 碧蓝夏空 · 清新海盐（清爽蓝白二次元特化）
   cyberNeon, // 霓虹电音 · 赛博夜城（暗黑霓虹二次元特化）
@@ -39,12 +81,63 @@ enum TavernThemePreset {
 }
 
 extension TavernThemePresetMeta on TavernThemePreset {
+  /// 是否属于女性向「心动男神 / 老公」专属装扮系列
+  bool get isHusbandTheme => switch (this) {
+        TavernThemePreset.silverButler ||
+        TavernThemePreset.crimsonDuke ||
+        TavernThemePreset.goldenPrince ||
+        TavernThemePreset.velvetGambler ||
+        TavernThemePreset.fallenSeraph ||
+        TavernThemePreset.rainRonin ||
+        TavernThemePreset.immortalSage =>
+          true,
+        _ => false,
+      };
+
+  /// 每套主题专属的高定动态氛围特效
+  ThemeAmbientEffectType get ambientEffect => switch (this) {
+        TavernThemePreset.bilibiliSakura ||
+        TavernThemePreset.sweetMaid ||
+        TavernThemePreset.peachSprite ||
+        TavernThemePreset.crimsonDuke ||
+        TavernThemePreset.crimsonScroll =>
+          ThemeAmbientEffectType.petals,
+        TavernThemePreset.silverButler ||
+        TavernThemePreset.goldenPrince ||
+        TavernThemePreset.velvetGambler ||
+        TavernThemePreset.animeGlass =>
+          ThemeAmbientEffectType.stardust,
+        TavernThemePreset.snowFox ||
+        TavernThemePreset.immortalSage ||
+        TavernThemePreset.rainRonin =>
+          ThemeAmbientEffectType.snowfall,
+        TavernThemePreset.azureArchive ||
+        TavernThemePreset.cyberNeon ||
+        TavernThemePreset.fallenSeraph =>
+          ThemeAmbientEffectType.cyberGlow,
+        TavernThemePreset.midnight => ThemeAmbientEffectType.none,
+      };
+
+  String get effectBadgeLabel => switch (ambientEffect) {
+        ThemeAmbientEffectType.petals => '🌸 花瓣飘落',
+        ThemeAmbientEffectType.stardust => '✨ 星尘鎏金',
+        ThemeAmbientEffectType.snowfall => '❄️ 霜雪微雨',
+        ThemeAmbientEffectType.cyberGlow => '💫 霓虹流光',
+        ThemeAmbientEffectType.none => '🌙 纯净护眼',
+      };
+
   String get label => switch (this) {
         TavernThemePreset.bilibiliSakura => '音律樱粉',
         TavernThemePreset.sweetMaid => '甜莓女仆',
         TavernThemePreset.snowFox => '霜雪狐娘',
         TavernThemePreset.peachSprite => '蜜桃精灵',
         TavernThemePreset.immortalSage => '青莲谪仙',
+        TavernThemePreset.silverButler => '银曜执事',
+        TavernThemePreset.crimsonDuke => '绯夜公爵',
+        TavernThemePreset.goldenPrince => '圣光王子',
+        TavernThemePreset.velvetGambler => '诡牌赌徒',
+        TavernThemePreset.fallenSeraph => '堕羽圣徒',
+        TavernThemePreset.rainRonin => '雨夜浪客',
         TavernThemePreset.animeGlass => '星穹毛玻璃',
         TavernThemePreset.azureArchive => '碧蓝夏空',
         TavernThemePreset.cyberNeon => '赛博电音',
@@ -58,6 +151,12 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.snowFox => '霜雪狐娘 · 幻紫雪境装扮',
         TavernThemePreset.peachSprite => '蜜桃精灵 · 盛夏软萌装扮',
         TavernThemePreset.immortalSage => '青莲谪仙 · 水墨清霜装扮',
+        TavernThemePreset.silverButler => '银曜执事 · 鎏金花房装扮',
+        TavernThemePreset.crimsonDuke => '绯夜公爵 · 玫瑰月夜装扮',
+        TavernThemePreset.goldenPrince => '圣光王子 · 曜金彩窗装扮',
+        TavernThemePreset.velvetGambler => '诡牌赌徒 · 翡翠筹码装扮',
+        TavernThemePreset.fallenSeraph => '堕羽圣徒 · 绯色神明装扮',
+        TavernThemePreset.rainRonin => '雨夜浪客 · 霜刃红瞳装扮',
         TavernThemePreset.animeGlass => '星穹幻想 · 立绘毛玻璃装扮',
         TavernThemePreset.azureArchive => '碧蓝夏空 · 清新海盐装扮',
         TavernThemePreset.cyberNeon => '霓虹电音 · 赛博夜城装扮',
@@ -76,6 +175,18 @@ extension TavernThemePresetMeta on TavernThemePreset {
           '日光温室软萌蜜桃妹子 · 暖桃元气渐变 · 盛夏繁花挂件',
         TavernThemePreset.immortalSage =>
           '古风谪仙男子云海雅韵 · 天青玉白水墨底 · 青莲玉佩头像框',
+        TavernThemePreset.silverButler =>
+          '金发翠瞳皇室温柔男神 · 象牙香槟微金浅底 · 皇室鎏金挂件',
+        TavernThemePreset.crimsonDuke =>
+          '雨夜白发黑伞贵公子 · 暗夜绯红丝绒鎏金 · 玫瑰月夜头像框',
+        TavernThemePreset.goldenPrince =>
+          '金发碧眼治愈系王子 · 暖阳微蓝珍珠浅底 · 曜金彩窗挂件',
+        TavernThemePreset.velvetGambler =>
+          '金发黑金扑克坏笑赌徒 · 冰雾珍珠翡翠微金 · 黑桃翡翠挂件',
+        TavernThemePreset.fallenSeraph =>
+          '金环羽翼暗黑病娇神明 · 玄夜曜蓝霓虹玫红 · 圣环霓虹挂件',
+        TavernThemePreset.rainRonin =>
+          '雨夜斗笠银发红瞳浪客 · 冷月玄墨暗红破碎 · 霜刃红瞳挂件',
         TavernThemePreset.animeGlass =>
           '全屏星渊立绘底衬 · 半透明深紫毛玻璃 · 星轨头像框',
         TavernThemePreset.azureArchive =>
@@ -94,6 +205,12 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.snowFox => 'SF.090818',
         TavernThemePreset.peachSprite => 'PS.061507',
         TavernThemePreset.immortalSage => 'ZX.000099',
+        TavernThemePreset.silverButler => 'SB.052099',
+        TavernThemePreset.crimsonDuke => 'CD.091314',
+        TavernThemePreset.goldenPrince => 'GP.081520',
+        TavernThemePreset.velvetGambler => 'VG.077777',
+        TavernThemePreset.fallenSeraph => 'FS.066609',
+        TavernThemePreset.rainRonin => 'RR.041920',
         TavernThemePreset.animeGlass => 'ST.000721',
         TavernThemePreset.azureArchive => 'BA.020415',
         TavernThemePreset.cyberNeon => 'CB.077209',
@@ -107,6 +224,12 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.snowFox => '雪境灵狐典藏',
         TavernThemePreset.peachSprite => '盛夏蜜桃特辑',
         TavernThemePreset.immortalSage => '青莲谪仙雅集',
+        TavernThemePreset.silverButler => '银曜执事典藏',
+        TavernThemePreset.crimsonDuke => '绯夜公爵限定',
+        TavernThemePreset.goldenPrince => '圣光王子特辑',
+        TavernThemePreset.velvetGambler => '诡牌赌徒臻藏',
+        TavernThemePreset.fallenSeraph => '堕羽圣徒典藏',
+        TavernThemePreset.rainRonin => '雨夜浪客绘卷',
         TavernThemePreset.animeGlass => '星渊观测典藏',
         TavernThemePreset.azureArchive => '夏空学园纪念',
         TavernThemePreset.cyberNeon => '霓虹夜城特辑',
@@ -120,6 +243,12 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.snowFox => 'assets/portraits/snow_fox.jpg',
         TavernThemePreset.peachSprite => 'assets/portraits/peach_sprite.jpg',
         TavernThemePreset.immortalSage => 'assets/portraits/immortal_sage.jpg',
+        TavernThemePreset.silverButler => 'assets/portraits/silver_butler.jpg',
+        TavernThemePreset.crimsonDuke => 'assets/portraits/crimson_duke.jpg',
+        TavernThemePreset.goldenPrince => 'assets/portraits/golden_prince.jpg',
+        TavernThemePreset.velvetGambler => 'assets/portraits/velvet_gambler.jpg',
+        TavernThemePreset.fallenSeraph => 'assets/portraits/fallen_seraph.jpg',
+        TavernThemePreset.rainRonin => 'assets/portraits/rain_ronin.png',
         TavernThemePreset.animeGlass => 'assets/portraits/seraphina.jpg',
         TavernThemePreset.azureArchive => 'assets/portraits/azure_banner.jpg',
         TavernThemePreset.cyberNeon => 'assets/portraits/kuroha.jpg',
@@ -133,6 +262,12 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.snowFox => AvatarFrameStyle.snowKitsune,
         TavernThemePreset.peachSprite => AvatarFrameStyle.peachBlossom,
         TavernThemePreset.immortalSage => AvatarFrameStyle.immortalJade,
+        TavernThemePreset.silverButler => AvatarFrameStyle.royalGold,
+        TavernThemePreset.crimsonDuke => AvatarFrameStyle.crimsonRose,
+        TavernThemePreset.goldenPrince => AvatarFrameStyle.sunlitCrown,
+        TavernThemePreset.velvetGambler => AvatarFrameStyle.emeraldSpade,
+        TavernThemePreset.fallenSeraph => AvatarFrameStyle.fallenHalo,
+        TavernThemePreset.rainRonin => AvatarFrameStyle.crimsonBlade,
         TavernThemePreset.animeGlass => AvatarFrameStyle.starlightGold,
         TavernThemePreset.azureArchive => AvatarFrameStyle.azureHalo,
         TavernThemePreset.cyberNeon => AvatarFrameStyle.cyberNeon,
@@ -162,6 +297,7 @@ class UiPreferences {
     this.customHomeBackgroundUrl,
     this.customChatBackgroundUrl,
     this.chatBackgroundByCharacter = const {},
+    this.appIconStyle = AppIconStyle.girl,
   });
 
   final TavernThemePreset preset;
@@ -173,6 +309,7 @@ class UiPreferences {
   final String? customHomeBackgroundUrl;
   final String? customChatBackgroundUrl;
   final Map<String, String> chatBackgroundByCharacter;
+  final AppIconStyle appIconStyle;
 
   /// 解析某角色聊天室实际生效的自定义背景（角色专属 > 全局聊天背景 > null 回退立绘）
   String? resolveChatBackground(String characterId) {
@@ -200,6 +337,7 @@ class UiPreferences {
     String? customChatBackgroundUrl,
     bool clearCustomChatBackground = false,
     Map<String, String>? chatBackgroundByCharacter,
+    AppIconStyle? appIconStyle,
   }) {
     return UiPreferences(
       preset: preset ?? this.preset,
@@ -216,6 +354,7 @@ class UiPreferences {
           : (customChatBackgroundUrl ?? this.customChatBackgroundUrl),
       chatBackgroundByCharacter:
           chatBackgroundByCharacter ?? this.chatBackgroundByCharacter,
+      appIconStyle: appIconStyle ?? this.appIconStyle,
     );
   }
 }
@@ -226,6 +365,7 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   static const _kChatBgKey = 'moyu_custom_chat_bg';
   static const _kChatBgMapKey = 'moyu_custom_chat_bg_map';
   static const _kBackdropDimKey = 'moyu_ui_backdrop_dim';
+  static const _kAppIconKey = 'moyu_app_icon_style';
 
   bool _hydrated = false;
 
@@ -255,6 +395,16 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
       final homeBg = sp.getString(_kHomeBgKey)?.trim();
       final chatBg = sp.getString(_kChatBgKey)?.trim();
       final savedDim = sp.getDouble(_kBackdropDimKey);
+      final savedIconName = sp.getString(_kAppIconKey);
+      AppIconStyle? savedIcon;
+      if (savedIconName != null && savedIconName.isNotEmpty) {
+        for (final style in AppIconStyle.values) {
+          if (style.name == savedIconName) {
+            savedIcon = style;
+            break;
+          }
+        }
+      }
 
       final mapRaw = sp.getString(_kChatBgMapKey);
       final parsedMap = <String, String>{};
@@ -284,7 +434,11 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
         clearCustomChatBackground: chatBg == null || chatBg.isEmpty,
         chatBackgroundByCharacter:
             parsedMap.isNotEmpty ? parsedMap : state.chatBackgroundByCharacter,
+        appIconStyle: savedIcon ?? state.appIconStyle,
       );
+      if (savedIcon != null && savedIcon != AppIconStyle.girl) {
+        applyWebAppIcon(savedIcon.webFaviconUrl);
+      }
     } catch (_) {
       // 测试环境或受限 Web 环境下静默降级为内存态
     }
@@ -311,6 +465,50 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   void setPreset(TavernThemePreset preset) {
     state = state.copyWith(preset: preset);
     _persistString(_kPresetKey, preset.name);
+  }
+
+  void setAppIconStyle(AppIconStyle style) {
+    state = state.copyWith(appIconStyle: style);
+    _persistString(_kAppIconKey, style.name);
+    applyWebAppIcon(style.webFaviconUrl);
+  }
+
+  /// 根据账号性别自动应用专属默认主题与 APP 图标
+  /// - force=true（注册/主动切性别）：立即切换为对应默认主题与图标
+  /// - force=false（登录/恢复会话）：仅当本地未手动保存过偏好时自动套用
+  Future<void> applyGenderDefaults(
+    String gender, {
+    bool force = false,
+  }) async {
+    final g = gender.trim().toLowerCase();
+    if (g != 'female' && g != 'male') return;
+
+    final targetPreset = g == 'female'
+        ? TavernThemePreset.silverButler
+        : TavernThemePreset.bilibiliSakura;
+    final targetIcon =
+        g == 'female' ? AppIconStyle.blondePrince : AppIconStyle.girl;
+
+    if (force) {
+      setPreset(targetPreset);
+      setAppIconStyle(targetIcon);
+      return;
+    }
+
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final hasPreset = (sp.getString(_kPresetKey) ?? '').isNotEmpty;
+      final hasIcon = (sp.getString(_kAppIconKey) ?? '').isNotEmpty;
+      if (!hasPreset) {
+        setPreset(targetPreset);
+      }
+      if (!hasIcon) {
+        setAppIconStyle(targetIcon);
+      }
+    } catch (_) {
+      setPreset(targetPreset);
+      setAppIconStyle(targetIcon);
+    }
   }
 
   void setReadingMode(ReadingMode mode) =>
@@ -518,6 +716,126 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
     isDark: false,
   );
 
+  /// 1f. 银曜执事 · 鎏金花房（女性向男神：象牙香槟暖白 + 皇室琥珀鎏金）
+  static const silverButler = TavernThemeTokens(
+    scaffoldBg: Color(0xFFFDFBF6),
+    surfaceGlass: Color(0xEBFFFDFA),
+    surfaceElevated: Color(0xFFFFFCF7),
+    glassBorder: Color(0x52DFC692),
+    primaryText: Color(0xFF282118),
+    secondaryText: Color(0xFF7D6E59),
+    narrationText: Color(0xFF5A4E3F),
+    dialogueAccent: Color(0xFFB37B24),
+    userBubbleBg: Color(0xFFC89236),
+    aiBubbleBg: Color(0xF5FFFDF8),
+    accent: Color(0xFFC89236),
+    secondaryAccent: Color(0xFF66B38C),
+    homePatternColors: [Color(0xFFFAF3E3), Color(0xFFFDFBF6), Color(0xFFF2F7F0)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 1g. 绯夜公爵 · 玫瑰月夜（女性向男神：哥特暗夜深蓝黑 + 绯红玫瑰鎏金）
+  static const crimsonDuke = TavernThemeTokens(
+    scaffoldBg: Color(0xFF100B12),
+    surfaceGlass: Color(0x881C1220),
+    surfaceElevated: Color(0xF0221627),
+    glassBorder: Color(0x4DD95A7A),
+    primaryText: Color(0xFFF9F1F4),
+    secondaryText: Color(0xFFC6B2BC),
+    narrationText: Color(0xFFD8C6CE),
+    dialogueAccent: Color(0xFFF2C97D),
+    userBubbleBg: Color(0xCC9F2343),
+    aiBubbleBg: Color(0xA61D1322),
+    accent: Color(0xFFD93B63),
+    secondaryAccent: Color(0xFFE8BE6E),
+    homePatternColors: [Color(0xFF261224), Color(0xFF141122), Color(0xFF100B12)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: true,
+  );
+
+  /// 1h. 圣光王子 · 曜金彩窗（女性向男神：珍珠暖阳浅底 + 曜金微蓝）
+  static const goldenPrince = TavernThemeTokens(
+    scaffoldBg: Color(0xFFF7FAFD),
+    surfaceGlass: Color(0xEBFCFDFE),
+    surfaceElevated: Color(0xFFFAFCFF),
+    glassBorder: Color(0x52D8C18A),
+    primaryText: Color(0xFF1D2433),
+    secondaryText: Color(0xFF627089),
+    narrationText: Color(0xFF47556E),
+    dialogueAccent: Color(0xFF2568B8),
+    userBubbleBg: Color(0xFF347CD1),
+    aiBubbleBg: Color(0xF5FAFCFF),
+    accent: Color(0xFFD69A32),
+    secondaryAccent: Color(0xFF347CD1),
+    homePatternColors: [Color(0xFFEDF4FC), Color(0xFFFDF8EE), Color(0xFFF7FAFD)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 1i. 诡牌赌徒 · 翡翠筹码（女性向男神：轻奢冰雾珍珠白 + 孔雀翡翠金）
+  static const velvetGambler = TavernThemeTokens(
+    scaffoldBg: Color(0xFFF4F9F8),
+    surfaceGlass: Color(0xEBFAFDFC),
+    surfaceElevated: Color(0xFFF7FCFA),
+    glassBorder: Color(0x5299D3C3),
+    primaryText: Color(0xFF162426),
+    secondaryText: Color(0xFF557173),
+    narrationText: Color(0xFF3A5558),
+    dialogueAccent: Color(0xFF0E8A74),
+    userBubbleBg: Color(0xFF129880),
+    aiBubbleBg: Color(0xF5F8FCFB),
+    accent: Color(0xFF129880),
+    secondaryAccent: Color(0xFFD9A441),
+    homePatternColors: [Color(0xFFE7F5F1), Color(0xFFF9F6EC), Color(0xFFF4F9F8)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 1j. 堕羽圣徒 · 绯色神明（女性向男神：玄夜曜蓝 + 霓虹绯玫 + 圣金光环）
+  static const fallenSeraph = TavernThemeTokens(
+    scaffoldBg: Color(0xFF0B0A13),
+    surfaceGlass: Color(0x8A171327),
+    surfaceElevated: Color(0xF01C1730),
+    glassBorder: Color(0x52F43F8E),
+    primaryText: Color(0xFFF7F2FA),
+    secondaryText: Color(0xFFB5A9C9),
+    narrationText: Color(0xFFD0C5E2),
+    dialogueAccent: Color(0xFFF8D07A),
+    userBubbleBg: Color(0xCCE11D74),
+    aiBubbleBg: Color(0xA6151226),
+    accent: Color(0xFFF43F8E),
+    secondaryAccent: Color(0xFF5B8DEF),
+    homePatternColors: [Color(0xFF1D1234), Color(0xFF0E1530), Color(0xFF0B0A13)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: true,
+  );
+
+  /// 1k. 雨夜浪客 · 霜刃红瞳（女性向男神：冷月玄墨 + 霜银微红破碎美学）
+  static const rainRonin = TavernThemeTokens(
+    scaffoldBg: Color(0xFF0E1015),
+    surfaceGlass: Color(0x88181B24),
+    surfaceElevated: Color(0xF01D212D),
+    glassBorder: Color(0x4DE06C75),
+    primaryText: Color(0xFFF3F4F8),
+    secondaryText: Color(0xFFA6AEBF),
+    narrationText: Color(0xFFC5CCD9),
+    dialogueAccent: Color(0xFFF28B94),
+    userBubbleBg: Color(0xCCB83B4B),
+    aiBubbleBg: Color(0xA6171A23),
+    accent: Color(0xFFE05263),
+    secondaryAccent: Color(0xFF9FB6D4),
+    homePatternColors: [Color(0xFF1A1E2B), Color(0xFF1A1318), Color(0xFF0E1015)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: true,
+  );
+
   /// 2. 星穹幻想 · 立绘毛玻璃（深邃星夜紫）
   static const animeGlass = TavernThemeTokens(
     scaffoldBg: Color(0xFF0E101A),
@@ -701,6 +1019,12 @@ TavernThemeTokens tokensForPreset(TavernThemePreset preset) {
     TavernThemePreset.snowFox => TavernThemeTokens.snowFox,
     TavernThemePreset.peachSprite => TavernThemeTokens.peachSprite,
     TavernThemePreset.immortalSage => TavernThemeTokens.immortalSage,
+    TavernThemePreset.silverButler => TavernThemeTokens.silverButler,
+    TavernThemePreset.crimsonDuke => TavernThemeTokens.crimsonDuke,
+    TavernThemePreset.goldenPrince => TavernThemeTokens.goldenPrince,
+    TavernThemePreset.velvetGambler => TavernThemeTokens.velvetGambler,
+    TavernThemePreset.fallenSeraph => TavernThemeTokens.fallenSeraph,
+    TavernThemePreset.rainRonin => TavernThemeTokens.rainRonin,
     TavernThemePreset.animeGlass => TavernThemeTokens.animeGlass,
     TavernThemePreset.azureArchive => TavernThemeTokens.azureArchive,
     TavernThemePreset.cyberNeon => TavernThemeTokens.cyberNeon,

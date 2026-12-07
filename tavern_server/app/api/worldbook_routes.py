@@ -1,6 +1,6 @@
 import json
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -47,6 +47,7 @@ class PublishWorldbookRequest(BaseModel):
     tags: List[str] = Field(default_factory=lambda: ["馆长上新", "免费获取"])
     entries: List[WorldbookEntryInput]
     bundledCharacter: Optional[BundledCharacterInput] = None
+    targetGender: str = "male"  # "male" | "female" | "all"
 
 
 class ImportWorldbookRequest(BaseModel):
@@ -208,11 +209,13 @@ def _serialize_worldbook(
         "isDownloaded": wb.id in owned_ids,
         "isPublished": wb.is_published,
         "isPrivate": wb.is_private,
+        "targetGender": (wb.target_gender or "male"),
     }
 
 
 @router.get("")
 def list_worldbooks(
+    section: str = Query(default=""),  # "" 自动按账号性别 | male | female | all
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -223,14 +226,23 @@ def list_worldbooks(
     ).all()
     owned_ids = set(owned_rows)
 
-    books = db.scalars(
-        select(WorldbookPackage)
-        .where(
-            WorldbookPackage.is_published.is_(True),
-            WorldbookPackage.is_private.is_(False),
-        )
-        .order_by(WorldbookPackage.created_at.desc())
-    ).all()
+    stmt = select(WorldbookPackage).where(
+        WorldbookPackage.is_published.is_(True),
+        WorldbookPackage.is_private.is_(False),
+    )
+
+    eff_section = section.strip().lower()
+    if not eff_section:
+        user_gender = (current_user.gender or "").strip().lower()
+        if user_gender in ("male", "female"):
+            eff_section = user_gender
+
+    if eff_section == "male":
+        stmt = stmt.where(WorldbookPackage.target_gender.in_(["male", "all"]))
+    elif eff_section == "female":
+        stmt = stmt.where(WorldbookPackage.target_gender.in_(["female", "all"]))
+
+    books = db.scalars(stmt.order_by(WorldbookPackage.created_at.desc())).all()
     return {
         "worldbooks": [_serialize_worldbook(b, owned_ids) for b in books]
     }

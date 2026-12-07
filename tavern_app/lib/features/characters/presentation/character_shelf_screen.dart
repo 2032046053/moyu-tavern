@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/ios_pwa_install_guide.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
+import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../settings/presentation/theme_garb_store_view.dart';
 import '../../worldbook/presentation/worldbook_library_view.dart';
@@ -564,6 +565,15 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
               ),
             ),
           ),
+        ),
+
+        // 4. 主题专属动态氛围特效层（花瓣飘落 / 星尘鎏金 / 霜雪细雨 / 霓虹流光）
+        ThemeAmbientOverlay(
+          effectType: preset.ambientEffect,
+          primaryColor: tokens.accent,
+          secondaryColor: tokens.secondaryAccent,
+          particleCount: 20,
+          isDark: tokens.isDark,
         ),
       ],
     );

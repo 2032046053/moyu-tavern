@@ -363,13 +363,18 @@ class SessionControlDrawer extends ConsumerWidget {
 
               const SizedBox(height: 20),
 
-              // 1. 风格偏好切换
+              // 1. 风格偏好切换（按账号性别隔开展示专属主题）
               const _SectionTitle(title: '视觉风格偏好'),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
-                children: TavernThemePreset.values.map((preset) {
+                children: TavernThemePreset.values.where((preset) {
+                  final g = ref.read(authControllerProvider).user?.gender ?? '';
+                  if (g == 'female') return preset.isHusbandTheme;
+                  if (g == 'male') return !preset.isHusbandTheme;
+                  return true;
+                }).map((preset) {
                   final selected = prefs.preset == preset;
                   return ChoiceChip(
                     label: Text(preset.label),

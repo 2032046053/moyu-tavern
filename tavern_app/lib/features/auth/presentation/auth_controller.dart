@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/network/tavern_api_client.dart';
+import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../worldbook/presentation/worldbook_controller.dart';
@@ -44,6 +45,7 @@ class TavernUser {
     required this.userPersona,
     this.avatarUrl = TavernPortraitImage.defaultUserAvatar,
     this.statusText = '在线 · 墨屿酒馆',
+    this.gender = '',
     this.isGuest = false,
     this.isAdmin = false,
     this.hasCustomLlm = false,
@@ -62,6 +64,7 @@ class TavernUser {
   final String userPersona;
   final String avatarUrl;
   final String statusText;
+  final String gender; // "" | "male" | "female"
   final bool isGuest;
   final bool isAdmin;
   final bool hasCustomLlm;
@@ -91,6 +94,7 @@ class TavernUser {
           ? TavernPortraitImage.defaultUserAvatar
           : rawAvatar,
       statusText: (json['statusText'] ?? '在线 · 墨屿酒馆').toString(),
+      gender: (json['gender'] ?? '').toString().trim().toLowerCase(),
       isAdmin: json['isAdmin'] == true,
       hasCustomLlm: json['hasCustomLlm'] == true,
       customLlmBaseUrl: (json['customLlmBaseUrl'] ?? '').toString(),
@@ -109,6 +113,7 @@ class TavernUser {
     String? userPersona,
     String? avatarUrl,
     String? statusText,
+    String? gender,
     bool? isGuest,
     bool? hasCustomLlm,
     String? customLlmBaseUrl,
@@ -126,6 +131,7 @@ class TavernUser {
       userPersona: userPersona ?? this.userPersona,
       avatarUrl: avatarUrl ?? this.avatarUrl,
       statusText: statusText ?? this.statusText,
+      gender: gender ?? this.gender,
       isGuest: isGuest ?? this.isGuest,
       isAdmin: isAdmin,
       hasCustomLlm: hasCustomLlm ?? this.hasCustomLlm,
@@ -205,7 +211,11 @@ class AuthController extends Notifier<AuthState> {
       final data = await TavernApiClient.instance.getJson('/api/auth/me');
       final userJson = data['user'];
       if (userJson is Map<String, dynamic>) {
-        state = AuthState(user: TavernUser.fromJson(userJson));
+        final restored = TavernUser.fromJson(userJson);
+        state = AuthState(user: restored);
+        ref
+            .read(uiPreferencesProvider.notifier)
+            .applyGenderDefaults(restored.gender, force: false);
         _syncRemoteCatalogs();
       }
     } catch (_) {
@@ -261,8 +271,12 @@ class AuthController extends Notifier<AuthState> {
       }
       final token = (res['accessToken'] ?? '').toString();
       final userMap = res['user'] as Map<String, dynamic>;
+      final loggedUser = TavernUser.fromJson(userMap);
       await _persistToken(token);
-      state = AuthState(user: TavernUser.fromJson(userMap));
+      state = AuthState(user: loggedUser);
+      ref
+          .read(uiPreferencesProvider.notifier)
+          .applyGenderDefaults(loggedUser.gender, force: false);
       _syncRemoteCatalogs();
       return true;
     } on ApiException catch (e) {
@@ -300,8 +314,12 @@ class AuthController extends Notifier<AuthState> {
       );
       final token = (res['accessToken'] ?? '').toString();
       final userMap = res['user'] as Map<String, dynamic>;
+      final loggedUser = TavernUser.fromJson(userMap);
       await _persistToken(token);
-      state = AuthState(user: TavernUser.fromJson(userMap));
+      state = AuthState(user: loggedUser);
+      ref
+          .read(uiPreferencesProvider.notifier)
+          .applyGenderDefaults(loggedUser.gender, force: false);
       _syncRemoteCatalogs();
       return true;
     } on ApiException catch (e) {
@@ -318,6 +336,40 @@ class AuthController extends Notifier<AuthState> {
 
   void cancelTwoFactorLogin() {
     state = state.copyWith(clearPending2fa: true, clearError: true);
+  }
+
+  Future<String?> updateGender(String gender) async {
+    final current = state.user;
+    if (current == null) return '请先登录账号';
+    final clean = gender.trim().toLowerCase();
+    final normalized = (clean == 'male' || clean == 'female') ? clean : '';
+
+    // 先乐观更新本地状态并立即切换对应主题与 APP 图标
+    state = state.copyWith(user: current.copyWith(gender: normalized));
+    await ref
+        .read(uiPreferencesProvider.notifier)
+        .applyGenderDefaults(normalized, force: true);
+
+    if (current.isGuest || !TavernApiClient.instance.hasToken) {
+      return null;
+    }
+
+    try {
+      final res = await TavernApiClient.instance.patchJson('/api/auth/me', {
+        'gender': normalized,
+      });
+      final userMap = res['user'];
+      if (userMap is Map<String, dynamic>) {
+        state = state.copyWith(user: TavernUser.fromJson(userMap));
+      }
+      // 性别切换后立即同步刷新对应板块的世界书库
+      ref.read(worldbookLibraryProvider.notifier).syncFromServer();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (e) {
+      return '同步性别偏好失败：$e';
+    }
   }
 
   Future<({Map<String, dynamic>? data, String? error})> setupTwoFactor() async {
@@ -367,6 +419,8 @@ class AuthController extends Notifier<AuthState> {
       if (userMap is Map<String, dynamic>) {
         state = state.copyWith(user: TavernUser.fromJson(userMap));
       }
+      // 性别切换后立即同步刷新对应板块的世界书库
+      ref.read(worldbookLibraryProvider.notifier).syncFromServer();
       return null;
     } on ApiException catch (e) {
       return e.message;
@@ -399,9 +453,11 @@ class AuthController extends Notifier<AuthState> {
     required String email,
     required String password,
     required String confirmPassword,
+    String gender = '',
   }) async {
     final cleanName = nickname.trim();
     final cleanEmail = email.trim().toLowerCase();
+    final cleanGender = gender.trim().toLowerCase();
 
     if (cleanName.isEmpty) {
       state = state.copyWith(errorMessage: '请填写你的酒馆昵称（将作为 {{user}} 称呼）');
@@ -426,11 +482,16 @@ class AuthController extends Notifier<AuthState> {
         'nickname': cleanName,
         'email': cleanEmail,
         'password': password,
+        'gender': cleanGender,
       });
       final token = (res['accessToken'] ?? '').toString();
       final userMap = res['user'] as Map<String, dynamic>;
+      final newUser = TavernUser.fromJson(userMap);
       await _persistToken(token);
-      state = AuthState(user: TavernUser.fromJson(userMap));
+      state = AuthState(user: newUser);
+      await ref
+          .read(uiPreferencesProvider.notifier)
+          .applyGenderDefaults(newUser.gender, force: true);
       _syncRemoteCatalogs();
       return true;
     } on ApiException catch (e) {

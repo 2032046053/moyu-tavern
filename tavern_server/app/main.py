@@ -157,10 +157,21 @@ def create_app() -> FastAPI:
     admin_ui_dir = Path(__file__).resolve().parent / "admin_ui"
     admin_html = admin_ui_dir / "index.html"
     app_favicon = admin_ui_dir / "favicon.png"
+    prince_favicon = admin_ui_dir / "favicon_prince.jpg"
 
     _icon_no_cache_headers = {
         "Cache-Control": "no-cache, must-revalidate",
     }
+
+    @app.get("/app-icon-prince.jpg", include_in_schema=False)
+    def serve_prince_app_icon():
+        target = prince_favicon if prince_favicon.is_file() else app_favicon
+        media = "image/jpeg" if target.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+        return FileResponse(
+            str(target),
+            media_type=media,
+            headers=_icon_no_cache_headers,
+        )
 
     @app.get("/favicon.png", include_in_schema=False)
     @app.get("/favicon.ico", include_in_schema=False)

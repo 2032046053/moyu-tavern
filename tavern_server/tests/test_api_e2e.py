@@ -1075,3 +1075,66 @@ async def test_full_tavern_backend_e2e_flow():
         )
         assert disable_res.status_code == 200
         assert disable_res.json()["user"]["twoFactorEnabled"] is False
+
+        # 17. 注册选择性别（female）与金发帅哥应用图标路由检查
+        reg_female = await client.post(
+            "/api/auth/register",
+            json={
+                "nickname": "星月少女",
+                "email": "girl@moyubooks.icu",
+                "password": "girlpassword123",
+                "gender": "female",
+            },
+        )
+        assert reg_female.status_code == 200
+        assert reg_female.json()["user"]["gender"] == "female"
+
+        prince_icon_res = await client.get("/app-icon-prince.jpg")
+        assert prince_icon_res.status_code == 200
+        assert len(prince_icon_res.content) > 1000
+
+        # 18. 世界书库男女板块隔离测试（已有存量默认为男生板块；女生板块仅女生可见）
+        female_headers = {
+            "Authorization": f"Bearer {reg_female.json()['accessToken']}"
+        }
+        create_female_wb = await client.post(
+            "/api/admin/worldbooks",
+            headers=admin_headers,
+            json={
+                "title": "玫瑰公爵庄园编年史",
+                "summary": "女生向专属乙游世界书",
+                "targetGender": "female",
+                "entries": [
+                    {
+                        "title": "绯夜古堡",
+                        "keywords": "古堡, 公爵",
+                        "content": "午夜钟声敲响时玫瑰盛开。",
+                        "isConstant": True,
+                    }
+                ],
+                "isPublished": True,
+            },
+        )
+        assert create_female_wb.status_code == 200
+        female_wb_id = create_female_wb.json()["worldbook"]["id"]
+        assert create_female_wb.json()["worldbook"]["targetGender"] == "female"
+
+        # 女生账号查询书库：能看到女生板块的书，不会看到男生板块存量书
+        girl_books = await client.get("/api/worldbooks", headers=female_headers)
+        assert girl_books.status_code == 200
+        girl_ids = {b["id"] for b in girl_books.json()["worldbooks"]}
+        assert female_wb_id in girl_ids
+        assert new_book_id not in girl_ids
+
+        # 将 player 切换为男生账号后查询书库：能看到男生板块存量书，看不到女生板块的书
+        set_male = await client.patch(
+            "/api/auth/me",
+            headers=player_new_headers,
+            json={"gender": "male"},
+        )
+        assert set_male.status_code == 200
+        male_books = await client.get("/api/worldbooks", headers=player_new_headers)
+        assert male_books.status_code == 200
+        male_ids = {b["id"] for b in male_books.json()["worldbooks"]}
+        assert new_book_id in male_ids
+        assert female_wb_id not in male_ids

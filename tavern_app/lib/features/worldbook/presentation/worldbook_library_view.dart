@@ -324,19 +324,37 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
-    final userId = ref.watch(authControllerProvider).user?.id ?? 'u_guest';
+    final currentUser = ref.watch(authControllerProvider).user;
+    final userId = currentUser?.id ?? 'u_guest';
+    final userGender = currentUser?.gender ?? '';
     final libState = ref.watch(worldbookLibraryProvider);
 
     final ownedCount = libState.booksForUser(userId).length;
     final q = _searchQuery.trim().toLowerCase();
 
-    final books = libState.catalog.where((b) {
+    final sectionBooks = libState.catalog.where((b) {
+      if (userGender == 'female') {
+        return b.targetGender == 'female' || b.targetGender == 'all';
+      }
+      if (userGender == 'male') {
+        return b.targetGender == 'male' || b.targetGender == 'all';
+      }
+      return true;
+    }).toList();
+
+    final books = sectionBooks.where((b) {
       if (_onlyOwned && !libState.isDownloaded(userId, b.id)) return false;
       if (q.isEmpty) return true;
       return b.title.toLowerCase().contains(q) ||
           b.summary.toLowerCase().contains(q) ||
           b.tags.any((t) => t.toLowerCase().contains(q));
     }).toList();
+
+    final sectionChipLabel = userGender == 'female'
+        ? '女生书库 (${sectionBooks.length})'
+        : userGender == 'male'
+            ? '男生书库 (${sectionBooks.length})'
+            : '全部书库 (${sectionBooks.length})';
 
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
@@ -348,7 +366,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
             child: Row(
               children: [
                 ChoiceChip(
-                  label: Text('全部书库 (${libState.catalog.length})'),
+                  label: Text(sectionChipLabel),
                   selected: !_onlyOwned,
                   selectedColor: tokens.accent.withOpacityCompat(0.24),
                   onSelected: (_) => setState(() => _onlyOwned = false),

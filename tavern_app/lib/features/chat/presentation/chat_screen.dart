@@ -72,6 +72,7 @@ class ChatScreen extends ConsumerWidget {
         character: activeChar,
         dimOpacity: prefs.backdropDim,
         customBackgroundUrl: prefs.resolveChatBackground(activeChar.id),
+        ambientEffect: prefs.preset.ambientEffect,
         child: Column(
           children: [
             // 顶部极简毛玻璃导航栏

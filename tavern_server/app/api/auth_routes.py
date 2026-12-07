@@ -32,6 +32,7 @@ class RegisterRequest(BaseModel):
     nickname: str = Field(min_length=1, max_length=80)
     email: str = Field(min_length=3, max_length=160)
     password: str = Field(min_length=6, max_length=128)
+    gender: str = ""  # "male" | "female" | ""
 
 
 class LoginRequest(BaseModel):
@@ -63,6 +64,7 @@ class UpdateProfileRequest(BaseModel):
     userPersona: Optional[str] = None
     avatarUrl: Optional[str] = None
     statusText: Optional[str] = None
+    gender: Optional[str] = None
 
 
 class ChangePasswordRequest(BaseModel):
@@ -98,6 +100,7 @@ def _serialize_user(user: User) -> dict:
         "userPersona": user.user_persona,
         "avatarUrl": user.avatar_url,
         "statusText": user.status_text,
+        "gender": user.gender or "",
         "isAdmin": user.is_admin,
         "isActive": user.is_active,
         "hasCustomLlm": bool(user.custom_llm_api_key),
@@ -157,11 +160,15 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
     is_admin = (any_user is None) or (clean_email == settings.admin_email.lower())
 
     clean_name = req.nickname.strip()
+    clean_gender = req.gender.strip().lower()
+    if clean_gender not in ("male", "female"):
+        clean_gender = ""
     new_user = User(
         email=clean_email,
         password_hash=hash_password(req.password),
         nickname=clean_name,
         user_persona=f"以「{clean_name}」之名游历各处酒馆的旅人。",
+        gender=clean_gender,
         is_admin=is_admin,
     )
     db.add(new_user)
@@ -362,6 +369,9 @@ def update_me(
         current_user.avatar_url = req.avatarUrl.strip()
     if req.statusText is not None and req.statusText.strip():
         current_user.status_text = req.statusText.strip()
+    if req.gender is not None:
+        clean_gender = req.gender.strip().lower()
+        current_user.gender = clean_gender if clean_gender in ("male", "female") else ""
 
     db.commit()
     db.refresh(current_user)

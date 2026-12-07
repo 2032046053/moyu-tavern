@@ -93,13 +93,25 @@ class TavernPortraitImage extends StatelessWidget {
   static const String snowFoxPortrait = 'assets/portraits/snow_fox.jpg';
   static const String peachSpritePortrait = 'assets/portraits/peach_sprite.jpg';
   static const String immortalSagePortrait = 'assets/portraits/immortal_sage.jpg';
+  static const String silverButlerPortrait = 'assets/portraits/silver_butler.jpg';
+  static const String crimsonDukePortrait = 'assets/portraits/crimson_duke.jpg';
+  static const String goldenPrincePortrait = 'assets/portraits/golden_prince.jpg';
+  static const String velvetGamblerPortrait = 'assets/portraits/velvet_gambler.jpg';
+  static const String fallenSeraphPortrait = 'assets/portraits/fallen_seraph.jpg';
+  static const String rainRoninPortrait = 'assets/portraits/rain_ronin.png';
 
   static const List<({String label, String assetPath})> builtInPortraits = [
+    (label: '银曜执事', assetPath: silverButlerPortrait),
+    (label: '绯夜公爵', assetPath: crimsonDukePortrait),
+    (label: '圣光王子', assetPath: goldenPrincePortrait),
+    (label: '诡牌赌徒', assetPath: velvetGamblerPortrait),
+    (label: '堕羽圣徒', assetPath: fallenSeraphPortrait),
+    (label: '雨夜浪客', assetPath: rainRoninPortrait),
+    (label: '青莲谪仙', assetPath: immortalSagePortrait),
     (label: '音律樱粉', assetPath: sakuraBanner),
     (label: '甜莓女仆', assetPath: sweetMaidPortrait),
     (label: '霜雪狐娘', assetPath: snowFoxPortrait),
     (label: '蜜桃精灵', assetPath: peachSpritePortrait),
-    (label: '青莲谪仙', assetPath: immortalSagePortrait),
     (label: '星渊占星', assetPath: seraphinaPortrait),
     (label: '碧蓝夏空', assetPath: azureBanner),
     (label: '霓虹雨夜', assetPath: kurohaPortrait),
@@ -216,6 +228,30 @@ class TavernUserAvatar extends StatelessWidget {
       AvatarFrameStyle.immortalJade => (
           const [Color(0xFF1E968A), Color(0xFF67C8BE), Color(0xFFE0F2FE)],
           Icons.spa_rounded,
+        ),
+      AvatarFrameStyle.royalGold => (
+          const [Color(0xFFC89236), Color(0xFFF3DC9B), Color(0xFF72C69B)],
+          Icons.workspace_premium_rounded,
+        ),
+      AvatarFrameStyle.crimsonRose => (
+          const [Color(0xFFD93B63), Color(0xFFE8BE6E), Color(0xFF7E1D39)],
+          Icons.auto_awesome_rounded,
+        ),
+      AvatarFrameStyle.sunlitCrown => (
+          const [Color(0xFFD69A32), Color(0xFF5FA8F5), Color(0xFFFDE68A)],
+          Icons.diamond_rounded,
+        ),
+      AvatarFrameStyle.emeraldSpade => (
+          const [Color(0xFF129880), Color(0xFFD9A441), Color(0xFF6EE7B7)],
+          Icons.casino_rounded,
+        ),
+      AvatarFrameStyle.fallenHalo => (
+          const [Color(0xFFF43F8E), Color(0xFF5B8DEF), Color(0xFFF8D07A)],
+          Icons.flare_rounded,
+        ),
+      AvatarFrameStyle.crimsonBlade => (
+          const [Color(0xFFE05263), Color(0xFF9FB6D4), Color(0xFFFCA5A5)],
+          Icons.nights_stay_rounded,
         ),
       AvatarFrameStyle.starlightGold => (
           const [Color(0xFFFBBF24), Color(0xFF9D8CFF), Color(0xFF60A5FA)],

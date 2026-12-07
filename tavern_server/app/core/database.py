@@ -68,6 +68,10 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE users ADD COLUMN totp_backup_codes_json TEXT NOT NULL DEFAULT '[]'")
                 )
+            if "gender" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN gender VARCHAR(16) NOT NULL DEFAULT ''")
+                )
         if "worldbook_packages" in tables:
             wb_cols = {c["name"] for c in inspector.get_columns("worldbook_packages")}
             if "is_published" not in wb_cols:
@@ -77,6 +81,11 @@ def run_lightweight_migrations() -> None:
             if "is_private" not in wb_cols:
                 conn.execute(
                     text("ALTER TABLE worldbook_packages ADD COLUMN is_private BOOLEAN NOT NULL DEFAULT 0")
+                )
+            if "target_gender" not in wb_cols:
+                # 已有存量世界书全部默认划分到男生板块
+                conn.execute(
+                    text("ALTER TABLE worldbook_packages ADD COLUMN target_gender VARCHAR(16) NOT NULL DEFAULT 'male'")
                 )
         if "chat_sessions" in tables:
             chat_cols = {c["name"] for c in inspector.get_columns("chat_sessions")}

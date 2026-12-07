@@ -257,6 +257,7 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
       bundledCharacter: bundled,
       isOfficial: j['isOfficial'] == true,
       isPrivate: j['isPrivate'] == true,
+      targetGender: (j['targetGender'] ?? 'male').toString().trim().toLowerCase(),
     );
   }
 
@@ -295,7 +296,7 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
       } catch (_) {}
 
       state = state.copyWith(
-        catalog: books.isEmpty ? state.catalog : books,
+        catalog: books,
         downloadedByUser: {
           ...state.downloadedByUser,
           userId: ownedSet,
