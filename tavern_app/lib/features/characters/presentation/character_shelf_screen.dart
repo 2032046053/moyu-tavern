@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/ios_pwa_install_guide.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../settings/presentation/theme_garb_store_view.dart';
@@ -248,6 +249,9 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                     ),
                   ),
                 ),
+
+                // 仅在 iOS 浏览器（尚未添加到主屏幕）时展示轻量安装引导条
+                const IosPwaInstallBanner(),
 
                 // 子页面主体切换
                 Expanded(

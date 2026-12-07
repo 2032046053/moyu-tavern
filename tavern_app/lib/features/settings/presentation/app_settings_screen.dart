@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/ios_pwa_install_guide.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../auth/presentation/change_password_sheet.dart';
 import '../../auth/presentation/user_profile_sheet.dart';
@@ -331,6 +333,29 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                 ),
                 onTap: () => showCustomBackgroundSheet(context),
               ),
+              if (kIsWeb)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  leading: Icon(Icons.phone_iphone_rounded, color: tokens.accent),
+                  title: Text(
+                    '安装到 iPhone / iPad 桌面（iOS 全屏 APP）',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '查看 Safari 添加到主屏幕 3 步指南，免签名、永不过期',
+                    style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                  ),
+                  trailing: Icon(
+                    Icons.chevron_right_rounded,
+                    color: tokens.secondaryText,
+                  ),
+                  onTap: () => showIosPwaInstallGuideSheet(context),
+                ),
               const Divider(height: 18),
               SegmentedButton<ReadingMode>(
                 segments: const [

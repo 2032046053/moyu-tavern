@@ -1,8 +1,9 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
+import re
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from .api.admin_routes import router as admin_router
 from .api.auth_routes import router as auth_router
@@ -14,6 +15,75 @@ from .api.worldbook_routes import router as worldbook_router
 from .core.config import get_settings
 from .core.database import Base, SessionLocal, engine, run_lightweight_migrations
 from .services.seed_data import seed_defaults_if_empty
+
+
+def _enhance_ios_pwa_html(html: str, icon_ver: str) -> str:
+    """为 Flutter Web 首页注入 iOS PWA 桌面全屏体验所需的 meta、apple-touch-icon 与防缩放样式。"""
+    html = html.replace("<title>tavern_app</title>", "<title>墨屿酒馆</title>")
+    html = html.replace('href="favicon.png"', f'href="/favicon.png?v={icon_ver}"')
+    html = html.replace('href="manifest.json"', f'href="/manifest.json?v={icon_ver}"')
+    html = html.replace(
+        'href="icons/Icon-192.png"',
+        f'href="/apple-touch-icon.png?v={icon_ver}"',
+    )
+    html = html.replace(
+        'content="tavern_app"',
+        'content="墨屿酒馆"',
+    )
+
+    viewport_tag = (
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0, '
+        'maximum-scale=1.0, user-scalable=no, viewport-fit=cover">'
+    )
+    if re.search(r'<meta\s+name=["\']viewport["\'][^>]*>', html, flags=re.IGNORECASE):
+        html = re.sub(
+            r'<meta\s+name=["\']viewport["\'][^>]*>',
+            viewport_tag,
+            html,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+    else:
+        html = html.replace("</head>", f"  {viewport_tag}\n</head>", 1)
+
+    inject_tags: list[str] = []
+    if 'name="apple-mobile-web-app-capable"' not in html:
+        inject_tags.append('<meta name="apple-mobile-web-app-capable" content="yes">')
+    if 'name="mobile-web-app-capable"' not in html:
+        inject_tags.append('<meta name="mobile-web-app-capable" content="yes">')
+    if 'name="apple-mobile-web-app-status-bar-style"' not in html:
+        inject_tags.append(
+            '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
+        )
+    if 'name="apple-mobile-web-app-title"' not in html:
+        inject_tags.append('<meta name="apple-mobile-web-app-title" content="墨屿酒馆">')
+    if 'name="theme-color"' not in html:
+        inject_tags.append('<meta name="theme-color" content="#FB7299">')
+    if 'name="format-detection"' not in html:
+        inject_tags.append('<meta name="format-detection" content="telephone=no">')
+    if "apple-touch-icon.png" not in html:
+        inject_tags.append(
+            f'<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v={icon_ver}">'
+        )
+    if "manifest.json" not in html:
+        inject_tags.append(
+            f'<link rel="manifest" href="/manifest.json?v={icon_ver}">'
+        )
+
+    ios_style = (
+        "<style id=\"moyu-ios-pwa-style\">"
+        "html,body{overscroll-behavior:none;background-color:#fff6f8;"
+        "-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;}"
+        "</style>"
+    )
+    if 'id="moyu-ios-pwa-style"' not in html:
+        inject_tags.append(ios_style)
+
+    if inject_tags and "</head>" in html:
+        block = "\n  ".join(inject_tags)
+        html = html.replace("</head>", f"  {block}\n</head>", 1)
+
+    return html
 
 
 @asynccontextmanager
@@ -80,6 +150,9 @@ def create_app() -> FastAPI:
     @app.get("/favicon.png", include_in_schema=False)
     @app.get("/favicon.ico", include_in_schema=False)
     @app.get("/admin/favicon.png", include_in_schema=False)
+    @app.get("/apple-touch-icon.png", include_in_schema=False)
+    @app.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
+    @app.get("/apple-touch-icon-180x180.png", include_in_schema=False)
     @app.get("/icons/Icon-192.png", include_in_schema=False)
     @app.get("/icons/Icon-512.png", include_in_schema=False)
     @app.get("/icons/Icon-maskable-192.png", include_in_schema=False)
@@ -88,6 +161,59 @@ def create_app() -> FastAPI:
         return FileResponse(
             str(app_favicon),
             media_type="image/png",
+            headers=_icon_no_cache_headers,
+        )
+
+    @app.get("/manifest.json", include_in_schema=False)
+    def serve_pwa_manifest():
+        icon_ver = (
+            str(int(app_favicon.stat().st_mtime))
+            if app_favicon.is_file()
+            else settings.app_version
+        )
+        manifest = {
+            "id": "/",
+            "name": "墨屿酒馆",
+            "short_name": "墨屿酒馆",
+            "description": "二次元立绘氛围风 AI 沉浸酒馆 — 支持世界书、角色卡与预设",
+            "start_url": "/",
+            "scope": "/",
+            "display": "standalone",
+            "display_override": ["standalone", "minimal-ui"],
+            "orientation": "portrait-primary",
+            "background_color": "#FFF6F8",
+            "theme_color": "#FB7299",
+            "prefer_related_applications": False,
+            "icons": [
+                {
+                    "src": f"/icons/Icon-192.png?v={icon_ver}",
+                    "sizes": "192x192",
+                    "type": "image/png",
+                    "purpose": "any",
+                },
+                {
+                    "src": f"/icons/Icon-512.png?v={icon_ver}",
+                    "sizes": "512x512",
+                    "type": "image/png",
+                    "purpose": "any",
+                },
+                {
+                    "src": f"/icons/Icon-maskable-192.png?v={icon_ver}",
+                    "sizes": "192x192",
+                    "type": "image/png",
+                    "purpose": "maskable",
+                },
+                {
+                    "src": f"/icons/Icon-maskable-512.png?v={icon_ver}",
+                    "sizes": "512x512",
+                    "type": "image/png",
+                    "purpose": "maskable",
+                },
+            ],
+        }
+        return JSONResponse(
+            content=manifest,
+            media_type="application/manifest+json; charset=utf-8",
             headers=_icon_no_cache_headers,
         )
 
@@ -155,14 +281,7 @@ def create_app() -> FastAPI:
                 if app_favicon.is_file()
                 else ver
             )
-            html = html.replace(
-                'href="favicon.png"',
-                f'href="favicon.png?v={icon_ver}"',
-            )
-            html = html.replace(
-                "<title>tavern_app</title>",
-                "<title>墨屿酒馆</title>",
-            )
+            html = _enhance_ios_pwa_html(html, icon_ver)
             return HTMLResponse(content=html, headers=_no_cache_headers)
 
     return app

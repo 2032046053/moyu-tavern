@@ -243,6 +243,28 @@ async def test_full_tavern_backend_e2e_flow():
         admin_fav = await client.get("/admin/favicon.png")
         assert admin_fav.status_code == 200
         assert admin_fav.content[:8] == b"\x89PNG\r\n\x1a\n"
+        apple_icon = await client.get("/apple-touch-icon.png")
+        assert apple_icon.status_code == 200
+        assert apple_icon.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+        manifest_res = await client.get("/manifest.json")
+        assert manifest_res.status_code == 200
+        manifest_data = manifest_res.json()
+        assert manifest_data["name"] == "墨屿酒馆"
+        assert manifest_data["display"] == "standalone"
+        assert len(manifest_data["icons"]) >= 2
+
+        from app.main import _enhance_ios_pwa_html
+
+        enhanced_html = _enhance_ios_pwa_html(
+            '<html><head><meta name="viewport" content="width=device-width"><title>tavern_app</title><link rel="icon" href="favicon.png"></head><body></body></html>',
+            "20261207",
+        )
+        assert "<title>墨屿酒馆</title>" in enhanced_html
+        assert "viewport-fit=cover" in enhanced_html
+        assert 'name="apple-mobile-web-app-capable" content="yes"' in enhanced_html
+        assert 'name="apple-mobile-web-app-title" content="墨屿酒馆"' in enhanced_html
+        assert "/apple-touch-icon.png?v=20261207" in enhanced_html
 
         # 2. 馆长注册（首名用户自动成为管理员）与修改人设
         reg = await client.post(
