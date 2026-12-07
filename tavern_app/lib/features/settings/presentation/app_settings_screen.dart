@@ -406,7 +406,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
               ),
               const SizedBox(height: 4),
               Text(
-                '网页端点击后实时切换浏览器标签页图标，应用内登录徽章同步联动',
+                'Android 手机端可动态切换桌面 App 图标（部分系统需返回桌面等待 1~3 秒刷新）；网页端同步切换标签页图标',
                 style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
               ),
               const SizedBox(height: 10),
@@ -424,7 +424,9 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                           prefsNotifier.setAppIconStyle(style);
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              content: Text('已切换应用图标为「${style.label}」'),
+                              content: Text(
+                                '已切换桌面与应用图标为「${style.label}」（返回手机桌面稍候生效）',
+                              ),
                               duration: const Duration(seconds: 2),
                             ),
                           );

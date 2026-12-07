@@ -1,0 +1,19 @@
+name: android_dynamic_icon
+description: Local Flutter plugin for switching Android launcher icons via activity-alias.
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+  flutter: '>=3.22.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: icu.moyubooks.tavern.icon
+        pluginClass: AndroidDynamicIconPlugin

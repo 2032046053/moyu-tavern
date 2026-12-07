@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  android_dynamic_icon:
+    path: packages/android_dynamic_icon
   cupertino_icons: ^1.0.8
   file_picker: ^10.3.3
   flutter_riverpod: ^2.6.1

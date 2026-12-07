@@ -25,7 +25,7 @@ extension AppIconStyleMeta on AppIconStyle {
 
   String get previewAsset => switch (this) {
         AppIconStyle.girl => 'assets/portraits/app_icon_girl.png',
-        AppIconStyle.blondePrince => 'assets/portraits/golden_prince.jpg',
+        AppIconStyle.blondePrince => 'assets/portraits/app_icon_prince.jpg',
       };
 
   String get webFaviconUrl => switch (this) {
@@ -437,7 +437,7 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
         appIconStyle: savedIcon ?? state.appIconStyle,
       );
       if (savedIcon != null && savedIcon != AppIconStyle.girl) {
-        applyWebAppIcon(savedIcon.webFaviconUrl);
+        applyAppIcon(savedIcon.name, savedIcon.webFaviconUrl);
       }
     } catch (_) {
       // 测试环境或受限 Web 环境下静默降级为内存态
@@ -470,7 +470,7 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   void setAppIconStyle(AppIconStyle style) {
     state = state.copyWith(appIconStyle: style);
     _persistString(_kAppIconKey, style.name);
-    applyWebAppIcon(style.webFaviconUrl);
+    applyAppIcon(style.name, style.webFaviconUrl);
   }
 
   /// 根据账号性别自动应用专属默认主题与 APP 图标

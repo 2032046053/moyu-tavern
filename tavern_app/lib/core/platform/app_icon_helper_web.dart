@@ -12,8 +12,8 @@ extension type _LinkEl(JSObject _) implements JSObject {
   external set href(JSString value);
 }
 
-void applyWebAppIcon(String iconUrl) {
-  final clean = iconUrl.trim();
+Future<void> applyAppIcon(String styleName, String webIconUrl) async {
+  final clean = webIconUrl.trim();
   if (clean.isEmpty) return;
   try {
     final sep = clean.contains('?') ? '&' : '?';
