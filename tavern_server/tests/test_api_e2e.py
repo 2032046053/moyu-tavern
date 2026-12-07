@@ -1016,7 +1016,7 @@ async def test_full_tavern_backend_e2e_flow():
             "/api/auth/login",
             json={
                 "email": "player@moyubooks.icu",
-                "password": "newuserpass456",
+                "password": "newpassword888",
             },
         )
         assert login_step1.status_code == 200
@@ -1069,7 +1069,7 @@ async def test_full_tavern_backend_e2e_flow():
             "/api/auth/2fa/disable",
             headers=player_new_headers,
             json={
-                "password": "newuserpass456",
+                "password": "newpassword888",
                 "code": generate_totp_code(tfa_secret),
             },
         )
