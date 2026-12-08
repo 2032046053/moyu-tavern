@@ -9,7 +9,7 @@ import zlib
 _tmp_dir = tempfile.mkdtemp(prefix="moyu_tavern_test_")
 os.environ["DATABASE_URL"] = f"sqlite:///{Path(_tmp_dir) / 'test.db'}"
 os.environ["UPLOAD_DIR"] = str(Path(_tmp_dir) / "uploads")
-os.environ["JWT_SECRET"] = "unit-test-secret-key-2026"
+os.environ["JWT_SECRET"] = "moyu-unit-test-only-signing-secret-2026"
 
 import httpx  # noqa: E402
 import pytest  # noqa: E402
@@ -1391,6 +1391,57 @@ def test_persistent_rolling_archive_tracks_current_source():
         assert "小雪" in revised and "青岚" not in revised
         assert db.get(ArchivedMemoryBlock, ("memory-test", 0)).source_digest != digest
         assert rolling_memory(db, "memory-test", history[1:]) == ""
+
+
+@pytest.mark.asyncio
+async def test_generation_abort_before_worker_and_replay_expiration(monkeypatch):
+    from app.workers.generation_hub import GenerationHub, GenerationTaskState
+
+    hub = GenerationHub()
+    hub._replay_limit = 1
+    writes = []
+    monkeypatch.setattr(hub, "_persist_message", lambda **kw: writes.append(kw["msg_status"]))
+    active = GenerationTaskState("active", "message", 0)
+    hub._tasks["active"] = active
+    for task_id in ("first", "second"):
+        state = hub.start_generation(message_id="message", branch_index=0, prompt_messages=[],
+                                     temperature=1.0, user_id="user", char_name="角色",
+                                     default_location="", enable_status_bar=False,
+                                     fallback_affinity=0, task_id=task_id)
+        worker = state.bg_task
+        assert hub.abort_task(task_id)
+        await worker
+        frames = [frame async for frame in hub.subscribe_sse(task_id)]
+        assert state.finished and state.aborted and len(frames) == 1 and "event: done" in frames[0]
+    assert writes == ["aborted", "aborted"]
+    assert hub.get_task("first") is None
+    hub._replay_seconds = 0
+    assert hub.get_task("second") is None
+    assert hub.get_task("active") is active
+
+
+@pytest.mark.asyncio
+async def test_generation_slow_subscriber_and_error_replay():
+    import asyncio
+    from app.workers.generation_hub import GenerationHub, GenerationTaskState
+
+    hub = GenerationHub()
+    state = GenerationTaskState("task", "message", 0)
+    hub._tasks[state.task_id] = state
+    queue = asyncio.Queue(maxsize=2)
+    state.subscribers.append(queue)
+    for content in ("甲", "甲乙", "甲乙丙"):
+        await hub._broadcast(state, "chunk", {"delta": content[-1], "content": content})
+    assert queue.get_nowait() == ("snapshot", {"content": "甲乙丙"})
+    await hub._broadcast(state, "chunk", {"content": "甲乙丙丁"})
+    await hub._broadcast(state, "billing_summary", {"cost": 1})
+    done = {"content": "甲乙丙丁", "billing": {"cost": 1}}
+    await hub._broadcast(state, "done", done)
+    assert queue.get_nowait() == ("done", done)
+    state.finished = True
+    state.error = "模型请求失败"
+    frames = [frame async for frame in hub.subscribe_sse("task")]
+    assert len(frames) == 1 and "event: error" in frames[0] and state.error in frames[0]
 
 
 @pytest.mark.skipif(not os.environ.get("TAVERN_EMBEDDING_DIR"), reason="需安装本地句向量模型")

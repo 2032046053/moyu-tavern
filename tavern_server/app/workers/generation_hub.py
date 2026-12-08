@@ -1,4 +1,6 @@
 import asyncio
+from collections import OrderedDict
+from time import monotonic
 import hashlib
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
@@ -29,6 +31,7 @@ class GenerationTaskState:
     billing: Optional[Dict[str, Any]] = None
     finished: bool = False
     aborted: bool = False
+    started: bool = False
     error: Optional[str] = None
     subscribers: List[asyncio.Queue] = field(default_factory=list)
     bg_task: Optional[asyncio.Task] = None
@@ -37,9 +40,24 @@ class GenerationTaskState:
 class GenerationHub:
     """后台异步流式生成中心（移动端锁屏/断网自动后台续写并落库）。"""
 
+    # 已完成回复已持久化；短时保留终态供客户端重连。
+    _replay_seconds = 1800
+    _replay_limit = 256
+    _subscriber_queue_size = 32
+
     def __init__(self) -> None:
         self._last_payloads = {}
         self._tasks: Dict[str, GenerationTaskState] = {}
+        self._completed: OrderedDict[str, float] = OrderedDict()
+
+    def _prune_completed(self) -> None:
+        cutoff = monotonic() - self._replay_seconds
+        while self._completed:
+            oldest = next(iter(self._completed))
+            if len(self._completed) <= self._replay_limit and self._completed[oldest] > cutoff:
+                break
+            self._completed.pop(oldest)
+            self._tasks.pop(oldest, None)
 
     def last_payload(self, chat_id):
         return self._last_payloads.get(chat_id)
@@ -55,6 +73,7 @@ class GenerationHub:
                 self._last_payloads.pop(next(iter(self._last_payloads)))
 
     def get_task(self, task_id: str) -> Optional[GenerationTaskState]:
+        self._prune_completed()
         return self._tasks.get(task_id)
 
     def start_generation(
@@ -103,17 +122,17 @@ class GenerationHub:
         if not task_state or task_state.finished:
             return False
         task_state.aborted = True
-        if task_state.bg_task and not task_state.bg_task.done():
+        if task_state.started and task_state.bg_task and not task_state.bg_task.done():
             task_state.bg_task.cancel()
         return True
 
     async def subscribe_sse(self, task_id: str) -> AsyncGenerator[str, None]:
-        task_state = self._tasks.get(task_id)
+        task_state = self.get_task(task_id)
         if not task_state:
             yield _sse_frame("error", {"message": "任务不存在或已过期"})
             return
 
-        queue: asyncio.Queue = asyncio.Queue()
+        queue: asyncio.Queue = asyncio.Queue(maxsize=self._subscriber_queue_size)
         task_state.subscribers.append(queue)
         try:
             # 若已有累积内容（例如重连），立即推一次快照
@@ -123,6 +142,9 @@ class GenerationHub:
                     {"content": task_state.display_text},
                 )
             if task_state.finished:
+                if task_state.error is not None:
+                    yield _sse_frame("error", {"message": task_state.error})
+                    return
                 yield _sse_frame(
                     "done",
                     {
@@ -149,7 +171,14 @@ class GenerationHub:
         payload: Dict[str, Any],
     ) -> None:
         for q in list(task_state.subscribers):
-            await q.put((event_name, payload))
+            if q.full():
+                # 慢连接用当前全文追平；终态事件自身携带最终回复或错误。
+                while not q.empty():
+                    q.get_nowait()
+                if event_name == "chunk":
+                    q.put_nowait(("snapshot", {"content": payload["content"]}))
+                    continue
+            q.put_nowait((event_name, payload))
 
     async def _run_worker(
         self,
@@ -169,6 +198,9 @@ class GenerationHub:
         db = SessionLocal()
         held = False
         try:
+            task_state.started = True
+            if task_state.aborted:
+                raise asyncio.CancelledError
             user = db.get(User, user_id)
             official_model = (
                 db.get(OfficialModel, official_model_id)
@@ -265,6 +297,7 @@ class GenerationHub:
                 {"content": task_state.display_text, "statusData": None},
             )
         except Exception as exc:
+            db.rollback()
             err_msg = f"生成异常：{exc}"
             task_state.error = err_msg
             task_state.finished = True
@@ -285,6 +318,10 @@ class GenerationHub:
                     db.commit()
             finally:
                 db.close()
+                task_state.raw_buffer = ""
+                task_state.bg_task = None
+                self._completed[task_state.task_id] = monotonic()
+                self._prune_completed()
 
     @staticmethod
     def _persist_message(
