@@ -56,8 +56,9 @@ class GenerationHub:
         enable_status_bar: bool,
         fallback_affinity: int,
         official_model_id: Optional[str] = None,
+        task_id: Optional[str] = None,
     ) -> GenerationTaskState:
-        task_id = f"tsk_{uuid.uuid4().hex[:16]}"
+        task_id = task_id or f"tsk_{uuid.uuid4().hex[:16]}"
         task_state = GenerationTaskState(
             task_id=task_id,
             message_id=message_id,

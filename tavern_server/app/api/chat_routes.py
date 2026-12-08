@@ -1,12 +1,14 @@
 import json
 import uuid
+import hashlib
 import asyncio
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import decode_access_token, get_current_user
@@ -19,6 +21,7 @@ from ..engine.preset_engine import get_default_preset_dict, normalize_prompts, n
 from ..engine.prompt_builder import build_tavern_messages
 from ..models.entities import (
     ArchivedMemoryBlock,
+    ChatRequestReceipt,
     Character,
     ChatMessageEntity,
     ChatSession,
@@ -703,10 +706,46 @@ def get_or_create_chat_session(
     }
 
 
+def _request_fingerprint(operation, payload):
+    data = json.dumps([operation, payload], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def _replay_request(db, chat_id, key, fingerprint):
+    if key is None:
+        return None
+    receipt = db.get(ChatRequestReceipt, (chat_id, key))
+    if receipt is None:
+        return None
+    if receipt.fingerprint != fingerprint:
+        raise HTTPException(status_code=409, detail="请求标识已用于其他操作或参数")
+    if not receipt.response_json:
+        raise HTTPException(status_code=410, detail="该请求涉及的聊天记录已修改，请刷新会话")
+    return json.loads(receipt.response_json)
+
+
+def _claim_request(db, chat_id, key, fingerprint):
+    if key is None:
+        return None, None
+    receipt = ChatRequestReceipt(chat_id=chat_id, request_key=key, fingerprint=fingerprint,
+                                 task_id="tsk_" + uuid.uuid4().hex)
+    db.add(receipt)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        replay = _replay_request(db, chat_id, key, fingerprint)
+        if replay is None:
+            raise
+        return None, replay
+    return receipt, None
+
+
 @router.post("/chats/{chat_id}/messages")
 async def send_chat_message(
     chat_id: str,
     req: SendMessageRequest,
+    request_key: Optional[str] = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -722,6 +761,11 @@ async def send_chat_message(
     if not clean_content:
         raise HTTPException(status_code=400, detail="消息内容不能为空")
 
+    fingerprint = _request_fingerprint("send", [clean_content, req.voiceDurationSec])
+    replay = _replay_request(db, chat_id, request_key, fingerprint)
+    if replay is not None:
+        return replay
+
     budget = _resolve_context_budget(db, current_user, session)
     official_model = budget["officialModel"]
     if official_model is not None:
@@ -735,6 +779,10 @@ async def send_chat_message(
                 status_code=402,
                 detail="钱包余额不足，请前往「我的钱包」充值或兑换券，或切换为自定义 API 模型",
             )
+
+    receipt, replay = _claim_request(db, chat_id, request_key, fingerprint)
+    if replay is not None:
+        return replay
 
     max_seq = (
         db.scalar(
@@ -763,7 +811,7 @@ async def send_chat_message(
         status="generating",
     )
     db.add_all([user_msg, ai_msg])
-    db.commit()
+    db.flush()
     db.refresh(user_msg)
     db.refresh(ai_msg)
 
@@ -805,14 +853,26 @@ async def send_chat_message(
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
         memory_note=session.memory_note,
-        archived_summary=rolling_memory(db, session.id, history_pairs),
+        archived_summary=rolling_memory(db, session.id, history_pairs, commit=False),
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
         preset=preset_dict,
     )
     used_tokens = estimate_messages_tokens(prompt_messages)
 
-    task = generation_hub.start_generation(
+    task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex
+    response = {
+        "userMessage": _serialize_message(user_msg),
+        "assistantMessage": _serialize_message(ai_msg),
+        "taskId": task_id,
+        "contextTokensUsed": used_tokens,
+        "contextLimitTokens": budget["contextLimitTokens"],
+    }
+    if receipt is not None:
+        receipt.response_json = json.dumps(response, ensure_ascii=False)
+    db.commit()
+    generation_hub.start_generation(
+        task_id=task_id,
         message_id=ai_msg.id,
         branch_index=0,
         prompt_messages=prompt_messages,
@@ -826,18 +886,13 @@ async def send_chat_message(
         official_model_id=official_model.id if official_model is not None else None,
     )
 
-    return {
-        "userMessage": _serialize_message(user_msg),
-        "assistantMessage": _serialize_message(ai_msg),
-        "taskId": task.task_id,
-        "contextTokensUsed": used_tokens,
-        "contextLimitTokens": budget["contextLimitTokens"],
-    }
+    return response
 
 
 @router.post("/chats/{chat_id}/regenerate")
 async def regenerate_last_reply(
     chat_id: str,
+    request_key: Optional[str] = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -848,6 +903,11 @@ async def regenerate_last_reply(
     character = db.get(Character, session.character_id)
     if not character:
         raise HTTPException(status_code=404, detail="角色不存在")
+
+    fingerprint = _request_fingerprint("regenerate", {})
+    replay = _replay_request(db, chat_id, request_key, fingerprint)
+    if replay is not None:
+        return replay
 
     all_msgs = db.scalars(
         select(ChatMessageEntity)
@@ -892,7 +952,7 @@ async def regenerate_last_reply(
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
         memory_note=session.memory_note,
-        archived_summary=rolling_memory(db, session.id, history_pairs),
+        archived_summary=rolling_memory(db, session.id, history_pairs, commit=False),
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
         preset=preset_dict,
@@ -911,12 +971,24 @@ async def regenerate_last_reply(
                 detail="钱包余额不足，请前往「我的钱包」充值或兑换券，或切换为自定义 API 模型",
             )
 
+    receipt, replay = _claim_request(db, chat_id, request_key, fingerprint)
+    if replay is not None:
+        return replay
     target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
     target_msg.active_branch_index = new_branch_idx
     target_msg.status = "generating"
-    db.commit()
+    db.flush()
 
-    task = generation_hub.start_generation(
+    task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex
+    response = {
+        "assistantMessage": _serialize_message(target_msg),
+        "taskId": task_id,
+    }
+    if receipt is not None:
+        receipt.response_json = json.dumps(response, ensure_ascii=False)
+    db.commit()
+    generation_hub.start_generation(
+        task_id=task_id,
         message_id=target_msg.id,
         branch_index=new_branch_idx,
         prompt_messages=prompt_messages,
@@ -930,10 +1002,7 @@ async def regenerate_last_reply(
         official_model_id=official_model.id if official_model is not None else None,
     )
 
-    return {
-        "assistantMessage": _serialize_message(target_msg),
-        "taskId": task.task_id,
-    }
+    return response
 
 
 @router.patch("/messages/{message_id}")
@@ -962,6 +1031,7 @@ def update_message(
         branches[active_idx] = req.content.strip()
         msg.branches_json = json.dumps(branches, ensure_ascii=False)
 
+    db.execute(update(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == msg.chat_id).values(response_json=""))
     db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
     db.commit()
     db.refresh(msg)
@@ -981,6 +1051,7 @@ def delete_message(
     if not session or session.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权删除该消息")
 
+    db.execute(update(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == msg.chat_id).values(response_json=""))
     db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
     db.delete(msg)
     db.commit()

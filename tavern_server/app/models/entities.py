@@ -137,6 +137,16 @@ class ChatSession(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class ChatRequestReceipt(Base):
+    __tablename__ = "chat_request_receipts"
+
+    chat_id: Mapped[str] = mapped_column(ForeignKey("chat_sessions.id", ondelete="CASCADE"), primary_key=True)
+    request_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    task_id: Mapped[str] = mapped_column(String(48))
+    response_json: Mapped[str] = mapped_column(Text, default="")
+
+
 class ArchivedMemoryBlock(Base):
     __tablename__ = "archived_memory_blocks"
 

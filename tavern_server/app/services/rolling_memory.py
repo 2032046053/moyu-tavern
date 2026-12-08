@@ -9,7 +9,7 @@ from ..engine.history_memory import build_history_memory
 from ..models.entities import ArchivedMemoryBlock
 
 
-def rolling_memory(db, chat_id, history):
+def rolling_memory(db, chat_id, history, *, commit=True):
     """保留最近 40 条消息，将更早的完整 20 条消息分块摘要。摘要始终绑定原文指纹。"""
     count = max(0, (len(history) - 40) // 20)
     if not count:
@@ -35,7 +35,7 @@ def rolling_memory(db, chat_id, history):
             changed = True
         if summary:
             summaries.append(summary)
-    if changed:
+    if changed and commit:
         db.commit()
     selected = []
     budget = 1200

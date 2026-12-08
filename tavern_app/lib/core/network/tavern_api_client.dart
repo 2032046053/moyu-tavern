@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
@@ -71,6 +72,27 @@ class TavernApiClient {
         .get(_uri(path), headers: _headers(jsonBody: false))
         .timeout(const Duration(seconds: 20));
     return _decodeResponse(resp);
+  }
+
+  Future<Map<String, dynamic>> postChatRequest(
+    String path, Map<String, dynamic> payload,
+  ) async {
+    final random = Random.secure();
+    final key = base64UrlEncode(List.generate(16, (_) => random.nextInt(256)));
+    final headers = {..._headers(), 'Idempotency-Key': key};
+    final body = jsonEncode(payload);
+    Future<Map<String, dynamic>> send() async {
+      final response = await http.post(_uri(path), headers: headers, body: body)
+          .timeout(const Duration(seconds: 25));
+      return _decodeResponse(response);
+    }
+    try {
+      return await send();
+    } on TimeoutException {
+      return send();
+    } on http.ClientException {
+      return send();
+    }
   }
 
   Future<Map<String, dynamic>> postJson(

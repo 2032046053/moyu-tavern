@@ -440,13 +440,16 @@ async def test_full_tavern_backend_e2e_flow(monkeypatch):
             assert (await client.post(draft_url, headers=user_headers)).status_code == 502
             assert (await client.get(preview_url, headers=user_headers)).json()["version"] == 1
 
-        send_res = await client.post(
-            f"/api/chats/{chat_id}/messages",
-            headers=user_headers,
-            json={"content": "*推开水晶剧院的大门* 「晚上好，洛蕾莱。」"},
-        )
+        send_path = f"/api/chats/{chat_id}/messages"
+        payload = {"content": "*推开水晶剧院的大门* 「晚上好，洛蕾莱。」"}
+        retry_headers = {**user_headers, "Idempotency-Key": "same-send"}
+        send_res = await client.post(send_path, headers=retry_headers, json=payload)
         assert send_res.status_code == 200
         task_id = send_res.json()["taskId"]
+        replay = await client.post(send_path, headers=retry_headers, json=payload)
+        assert replay.json() == send_res.json()
+        assert (await client.post(send_path, headers=retry_headers, json={"content": "另一个请求"})).status_code == 409
+        assert (await client.post(f"/api/chats/{chat_id}/regenerate", headers=retry_headers)).status_code == 409
 
         # 订阅 SSE 流直至 done 事件
         sse_body = ""
@@ -468,6 +471,17 @@ async def test_full_tavern_backend_e2e_flow(monkeypatch):
         assert last_ai_msg["status"] == "done"
         assert "<status>" not in last_ai_msg["branches"][0]
         assert last_ai_msg["statusData"]["affinity"] == 72
+
+        regen_path = f"/api/chats/{chat_id}/regenerate"
+        regen_headers = {**user_headers, "Idempotency-Key": "same-regen"}
+        regenerated = await client.post(regen_path, headers=regen_headers)
+        assert regenerated.status_code == 200
+        replay = await client.post(regen_path, headers=regen_headers)
+        assert replay.json() == regenerated.json()
+        task = regenerated.json()["taskId"]
+        assert "event: done" in (await client.get(f"/api/tasks/{task}/stream?token={user_token}")).text
+        updated = (await client.get(f"/api/chats/by-character/{unlocked_char_id}", headers=user_headers)).json()
+        assert len(updated["messages"]) == 3 and len(updated["messages"][-1]["branches"]) == 2
 
         # 7. 验证网页版管理后台 HTML 页面与管理员权限门禁
         admin_page = await client.get("/admin")
@@ -1389,3 +1403,42 @@ def test_real_semantic_recall_paraphrases():
         assert rank_semantic(question, texts)[:1] == [expected]
     assert rank_semantic("钱被收在哪儿？", texts) == []  # 模型对这句简略问法置信度不足
     assert rank_semantic("怎样校准太空望远镜的光学镜片？", texts) == []
+
+
+
+def test_concurrent_request_claim_returns_one_winner():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app.api.chat_routes import _claim_request
+    barrier = Barrier(2)
+
+    def claim():
+        with SessionLocal() as db:
+            barrier.wait(timeout=5)
+            receipt, existing = _claim_request(db, "race-chat", "one-key", "same-payload")
+            if existing is not None:
+                return False, existing["taskId"]
+            receipt.response_json = json.dumps({"taskId": receipt.task_id})
+            task_id = receipt.task_id
+            db.commit()
+            return True, task_id
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [f.result() for f in [pool.submit(claim), pool.submit(claim)]]
+    assert sum(won for won, _ in results) == 1
+    assert len({task for _, task in results}) == 1
+
+
+
+def test_card_post_history_instructions_override_and_original():
+    preset = {"prompts":[{"identifier":"chat_history", "is_slot":True},
+                         {"identifier":"post_history_instructions","content":"保留格式","role":"system"}]}
+    args = dict(char_name="霜", char_title="", system_persona="", user_name="旅人",
+                user_persona="", enable_status_bar=False, initial_location="", current_affinity=0,
+                candidate_lore_entries=[], history=[{"role":"user","content":"你好"}], preset=preset)
+    def render(post):
+        return build_tavern_messages(raw_card_json=json.dumps({"data":{"post_history_instructions":post}}),
+                                     **args)[-1]["content"]
+    assert render("") == "保留格式"
+    assert render("只写对白") == "只写对白"
+    assert render("{{original}}，以{{char}}作答") == "保留格式，以霜作答"

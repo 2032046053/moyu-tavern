@@ -1,3 +1,4 @@
+import json
 from typing import Any, Dict, List, Optional
 from .history_memory import build_history_memory
 from .lorebook_engine import resolve_lorebook_zones
@@ -166,6 +167,16 @@ def build_tavern_messages(
     active_preset = preset if isinstance(preset, dict) else get_default_preset_dict()
     prompts = normalize_prompts(active_preset.get("prompts"))
 
+    try:
+        card = json.loads(raw_card_json or "{}")
+    except (ValueError, TypeError):
+        card = {}
+    card_data = card.get("data", card) if isinstance(card, dict) else {}
+    card_post = card_data.get("post_history_instructions") if isinstance(card_data, dict) else None
+    card_post = card_post.strip() if isinstance(card_post, str) else ""
+    if card_post and not any(e.get("identifier") == "post_history_instructions" for e in prompts):
+        prompts = [*prompts, {"identifier": "post_history_instructions", "role": "system"}]
+
     recent_text = "\n".join(m.get("content", "") for m in history[-8:])
     zones = resolve_lorebook_zones(
         all_entries=candidate_lore_entries,
@@ -209,8 +220,11 @@ def build_tavern_messages(
                 dynamic_entries=dynamic_entries,
             )
         else:
+            source = str(entry.get("content") or "").strip()
+            if ident == "post_history_instructions" and card_post:
+                source = card_post.replace("{{original}}", source)
             text = expand_macros(
-                str(entry.get("content") or "").strip(),
+                source,
                 char_name,
                 user_name,
                 persona=user_persona,

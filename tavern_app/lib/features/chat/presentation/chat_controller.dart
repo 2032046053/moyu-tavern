@@ -376,7 +376,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     final chatId = state.remoteChatId!;
     state = state.copyWith(isGenerating: true);
     try {
-      final res = await TavernApiClient.instance.postJson(
+      final res = await TavernApiClient.instance.postChatRequest(
         '/api/chats/$chatId/messages',
         {
           'content': content,
@@ -500,7 +500,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     if (TavernApiClient.instance.hasToken && state.remoteChatId != null) {
       state = state.copyWith(isGenerating: true);
       try {
-        final res = await TavernApiClient.instance.postJson(
+        final res = await TavernApiClient.instance.postChatRequest(
           '/api/chats/${state.remoteChatId}/regenerate',
           const {},
         );

@@ -19,7 +19,7 @@ from ..engine.card_parser import (
 from ..engine.model_context import infer_model_context_tokens
 from ..models.entities import (
     Character,
-    ArchivedMemoryBlock,
+    ChatRequestReceipt, ArchivedMemoryBlock,
     ChatMessageEntity,
     ChatSession,
     OfficialModel,
@@ -810,6 +810,7 @@ def admin_delete_user(
                 ChatMessageEntity.chat_id.in_(chat_ids)
             )
         )
+        db.execute(delete(ChatRequestReceipt).where(ChatRequestReceipt.chat_id.in_(chat_ids)))
         db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id.in_(chat_ids)))
         db.execute(delete(ChatSession).where(ChatSession.user_id == user_id))
 
