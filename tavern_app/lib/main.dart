@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'core/android_update.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/tavern_theme.dart';
 
@@ -28,6 +29,7 @@ class TavernApp extends ConsumerWidget {
       debugShowCheckedModeBanner: false,
       theme: buildTavernTheme(prefs.preset),
       routerConfig: router,
+      builder: (_, child) => UpdateObserver(child: child!),
     );
   }
 }

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/android_update.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/ios_pwa_install_guide.dart';
@@ -146,6 +147,9 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
         children: [
           // 1. 云端大模型 API 渠道配置
+          if (supportsApkUpdate)
+            ListTile(leading: const Icon(Icons.system_update), title: const Text('检查应用更新'),
+              onTap: () => checkApkUpdate(manual: true)),
           _SettingsGroupCard(
             title: '云端大模型 API 渠道 (${TavernApiClient.instance.baseUrl})',
             blur: prefs.glassBlur,

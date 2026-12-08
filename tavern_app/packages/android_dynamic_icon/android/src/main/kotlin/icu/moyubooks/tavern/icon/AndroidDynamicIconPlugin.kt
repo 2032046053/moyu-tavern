@@ -14,12 +14,17 @@ import io.flutter.plugin.common.MethodChannel
  */
 class AndroidDynamicIconPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private lateinit var channel: MethodChannel
+    private lateinit var updateChannel: MethodChannel
+    private lateinit var updater: ApkUpdate
     private var appContext: Context? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         appContext = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "icu.moyubooks.tavern/app_icon")
         channel.setMethodCallHandler(this)
+        updater = ApkUpdate(binding.applicationContext)
+        updateChannel = MethodChannel(binding.binaryMessenger, "icu.moyubooks.tavern/update")
+        updateChannel.setMethodCallHandler { call, result -> updater.handle(call, result) }
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -74,6 +79,8 @@ class AndroidDynamicIconPlugin : FlutterPlugin, MethodChannel.MethodCallHandler 
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        updateChannel.setMethodCallHandler(null)
+        updater.close()
         appContext = null
     }
 }
