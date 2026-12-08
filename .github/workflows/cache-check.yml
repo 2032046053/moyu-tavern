@@ -32,36 +32,25 @@ jobs:
           async def main():
               with SessionLocal() as db:
                   rows = db.scalars(select(OfficialModel).where(OfficialModel.is_enabled.is_(True))).all()
-                  candidates = [m for m in rows if "deepseek" in (m.display_name + m.model_name).lower() and m.api_key.strip()]
-                  marked = [m for m in candidates if "缓存" in m.display_name or "cache" in m.display_name.lower()]
-                  discounted = [m for m in candidates if m.cached_input_price_per_m < m.input_price_per_m]
-                  choices = marked or discounted or candidates
-                  if len(choices) != 1:
-                      print("CANDIDATES", [(m.display_name, m.model_name) for m in choices])
+                  from app.services.llm_client import stream_llm_completion
+                  from urllib.parse import urlsplit
+                  for vendor in ("api.anthropic.com", "generativelanguage.googleapis.com"):
+                      print("NATIVE_CONFIG", vendor, sum(1 for m in rows if urlsplit(m.base_url).hostname == vendor and m.api_key.strip()))
+                  models = [m for m in rows if m.model_name == "deepseek-v4-flash" and m.api_key.strip()]
+                  if len(models) != 1:
                       return 2
-                  model = choices[0]
-                  print("MODEL", model.display_name, model.model_name, flush=True)
-                  prefix = "缓存检验 " + uuid.uuid4().hex + "\n" + "\n".join(f"虚构酒馆书架第{i}格保存一本蓝色账簿。" for i in range(96))
-                  messages = [{"role":"system","content":prefix},{"role":"user","content":"请仅回复 OK。"}]
-                  url = model.base_url.strip().rstrip("/")
-                  endpoint = url if url.endswith("/chat/completions") else url + "/chat/completions"
-                  payload, headers = prepare_cache_aware_payload(messages=messages, model=model.model_name, base_url=url, temperature=0.85, sampling={"max_tokens":128})
-                  headers["Authorization"] = "Bearer " + model.api_key.strip()
-                  async with httpx.AsyncClient(timeout=60) as client:
-                      for attempt in (1, 2):
-                          usage = {}
-                          async with client.stream("POST", endpoint, json=payload, headers=headers) as res:
-                              res.raise_for_status()
-                              async for line in res.aiter_lines():
-                                  if line.startswith("data:") and line[5:].strip() != "[DONE]":
-                                      usage = json.loads(line[5:].strip()).get("usage") or usage
-                          fields = ("prompt_tokens","completion_tokens","prompt_cache_hit_tokens","prompt_cache_miss_tokens","cache_read_input_tokens","cache_creation_input_tokens","cached_tokens")
-                          safe = {k:usage[k] for k in fields if isinstance(usage.get(k), int)}
-                          details = usage.get("prompt_tokens_details") or {}
-                          print("RAW_USAGE", attempt, json.dumps(safe), "usage_keys", sorted(usage), "details_keys", sorted(details), "details_cached", details.get("cached_tokens"), flush=True)
-                          if attempt == 1:
-                              await asyncio.sleep(45)
-                  return 0
+                  prior = "青岚在北港收到了一把铜钥匙，约好明早归还。"
+                  excerpt = "次日清晨，小雪代青岚把铜钥匙还给了林舟；林舟交给她一张去东塔的车票。"
+                  usage = {}
+                  answer = "".join([part async for part in stream_llm_completion(
+                      [{"role":"system","content":"合并已有摘要与新增剧情。仅写中文剧情记录，保留物品与人员关系。"},
+                       {"role":"user","content":"已有摘要：" + prior + "\n新增剧情：" + excerpt}],
+                      official_model=models[0], temperature=0.2, sampling={"max_tokens":512}, usage_out=usage)])
+                  from app.engine.macro_and_status import extract_clean_reply_and_status
+                  clean, _ = extract_clean_reply_and_status(answer)
+                  checks = {term: term in clean for term in ("铜钥匙", "林舟", "东塔", "车票")}
+                  print("SUMMARY_CHECK", json.dumps(checks, ensure_ascii=False), "USAGE", json.dumps(usage))
+                  return 0 if all(checks.values()) and usage.get("completion_tokens") else 3
 
           try:
               status = asyncio.run(main())
