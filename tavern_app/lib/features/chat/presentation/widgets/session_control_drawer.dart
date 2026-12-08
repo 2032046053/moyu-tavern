@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -44,6 +45,8 @@ class SessionControlDrawer extends ConsumerWidget {
             ),
             for (final p in (data['personas'] as List).whereType<Map>())
               ListTile(
+                leading: (p['avatarUrl'] as String? ?? '').startsWith('https://')
+                    ? CircleAvatar(backgroundImage: NetworkImage(p['avatarUrl'] as String)) : null,
                 title: Text(p['name'] as String),
                 subtitle: Text(p['description'] as String, maxLines: 2,
                     overflow: TextOverflow.ellipsis),
@@ -59,6 +62,10 @@ class SessionControlDrawer extends ConsumerWidget {
       if (choice == 'create') {
         var name = '';
         var description = '';
+        var avatar = '';
+        var order = 100;
+        var depth = -1;
+        var global = false;
         final formKey = GlobalKey<FormState>();
         final save = await showDialog<bool>(
           context: context,
@@ -73,6 +80,17 @@ class SessionControlDrawer extends ConsumerWidget {
                 TextFormField(maxLength: 4000, minLines: 2, maxLines: 5,
                     decoration: const InputDecoration(labelText: '身份与经历'),
                     onChanged: (v) => description = v),
+                TextFormField(decoration: const InputDecoration(labelText: '头像地址（可选）'),
+                    maxLength: 512, onChanged: (v) => avatar = v.trim()),
+                TextFormField(initialValue: '100', decoration: const InputDecoration(labelText: '排序（0–1000）'),
+                    onChanged: (v) => order = int.tryParse(v) ?? -1,
+                    validator: (_) => order < 0 || order > 1000 ? '请输入 0–1000' : null),
+                TextFormField(initialValue: '-1', decoration: const InputDecoration(labelText: '注入深度（-1 跟随预设）'),
+                    onChanged: (v) => depth = int.tryParse(v) ?? -2,
+                    validator: (_) => depth < -1 || depth > 50 ? '请输入 -1–50' : null),
+                StatefulBuilder(builder: (ctx, refresh) => CheckboxListTile(
+                    title: const Text('设为账号默认身份'), value: global,
+                    onChanged: (v) => refresh(() => global = v ?? false))),
               ]),
             )),
             actions: [
@@ -84,7 +102,7 @@ class SessionControlDrawer extends ConsumerWidget {
           ),
         );
         if (save != true) return;
-        await api.postJson('$path/personas', {'name': name, 'description': description});
+        await api.postJson('$path/personas', {'name': name, 'description': description, 'sortOrder': order, 'injectionDepth': depth, 'avatarUrl': avatar, 'globalDefault': global});
       } else {
         await api.putJson('$path/persona', {'personaId': choice.isEmpty ? null : choice});
       }
@@ -108,13 +126,14 @@ class SessionControlDrawer extends ConsumerWidget {
           : await api.getJson('/api/chats/by-character/${character.id}?preview=true');
       if (!context.mounted) return;
       if (preview) {
+        final zones = data['zoneTokens'] as Map? ?? {};
         final messages = (data['messages'] as List).whereType<Map>();
         await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
             title: Text('当前上下文 · 约 ${data['estimatedTokens']} Token'),
             content: SingleChildScrollView(
-              child: SelectableText(messages
+              child: SelectableText("静态前缀 ${zones['prefix'] ?? 0} · 历史 ${zones['history'] ?? 0} · 动态 ${zones['dynamic'] ?? 0} Token\n归档 ${data['archivedCount'] ?? 0} 条\n\n" + messages
                   .map((m) => "${m['role']}\n${m['content']}")
                   .join('\n\n')),
             ),
@@ -150,6 +169,41 @@ class SessionControlDrawer extends ConsumerWidget {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
       }
+    }
+  }
+
+  Future<void> _memoryOptions(BuildContext context, String chatId) async {
+    final api = TavernApiClient.instance;
+    try {
+      final data = await api.getJson('/api/chats/by-character/${character.id}?preview=true');
+      if (!context.mounted) return;
+      final opts = Map<String, dynamic>.from(data['memoryOptions'] as Map);
+      final form = GlobalKey<FormState>();
+      final saved = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+        title: const Text('自动记忆设置'),
+        content: SingleChildScrollView(child: Form(key: form, child: Column(mainAxisSize: MainAxisSize.min, children: [
+          for (final field in [('activeWindow','活动消息数',4,200),('chunkSize','归档分块条数',2,100),('keepStatus','保留状态条数',0,40)])
+            TextFormField(initialValue: opts[field.$1].toString(), keyboardType: TextInputType.number,
+                decoration: InputDecoration(labelText: field.$2),
+                validator: (v) {
+                  final n = int.tryParse(v ?? '');
+                  return n == null || n < field.$3 || n > field.$4 ? '范围 ${field.$3}–${field.$4}' : null;
+                }, onSaved: (v) => opts[field.$1] = int.parse(v!)),
+          TextFormField(initialValue: (opts['regexRules'] as List? ?? []).join('\n'), maxLines: 4,
+              decoration: const InputDecoration(labelText: '角色历史清理规则（每行 /表达式/g）'),
+              onSaved: (v) => opts['regexRules'] = (v ?? '').split('\n').map((s) => s.trim()).where((s) => s.isNotEmpty).toList()),
+          StatefulBuilder(builder: (ctx, refresh) => SwitchListTile(title: const Text('用当前模型自动合并摘要'),
+              subtitle: const Text('开启后按模型用量计费'), value: opts['autoSummarize'] == true,
+              onChanged: (v) => refresh(() => opts['autoSummarize'] = v))),
+        ]))),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(onPressed: () {
+            if (form.currentState!.validate()) { form.currentState!.save(); Navigator.pop(ctx, true); }
+          }, child: const Text('保存'))],
+      ));
+      if (saved == true) await api.putJson('/api/chats/$chatId/memory/options', opts);
+    } catch (error) {
+      if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
     }
   }
 
@@ -657,6 +711,22 @@ class SessionControlDrawer extends ConsumerWidget {
                     title: const Text('用当前模型生成记忆草稿'),
                     subtitle: const Text('使用最近对话，按当前模型计费，审阅后保存'),
                     onTap: () => _openMemory(context, session.remoteChatId!, preview: false, generate: true)),
+                ListTile(leading: const Icon(Icons.tune), title: const Text('自动记忆设置'),
+                    onTap: () => _memoryOptions(context, session.remoteChatId!)),
+                ListTile(leading: const Icon(Icons.history), title: const Text('查看最近上游请求体'),
+                    onTap: () async {
+                      try {
+                        final payload = await TavernApiClient.instance.getJson('/api/chats/${session.remoteChatId}/last-payload');
+                        if (!context.mounted) return;
+                        await showDialog<void>(context: context, builder: (ctx) => AlertDialog(
+                          title: const Text('最近上游请求体'), content: SingleChildScrollView(child: SelectableText(
+                              payload.isEmpty ? '暂无真实模型请求记录' : const JsonEncoder.withIndent('  ').convert(payload))),
+                          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭'))],
+                        ));
+                      } catch (error) {
+                        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+                      }
+                    }),
                 ListTile(leading: const Icon(Icons.subject),
                     title: const Text('预览当前上下文'),
                     onTap: () => _openMemory(context, session.remoteChatId!, preview: true)),
@@ -1010,7 +1080,7 @@ class SessionControlDrawer extends ConsumerWidget {
               else
                 ...session.boundWorldbooks.map(
                   (wb) => _BoundWorldbookCard(
-                    item: wb,
+                    item: wb, onConfigure: sessionNotifier.configureWorldbook,
                     accentColor: character.accentColor,
                     onToggle: () =>
                         sessionNotifier.toggleBoundWorldbook(wb.worldbookId),
@@ -1035,6 +1105,7 @@ class _BoundWorldbookCard extends StatelessWidget {
     required this.onToggle,
     required this.onUnbind,
     required this.onChangeMode,
+    required this.onConfigure,
   });
 
   final BoundWorldbookItem item;
@@ -1042,6 +1113,31 @@ class _BoundWorldbookCard extends StatelessWidget {
   final VoidCallback onToggle;
   final VoidCallback onUnbind;
   final ValueChanged<WorldbookLoadMode> onChangeMode;
+  final ValueChanged<BoundWorldbookItem> onConfigure;
+
+  Future<void> _configure(BuildContext context) async {
+    final values = [item.priority, item.scanDepth, item.tokenBudget];
+    var recursive = item.recursive;
+    final key = GlobalKey<FormState>();
+    final saved = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: Text(item.title), content: SingleChildScrollView(child: Form(key: key, child: Column(
+        mainAxisSize: MainAxisSize.min, children: [
+          for (final f in [(0,'跨书优先级',0,1000),(1,'扫描最近消息条数',1,100),(2,'本书 Token 预算',1,32768)])
+            TextFormField(initialValue: values[f.$1].toString(), decoration: InputDecoration(labelText: f.$2),
+                keyboardType: TextInputType.number, validator: (v) {
+                  final n = int.tryParse(v ?? '');
+                  return n == null || n < f.$3 || n > f.$4 ? '范围 ${f.$3}–${f.$4}' : null;
+                }, onSaved: (v) => values[f.$1] = int.parse(v!)),
+          StatefulBuilder(builder: (_, refresh) => SwitchListTile(title: const Text('递归触发'),
+              value: recursive, onChanged: (v) => refresh(() => recursive = v))),
+        ]))), actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(onPressed: () {
+            if (key.currentState!.validate()) { key.currentState!.save(); Navigator.pop(ctx, true); }
+          }, child: const Text('保存'))],
+    ));
+    if (saved == true) onConfigure(item.copyWith(priority: values[0], scanDepth: values[1],
+        tokenBudget: values[2], recursive: recursive));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1061,6 +1157,7 @@ class _BoundWorldbookCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          TextButton(onPressed: () => _configure(context), child: const Text('检索与优先级设置')),
           Row(
             children: [
               Expanded(

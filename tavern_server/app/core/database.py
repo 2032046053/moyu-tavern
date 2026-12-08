@@ -30,6 +30,23 @@ def run_lightweight_migrations() -> None:
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())
     with engine.begin() as conn:
+        additions = {
+            "wallet_transactions": {"reserved_amount": "FLOAT NOT NULL DEFAULT 0", "refunded_amount": "FLOAT NOT NULL DEFAULT 0", "cache_write_tokens": "INTEGER NOT NULL DEFAULT 0"},
+            "users": {"default_persona_id": "VARCHAR(48) NOT NULL DEFAULT ''"},
+            "player_personas": {"avatar_url": "VARCHAR(512) NOT NULL DEFAULT ''",
+                                "sort_order": "INTEGER NOT NULL DEFAULT 100",
+                                "injection_depth": "INTEGER NOT NULL DEFAULT -1"},
+            "chat_sessions": {"memory_options_json": "TEXT NOT NULL DEFAULT '{}'",
+                              "merged_summary": "TEXT NOT NULL DEFAULT ''",
+                              "merged_digest": "VARCHAR(64) NOT NULL DEFAULT ''",
+                              "merged_count": "INTEGER NOT NULL DEFAULT 0"},
+        }
+        for table, fields in additions.items():
+            if table in tables:
+                existing = {c["name"] for c in inspector.get_columns(table)}
+                for field, definition in fields.items():
+                    if field not in existing:
+                        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {field} {definition}"))
         if "users" in tables:
             user_cols = {c["name"] for c in inspector.get_columns("users")}
             if "is_active" not in user_cols:

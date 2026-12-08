@@ -57,6 +57,8 @@ def serialize_wallet_tx(
         "cachedTokens": int(tx.cached_tokens or 0),
         "completionTokens": int(tx.completion_tokens or 0),
         "cacheHit": bool(tx.cache_hit),
+        "cacheWriteTokens": tx.cache_write_tokens, "reservedAmount": tx.reserved_amount,
+        "refundedAmount": tx.refunded_amount,
         "createdAt": tx.created_at.isoformat(),
     }
     if user_info is not None:

@@ -1,6 +1,7 @@
 import json
 import uuid
 import hashlib
+from datetime import datetime, timezone
 import asyncio
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
@@ -10,7 +11,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from ..core.config import get_settings
-from ..core.database import get_db
+from ..core.database import SessionLocal, get_db
 from ..core.security import decode_access_token, get_current_user
 from ..engine.macro_and_status import expand_macros, extract_clean_reply_and_status
 from ..engine.model_context import (
@@ -54,6 +55,9 @@ class EditMessageRequest(BaseModel):
 class SessionWorldbookBindingInput(BaseModel):
     worldbookId: str
     enabled: bool = True
+    scanDepth: int = Field(default=8, ge=1, le=100)
+    tokenBudget: int = Field(default=2048, ge=1, le=32768)
+    recursive: bool = True
     priority: int = Field(default=100, ge=0, le=1000)
     loadMode: str = "hybrid"  # hybrid | constant | selective
 
@@ -145,6 +149,39 @@ def _resolve_context_budget(
     }
 
 
+def _macro_times(rows):
+    if not rows:
+        return {}
+    index = ((len(rows) - 1) // 20) * 20
+    anchor = rows[index].created_at.replace(minute=0, second=0, microsecond=0)
+    previous = rows[-2] if len(rows) > 1 and rows[-1].role == "user" else rows[-1]
+    stamp = previous.created_at
+    stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+    return {"macro_anchor": anchor, "idle_seconds": (datetime.now(timezone.utc) - stamp).total_seconds()}
+
+
+def _archive(db, session, history, commit):
+    opts = _options(session)
+    size = max(0, (len(history) - opts.activeWindow) // opts.chunkSize) * opts.chunkSize
+    summary = rolling_memory(db, session.id, history, commit=commit, window=opts.activeWindow, chunk=opts.chunkSize)
+    if session.merged_count == size and size and session.merged_digest == _digest(history[:size]):
+        summary = session.merged_summary or summary
+    return opts, size if summary else 0, summary
+
+
+def _digest(history):
+    return hashlib.sha256(json.dumps(history, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _bounded_messages(budget, preset, **kwargs):
+    output = int((preset.get("sampling") or {}).get("max_tokens") or 2048)
+    try:
+        return build_tavern_messages(input_limit=max(0, min(budget["contextLimitTokens"], budget["modelContextLimit"]) - output),
+                                     preset=preset, **kwargs)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
     try:
         branches = json.loads(m.branches_json)
@@ -197,6 +234,7 @@ def _parse_bound_worldbooks(raw_json: str) -> List[Dict[str, Any]]:
                 "worldbookId": wb_id,
                 "enabled": item.get("enabled") is not False,
                 "priority": item.get("priority", 100),
+                "scanDepth": item.get("scanDepth", 8), "tokenBudget": item.get("tokenBudget", 2048), "recursive": item.get("recursive", True),
                 "loadMode": mode,
             }
         )
@@ -277,6 +315,7 @@ def _build_session_worldbooks_payload(
                 "author": wb.author_name,
                 "enabled": b["enabled"],
                 "priority": b["priority"],
+                "scanDepth": b["scanDepth"], "tokenBudget": b["tokenBudget"], "recursive": b["recursive"],
                 "loadMode": b["loadMode"],
                 "totalEntries": len(entries),
                 "constantCount": const_cnt,
@@ -381,6 +420,7 @@ def _collect_candidate_lore_entries(
                     if isinstance(item, dict):
                         cloned = dict(item)
                         cloned["bookLoadMode"] = b["loadMode"]
+                        cloned.update(bookId=wb.id, scanDepth=b["scanDepth"], tokenBudget=b["tokenBudget"], recursive=b["recursive"])
                         cloned["bookPriority"] = b["priority"]
                         cloned["bookTitle"] = wb.title
                         entries.append(cloned)
@@ -438,6 +478,10 @@ def remove_quick_reply(reply_id: str, current_user: User = Depends(get_current_u
 class PersonaInput(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = Field(max_length=4000)
+    avatarUrl: str = Field(default="", max_length=512)
+    sortOrder: int = Field(default=100, ge=0, le=1000)
+    injectionDepth: int = Field(default=-1, ge=-1, le=50)
+    globalDefault: bool = False
 
 
 class PersonaSelection(BaseModel):
@@ -452,10 +496,11 @@ def _persona_session(db, user, chat_id):
 
 
 def _player_identity(db, user, session):
-    persona = db.get(PlayerPersona, session.active_persona_id) if session.active_persona_id else None
+    selected_id = session.active_persona_id or user.default_persona_id
+    persona = db.get(PlayerPersona, selected_id) if selected_id else None
     if persona and persona.user_id == user.id:
-        return persona.name, persona.description
-    return user.nickname, user.user_persona
+        return persona.name, persona.description, persona.injection_depth
+    return user.nickname, user.user_persona, -1
 
 
 @router.get("/chats/{chat_id}/personas")
@@ -463,9 +508,10 @@ def list_personas(chat_id: str, current_user: User = Depends(get_current_user),
                   db: Session = Depends(get_db)):
     session = _persona_session(db, current_user, chat_id)
     personas = db.scalars(select(PlayerPersona).where(PlayerPersona.user_id == current_user.id)
-                          .order_by(PlayerPersona.name, PlayerPersona.id)).all()
-    return {"activeId": session.active_persona_id, "defaultName": current_user.nickname,
-            "personas": [{"id": p.id, "name": p.name, "description": p.description} for p in personas]}
+                          .order_by(PlayerPersona.sort_order, PlayerPersona.name, PlayerPersona.id)).all()
+    return {"activeId": session.active_persona_id, "defaultName": next((p.name for p in personas if p.id == current_user.default_persona_id), current_user.nickname),
+            "personas": [{"id": p.id, "name": p.name, "description": p.description, "avatarUrl": p.avatar_url, "sortOrder": p.sort_order,
+                          "injectionDepth": p.injection_depth} for p in personas]}
 
 
 @router.post("/chats/{chat_id}/personas")
@@ -474,9 +520,12 @@ def create_and_select_persona(chat_id: str, req: PersonaInput,
     session = _persona_session(db, current_user, chat_id)
     if not req.name.strip():
         raise HTTPException(status_code=422, detail="请输入人设名称")
-    persona = PlayerPersona(user_id=current_user.id, name=req.name.strip(), description=req.description.strip())
+    persona = PlayerPersona(user_id=current_user.id, name=req.name.strip(), description=req.description.strip(),
+                           avatar_url=req.avatarUrl, sort_order=req.sortOrder, injection_depth=req.injectionDepth)
     db.add(persona)
     db.flush()
+    if req.globalDefault:
+        current_user.default_persona_id = persona.id
     session.active_persona_id = persona.id
     db.commit()
     return {"activeId": persona.id}
@@ -493,6 +542,29 @@ def switch_persona(chat_id: str, req: PersonaSelection,
     session.active_persona_id = req.personaId
     db.commit()
     return {"activeId": session.active_persona_id}
+
+
+class MemoryOptions(BaseModel):
+    activeWindow: int = Field(default=40, ge=4, le=200)
+    chunkSize: int = Field(default=20, ge=2, le=100)
+    keepStatus: int = Field(default=4, ge=0, le=40)
+    autoSummarize: bool = False
+    regexRules: List[str] = Field(default_factory=list, max_length=16)
+
+
+def _options(session):
+    return MemoryOptions.model_validate_json(session.memory_options_json or "{}")
+
+
+@router.put("/chats/{chat_id}/memory/options")
+def set_memory_options(chat_id: str, req: MemoryOptions, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    session.memory_options_json = req.model_dump_json()
+    session.merged_summary, session.merged_count, session.merged_digest = "", 0, ""
+    session.memory_version += 1
+    db.commit()
+    return req.model_dump()
 
 
 class MemoryNoteRequest(BaseModel):
@@ -532,6 +604,11 @@ async def draft_memory(chat_id: str, current_user: User = Depends(get_current_us
             break
     messages = [{"role": "system", "content": "根据已有记忆和对话拟写中文剧情摘要，保留地点、关系、物品和未完成的约定。仅输出摘要，不续写剧情，不添加事实。"},
                 {"role": "user", "content": "已有记忆：\n" + note + "\n最近对话：\n" + "\n".join(reversed(snippets))}]
+    draft, billing = await _generate_summary(db, current_user, model, messages)
+    return {"note": draft[:4000], "version": version, "billing": billing}
+
+
+async def _generate_summary(db, current_user, model, messages):
     usage = {}
     request_id = uuid.uuid4().hex
     held = False
@@ -560,7 +637,55 @@ async def draft_memory(chat_id: str, current_user: User = Depends(get_current_us
             db.rollback()
             release_hold(db, current_user.id, request_id)
             db.commit()
-    return {"note": draft.strip()[:4000], "version": version, "billing": billing}
+    return draft.strip(), billing
+
+
+
+_summary_jobs = {}
+
+
+async def _merge_archived(chat_id, user_id):
+    import logging
+    try:
+        with SessionLocal() as db:
+            session = db.get(ChatSession, chat_id)
+            if not session or session.user_id != user_id or not _options(session).autoSummarize:
+                return
+            user = db.get(User, user_id)
+            model = _resolve_active_official_model(db, user)
+            if not (model.api_key if model else resolve_llm_credentials(user)[1]).strip():
+                return
+            rows = db.scalars(select(ChatMessageEntity).where(ChatMessageEntity.chat_id == chat_id)
+                              .order_by(ChatMessageEntity.seq.asc())).all()
+            items = [_serialize_message(row) for row in rows]
+            source = [{"role": x["role"], "content": x["branches"][x["activeBranchIndex"]]} for x in items]
+            opts = _options(session)
+            old_count, version = session.merged_count, session.memory_version
+            start = old_count if old_count and session.merged_digest == _digest(source[:old_count]) else 0
+            end = start + opts.chunkSize
+            if end > len(source) - opts.activeWindow:
+                return
+            digest = _digest(source[:end])
+            prior = session.merged_summary if start else ""
+            content = "\n".join(m["role"] + ": " + m["content"] for m in source[start:end])
+            prompts = [{"role":"system","content":"合并已有摘要和新增剧情，保留人物、道具、关系、约定及伏笔。限400个中文字，不续写。"},
+                       {"role":"user","content":"已有摘要：\n" + prior + "\n新增剧情：\n" + content}]
+            if estimate_messages_tokens(prompts) + 512 > _resolve_context_budget(db, user, session)["contextLimitTokens"]:
+                return
+            draft, _ = await _generate_summary(db, user, model, prompts)
+            db.execute(update(ChatSession).where(ChatSession.id == chat_id,
+                       ChatSession.memory_version == version, ChatSession.merged_count == old_count)
+                       .values(merged_count=end, merged_digest=digest, merged_summary=draft[:400]))
+            db.commit()
+    except Exception as exc:
+        logging.getLogger(__name__).warning("自动剧情摘要未更新：%s", type(exc).__name__)
+
+
+def _schedule_summary(chat_id, user_id):
+    if chat_id not in _summary_jobs:
+        job = asyncio.create_task(_merge_archived(chat_id, user_id))
+        _summary_jobs[chat_id] = job
+        job.add_done_callback(lambda _: _summary_jobs.pop(chat_id, None))
 
 
 @router.put("/chats/{chat_id}/memory")
@@ -606,10 +731,11 @@ def get_or_create_chat_session(
         db.add(session)
         db.flush()
 
+        opening_name, opening_persona, _ = _player_identity(db, current_user, session)
         opening_text = expand_macros(
-            character.opening_message or f"欢迎光临，{current_user.nickname}。",
+            character.opening_message or f"欢迎光临，{opening_name}。",
             character.name,
-            current_user.nickname,
+            opening_name, persona=opening_persona,
         )
         init_status = (
             json.dumps(
@@ -618,7 +744,7 @@ def get_or_create_chat_session(
                     "location": character.initial_location,
                     "mood": "平静 · 略带好奇",
                     "affinity": character.initial_affinity,
-                    "innerThought": f"“今晚迎来了「{current_user.nickname}」这样有意思的访客。”",
+                    "innerThought": f"“今晚迎来了「{opening_name}」这样有意思的访客。”",
                 },
                 ensure_ascii=False,
             )
@@ -665,28 +791,34 @@ def get_or_create_chat_session(
     preset_id, preset_name, preset_dict = _resolve_session_preset(
         db, current_user, session
     )
-    player_name, player_description = _player_identity(db, current_user, session)
-    preview_prompt = build_tavern_messages(
+    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
+    zone_usage = {}
+    opts, archived_count, summary = _archive(db, session, history_pairs, True)
+    preview_prompt = _bounded_messages(budget, preset_dict, zone_usage=zone_usage,
+        **_macro_times(msgs),
         char_name=character.name,
         char_title=character.title,
         system_persona=character.system_persona,
+        persona_depth=persona_depth,
         user_name=player_name,
         user_persona=player_description,
         enable_status_bar=character.enable_status_bar,
         initial_location=character.initial_location,
         current_affinity=_latest_affinity(msgs, character.initial_affinity),
         candidate_lore_entries=candidate_lore,
-        history=history_pairs,
+        history=history_pairs[archived_count:],
+        archived_history=history_pairs[:archived_count],
+        keep_status=opts.keepStatus, regex_rules=opts.regexRules,
         memory_note=session.memory_note,
-        archived_summary=rolling_memory(db, session.id, history_pairs),
+        archived_summary=summary,
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
-        preset=preset_dict,
     )
     used_tokens = estimate_messages_tokens(preview_prompt)
     if preview:
-        return {"messages": preview_prompt, "estimatedTokens": used_tokens,
-                "note": session.memory_note, "version": session.memory_version}
+        return {"messages": preview_prompt, "estimatedTokens": used_tokens, "zoneTokens": zone_usage,
+                "note": session.memory_note, "version": session.memory_version,
+                "memoryOptions": _options(session).model_dump(), "archivedCount": archived_count}
 
     return {
         "chat": {
@@ -840,23 +972,27 @@ async def send_chat_message(
     budget = _resolve_context_budget(db, current_user, session)
 
     _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
-    player_name, player_description = _player_identity(db, current_user, session)
-    prompt_messages = build_tavern_messages(
+    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
+    opts, archived_count, summary = _archive(db, session, history_pairs, False)
+    prompt_messages = _bounded_messages(budget, preset_dict,
+        **_macro_times(all_msgs),
         char_name=character.name,
         char_title=character.title,
         system_persona=character.system_persona,
+        persona_depth=persona_depth,
         user_name=player_name,
         user_persona=player_description,
         enable_status_bar=character.enable_status_bar,
         initial_location=character.initial_location,
         current_affinity=current_aff,
         candidate_lore_entries=candidate_lore,
-        history=history_pairs,
+        history=history_pairs[archived_count:],
+        archived_history=history_pairs[:archived_count],
+        keep_status=opts.keepStatus, regex_rules=opts.regexRules,
         memory_note=session.memory_note,
-        archived_summary=rolling_memory(db, session.id, history_pairs, commit=False),
+        archived_summary=summary,
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
-        preset=preset_dict,
     )
     used_tokens = estimate_messages_tokens(prompt_messages)
 
@@ -872,7 +1008,7 @@ async def send_chat_message(
         receipt.response_json = json.dumps(response, ensure_ascii=False)
     db.commit()
     generation_hub.start_generation(
-        task_id=task_id,
+        task_id=task_id, chat_id=chat_id,
         message_id=ai_msg.id,
         branch_index=0,
         prompt_messages=prompt_messages,
@@ -886,6 +1022,8 @@ async def send_chat_message(
         official_model_id=official_model.id if official_model is not None else None,
     )
 
+    if opts.autoSummarize and archived_count > session.merged_count:
+        _schedule_summary(chat_id, current_user.id)
     return response
 
 
@@ -939,23 +1077,27 @@ async def regenerate_last_reply(
     budget = _resolve_context_budget(db, current_user, session)
 
     _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
-    player_name, player_description = _player_identity(db, current_user, session)
-    prompt_messages = build_tavern_messages(
+    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
+    opts, archived_count, summary = _archive(db, session, history_pairs, False)
+    prompt_messages = _bounded_messages(budget, preset_dict,
+        **_macro_times(prior_msgs),
         char_name=character.name,
         char_title=character.title,
         system_persona=character.system_persona,
+        persona_depth=persona_depth,
         user_name=player_name,
         user_persona=player_description,
         enable_status_bar=character.enable_status_bar,
         initial_location=character.initial_location,
         current_affinity=current_aff,
         candidate_lore_entries=candidate_lore,
-        history=history_pairs,
+        history=history_pairs[archived_count:],
+        archived_history=history_pairs[:archived_count],
+        keep_status=opts.keepStatus, regex_rules=opts.regexRules,
         memory_note=session.memory_note,
-        archived_summary=rolling_memory(db, session.id, history_pairs, commit=False),
+        archived_summary=summary,
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
-        preset=preset_dict,
     )
 
     official_model = budget["officialModel"]
@@ -988,7 +1130,7 @@ async def regenerate_last_reply(
         receipt.response_json = json.dumps(response, ensure_ascii=False)
     db.commit()
     generation_hub.start_generation(
-        task_id=task_id,
+        task_id=task_id, chat_id=chat_id,
         message_id=target_msg.id,
         branch_index=new_branch_idx,
         prompt_messages=prompt_messages,
@@ -1031,6 +1173,9 @@ def update_message(
         branches[active_idx] = req.content.strip()
         msg.branches_json = json.dumps(branches, ensure_ascii=False)
 
+    generation_hub.forget_payload(msg.chat_id)
+    session.merged_count, session.merged_digest, session.merged_summary = 0, "", ""
+    session.memory_version += 1
     db.execute(update(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == msg.chat_id).values(response_json=""))
     db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
     db.commit()
@@ -1051,6 +1196,9 @@ def delete_message(
     if not session or session.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权删除该消息")
 
+    generation_hub.forget_payload(msg.chat_id)
+    session.merged_count, session.merged_digest, session.merged_summary = 0, "", ""
+    session.memory_version += 1
     db.execute(update(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == msg.chat_id).values(response_json=""))
     db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
     db.delete(msg)
@@ -1105,6 +1253,7 @@ def update_chat_settings(
                 "worldbookId": b.worldbookId,
                 "enabled": b.enabled,
                 "priority": b.priority,
+                "scanDepth": b.scanDepth, "tokenBudget": b.tokenBudget, "recursive": b.recursive,
                 "loadMode": b.loadMode
                 if b.loadMode in ("hybrid", "constant", "selective")
                 else "hybrid",
@@ -1160,6 +1309,7 @@ def update_session_worldbooks(
                 "worldbookId": wb_id,
                 "enabled": bool(b.enabled),
                 "priority": b.priority,
+                "scanDepth": b.scanDepth, "tokenBudget": b.tokenBudget, "recursive": b.recursive,
                 "loadMode": mode,
             }
         )
@@ -1187,18 +1337,27 @@ def update_session_worldbooks(
     )
 
 
+@router.get("/chats/{chat_id}/last-payload")
+def last_payload(chat_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    return generation_hub.last_payload(session.id) or {}
+
+
 @router.get("/tasks/{task_id}/stream")
 async def stream_generation_task(
     task_id: str,
     token: Optional[str] = Query(default=None),
+    authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ):
     """SSE 实时订阅生成任务增量输出（支持 Header Bearer 或 ?token= 鉴权）。"""
-    if token:
-        uid = decode_access_token(token)
-        if not uid or not db.get(User, uid):
-            raise HTTPException(status_code=401, detail="无效的访问令牌")
-
+    credential = token or (authorization[7:] if authorization and authorization.startswith("Bearer ") else "")
+    uid = decode_access_token(credential) if credential else None
+    if not uid or not db.get(User, uid):
+        raise HTTPException(status_code=401, detail="无效的访问令牌")
+    task = generation_hub.get_task(task_id)
+    if not task or task.owner_id != uid:
+        raise HTTPException(status_code=404, detail="任务不存在")
     return StreamingResponse(
         generation_hub.subscribe_sse(task_id),
         media_type="text/event-stream",
@@ -1215,6 +1374,9 @@ def abort_generation_task(
     task_id: str,
     current_user: User = Depends(get_current_user),
 ):
+    task = generation_hub.get_task(task_id)
+    if not task or task.owner_id != current_user.id:
+        raise HTTPException(status_code=404, detail="任务不存在")
     aborted = generation_hub.abort_task(task_id)
     return {"ok": aborted}
 

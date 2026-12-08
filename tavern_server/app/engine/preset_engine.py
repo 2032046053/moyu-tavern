@@ -397,6 +397,8 @@ def normalize_sampling(raw: Any) -> Dict[str, Any]:
     base["min_p"] = _f("min_p", 0.0, 0.0, 1.0)
     base["frequency_penalty"] = _f("frequency_penalty", 0.0, -2.0, 2.0)
     base["presence_penalty"] = _f("presence_penalty", 0.0, -2.0, 2.0)
+    if isinstance(raw, dict) and raw.get("thinkingBudget") is not None:
+        base["thinkingBudget"] = _i("thinkingBudget", 0, -1, 32768)
     base["max_tokens"] = _i("max_tokens", 2048, 128, 32768)
     base["squash_mid_system"] = bool(raw.get("squash_mid_system", False))
     return base

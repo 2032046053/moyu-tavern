@@ -1,5 +1,6 @@
 from datetime import datetime
 import json
+import hashlib
 import random
 import regex
 import re
@@ -11,25 +12,38 @@ _STATUS_FENCE_RE = re.compile(r"```status\s*(\{.*?\})\s*```", re.DOTALL | re.IGN
 
 
 _MACRO_RE = re.compile(
-    r"{{(char|user|persona|time|date|weekday|random:[^{}]+|roll:[^{}]+)}}|<(BOT|USER)>",
+    r"{{(char|user|persona|description|scenario|idle_duration|time|date|weekday|pick:[^{}]+|random:[^{}]+|roll:[^{}]+)}}|<(BOT|USER)>",
     re.IGNORECASE,
 )
 _DICE_RE = re.compile(r"(\d{1,2})d(\d{1,5})([+-]\d{1,6})?", re.IGNORECASE)
 
 
 def expand_macros(text: str, char_name: str, user_name: str, *,
-                  persona: Optional[str] = None, dynamic: bool = False) -> str:
+                  persona: Optional[str] = None, dynamic: bool = False, description=None, scenario=None, anchor=None, idle_seconds=None) -> str:
     """静态设定只展开固定值，实时宏在动态注入位置展开。"""
     fixed = {"char": char_name, "bot": char_name, "user": user_name}
     if persona is not None:
         fixed["persona"] = persona
-    now = datetime.now().astimezone() if dynamic else None
+    fixed.update({key: value for key, value in (("description", description), ("scenario", scenario))
+                  if value is not None})
+    if dynamic and idle_seconds is not None:
+        fixed["idle_duration"] = str(max(0, int(idle_seconds))) + "秒"
+    now = datetime.now().astimezone() if dynamic else anchor
 
     def replace(match: re.Match) -> str:
         raw = match.group(1) or match.group(2)
         key = raw.lower()
         if key in fixed:
             return fixed[key]
+        if key.startswith(("pick:", "random:")):
+            argument = raw.partition(":")[2]
+            choices = [v.strip() for v in (argument[1:].split("::") if argument.startswith(":") else argument.split(",")) if v.strip()]
+            if not choices:
+                return match.group()
+            if key.startswith("pick:"):
+                digest = hashlib.sha256((char_name + user_name + raw).encode()).digest()
+                return choices[int.from_bytes(digest[:4], "big") % len(choices)]
+            return random.choice(choices) if dynamic else choices[0]
         if now is None:
             return match.group()
         if key == "date":
@@ -38,10 +52,7 @@ def expand_macros(text: str, char_name: str, user_name: str, *,
             return now.strftime("%H:%M")
         if key == "weekday":
             return "星期" + "一二三四五六日"[now.weekday()]
-        if key.startswith("random:"):
-            choices = [part.strip() for part in raw[7:].split(",") if part.strip()]
-            return random.choice(choices) if choices else match.group()
-        if key.startswith("roll:"):
+        if dynamic and key.startswith("roll:"):
             dice = _DICE_RE.fullmatch(raw[5:].strip())
             if dice:
                 count, sides = int(dice[1]), int(dice[2])
@@ -59,7 +70,7 @@ _HISTORY_BLOCK_RE = re.compile(
 )
 
 
-def card_prompt_filters(raw_card_json):
+def card_prompt_filters(raw_card_json, extra_rules=()):
     """只接受用于发送提示词的删除规则，跳过使用替换模板的显示脚本。"""
     try:
         card = json.loads(raw_card_json or "{}")
@@ -69,10 +80,12 @@ def card_prompt_filters(raw_card_json):
     extensions = data.get("extensions") if isinstance(data, dict) else None
     scripts = extensions.get("regex_scripts") if isinstance(extensions, dict) else None
     filters = []
-    for rule in scripts[:32] if isinstance(scripts, list) else []:
+    rules = (scripts[:32] if isinstance(scripts, list) else []) + [
+        {"findRegex": value, "promptOnly": True, "replaceString": "", "placement": [2]} for value in extra_rules]
+    for rule in rules:
         if not isinstance(rule, dict) or rule.get("disabled") or rule.get("promptOnly") is not True:
             continue
-        if rule.get("replaceString") != "" or rule.get("minDepth") is not None or rule.get("maxDepth") is not None:
+        if rule.get("replaceString") != "":
             continue
         source = rule.get("findRegex")
         places = rule.get("placement")
@@ -89,7 +102,10 @@ def card_prompt_filters(raw_card_json):
             continue
         roles = {role for position, role in ((1, "user"), (2, "assistant")) if position in places}
         if roles:
-            filters.append((roles, compiled, 0 if "g" in flags else 1))
+            low, high = rule.get("minDepth"), rule.get("maxDepth")
+            if any(v is not None and not isinstance(v, int) for v in (low, high)):
+                continue
+            filters.append((roles, compiled, 0 if "g" in flags else 1, low, high))
     return filters
 
 
@@ -101,7 +117,10 @@ def clean_prompt_history(history, keep_recent=4, filters=()):
         content = item.get("content", "").strip()
         if index < cutoff and item["role"] == "assistant":
             content = _HISTORY_BLOCK_RE.sub("", content).strip()
-        for roles, pattern, count in filters:
+        for roles, pattern, count, low, high in filters:
+            depth = len(history) - 1 - index
+            if (low is not None and depth < low) or (high is not None and depth > high):
+                continue
             if item["role"] in roles:
                 try:
                     content = pattern.sub("", content, count=count, timeout=0.01).strip()

@@ -228,6 +228,9 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         title: (item['title'] ?? '未命名世界书').toString(),
         author: (item['author'] ?? '').toString(),
         enabled: item['enabled'] != false,
+        scanDepth: (item['scanDepth'] as num?)?.toInt() ?? 8,
+        tokenBudget: (item['tokenBudget'] as num?)?.toInt() ?? 2048,
+        recursive: item['recursive'] != false,
         priority: (item['priority'] as num?)?.toInt() ?? 100,
         loadMode: WorldbookLoadMode.fromApi(item['loadMode']?.toString()),
         totalEntries: (item['totalEntries'] as num?)?.toInt() ?? 0,
@@ -692,6 +695,12 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   }
 
   /// 切换指定世界书的加载区策略（按词条规则 / 静态区常驻 / 动态按需触发）
+  Future<void> configureWorldbook(BoundWorldbookItem item) async {
+    final next = state.boundWorldbooks.map((b) => b.worldbookId == item.worldbookId ? item : b).toList();
+    state = state.copyWith(boundWorldbooks: next);
+    await _persistBoundWorldbooks(next);
+  }
+
   Future<void> setBoundWorldbookMode(
     String worldbookId,
     WorldbookLoadMode mode,
@@ -730,7 +739,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
                 (b) => {
                   'worldbookId': b.worldbookId,
                   'enabled': b.enabled,
-                  'priority': b.priority,
+                  'priority': b.priority, 'scanDepth': b.scanDepth, 'tokenBudget': b.tokenBudget, 'recursive': b.recursive,
                   'loadMode': b.loadMode.apiValue,
                 },
               )

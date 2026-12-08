@@ -12,7 +12,7 @@ from ..engine.macro_and_status import (
     strip_partial_blocks_for_display,
 )
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
-from ..models.entities import ChatMessageEntity, OfficialModel, User, WalletTransaction
+from ..models.entities import ChatMessageEntity, OfficialModel, User, WalletHold, WalletTransaction
 from ..services.wallet_holds import reserve, release_hold
 from ..services.llm_client import stream_llm_completion
 
@@ -22,6 +22,7 @@ class GenerationTaskState:
     task_id: str
     message_id: str
     branch_index: int
+    owner_id: str = ""
     raw_buffer: str = ""
     display_text: str = ""
     status_data: Optional[Dict[str, Any]] = None
@@ -37,7 +38,21 @@ class GenerationHub:
     """后台异步流式生成中心（移动端锁屏/断网自动后台续写并落库）。"""
 
     def __init__(self) -> None:
+        self._last_payloads = {}
         self._tasks: Dict[str, GenerationTaskState] = {}
+
+    def last_payload(self, chat_id):
+        return self._last_payloads.get(chat_id)
+
+    def forget_payload(self, chat_id):
+        self._last_payloads.pop(chat_id, None)
+
+    def _remember_payload(self, chat_id, payload):
+        if chat_id:
+            self.forget_payload(chat_id)
+            self._last_payloads[chat_id] = payload
+            if len(self._last_payloads) > 64:
+                self._last_payloads.pop(next(iter(self._last_payloads)))
 
     def get_task(self, task_id: str) -> Optional[GenerationTaskState]:
         return self._tasks.get(task_id)
@@ -56,19 +71,20 @@ class GenerationHub:
         enable_status_bar: bool,
         fallback_affinity: int,
         official_model_id: Optional[str] = None,
+        chat_id: Optional[str] = None,
         task_id: Optional[str] = None,
     ) -> GenerationTaskState:
         task_id = task_id or f"tsk_{uuid.uuid4().hex[:16]}"
         task_state = GenerationTaskState(
             task_id=task_id,
             message_id=message_id,
-            branch_index=branch_index,
+            branch_index=branch_index, owner_id=user_id,
         )
         self._tasks[task_id] = task_state
 
         task_state.bg_task = asyncio.create_task(
             self._run_worker(
-                task_state=task_state,
+                task_state=task_state, chat_id=chat_id,
                 prompt_messages=prompt_messages,
                 temperature=temperature,
                 sampling=sampling,
@@ -139,6 +155,7 @@ class GenerationHub:
         self,
         *,
         task_state: GenerationTaskState,
+        chat_id: Optional[str] = None,
         prompt_messages: List[Dict[str, str]],
         temperature: float,
         sampling: Optional[Dict[str, Any]] = None,
@@ -172,6 +189,7 @@ class GenerationHub:
                     user=user,
                     official_model=official_model,
                     usage_out=usage_out,
+                    on_payload=lambda payload: self._remember_payload(chat_id, payload),
                     char_name=char_name,
                     default_location=default_location,
                 ):
@@ -226,6 +244,7 @@ class GenerationHub:
                 "statusData": parsed_status,
             }
             if billing_info is not None:
+                await self._broadcast(task_state, "billing_summary", billing_info)
                 task_state.billing = billing_info
                 done_payload["billing"] = billing_info
 
@@ -354,7 +373,10 @@ class GenerationHub:
             if previous is None:
                 raise
             return GenerationHub._billing_receipt(previous, official_model.display_name)
-        if held and release_hold(db, user.id, request_id) != 1:
+        hold = db.get(WalletHold, request_id) if held else None
+        tx.reserved_amount = hold.amount if hold else 0.0
+        tx.cache_write_tokens = int(usage_out.get('cache_write_tokens', 0))
+        if held and release_hold(db, user.id, request_id, record=False) != 1:
             db.rollback()
             raise ValueError("预留已过期，未重复扣费")
         # 先取得钱包行写锁，再读余额。并发请求各自以实际可扣余额记账。
@@ -363,6 +385,7 @@ class GenerationHub:
         available = max(0.0, float(user.wallet_balance or 0.0))
         charged = min(available, cost)
         user.wallet_balance = round(available - charged, 6)
+        tx.refunded_amount = max(0.0, round(tx.reserved_amount - charged, 6))
         tx.amount = -charged
         tx.balance_after = user.wallet_balance
         db.commit()
@@ -373,6 +396,7 @@ class GenerationHub:
         return {"cost": abs(tx.amount), "balanceAfter": tx.balance_after,
                 "promptTokens": tx.prompt_tokens, "cachedTokens": tx.cached_tokens,
                 "completionTokens": tx.completion_tokens, "cacheHit": tx.cache_hit,
+                "cacheHitRate": tx.cached_tokens / tx.prompt_tokens if tx.prompt_tokens else 0,
                 "modelName": model_name}
 
 

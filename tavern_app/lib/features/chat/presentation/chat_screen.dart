@@ -166,7 +166,7 @@ class ChatScreen extends ConsumerWidget {
                               const SizedBox(width: 2),
                               Flexible(
                                 child: Text(
-                                  session.activeModelName,
+                                  session.lastBilling.isEmpty ? session.activeModelName : session.lastBilling.split('\n').first,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(

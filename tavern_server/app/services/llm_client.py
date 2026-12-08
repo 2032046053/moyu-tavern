@@ -2,6 +2,7 @@ import asyncio
 import json
 from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
+from .native_llm import native_request, native_chunk
 from ..core.config import get_settings
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
 from ..models.entities import OfficialModel, User
@@ -150,6 +151,7 @@ async def stream_llm_completion(
     user: Optional[User] = None,
     official_model: Optional[OfficialModel] = None,
     usage_out: Optional[Dict[str, int]] = None,
+    on_payload=None,
     char_name: str = "酒馆主理人",
     default_location: str = "酒馆吧台前",
 ) -> AsyncGenerator[str, None]:
@@ -204,6 +206,13 @@ async def stream_llm_completion(
         **extra_headers,
     }
 
+    native = native_request(base_url, model, api_key, messages, sampling, temperature)
+    if native:
+        protocol, endpoint, headers, payload = native
+    if on_payload is not None:
+        on_payload(payload)
+    counters = usage_out if usage_out is not None else {}
+
     async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
         async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
             resp.raise_for_status()
@@ -213,6 +222,11 @@ async def stream_llm_completion(
                 data_str = line[5:].strip()
                 if data_str == "[DONE]":
                     break
+                if native:
+                    content = native_chunk(protocol, json.loads(data_str), counters)
+                    if content:
+                        yield content
+                    continue
                 try:
                     chunk_obj = json.loads(data_str)
                     parsed_usage = _extract_usage_from_chunk(chunk_obj)

@@ -1442,3 +1442,83 @@ def test_card_post_history_instructions_override_and_original():
     assert render("") == "保留格式"
     assert render("只写对白") == "只写对白"
     assert render("{{original}}，以{{char}}作答") == "保留格式，以霜作答"
+
+
+
+def test_native_protocol_events_and_headers():
+    from app.services.native_llm import native_request, native_chunk
+    msgs = [{"role":"system","content":"设定"},{"role":"user","content":"早上好"}]
+    protocol, url, headers, body = native_request("https://api.anthropic.com/v1", "claude-test", "fixture", msgs, {})
+    assert protocol == "claude" and url.endswith("/v1/messages") and headers["x-api-key"] == "fixture"
+    assert body["system"][0]["cache_control"]["type"] == "ephemeral"
+    usage = {}
+    native_chunk(protocol, {"type":"message_start","message":{"usage":{"input_tokens":5,
+                 "cache_creation_input_tokens":10,"cache_read_input_tokens":8}}}, usage)
+    assert native_chunk(protocol, {"delta":{"type":"text_delta","text":"早"}}, usage) == "早"
+    native_chunk(protocol, {"type":"message_delta","usage":{"output_tokens":7}}, usage)
+    assert usage == {"prompt_tokens":23,"cache_write_tokens":10,"cached_tokens":8,"completion_tokens":7}
+    protocol, url, headers, body = native_request("https://generativelanguage.googleapis.com/v1beta", "gemini-test", "fixture", msgs, {})
+    assert "alt=sse" in url and "systemInstruction" in body and headers["x-goog-api-key"] == "fixture"
+    usage = {}
+    assert native_chunk(protocol, {"candidates":[{"content":{"parts":[{"text":"隐藏","thought":True},{"text":"答复"}]}}],
+        "usageMetadata":{"promptTokenCount":20,"cachedContentTokenCount":4,"candidatesTokenCount":7,"thoughtsTokenCount":3}}, usage) == "答复"
+    assert usage == {"prompt_tokens":20,"cached_tokens":4,"completion_tokens":10}
+    assert native_request("https://generativelanguage.googleapis.com/v1beta/openai","gemini","",msgs,{}) is None
+
+
+def test_budget_enforcement_and_context_macros():
+    from datetime import datetime
+    from app.engine.model_context import enforce_prompt_budget, estimate_messages_tokens
+    from app.engine.macro_and_status import expand_macros
+    rows = [{"role":"system","content":"设定"},{"role":"assistant","content":"旧"*80},{"role":"user","content":"新"}]
+    keep = {id(rows[0]), id(rows[-1])}
+    assert enforce_prompt_budget(rows, 20, keep) == [rows[0], rows[-1]]
+    with pytest.raises(ValueError):
+        enforce_prompt_budget(rows, 3, keep)
+    assert expand_macros("{{description}}/{{scenario}}/{{random:a,b}}/{{time}}","甲","乙",
+                         description="医生",scenario="医院",anchor=datetime(2026,1,1,3)) == "医生/医院/a/03:00"
+    assert expand_macros("{{idle_duration}}","甲","乙",dynamic=True,idle_seconds=125) == "125秒"
+    assert expand_macros("{{pick:a,b}}","甲","乙") in ("a","b")
+
+
+def test_per_book_scan_and_token_budget():
+    from app.engine.lorebook_engine import resolve_lorebook_zones
+    entries = [dict(title="门",key=["铜钥匙"],content="密室",bookId="A",scanDepth=1,tokenBudget=30)]
+    history = [{"content":"铜钥匙"},{"content":"你好"}]
+    assert not resolve_lorebook_zones(entries,"",history=history)["dynamic"]
+    entries[0]["scanDepth"] = 2
+    assert resolve_lorebook_zones(entries,"",history=history)["dynamic"]
+    entries[0]["tokenBudget"] = 1
+    assert not resolve_lorebook_zones(entries,"",history=history)["dynamic"]
+
+
+
+@pytest.mark.asyncio
+async def test_automatic_incremental_summary(monkeypatch):
+    from app.api import chat_routes
+    from app.models.entities import ChatSession, ChatMessageEntity, User
+    with SessionLocal() as db:
+        user = User(email="auto-summary@example.test", password_hash="demo",nickname="测试旅人")
+        db.add(user)
+        db.flush()
+        session = ChatSession(user_id=user.id, character_id="test-memory",
+                              memory_options_json=json.dumps({"autoSummarize":True,"chunkSize":2,"activeWindow":4}))
+        db.add(session)
+        db.flush()
+        uid, cid = user.id, session.id
+        for n in range(8):
+            db.add(ChatMessageEntity(chat_id=cid,seq=n+1,role="user" if n%2==0 else "assistant",
+                                     branches_json=json.dumps([f"剧情{n}"]),active_branch_index=0,status="done"))
+        db.commit()
+    calls = []
+    async def fake_summary(db, user, model, prompts):
+        calls.append(prompts[1]["content"])
+        return f"第{len(calls)}次摘要", None
+    monkeypatch.setattr(chat_routes, "_generate_summary", fake_summary)
+    monkeypatch.setattr(chat_routes, "resolve_llm_credentials", lambda u: ("","fixture",""))
+    for _ in range(3):
+        await chat_routes._merge_archived(cid, uid)
+    assert len(calls) == 2 and "第1次摘要" in calls[1] and "剧情2" in calls[1]
+    with SessionLocal() as db:
+        session = db.get(ChatSession,cid)
+        assert session.merged_count == 4 and session.merged_summary == "第2次摘要"

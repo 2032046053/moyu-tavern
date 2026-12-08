@@ -90,3 +90,23 @@ def estimate_messages_tokens(messages: Iterable[Dict[str, str]]) -> int:
     for msg in messages:
         total += 6 + estimate_text_tokens(str(msg.get("content") or ""))
     return total
+
+
+
+def enforce_prompt_budget(messages, limit, protected):
+    """按现用估算器约束总输入长度；保留本轮消息，超大输入显式报错。"""
+    total = estimate_messages_tokens(messages)
+    if total <= limit:
+        return messages
+    fixed = [m for m in messages if id(m) in protected]
+    if estimate_messages_tokens(fixed) > limit:
+        raise ValueError("角色设定、世界书和最新发言已超过上下文预算，请缩短内容或调整上限")
+    start = 0
+    while total > limit and start < len(messages):
+        msg = messages[start]
+        if id(msg) not in protected:
+            total -= estimate_messages_tokens([msg])
+        start += 1
+    while start < len(messages) and messages[start]["role"] == "assistant" and id(messages[start]) not in protected:
+        start += 1
+    return [m for m in messages[:start] if id(m) in protected] + messages[start:]

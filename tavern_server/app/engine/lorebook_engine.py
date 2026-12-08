@@ -1,4 +1,5 @@
 import regex
+from .model_context import estimate_text_tokens
 from typing import Any, Dict, List, Set, Tuple
 
 
@@ -75,7 +76,7 @@ def _entry_order(entry: Dict[str, Any], fallback_idx: int) -> Tuple[int, int]:
         order_val = int(raw_order)
     except Exception:
         order_val = 100
-    return (order_val, fallback_idx)
+    return (-int(entry.get("bookPriority", 0)), order_val, fallback_idx)
 
 
 def resolve_lorebook_zones(
@@ -84,6 +85,7 @@ def resolve_lorebook_zones(
     max_recursion_depth: int = 2,
     max_static_chars: int = 5000,
     max_dynamic_chars: int = 3500,
+    history=None,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """酒馆双区世界书解析引擎（Static 静态区 vs Dynamic 动态按需触发区）。
 
@@ -138,11 +140,21 @@ def resolve_lorebook_zones(
     static_candidates.sort(key=lambda pair: _entry_order(pair[1], pair[0]))
     static_selected: List[Dict[str, Any]] = []
     used_static = 0
-    scan_buffer = recent_messages_text
+    book_usage = {}
+    def admit(entry, content):
+        if "bookId" not in entry:
+            return True
+        book = entry["bookId"]
+        tokens = estimate_text_tokens(content)
+        if book_usage.get(book, 0) + tokens > entry.get("tokenBudget", 2048):
+            return False
+        book_usage[book] = book_usage.get(book, 0) + tokens
+        return True
+    scan_buffer = ""
 
     for _, entry in static_candidates:
         content = str(entry.get("content") or "").strip()
-        if used_static + len(content) > max_static_chars:
+        if used_static + len(content) > max_static_chars or not admit(entry, content):
             continue
         static_selected.append(entry)
         used_static += len(content)
@@ -155,7 +167,11 @@ def resolve_lorebook_zones(
         for orig_idx, entry in dynamic_candidates:
             if orig_idx in activated_dynamic_indices:
                 continue
-            if _entry_matches_buffer(entry, scan_buffer):
+            source = recent_messages_text if history is None else "\n".join(
+                m["content"] for m in history[-entry.get("scanDepth", 8):])
+            if entry.get("recursive", True):
+                source += "\n" + scan_buffer
+            if _entry_matches_buffer(entry, source):
                 activated_dynamic_indices.add(orig_idx)
                 next_contents.append(str(entry.get("content") or ""))
         if not next_contents:
@@ -173,7 +189,7 @@ def resolve_lorebook_zones(
     used_dynamic = 0
     for _, entry in dynamic_matched:
         content = str(entry.get("content") or "").strip()
-        if used_dynamic + len(content) > max_dynamic_chars:
+        if used_dynamic + len(content) > max_dynamic_chars or not admit(entry, content):
             continue
         dynamic_selected.append(entry)
         used_dynamic += len(content)

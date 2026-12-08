@@ -21,6 +21,7 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(160), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
     nickname: Mapped[str] = mapped_column(String(80), nullable=False)
+    default_persona_id: Mapped[str] = mapped_column(String(48), default="")
     user_persona: Mapped[str] = mapped_column(Text, default="")
     avatar_url: Mapped[str] = mapped_column(String(512), default="")
     status_text: Mapped[str] = mapped_column(String(80), default="在线 · 墨屿酒馆")
@@ -116,6 +117,9 @@ class PlayerPersona(Base):
     id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("persona"))
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     name: Mapped[str] = mapped_column(String(80))
+    avatar_url: Mapped[str] = mapped_column(String(512), default="")
+    sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    injection_depth: Mapped[int] = mapped_column(Integer, default=-1)
     description: Mapped[str] = mapped_column(Text)
 
 
@@ -130,6 +134,10 @@ class ChatSession(Base):
     context_limit_tokens: Mapped[int] = mapped_column(Integer, default=0)  # 0 = 自动跟随当前模型
     disabled_lorebooks_json: Mapped[str] = mapped_column(Text, default="[]")
     active_persona_id: Mapped[Optional[str]] = mapped_column(ForeignKey("player_personas.id"), nullable=True)
+    memory_options_json: Mapped[str] = mapped_column(Text, default="{}")
+    merged_summary: Mapped[str] = mapped_column(Text, default="")
+    merged_count: Mapped[int] = mapped_column(Integer, default=0)
+    merged_digest: Mapped[str] = mapped_column(String(64), default="")
     memory_note: Mapped[str] = mapped_column(Text, default="")
     memory_version: Mapped[int] = mapped_column(Integer, default=0)
     bound_worldbooks_json: Mapped[str] = mapped_column(Text, default="[]")
@@ -215,6 +223,9 @@ class WalletTransaction(Base):
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
     cached_tokens: Mapped[int] = mapped_column(Integer, default=0)
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    reserved_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    refunded_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    cache_write_tokens: Mapped[int] = mapped_column(Integer, default=0)
     cache_hit: Mapped[bool] = mapped_column(Boolean, default=False)
     operator_id: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

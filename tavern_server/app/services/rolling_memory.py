@@ -9,9 +9,9 @@ from ..engine.history_memory import build_history_memory
 from ..models.entities import ArchivedMemoryBlock
 
 
-def rolling_memory(db, chat_id, history, *, commit=True):
+def rolling_memory(db, chat_id, history, *, commit=True, window=40, chunk=20):
     """保留最近 40 条消息，将更早的完整 20 条消息分块摘要。摘要始终绑定原文指纹。"""
-    count = max(0, (len(history) - 40) // 20)
+    count = max(0, (len(history) - window) // chunk)
     if not count:
         return ""
     cached = {row.block_index: row for row in db.scalars(select(ArchivedMemoryBlock).where(
@@ -19,7 +19,7 @@ def rolling_memory(db, chat_id, history, *, commit=True):
     summaries = []
     changed = False
     for index in range(count):
-        block = history[index * 20:(index + 1) * 20]
+        block = history[index * chunk:(index + 1) * chunk]
         source = json.dumps(block, ensure_ascii=False, separators=(",", ":")).encode()
         digest = hashlib.sha256(source).hexdigest()
         previous = cached.get(index)
