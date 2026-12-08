@@ -287,7 +287,7 @@ jobs:
           if [ "$BUILD_CLIENT" = "true" ]; then
             echo '同步签名 APK 到酒馆服务器'
             ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'mkdir -p /opt/moyu-tavern/tavern_server/data/android-releases'
-            scp $SSH_OPTS moyu-tavern-latest.apk "${VPS_USER}@${VPS_HOST}:/opt/moyu-tavern/tavern_server/data/android-releases/incoming-${{ github.run_number }}.apk"
+            ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'cat > /opt/moyu-tavern/tavern_server/data/android-releases/incoming-${{ github.run_number }}.apk' < moyu-tavern-latest.apk
             echo '校验 APK 并发布版本清单'
             ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
               set -e
