@@ -157,6 +157,149 @@ class TavernApiClient {
     return (data['text'] ?? '').toString().trim();
   }
 
+  /// 上传动态或静态立绘（WebP / GIF / MP4 / WebM / PNG / JPG），支持附加静态封面图
+  Future<Map<String, dynamic>> uploadPortraitMediaBytes(
+    Uint8List bytes, {
+    required String filename,
+    Uint8List? posterBytes,
+    String? posterFilename,
+  }) async {
+    final lower = filename.toLowerCase();
+    final isVideo =
+        lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.m4v');
+
+    if (!hasToken) {
+      if (isVideo) {
+        throw const ApiException('请先登录账号后再上传 MP4 / WebM 动态立绘视频');
+      }
+      final mime = lower.endsWith('.gif')
+          ? 'image/gif'
+          : lower.endsWith('.webp')
+              ? 'image/webp'
+              : lower.endsWith('.png')
+                  ? 'image/png'
+                  : 'image/jpeg';
+      final dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
+      final isAnim = lower.endsWith('.gif') || lower.endsWith('.webp');
+      return {
+        'portraitType': isAnim ? 'animated_image' : 'image',
+        'portraitUrl': dataUrl,
+        'mediaUrl': dataUrl,
+        'posterUrl': '',
+        'portraitMeta': {
+          'mediaUrl': dataUrl,
+          'format': lower.endsWith('.gif')
+              ? 'gif'
+              : lower.endsWith('.webp')
+                  ? 'webp'
+                  : lower.endsWith('.png')
+                      ? 'png'
+                      : 'jpg',
+          'animated': isAnim,
+          'loop': isAnim,
+        },
+      };
+    }
+
+    final request =
+        http.MultipartRequest('POST', _uri('/api/portraits/upload'));
+    request.headers['Authorization'] = 'Bearer $_accessToken';
+    request.files.add(
+      http.MultipartFile.fromBytes('file', bytes, filename: filename),
+    );
+    if (posterBytes != null && posterBytes.isNotEmpty) {
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'poster',
+          posterBytes,
+          filename: (posterFilename == null || posterFilename.isEmpty)
+              ? 'poster.png'
+              : posterFilename,
+        ),
+      );
+    }
+    final streamed = await request.send().timeout(const Duration(seconds: 90));
+    final resp = await http.Response.fromStream(streamed);
+    return _decodeResponse(resp);
+  }
+
+  /// 上传真 Live2D Cubism 模型（支持 .zip 整包或 .model3.json + .moc3 + 贴图散文件）
+  Future<Map<String, dynamic>> uploadLive2dFiles(
+    List<({String filename, Uint8List bytes})> files, {
+    Uint8List? posterBytes,
+    String? posterFilename,
+  }) async {
+    if (!hasToken) {
+      throw const ApiException('请先登录账号后再上传 Live2D（.moc3 / .zip）模型');
+    }
+    if (files.isEmpty) {
+      throw const ApiException('请选择 Live2D 模型文件');
+    }
+
+    final request =
+        http.MultipartRequest('POST', _uri('/api/portraits/live2d/upload'));
+    request.headers['Authorization'] = 'Bearer $_accessToken';
+    for (final item in files) {
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'files',
+          item.bytes,
+          filename: item.filename.isEmpty ? 'model.moc3' : item.filename,
+        ),
+      );
+    }
+    if (posterBytes != null && posterBytes.isNotEmpty) {
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'poster',
+          posterBytes,
+          filename: (posterFilename == null || posterFilename.isEmpty)
+              ? 'poster.png'
+              : posterFilename,
+        ),
+      );
+    }
+    final streamed = await request.send().timeout(const Duration(seconds: 120));
+    final resp = await http.Response.fromStream(streamed);
+    return _decodeResponse(resp);
+  }
+
+  /// 校验并接入远程或站内 Live2D（.model3.json）模型地址
+  Future<Map<String, dynamic>> validateLive2dModelUrl(
+    String modelUrl, {
+    String posterUrl = '',
+    double scale = 1.0,
+    double offsetX = 0.0,
+    double offsetY = 0.0,
+    bool interactive = true,
+  }) async {
+    if (!hasToken) {
+      throw const ApiException('请先登录账号后再校验并接入 Live2D 模型地址');
+    }
+    return postJson('/api/portraits/live2d/validate-url', {
+      'modelUrl': modelUrl,
+      'posterUrl': posterUrl,
+      'scale': scale,
+      'offsetX': offsetX,
+      'offsetY': offsetY,
+      'interactive': interactive,
+    });
+  }
+
+  /// 直接更新指定角色的立绘（静态 / 动态 WebP / GIF / MP4 / Live2D）
+  Future<Map<String, dynamic>> updateCharacterPortrait(
+    String characterId, {
+    required String portraitUrl,
+    required String portraitType,
+    required Map<String, dynamic> portraitMeta,
+  }) async {
+    return putJson('/api/characters/$characterId/portrait', {
+      'portraitUrl': portraitUrl,
+      'portraitType': portraitType,
+      'portraitMeta': portraitMeta,
+    });
+  }
+
   /// 上传相册选取的图片字节流（支持 Android 与 Web，返回可直连的图片 URL）
   Future<String> uploadImageBytes(
     Uint8List bytes, {

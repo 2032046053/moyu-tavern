@@ -33,6 +33,10 @@ def run_lightweight_migrations() -> None:
         additions = {
             "wallet_transactions": {"reserved_amount": "FLOAT NOT NULL DEFAULT 0", "refunded_amount": "FLOAT NOT NULL DEFAULT 0", "cache_write_tokens": "INTEGER NOT NULL DEFAULT 0"},
             "users": {"default_persona_id": "VARCHAR(48) NOT NULL DEFAULT ''"},
+            "characters": {
+                "portrait_type": "VARCHAR(24) NOT NULL DEFAULT 'image'",
+                "portrait_meta_json": "TEXT NOT NULL DEFAULT '{}'",
+            },
             "player_personas": {"avatar_url": "VARCHAR(512) NOT NULL DEFAULT ''",
                                 "sort_order": "INTEGER NOT NULL DEFAULT 100",
                                 "injection_depth": "INTEGER NOT NULL DEFAULT -1"},

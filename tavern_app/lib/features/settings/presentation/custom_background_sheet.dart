@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
+import '../../characters/domain/portrait_media.dart';
+import '../../characters/presentation/widgets/portrait_import_sheet.dart';
 
 /// 自定义背景生效范围
 enum CustomBackgroundScope {
@@ -121,7 +123,16 @@ class _CustomBackgroundSheetState
     if (_uploading) return;
     try {
       final result = await FilePicker.platform.pickFiles(
-        type: FileType.image,
+        type: FileType.custom,
+        allowedExtensions: const [
+          'webp',
+          'gif',
+          'mp4',
+          'webm',
+          'png',
+          'jpg',
+          'jpeg',
+        ],
         withData: true,
       );
       if (result == null || result.files.isEmpty) return;
@@ -130,26 +141,29 @@ class _CustomBackgroundSheetState
       if (bytes == null || bytes.isEmpty) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('未能读取所选图片内容，请重试')),
+            const SnackBar(content: Text('未能读取所选文件内容，请重试')),
           );
         }
         return;
       }
 
       setState(() => _uploading = true);
-      final uploadedUrl = await TavernApiClient.instance.uploadImageBytes(
+      final rawRes = await TavernApiClient.instance.uploadPortraitMediaBytes(
         bytes,
         filename: file.name,
       );
+      final parsed = PortraitImportResult.fromApiJson(rawRes);
       if (!mounted) return;
-      _applyUrl(uploadedUrl);
+      final targetUrl = parsed.portraitMeta.resolveMediaUrl(parsed.portraitUrl);
+      _applyUrl(targetUrl);
+      final label = parsed.portraitType.labelFor(format: parsed.portraitMeta.format);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已应用自定义${_scopeTitle(_scope)}')),
+        SnackBar(content: Text('已应用$label作为${_scopeTitle(_scope)}')),
       );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('上传背景图失败：$e')),
+          SnackBar(content: Text('上传动态背景失败：$e')),
         );
       }
     } finally {
@@ -157,6 +171,25 @@ class _CustomBackgroundSheetState
         setState(() => _uploading = false);
       }
     }
+  }
+
+  Future<void> _importLive2dBackdrop() async {
+    if (_uploading) return;
+    final currentUrl = _currentUrlForScope(ref.read(uiPreferencesProvider));
+    final imported = await showPortraitImportSheet(
+      context,
+      initialUrl: currentUrl,
+      initialType: PortraitMediaTypeExt.inferFromUrl(currentUrl),
+      initialTab: PortraitImportTab.live2d,
+      title: '导入 Live2D 作为${_scopeTitle(_scope)}',
+    );
+    if (imported == null || !mounted) return;
+    final targetUrl =
+        imported.portraitMeta.resolveMediaUrl(imported.portraitUrl);
+    _applyUrl(targetUrl);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已应用 Live2D 模型作为${_scopeTitle(_scope)}')),
+    );
   }
 
   @override
@@ -293,6 +326,9 @@ class _CustomBackgroundSheetState
                         if (hasCurrent)
                           TavernPortraitImage(
                             source: currentUrl,
+                            enableVideo: true,
+                            enableLive2d: true,
+                            interactive: false,
                             alignment: Alignment.center,
                             fit: BoxFit.cover,
                           )
@@ -402,7 +438,9 @@ class _CustomBackgroundSheetState
                                 size: 18,
                               ),
                         label: Text(
-                          _uploading ? '正在上传图片…' : '从相册 / 本地选择图片',
+                          _uploading
+                              ? '正在上传立绘/背景…'
+                              : '选择 WebP / GIF / MP4 / 图片',
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
                       ),
@@ -435,6 +473,24 @@ class _CustomBackgroundSheetState
                   ],
                 ),
 
+                const SizedBox(height: 8),
+
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: tokens.accent,
+                    side: BorderSide(
+                      color: tokens.accent.withOpacityCompat(0.42),
+                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: _uploading ? null : _importLive2dBackdrop,
+                  icon: const Icon(Icons.auto_awesome_motion_rounded, size: 18),
+                  label: const Text('导入真 Live2D 模型（.zip / .moc3 / .model3.json）'),
+                ),
+
                 const SizedBox(height: 12),
 
                 // 粘贴图片 URL
@@ -449,7 +505,8 @@ class _CustomBackgroundSheetState
                         ),
                         decoration: InputDecoration(
                           isDense: true,
-                          hintText: '或粘贴图片链接（https://...）',
+                          hintText:
+                              '或粘贴 WebP / GIF / MP4 / .model3.json / 图片链接',
                           hintStyle: TextStyle(
                             fontSize: 12.5,
                             color: tokens.secondaryText,

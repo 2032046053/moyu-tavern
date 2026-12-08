@@ -1,0 +1,19 @@
+name: tavern_portrait_host
+description: 墨屿酒馆本地 Android 动态立绘（MP4 循环播放与透明 WebGL Live2D 舞台）原生插件
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+  flutter: '>=3.22.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: icu.moyubooks.tavern.portrait
+        pluginClass: TavernPortraitHostPlugin

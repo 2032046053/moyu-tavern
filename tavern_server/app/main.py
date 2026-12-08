@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import mimetypes
 from pathlib import Path
 import re
 from fastapi import Depends, FastAPI
@@ -13,6 +14,7 @@ from .api.admin_routes import (
 from .api.auth_routes import router as auth_router
 from .api.character_routes import router as character_router
 from .api.chat_routes import router as chat_router
+from .api.portrait_routes import router as portrait_router
 from .api.preset_routes import router as preset_router
 from .api.wallet_routes import router as wallet_router
 from .api.worldbook_routes import router as worldbook_router
@@ -131,6 +133,14 @@ async def lifespan(_: FastAPI):
 
 
 def create_app() -> FastAPI:
+    # 显式注册动态立绘与 Live2D 资源 MIME 类型（兼容 Windows 与 Linux 静态服务）
+    mimetypes.add_type("image/webp", ".webp")
+    mimetypes.add_type("image/gif", ".gif")
+    mimetypes.add_type("video/mp4", ".mp4")
+    mimetypes.add_type("video/webm", ".webm")
+    mimetypes.add_type("application/octet-stream", ".moc3")
+    mimetypes.add_type("application/json", ".json")
+
     settings = get_settings()
     app = FastAPI(
         title=settings.app_name,
@@ -155,6 +165,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth_router)
     app.include_router(character_router)
+    app.include_router(portrait_router)
     app.include_router(worldbook_router)
     app.include_router(chat_router)
     app.include_router(preset_router)

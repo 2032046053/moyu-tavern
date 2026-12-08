@@ -66,6 +66,8 @@ class Character(Base):
     accent_hex: Mapped[str] = mapped_column(String(16), default="#FB7299")
     theme_colors_json: Mapped[str] = mapped_column(Text, default='["#1F163D","#392363","#12182D"]')
     portrait_url: Mapped[str] = mapped_column(String(512), default="")
+    portrait_type: Mapped[str] = mapped_column(String(24), default="image")  # image | animated_image | video | live2d
+    portrait_meta_json: Mapped[str] = mapped_column(Text, default="{}")
     embedded_lorebook_json: Mapped[str] = mapped_column(Text, default="[]")
     raw_card_json: Mapped[str] = mapped_column(Text, default="{}")
     is_official: Mapped[bool] = mapped_column(Boolean, default=False, index=True)

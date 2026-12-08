@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'portrait_media.dart';
 
 /// 预置二次元立绘氛围色盘（供自定义创建酒馆时一键选用）
 @immutable
@@ -76,6 +77,8 @@ class CharacterCardModel {
     this.enableStatusBar = true,
     this.isCustom = false,
     this.portraitAssetOrUrl,
+    this.portraitType = PortraitMediaType.image,
+    this.portraitMeta = PortraitMediaMeta.empty,
   });
 
   final String id;
@@ -95,4 +98,77 @@ class CharacterCardModel {
   final bool enableStatusBar; // 是否启用原生状态栏卡片
   final bool isCustom; // 是否为用户自建酒馆
   final String? portraitAssetOrUrl;
+  final PortraitMediaType portraitType; // 立绘类型（静态 / 动态 WebP / GIF / MP4 / Live2D）
+  final PortraitMediaMeta portraitMeta; // 立绘媒体与 Live2D 元数据
+
+  /// 实际生效的立绘媒体类型（同时兼容仅填 URL 的场景）
+  PortraitMediaType get effectivePortraitType {
+    if (portraitType != PortraitMediaType.image) return portraitType;
+    final candidate = portraitMeta.modelJsonUrl.isNotEmpty
+        ? portraitMeta.modelJsonUrl
+        : (portraitMeta.mediaUrl.isNotEmpty
+            ? portraitMeta.mediaUrl
+            : portraitAssetOrUrl);
+    return PortraitMediaTypeExt.inferFromUrl(candidate);
+  }
+
+  /// 用于圆形头像与封面缩略图的安全图片地址
+  String? get avatarPortraitSource =>
+      portraitMeta.resolvePosterOrImageUrl(portraitAssetOrUrl, effectivePortraitType);
+
+  /// 媒体类型角标文案（静态图片返回 null）
+  String? get dynamicBadgeLabel {
+    final type = effectivePortraitType;
+    if (!type.isDynamic) return null;
+    final fmt = portraitMeta.format.isNotEmpty
+        ? portraitMeta.format
+        : PortraitMediaTypeExt.inferFormatFromUrl(
+            portraitMeta.resolveMediaUrl(portraitAssetOrUrl),
+          );
+    return type.labelFor(format: fmt);
+  }
+
+  CharacterCardModel copyWith({
+    String? id,
+    String? name,
+    String? title,
+    String? tagline,
+    List<String>? tags,
+    String? openingMessage,
+    List<Color>? themeColors,
+    Color? accentColor,
+    int? lorebookCount,
+    String? lastMessagePreview,
+    String? lastActiveLabel,
+    String? systemPersona,
+    String? initialLocation,
+    int? initialAffinity,
+    bool? enableStatusBar,
+    bool? isCustom,
+    String? portraitAssetOrUrl,
+    PortraitMediaType? portraitType,
+    PortraitMediaMeta? portraitMeta,
+  }) {
+    return CharacterCardModel(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      title: title ?? this.title,
+      tagline: tagline ?? this.tagline,
+      tags: tags ?? this.tags,
+      openingMessage: openingMessage ?? this.openingMessage,
+      themeColors: themeColors ?? this.themeColors,
+      accentColor: accentColor ?? this.accentColor,
+      lorebookCount: lorebookCount ?? this.lorebookCount,
+      lastMessagePreview: lastMessagePreview ?? this.lastMessagePreview,
+      lastActiveLabel: lastActiveLabel ?? this.lastActiveLabel,
+      systemPersona: systemPersona ?? this.systemPersona,
+      initialLocation: initialLocation ?? this.initialLocation,
+      initialAffinity: initialAffinity ?? this.initialAffinity,
+      enableStatusBar: enableStatusBar ?? this.enableStatusBar,
+      isCustom: isCustom ?? this.isCustom,
+      portraitAssetOrUrl: portraitAssetOrUrl ?? this.portraitAssetOrUrl,
+      portraitType: portraitType ?? this.portraitType,
+      portraitMeta: portraitMeta ?? this.portraitMeta,
+    );
+  }
 }

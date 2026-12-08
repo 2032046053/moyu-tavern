@@ -1,6 +1,9 @@
 # Flutter / Dart
 .dart_tool/
 .packages
+.flutter-plugins
+.flutter-plugins-dependencies
+**/.flutter-plugins-dependencies
 build/
 pubspec.lock
 **/flutter_export_environment.sh

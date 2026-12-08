@@ -8,10 +8,12 @@ import '../../../shared/widgets/ios_pwa_install_guide.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/theme_garb_store_view.dart';
 import '../../worldbook/presentation/worldbook_library_view.dart';
 import '../data/mock_character_repository.dart';
 import '../domain/character.dart';
+import 'widgets/portrait_import_sheet.dart';
 import 'widgets/qq_profile_drawer.dart';
 
 /// 首页主容器（B站风二次元特化背景头图 + QQ左上角挂件头像 + 底部「酒馆 / 世界书库 / 装扮」三栏导航）
@@ -75,6 +77,59 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                 ),
               ),
               const Divider(height: 12),
+              ListTile(
+                leading: Icon(
+                  Icons.auto_awesome_motion_rounded,
+                  color: tokens.accent,
+                ),
+                title: const Text('导入动态立绘 / Live2D'),
+                subtitle: Text(
+                  card.isCustom
+                      ? '支持循环 WebP / GIF / MP4 与真 Live2D（.moc3）模型'
+                      : '为该角色的聊天背景配置循环 WebP / GIF / MP4 或 Live2D',
+                ),
+                onTap: () async {
+                  Navigator.pop(sheetCtx);
+                  if (card.isCustom) {
+                    final imported = await showPortraitImportSheet(
+                      context,
+                      initialUrl: card.portraitAssetOrUrl,
+                      initialType: card.effectivePortraitType,
+                      initialMeta: card.portraitMeta,
+                      title: '为「${card.name}」导入动态立绘 / Live2D',
+                    );
+                    if (imported == null || !mounted) return;
+                    try {
+                      await ref
+                          .read(characterListProvider.notifier)
+                          .updateCharacterPortrait(
+                            card.id,
+                            portraitUrl: imported.portraitUrl,
+                            portraitType: imported.portraitType,
+                            portraitMeta: imported.portraitMeta,
+                          );
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('已更新「${card.name}」的动态立绘'),
+                        ),
+                      );
+                    } catch (error) {
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('保存立绘失败：$error')),
+                      );
+                    }
+                  } else {
+                    await showCustomBackgroundSheet(
+                      context,
+                      characterId: card.id,
+                      characterName: card.name,
+                      initialScope: CustomBackgroundScope.characterChat,
+                    );
+                  }
+                },
+              ),
               if (card.isCustom)
                 ListTile(
                   leading: Icon(Icons.edit_note_rounded, color: tokens.accent),
@@ -497,6 +552,9 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
         children: [
           TavernPortraitImage(
             source: cleanCustom,
+            enableVideo: true,
+            enableLive2d: true,
+            interactive: false,
             alignment: Alignment.center,
             fit: BoxFit.cover,
           ),
@@ -768,6 +826,10 @@ class _CharacterPortraitCard extends StatelessWidget {
             TavernPortraitImage(
               source: character.portraitAssetOrUrl ??
                   TavernPortraitImage.seraphinaPortrait,
+              portraitType: character.effectivePortraitType,
+              portraitMeta: character.portraitMeta,
+              enableVideo: true,
+              enableLive2d: false,
               alignment: const Alignment(0, -0.45),
               fallbackColors: character.themeColors,
             ),
@@ -830,6 +892,27 @@ class _CharacterPortraitCard extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (character.dynamicBadgeLabel != null) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: character.accentColor.withOpacityCompat(0.84),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        character.dynamicBadgeLabel!,
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                   const Spacer(),
                   Container(
                     padding: const EdgeInsets.symmetric(

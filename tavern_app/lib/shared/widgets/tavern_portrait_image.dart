@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../core/network/tavern_api_client.dart';
 import '../../core/theme/tavern_theme.dart';
+import '../../features/characters/domain/portrait_media.dart';
+import 'dynamic_portrait_platform.dart';
 
 Widget _buildFlexibleImage({
   required String path,
@@ -11,6 +13,10 @@ Widget _buildFlexibleImage({
   double? height,
   required Widget fallback,
 }) {
+  if (!isRenderableImageUrl(path)) {
+    return fallback;
+  }
+
   if (path.startsWith('data:image/')) {
     final commaIdx = path.indexOf(',');
     if (commaIdx != -1) {
@@ -22,6 +28,7 @@ Widget _buildFlexibleImage({
           height: height,
           fit: fit,
           alignment: alignment,
+          gaplessPlayback: true,
           errorBuilder: (_, __, ___) => fallback,
         );
       } catch (_) {
@@ -38,6 +45,7 @@ Widget _buildFlexibleImage({
       height: height,
       fit: fit,
       alignment: alignment,
+      gaplessPlayback: true,
       errorBuilder: (_, __, ___) => fallback,
     );
   }
@@ -49,6 +57,7 @@ Widget _buildFlexibleImage({
       height: height,
       fit: fit,
       alignment: alignment,
+      gaplessPlayback: true,
       errorBuilder: (_, __, ___) => fallback,
     );
   }
@@ -59,17 +68,25 @@ Widget _buildFlexibleImage({
     height: height,
     fit: fit,
     alignment: alignment,
+    gaplessPlayback: true,
     errorBuilder: (_, __, ___) => fallback,
   );
 }
 
-/// 统一角色立绘与装扮横幅图片组件
+/// 统一角色立绘与装扮横幅组件
+/// 支持静态图（PNG/JPG）、循环动图（动态 WebP/GIF）、静音循环视频（MP4/WebM）与真 Live2D（.moc3/.model3.json）
 class TavernPortraitImage extends StatelessWidget {
   const TavernPortraitImage({
     super.key,
     required this.source,
+    this.portraitType,
+    this.portraitMeta,
     this.alignment = const Alignment(0, -0.35),
     this.fit = BoxFit.cover,
+    this.enableVideo = true,
+    this.enableLive2d = false,
+    this.interactive = false,
+    this.live2dController,
     this.fallbackColors = const [
       Color(0xFF1F163D),
       Color(0xFF392363),
@@ -78,8 +95,14 @@ class TavernPortraitImage extends StatelessWidget {
   });
 
   final String? source;
+  final PortraitMediaType? portraitType;
+  final PortraitMediaMeta? portraitMeta;
   final Alignment alignment;
   final BoxFit fit;
+  final bool enableVideo;
+  final bool enableLive2d;
+  final bool interactive;
+  final TavernLive2dController? live2dController;
   final List<Color> fallbackColors;
 
   static const String defaultUserAvatar = 'assets/portraits/default_avatar.jpg';
@@ -121,7 +144,7 @@ class TavernPortraitImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fallback = DecoratedBox(
+    final gradientFallback = DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -131,14 +154,102 @@ class TavernPortraitImage extends StatelessWidget {
       ),
     );
 
+    final meta = portraitMeta ?? PortraitMediaMeta.empty;
     final path = source?.trim() ?? '';
-    if (path.isEmpty) return fallback;
+    final effectiveCandidate = meta.modelJsonUrl.isNotEmpty
+        ? meta.modelJsonUrl
+        : (meta.mediaUrl.isNotEmpty ? meta.mediaUrl : path);
+    if (effectiveCandidate.isEmpty) return gradientFallback;
 
+    final resolvedType = portraitType != null &&
+            portraitType != PortraitMediaType.image
+        ? portraitType!
+        : PortraitMediaTypeExt.inferFromUrl(effectiveCandidate);
+
+    final posterPath = meta.posterUrl.trim();
+    final Widget posterOrGradient = posterPath.isNotEmpty &&
+            isRenderableImageUrl(posterPath)
+        ? _buildFlexibleImage(
+            path: posterPath,
+            fit: fit,
+            alignment: alignment,
+            fallback: gradientFallback,
+          )
+        : gradientFallback;
+
+    if (resolvedType == PortraitMediaType.video) {
+      final videoUrl = meta.resolveMediaUrl(path);
+      if (enableVideo && videoUrl.isNotEmpty) {
+        return PlatformLoopingVideoView(
+          url: videoUrl,
+          alignment: alignment,
+          muted: meta.muted,
+          fallback: posterOrGradient,
+        );
+      }
+      return posterOrGradient;
+    }
+
+    if (resolvedType == PortraitMediaType.live2d) {
+      final live2dFallback = posterPath.isNotEmpty &&
+              isRenderableImageUrl(posterPath)
+          ? posterOrGradient
+          : Stack(
+              fit: StackFit.expand,
+              children: [
+                gradientFallback,
+                Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.auto_awesome_motion_rounded,
+                        size: 36,
+                        color: Colors.white.withOpacityCompat(0.72),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Live2D 骨骼立绘',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white.withOpacityCompat(0.82),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+
+      if (enableLive2d) {
+        final playerId =
+            'l2d_${Object.hash(path, meta.modelJsonUrl, meta.bundleId)}';
+        final playerUrl = meta.buildLive2dPlayerUrl(
+          path,
+          playerId: playerId,
+          interactiveOverride: interactive,
+        );
+        if (playerUrl.isNotEmpty) {
+          return PlatformLive2dView(
+            playerUrl: playerUrl,
+            playerId: playerId,
+            interactive: interactive,
+            controller: live2dController,
+            fallback: live2dFallback,
+          );
+        }
+      }
+      return live2dFallback;
+    }
+
+    // 静态图片与循环动图（WebP / GIF / APNG）由 Flutter Image 原生解码并自动循环播放
+    final imagePath = path.isNotEmpty ? path : meta.mediaUrl;
     return _buildFlexibleImage(
-      path: path,
+      path: imagePath,
       fit: fit,
       alignment: alignment,
-      fallback: fallback,
+      fallback: gradientFallback,
     );
   }
 }
@@ -165,9 +276,10 @@ class TavernUserAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final size = radius * 2;
-    final path = (source == null || source!.trim().isEmpty)
+    final rawSource = source?.trim() ?? '';
+    final path = (rawSource.isEmpty || !isRenderableImageUrl(rawSource))
         ? TavernPortraitImage.defaultUserAvatar
-        : source!.trim();
+        : rawSource;
 
     final Widget fallback = Container(
       color: accentColor.withAlpha(64),

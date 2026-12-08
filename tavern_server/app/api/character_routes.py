@@ -1,10 +1,9 @@
 import json
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Literal, Optional
 import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
-from typing import Literal
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
@@ -17,6 +16,11 @@ from ..engine.card_parser import (
     normalize_character_card_dict,
 )
 from ..models.entities import ChatRequestReceipt, ArchivedMemoryBlock, Character, ChatMessageEntity, ChatSession, User
+from ..services.portrait_media import (
+    normalize_portrait_fields,
+    save_live2d_bundle,
+    save_portrait_media_file,
+)
 
 router = APIRouter(prefix="/api/characters", tags=["characters"])
 
@@ -36,6 +40,8 @@ class CreateCharacterRequest(BaseModel):
         default_factory=lambda: ["#1F163D", "#392363", "#12182D"]
     )
     portraitUrl: Optional[str] = None
+    portraitType: Optional[str] = None
+    portraitMeta: Optional[Dict[str, Any]] = None
 
 
 class UpdateCharacterRequest(BaseModel):
@@ -51,6 +57,14 @@ class UpdateCharacterRequest(BaseModel):
     accentHex: Optional[str] = None
     themeColors: Optional[List[str]] = None
     portraitUrl: Optional[str] = None
+    portraitType: Optional[str] = None
+    portraitMeta: Optional[Dict[str, Any]] = None
+
+
+class UpdateCharacterPortraitRequest(BaseModel):
+    portraitUrl: str = ""
+    portraitType: Optional[str] = None
+    portraitMeta: Optional[Dict[str, Any]] = None
 
 
 def _get_hidden_char_ids(user: User) -> set[str]:
@@ -77,6 +91,18 @@ def serialize_character(c: Character, current_user_id: str) -> dict:
         lore_count = len(emb) if isinstance(emb, list) else 0
     except Exception:
         lore_count = 0
+    try:
+        raw_portrait_meta = json.loads(c.portrait_meta_json or "{}")
+        if not isinstance(raw_portrait_meta, dict):
+            raw_portrait_meta = {}
+    except Exception:
+        raw_portrait_meta = {}
+
+    portrait_url, portrait_type, portrait_meta = normalize_portrait_fields(
+        c.portrait_url,
+        getattr(c, "portrait_type", None),
+        raw_portrait_meta,
+    )
 
     return {
         "id": c.id,
@@ -91,7 +117,9 @@ def serialize_character(c: Character, current_user_id: str) -> dict:
         "enableStatusBar": c.enable_status_bar,
         "accentHex": c.accent_hex,
         "themeColors": theme_colors,
-        "portraitUrl": c.portrait_url,
+        "portraitUrl": portrait_url,
+        "portraitType": portrait_type,
+        "portraitMeta": portrait_meta,
         "lorebookCount": max(lore_count, 2 if c.is_official else lore_count),
         "isCustom": not c.is_official and c.owner_id == current_user_id,
     }
@@ -133,6 +161,9 @@ def create_custom_character(
     )
     tagline = req.tagline.strip() or opening.replace("\n", " ")[:90]
 
+    norm_url, norm_type, norm_meta = normalize_portrait_fields(
+        req.portraitUrl, req.portraitType, req.portraitMeta
+    )
     new_char = Character(
         owner_id=current_user.id,
         name=clean_name,
@@ -146,7 +177,9 @@ def create_custom_character(
         enable_status_bar=req.enableStatusBar,
         accent_hex=req.accentHex,
         theme_colors_json=json.dumps(req.themeColors),
-        portrait_url=(req.portraitUrl or "").strip(),
+        portrait_url=norm_url,
+        portrait_type=norm_type,
+        portrait_meta_json=json.dumps(norm_meta, ensure_ascii=False),
         is_official=False,
     )
     db.add(new_char)
@@ -259,12 +292,20 @@ def export_character_card(
         return Response(json.dumps(card, ensure_ascii=False, indent=2),
                         media_type="application/json", headers=headers)
     portrait = Path(__file__).resolve().parents[1] / "admin_ui" / "favicon.png"
-    url = character.portrait_url or ""
-    if url.startswith("/uploads/") and url.lower().endswith(".png"):
-        root = Path(get_settings().upload_dir).resolve()
-        candidate = (root / url[len("/uploads/"):]).resolve()
-        if candidate.parent == root and candidate.is_file():
-            portrait = candidate
+    candidate_urls = [character.portrait_url or ""]
+    try:
+        pmeta = json.loads(character.portrait_meta_json or "{}")
+        if isinstance(pmeta, dict) and pmeta.get("posterUrl"):
+            candidate_urls.insert(0, str(pmeta["posterUrl"]))
+    except Exception:
+        pass
+    root = Path(get_settings().upload_dir).resolve()
+    for url in candidate_urls:
+        if url.startswith("/uploads/") and url.lower().endswith(".png"):
+            candidate = (root / url[len("/uploads/"):]).resolve()
+            if str(candidate).startswith(str(root)) and candidate.is_file():
+                portrait = candidate
+                break
     try:
         payload = embed_chara_into_png(portrait.read_bytes(), card)
     except ValueError as exc:
@@ -309,12 +350,140 @@ def update_custom_character(
         char.accent_hex = req.accentHex.strip()
     if req.themeColors is not None and len(req.themeColors) >= 2:
         char.theme_colors_json = json.dumps(req.themeColors)
-    if req.portraitUrl is not None:
-        char.portrait_url = req.portraitUrl.strip()
+    if req.portraitUrl is not None or req.portraitType is not None or req.portraitMeta is not None:
+        try:
+            existing_meta = json.loads(char.portrait_meta_json or "{}")
+            if not isinstance(existing_meta, dict):
+                existing_meta = {}
+        except Exception:
+            existing_meta = {}
+        next_url = req.portraitUrl if req.portraitUrl is not None else char.portrait_url
+        next_type = req.portraitType if req.portraitType is not None else (
+            None if req.portraitUrl is not None else char.portrait_type
+        )
+        next_meta = req.portraitMeta if req.portraitMeta is not None else (
+            {} if req.portraitUrl is not None and req.portraitUrl != char.portrait_url else existing_meta
+        )
+        norm_url, norm_type, norm_meta = normalize_portrait_fields(
+            next_url, next_type, next_meta
+        )
+        char.portrait_url = norm_url
+        char.portrait_type = norm_type
+        char.portrait_meta_json = json.dumps(norm_meta, ensure_ascii=False)
 
     db.commit()
     db.refresh(char)
     return {"character": serialize_character(char, current_user.id)}
+
+
+@router.put("/{character_id}/portrait")
+def update_character_portrait(
+    character_id: str,
+    req: UpdateCharacterPortraitRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """直接为指定角色绑定静态/动态立绘（WebP / GIF / MP4）或 Live2D（.moc3）配置。"""
+    char = db.get(Character, character_id)
+    if not char:
+        raise HTTPException(status_code=404, detail="未找到该角色")
+    if char.is_official or (char.owner_id != current_user.id and not current_user.is_admin):
+        raise HTTPException(status_code=403, detail="仅支持为自己账号下的角色更新立绘")
+
+    norm_url, norm_type, norm_meta = normalize_portrait_fields(
+        req.portraitUrl, req.portraitType, req.portraitMeta
+    )
+    char.portrait_url = norm_url
+    char.portrait_type = norm_type
+    char.portrait_meta_json = json.dumps(norm_meta, ensure_ascii=False)
+    db.commit()
+    db.refresh(char)
+    return {"character": serialize_character(char, current_user.id)}
+
+
+@router.post("/{character_id}/portrait/upload")
+async def upload_and_bind_character_portrait(
+    character_id: str,
+    file: UploadFile = File(...),
+    poster: Optional[UploadFile] = File(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """一步上传动态 WebP / GIF / MP4 或静态立绘并立即绑定到指定角色。"""
+    char = db.get(Character, character_id)
+    if not char:
+        raise HTTPException(status_code=404, detail="未找到该角色")
+    if char.is_official or (char.owner_id != current_user.id and not current_user.is_admin):
+        raise HTTPException(status_code=403, detail="仅支持为自己账号下的角色更新立绘")
+
+    data = await file.read()
+    poster_data = await poster.read() if poster is not None else None
+    try:
+        res = save_portrait_media_file(
+            upload_dir=Path(get_settings().upload_dir),
+            data=data,
+            filename=file.filename or "portrait.webp",
+            poster_data=poster_data if poster_data else None,
+            poster_filename=poster.filename if poster is not None else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    char.portrait_url = res["portraitUrl"]
+    char.portrait_type = res["portraitType"]
+    char.portrait_meta_json = json.dumps(res["portraitMeta"], ensure_ascii=False)
+    db.commit()
+    db.refresh(char)
+    return {**res, "character": serialize_character(char, current_user.id)}
+
+
+@router.post("/{character_id}/live2d/upload")
+async def upload_and_bind_character_live2d(
+    character_id: str,
+    files: Optional[List[UploadFile]] = File(default=None),
+    file: Optional[UploadFile] = File(default=None),
+    poster: Optional[UploadFile] = File(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """一步上传 Live2D Cubism（.zip / .moc3 / .model3.json）并立即绑定到指定角色。"""
+    char = db.get(Character, character_id)
+    if not char:
+        raise HTTPException(status_code=404, detail="未找到该角色")
+    if char.is_official or (char.owner_id != current_user.id and not current_user.is_admin):
+        raise HTTPException(status_code=403, detail="仅支持为自己账号下的角色绑定 Live2D 模型")
+
+    incoming: list[UploadFile] = []
+    if files:
+        incoming.extend(files)
+    if file is not None:
+        incoming.append(file)
+    if not incoming:
+        raise HTTPException(status_code=400, detail="请选择 Live2D 模型文件")
+
+    pairs: list[tuple[str, bytes]] = []
+    for item in incoming:
+        raw = await item.read()
+        if raw:
+            pairs.append((item.filename or "model.moc3", raw))
+    poster_data = await poster.read() if poster is not None else None
+
+    try:
+        res = save_live2d_bundle(
+            upload_dir=Path(get_settings().upload_dir),
+            uploaded_files=pairs,
+            poster_data=poster_data if poster_data else None,
+            poster_filename=poster.filename if poster is not None else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    char.portrait_url = res["portraitUrl"]
+    char.portrait_type = res["portraitType"]
+    char.portrait_meta_json = json.dumps(res["portraitMeta"], ensure_ascii=False)
+    db.commit()
+    db.refresh(char)
+    return {**res, "character": serialize_character(char, current_user.id)}
 
 
 @router.delete("/{character_id}")

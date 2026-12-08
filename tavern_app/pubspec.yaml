@@ -11,12 +11,15 @@ dependencies:
     sdk: flutter
   android_dynamic_icon:
     path: packages/android_dynamic_icon
+  tavern_portrait_host:
+    path: packages/tavern_portrait_host
   cupertino_icons: ^1.0.8
   file_picker: ^10.3.3
   flutter_riverpod: ^2.6.1
   go_router: ^14.6.2
   http: ^1.2.2
   shared_preferences: ^2.3.3
+  web: ^1.1.0
 
 dev_dependencies:
   flutter_test:

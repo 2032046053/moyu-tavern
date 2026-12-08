@@ -6,6 +6,7 @@ import '../../../shared/widgets/portrait_backdrop.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
+import '../../characters/domain/portrait_media.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
 import 'chat_controller.dart';
@@ -14,7 +15,7 @@ import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
 
 /// 核心聊天页面
-class ChatScreen extends ConsumerWidget {
+class ChatScreen extends ConsumerStatefulWidget {
   const ChatScreen({
     super.key,
     required this.characterId,
@@ -23,7 +24,21 @@ class ChatScreen extends ConsumerWidget {
   final String characterId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends ConsumerState<ChatScreen> {
+  final TavernLive2dController _live2dController = TavernLive2dController();
+
+  @override
+  void dispose() {
+    _live2dController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final characterId = widget.characterId;
     final allCharacters = ref.watch(characterListProvider);
     CharacterCardModel? character;
     for (final c in allCharacters) {
@@ -67,12 +82,16 @@ class ChatScreen extends ConsumerWidget {
     return Scaffold(
       resizeToAvoidBottomInset: true,
       backgroundColor: tokens.scaffoldBg,
-      endDrawer: SessionControlDrawer(character: activeChar),
+      endDrawer: SessionControlDrawer(
+        character: activeChar,
+        live2dController: _live2dController,
+      ),
       body: PortraitBackdrop(
         character: activeChar,
         dimOpacity: prefs.backdropDim,
         customBackgroundUrl: prefs.resolveChatBackground(activeChar.id),
         ambientEffect: prefs.preset.ambientEffect,
+        live2dController: _live2dController,
         child: Column(
           children: [
             // 顶部极简毛玻璃导航栏
@@ -236,7 +255,7 @@ class ChatScreen extends ConsumerWidget {
                       key: ValueKey(msg.id),
                       message: msg,
                       characterName: activeChar.name,
-                      characterPortrait: activeChar.portraitAssetOrUrl,
+                      characterPortrait: activeChar.avatarPortraitSource,
                       userName: currentUser?.nickname,
                       userAvatar: currentUser?.avatarUrl,
                       accentColor: activeChar.accentColor,

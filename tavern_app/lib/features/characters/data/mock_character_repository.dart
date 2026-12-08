@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../domain/character.dart';
+import '../domain/portrait_media.dart';
 
 Color parseHexColor(String hex, {Color fallback = const Color(0xFFFB7299)}) {
   final cleaned = hex.trim().replaceFirst('#', '');
@@ -120,9 +121,19 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
         : const [Color(0xFF1F163D), Color(0xFF392363), Color(0xFF12182D)];
 
     var portrait = (j['portraitUrl'] ?? '').toString().trim();
+    final rawMeta = j['portraitMeta'] is Map<String, dynamic>
+        ? j['portraitMeta'] as Map<String, dynamic>
+        : null;
+    final portraitMeta = PortraitMediaMeta.fromJson(rawMeta);
+    final portraitType = PortraitMediaTypeExt.fromApiValue(
+      j['portraitType']?.toString(),
+      fallbackUrl: portraitMeta.modelJsonUrl.isNotEmpty
+          ? portraitMeta.modelJsonUrl
+          : (portraitMeta.mediaUrl.isNotEmpty ? portraitMeta.mediaUrl : portrait),
+    );
     if (portrait.startsWith('/uploads/')) {
       portrait = '${TavernApiClient.instance.baseUrl}$portrait';
-    } else if (portrait.isEmpty) {
+    } else if (portrait.isEmpty && portraitType == PortraitMediaType.image) {
       portrait = TavernPortraitImage.seraphinaPortrait;
     }
 
@@ -145,6 +156,8 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
       enableStatusBar: j['enableStatusBar'] != false,
       isCustom: j['isCustom'] == true,
       portraitAssetOrUrl: portrait,
+      portraitType: portraitType,
+      portraitMeta: portraitMeta,
     );
   }
 
@@ -200,6 +213,8 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
           'accentHex': colorToHex(card.accentColor),
           'themeColors': card.themeColors.map(colorToHex).toList(),
           'portraitUrl': card.portraitAssetOrUrl ?? '',
+          'portraitType': card.effectivePortraitType.apiValue,
+          'portraitMeta': card.portraitMeta.toJson(),
         });
         final serverChar = res['character'];
         if (serverChar is Map<String, dynamic>) {
@@ -232,6 +247,8 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
             'accentHex': colorToHex(card.accentColor),
             'themeColors': card.themeColors.map(colorToHex).toList(),
             'portraitUrl': card.portraitAssetOrUrl ?? '',
+            'portraitType': card.effectivePortraitType.apiValue,
+            'portraitMeta': card.portraitMeta.toJson(),
           },
         );
         final serverChar = res['character'];
@@ -245,6 +262,41 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
 
     state = state.map((c) => c.id == card.id ? card : c).toList();
     return card;
+  }
+
+  /// 快速更新指定角色的立绘（静态 / 动态 WebP / GIF / MP4 / Live2D）并同步云端
+  Future<CharacterCardModel?> updateCharacterPortrait(
+    String characterId, {
+    required String portraitUrl,
+    required PortraitMediaType portraitType,
+    required PortraitMediaMeta portraitMeta,
+  }) async {
+    final existing = getById(characterId);
+    if (existing == null) return null;
+
+    if (TavernApiClient.instance.hasToken && existing.isCustom) {
+      final res = await TavernApiClient.instance.updateCharacterPortrait(
+        characterId,
+        portraitUrl: portraitUrl,
+        portraitType: portraitType.apiValue,
+        portraitMeta: portraitMeta.toJson(),
+      );
+      final serverChar = res['character'];
+      if (serverChar is Map<String, dynamic>) {
+        final updated = fromServerJson(serverChar);
+        state = state.map((c) => c.id == updated.id ? updated : c).toList();
+        return updated;
+      }
+    }
+
+    final resolvedUrl = resolveTavernMediaUrl(portraitUrl);
+    final updated = existing.copyWith(
+      portraitAssetOrUrl: resolvedUrl,
+      portraitType: portraitType,
+      portraitMeta: portraitMeta,
+    );
+    state = state.map((c) => c.id == updated.id ? updated : c).toList();
+    return updated;
   }
 
   Future<void> deleteCustomTavern(String id) async {

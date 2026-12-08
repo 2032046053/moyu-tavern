@@ -6,7 +6,10 @@ import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../auth/presentation/auth_controller.dart';
+import '../../../characters/data/mock_character_repository.dart';
 import '../../../characters/domain/character.dart';
+import '../../../characters/domain/portrait_media.dart';
+import '../../../characters/presentation/widgets/portrait_import_sheet.dart';
 import '../../../presets/presentation/preset_controller.dart';
 import '../../../settings/presentation/custom_background_sheet.dart';
 import '../../../settings/presentation/model_switcher_sheet.dart';
@@ -22,9 +25,11 @@ class SessionControlDrawer extends ConsumerWidget {
   const SessionControlDrawer({
     super.key,
     required this.character,
+    this.live2dController,
   });
 
   final CharacterCardModel character;
+  final TavernLive2dController? live2dController;
 
   Future<void> _choosePersona(BuildContext context, String chatId) async {
     final api = TavernApiClient.instance;
@@ -499,7 +504,7 @@ class SessionControlDrawer extends ConsumerWidget {
               Row(
                 children: [
                   TavernUserAvatar(
-                    source: character.portraitAssetOrUrl,
+                    source: character.avatarPortraitSource,
                     fallbackText: character.name,
                     accentColor: character.accentColor,
                     radius: 21,
@@ -598,7 +603,7 @@ class SessionControlDrawer extends ConsumerWidget {
 
               const SizedBox(height: 14),
 
-              // 自定义聊天背景入口
+              // 自定义聊天背景入口（支持静态图 / 动态 WebP / GIF / MP4 / Live2D）
               InkWell(
                 borderRadius: BorderRadius.circular(13),
                 onTap: () {
@@ -643,7 +648,7 @@ class SessionControlDrawer extends ConsumerWidget {
                             Text(
                               prefs.resolveChatBackground(character.id) != null
                                   ? '已启用自定义背景 · 点击更换或恢复默认'
-                                  : '支持相册上传、图片链接或内置壁纸',
+                                  : '支持动态 WebP / GIF / MP4 / Live2D 或壁纸',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -663,6 +668,108 @@ class SessionControlDrawer extends ConsumerWidget {
                   ),
                 ),
               ),
+
+              if (character.isCustom) ...[
+                const SizedBox(height: 10),
+                InkWell(
+                  borderRadius: BorderRadius.circular(13),
+                  onTap: () async {
+                    final imported = await showPortraitImportSheet(
+                      context,
+                      initialUrl: character.portraitAssetOrUrl,
+                      initialType: character.effectivePortraitType,
+                      initialMeta: character.portraitMeta,
+                      title: '更换「${character.name}」立绘 / Live2D',
+                    );
+                    if (imported == null || !context.mounted) return;
+                    try {
+                      await ref
+                          .read(characterListProvider.notifier)
+                          .updateCharacterPortrait(
+                            character.id,
+                            portraitUrl: imported.portraitUrl,
+                            portraitType: imported.portraitType,
+                            portraitMeta: imported.portraitMeta,
+                          );
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('已更新角色动态立绘')),
+                        );
+                      }
+                    } catch (error) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('立绘更新失败：$error')),
+                        );
+                      }
+                    }
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceGlass,
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(color: tokens.glassBorder),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.auto_awesome_motion_rounded,
+                          size: 18,
+                          color: character.accentColor,
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '导入动态立绘 / Live2D',
+                                style: TextStyle(
+                                  fontSize: 13.2,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                              Text(
+                                character.dynamicBadgeLabel != null
+                                    ? '当前：${character.dynamicBadgeLabel} · 点击更换或调校'
+                                    : '支持循环 WebP / GIF / MP4 与 .moc3 模型',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: tokens.secondaryText,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 18,
+                          color: tokens.secondaryText,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+
+              if (live2dController != null &&
+                  (character.effectivePortraitType == PortraitMediaType.live2d ||
+                      PortraitMediaTypeExt.inferFromUrl(
+                              prefs.resolveChatBackground(character.id)) ==
+                          PortraitMediaType.live2d)) ...[
+                const SizedBox(height: 12),
+                _Live2dStageControlCard(
+                  character: character,
+                  controller: live2dController!,
+                ),
+              ],
 
               const SizedBox(height: 16),
 
@@ -1313,6 +1420,198 @@ class _SliderRow extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 聊天室内 Live2D 骨骼模型实时交互控制卡片（触发动作 / 切换表情 / 缩放与位移微调）
+class _Live2dStageControlCard extends StatefulWidget {
+  const _Live2dStageControlCard({
+    required this.character,
+    required this.controller,
+  });
+
+  final CharacterCardModel character;
+  final TavernLive2dController controller;
+
+  @override
+  State<_Live2dStageControlCard> createState() =>
+      _Live2dStageControlCardState();
+}
+
+class _Live2dStageControlCardState extends State<_Live2dStageControlCard> {
+  late double _scale;
+  late double _offsetY;
+  late bool _interactive;
+
+  @override
+  void initState() {
+    super.initState();
+    _scale = widget.character.portraitMeta.scale.clamp(0.4, 2.2);
+    _offsetY = widget.character.portraitMeta.offsetY.clamp(-0.6, 0.6);
+    _interactive = widget.character.portraitMeta.interactive;
+    widget.controller.addListener(_onControllerUpdated);
+  }
+
+  void _onControllerUpdated() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerUpdated);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final status = widget.controller.status;
+    final motions = <String>{
+      ...widget.character.portraitMeta.motions,
+      ...status.discoveredMotions,
+      if (widget.character.portraitMeta.motions.isEmpty &&
+          status.discoveredMotions.isEmpty) ...['Idle', 'TapBody'],
+    }.toList();
+    final expressions = <String>{
+      ...widget.character.portraitMeta.expressions,
+      ...status.discoveredExpressions,
+    }.toList();
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tokens.surfaceGlass,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: widget.character.accentColor.withOpacityCompat(0.35),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.animation_rounded,
+                size: 16,
+                color: widget.character.accentColor,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Live2D 舞台交互控制',
+                style: TextStyle(
+                  fontSize: 12.8,
+                  fontWeight: FontWeight.w700,
+                  color: tokens.primaryText,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                status.errorMessage != null
+                    ? '加载异常'
+                    : (status.isReady ? '已就绪' : '舞台运行中'),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: status.errorMessage != null
+                      ? Colors.orangeAccent
+                      : widget.character.accentColor,
+                ),
+              ),
+            ],
+          ),
+          if (status.errorMessage != null) ...[
+            const SizedBox(height: 5),
+            Text(
+              status.errorMessage!,
+              style: const TextStyle(fontSize: 11, color: Colors.orangeAccent),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: motions.take(6).map((group) {
+              return ActionChip(
+                visualDensity: VisualDensity.compact,
+                label: Text(
+                  '动作 · $group',
+                  style: const TextStyle(fontSize: 11),
+                ),
+                onPressed: () => widget.controller.triggerMotion(group),
+              );
+            }).toList(),
+          ),
+          if (expressions.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: expressions.take(6).map((exp) {
+                return ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    '表情 · $exp',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                  onPressed: () => widget.controller.setExpression(exp),
+                );
+              }).toList(),
+            ),
+          ],
+          const SizedBox(height: 8),
+          _SliderRow(
+            label: 'Live2D 缩放',
+            valueText: '${_scale.toStringAsFixed(2)}x',
+            value: _scale,
+            min: 0.4,
+            max: 2.2,
+            accentColor: widget.character.accentColor,
+            onChanged: (v) {
+              setState(() => _scale = v);
+              widget.controller.setTransform(
+                scale: _scale,
+                offsetX: widget.character.portraitMeta.offsetX,
+                offsetY: _offsetY,
+              );
+            },
+          ),
+          _SliderRow(
+            label: 'Live2D 垂直偏移',
+            valueText: _offsetY.toStringAsFixed(2),
+            value: _offsetY,
+            min: -0.6,
+            max: 0.6,
+            accentColor: widget.character.accentColor,
+            onChanged: (v) {
+              setState(() => _offsetY = v);
+              widget.controller.setTransform(
+                scale: _scale,
+                offsetX: widget.character.portraitMeta.offsetX,
+                offsetY: _offsetY,
+              );
+            },
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '眼神跟随与点击互动',
+                  style: TextStyle(fontSize: 12.5, color: tokens.primaryText),
+                ),
+              ),
+              Switch.adaptive(
+                value: _interactive,
+                activeTrackColor: widget.character.accentColor,
+                onChanged: (v) {
+                  setState(() => _interactive = v);
+                  widget.controller.setInteractive(v);
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

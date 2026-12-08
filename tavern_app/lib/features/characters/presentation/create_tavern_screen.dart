@@ -7,6 +7,8 @@ import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../data/mock_character_repository.dart';
 import '../domain/character.dart';
+import '../domain/portrait_media.dart';
+import 'widgets/portrait_import_sheet.dart';
 
 /// 自定义创建酒馆 / 角色工坊界面
 /// - 顶部实时渲染带高清背景立绘的海报卡预览
@@ -37,11 +39,15 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
   final _customTagCtrl = TextEditingController();
 
   String _selectedBuiltInPortrait = TavernPortraitImage.crimsonPortrait;
+  PortraitMediaType _portraitType = PortraitMediaType.image;
+  PortraitMediaMeta _portraitMeta = PortraitMediaMeta.empty;
+  final TavernLive2dController _live2dPreviewCtrl = TavernLive2dController();
   TavernColorPalette _selectedPalette = TavernColorPalette.presets.first;
   final Set<String> _selectedTags = {'奇幻', '长文RP'};
   bool _enableStatusBar = true;
   double _initialAffinity = 65;
   bool _uploadingPortrait = false;
+  bool _syncingUrlProgrammatically = false;
 
   static const List<String> _presetTags = [
     '奇幻',
@@ -65,10 +71,10 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       _nameCtrl,
       _titleCtrl,
       _taglineCtrl,
-      _portraitUrlCtrl,
     ]) {
       ctrl.addListener(_onPreviewFieldChanged);
     }
+    _portraitUrlCtrl.addListener(_onPortraitUrlEdited);
 
     if (_isEditing) {
       final existing = ref
@@ -86,11 +92,20 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
         _selectedTags
           ..clear()
           ..addAll(existing.tags);
+        _portraitType = existing.effectivePortraitType;
+        _portraitMeta = existing.portraitMeta;
         final portrait = (existing.portraitAssetOrUrl ?? '').trim();
-        if (portrait.startsWith('http://') ||
-            portrait.startsWith('https://') ||
-            portrait.startsWith('/uploads/')) {
-          _portraitUrlCtrl.text = portrait;
+        final mediaCandidate = existing.portraitMeta.modelJsonUrl.isNotEmpty
+            ? existing.portraitMeta.modelJsonUrl
+            : portrait;
+        if (mediaCandidate.startsWith('http://') ||
+            mediaCandidate.startsWith('https://') ||
+            mediaCandidate.startsWith('/uploads/') ||
+            mediaCandidate.startsWith('data:')) {
+          _syncingUrlProgrammatically = true;
+          _portraitUrlCtrl.text =
+              mediaCandidate.startsWith('data:') ? '' : mediaCandidate;
+          _syncingUrlProgrammatically = false;
         } else if (portrait.isNotEmpty) {
           _selectedBuiltInPortrait = portrait;
         }
@@ -112,8 +127,40 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
     if (mounted) setState(() {});
   }
 
+  void _onPortraitUrlEdited() {
+    if (_syncingUrlProgrammatically) return;
+    final raw = _portraitUrlCtrl.text.trim();
+    if (raw.isEmpty) {
+      if (_portraitType != PortraitMediaType.image || !_portraitMeta.isEmpty) {
+        setState(() {
+          _portraitType = PortraitMediaType.image;
+          _portraitMeta = PortraitMediaMeta.empty;
+        });
+      } else if (mounted) {
+        setState(() {});
+      }
+      return;
+    }
+    final inferred = PortraitMediaTypeExt.inferFromUrl(raw);
+    final fmt = PortraitMediaTypeExt.inferFormatFromUrl(raw);
+    if (mounted) {
+      setState(() {
+        _portraitType = inferred;
+        _portraitMeta = PortraitMediaMeta(
+          mediaUrl: raw,
+          modelJsonUrl: inferred == PortraitMediaType.live2d ? raw : '',
+          format: fmt,
+          loop: inferred != PortraitMediaType.image,
+          muted: true,
+          interactive: true,
+        );
+      });
+    }
+  }
+
   @override
   void dispose() {
+    _live2dPreviewCtrl.dispose();
     for (final ctrl in [
       _nameCtrl,
       _titleCtrl,
@@ -130,15 +177,48 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
   }
 
   String get _effectivePortraitSource {
+    if (_portraitType == PortraitMediaType.live2d) {
+      if (_portraitMeta.posterUrl.isNotEmpty) return _portraitMeta.posterUrl;
+      if (_portraitMeta.modelJsonUrl.isNotEmpty) {
+        return _portraitMeta.modelJsonUrl;
+      }
+    }
+    if (_portraitMeta.mediaUrl.isNotEmpty) {
+      return _portraitMeta.mediaUrl;
+    }
     final customUrl = _portraitUrlCtrl.text.trim();
     return customUrl.isNotEmpty ? customUrl : _selectedBuiltInPortrait;
   }
 
-  Future<void> _pickPortraitFromGallery() async {
+  void _applyPortraitImportResult(PortraitImportResult res) {
+    final displayUrl = res.portraitType == PortraitMediaType.live2d
+        ? (res.portraitMeta.modelJsonUrl.isNotEmpty
+            ? res.portraitMeta.modelJsonUrl
+            : res.portraitUrl)
+        : res.portraitUrl;
+    setState(() {
+      _portraitType = res.portraitType;
+      _portraitMeta = res.portraitMeta;
+      _syncingUrlProgrammatically = true;
+      _portraitUrlCtrl.text = displayUrl.startsWith('data:') ? '' : displayUrl;
+      _syncingUrlProgrammatically = false;
+    });
+  }
+
+  Future<void> _pickDynamicPortraitFromLocal() async {
     if (_uploadingPortrait) return;
     try {
       final result = await FilePicker.platform.pickFiles(
-        type: FileType.image,
+        type: FileType.custom,
+        allowedExtensions: const [
+          'webp',
+          'gif',
+          'mp4',
+          'webm',
+          'png',
+          'jpg',
+          'jpeg',
+        ],
         withData: true,
       );
       if (result == null || result.files.isEmpty) return;
@@ -147,28 +227,47 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       if (bytes == null || bytes.isEmpty) return;
 
       setState(() => _uploadingPortrait = true);
-      final uploadedUrl = await TavernApiClient.instance.uploadImageBytes(
+      final rawRes = await TavernApiClient.instance.uploadPortraitMediaBytes(
         bytes,
-        filename: file.name.isEmpty ? 'portrait.jpg' : file.name,
+        filename: file.name.isEmpty ? 'portrait.webp' : file.name,
       );
+      final parsed = PortraitImportResult.fromApiJson(rawRes);
       if (!mounted) return;
-      setState(() {
-        _portraitUrlCtrl.text = uploadedUrl;
-      });
+      _applyPortraitImportResult(parsed);
+      final label = parsed.portraitType.labelFor(format: parsed.portraitMeta.format);
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('已从手机相册选取并应用角色立绘'),
-          duration: Duration(seconds: 2),
+        SnackBar(
+          content: Text('已导入并应用$label'),
+          duration: const Duration(seconds: 2),
         ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('立绘上传失败：$e')),
+        SnackBar(content: Text('立绘导入失败：$e')),
       );
     } finally {
       if (mounted) setState(() => _uploadingPortrait = false);
     }
+  }
+
+  Future<void> _openPortraitImportSheet(PortraitImportTab initialTab) async {
+    final res = await showPortraitImportSheet(
+      context,
+      initialUrl: _effectivePortraitSource,
+      initialType: _portraitType,
+      initialMeta: _portraitMeta,
+      initialTab: initialTab,
+      title: initialTab == PortraitImportTab.live2d
+          ? '导入真 Live2D（.moc3 / .zip）模型'
+          : '导入动态立绘（WebP / GIF / MP4）',
+    );
+    if (res == null || !mounted) return;
+    _applyPortraitImportResult(res);
+    final label = res.portraitType.labelFor(format: res.portraitMeta.format);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已应用$label立绘')),
+    );
   }
 
   void _insertInto(
@@ -449,6 +548,8 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       enableStatusBar: _enableStatusBar,
       isCustom: true,
       portraitAssetOrUrl: _effectivePortraitSource,
+      portraitType: _portraitType,
+      portraitMeta: _portraitMeta,
     );
 
     if (_isEditing) {
@@ -551,13 +652,16 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                     physics: const BouncingScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(18, 6, 18, 24),
                     children: [
-                      // 1. 实时高清立绘海报卡预览
+                      // 1. 实时高清立绘海报卡预览（支持静态图 / 动态 WebP / GIF / 循环 MP4 / 真 Live2D）
                       _LivePosterPreview(
                         name: previewName,
                         title: previewTitle,
                         tagline: previewTagline,
                         palette: _selectedPalette,
                         portraitSource: _effectivePortraitSource,
+                        portraitType: _portraitType,
+                        portraitMeta: _portraitMeta,
+                        live2dController: _live2dPreviewCtrl,
                         blur: prefs.glassBlur,
                       ),
                       const SizedBox(height: 18),
@@ -568,7 +672,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                         blur: prefs.glassBlur,
                         children: [
                           Text(
-                            '选择内置立绘底图（或下方粘贴自定义图片直链）',
+                            '选择内置立绘，或下方直接导入循环 WebP / GIF / MP4 动态立绘与真 Live2D（.moc3）模型',
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
@@ -590,11 +694,17 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                 final isSelected = _portraitUrlCtrl.text
                                         .trim()
                                         .isEmpty &&
+                                    _portraitType == PortraitMediaType.image &&
+                                    _portraitMeta.isEmpty &&
                                     _selectedBuiltInPortrait == item.assetPath;
                                 return GestureDetector(
                                   onTap: () {
                                     setState(() {
+                                      _syncingUrlProgrammatically = true;
                                       _portraitUrlCtrl.clear();
+                                      _syncingUrlProgrammatically = false;
+                                      _portraitType = PortraitMediaType.image;
+                                      _portraitMeta = PortraitMediaMeta.empty;
                                       _selectedBuiltInPortrait = item.assetPath;
                                     });
                                   },
@@ -648,6 +758,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                           SizedBox(
                             width: double.infinity,
                             child: OutlinedButton.icon(
+                              key: const Key('import_dynamic_portrait_button'),
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: _selectedPalette.accentColor,
                                 side: BorderSide(
@@ -660,7 +771,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                               ),
                               onPressed: _uploadingPortrait
                                   ? null
-                                  : _pickPortraitFromGallery,
+                                  : _pickDynamicPortraitFromLocal,
                               icon: _uploadingPortrait
                                   ? const SizedBox(
                                       width: 15,
@@ -675,15 +786,152 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                     ),
                               label: Text(
                                 _uploadingPortrait
-                                    ? '正在上传立绘图片…'
-                                    : '从本地相册选取角色立绘图片',
+                                    ? '正在上传立绘媒体…'
+                                    : '导入本地立绘（WebP / GIF / MP4 / 图片）',
                               ),
                             ),
                           ),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.tonalIcon(
+                              key: const Key('import_live2d_portrait_button'),
+                              style: FilledButton.styleFrom(
+                                foregroundColor: _selectedPalette.accentColor,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              onPressed: _uploadingPortrait
+                                  ? null
+                                  : () => _openPortraitImportSheet(
+                                        PortraitImportTab.live2d,
+                                      ),
+                              icon: const Icon(
+                                Icons.auto_awesome_motion_rounded,
+                                size: 18,
+                              ),
+                              label: Text(
+                                _portraitType == PortraitMediaType.live2d
+                                    ? '已接入 Live2D 模型 · 点击调校或更换（.zip / .moc3）'
+                                    : '导入真 Live2D 模型（.zip / .moc3 / .model3.json）',
+                              ),
+                            ),
+                          ),
+                          if (_portraitType.isDynamic) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              padding: const EdgeInsets.all(11),
+                              decoration: BoxDecoration(
+                                color: _selectedPalette.accentColor
+                                    .withOpacityCompat(0.10),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: _selectedPalette.accentColor
+                                      .withOpacityCompat(0.32),
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        _portraitType == PortraitMediaType.live2d
+                                            ? Icons.animation_rounded
+                                            : Icons.movie_filter_rounded,
+                                        size: 16,
+                                        color: _selectedPalette.accentColor,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          '当前已启用：${_portraitType.labelFor(format: _portraitMeta.format)}'
+                                          '${_portraitMeta.moc3VersionLabel.isNotEmpty ? " · ${_portraitMeta.moc3VersionLabel}" : ""}',
+                                          style: TextStyle(
+                                            fontSize: 12.2,
+                                            fontWeight: FontWeight.w700,
+                                            color: tokens.primaryText,
+                                          ),
+                                        ),
+                                      ),
+                                      TextButton(
+                                        style: TextButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                          ),
+                                        ),
+                                        onPressed: () =>
+                                            _openPortraitImportSheet(
+                                          _portraitType ==
+                                                  PortraitMediaType.live2d
+                                              ? PortraitImportTab.live2d
+                                              : PortraitImportTab.media,
+                                        ),
+                                        child: const Text('调校 / 封面'),
+                                      ),
+                                    ],
+                                  ),
+                                  if (_portraitType == PortraitMediaType.live2d &&
+                                      (_portraitMeta.motions.isNotEmpty ||
+                                          _portraitMeta
+                                              .expressions.isNotEmpty)) ...[
+                                    const SizedBox(height: 6),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        for (final m
+                                            in _portraitMeta.motions.take(4))
+                                          ActionChip(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            label: Text(
+                                              '动作 $m',
+                                              style:
+                                                  const TextStyle(fontSize: 11),
+                                            ),
+                                            onPressed: () => _live2dPreviewCtrl
+                                                .triggerMotion(m),
+                                          ),
+                                        for (final e in _portraitMeta
+                                            .expressions
+                                            .take(4))
+                                          ActionChip(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            label: Text(
+                                              '表情 $e',
+                                              style:
+                                                  const TextStyle(fontSize: 11),
+                                            ),
+                                            onPressed: () => _live2dPreviewCtrl
+                                                .setExpression(e),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                  for (final warn in _portraitMeta.warnings)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text(
+                                        '提示：$warn',
+                                        style: const TextStyle(
+                                          fontSize: 11.2,
+                                          color: Colors.orangeAccent,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 10),
                           _LabeledInput(
-                            label: '自定义立绘图片 URL（选填，相册上传后自动回填）',
-                            hint: 'https://...',
+                            label:
+                                '自定义立绘直链（支持 WebP / GIF / MP4 / .model3.json / 图片）',
+                            hint: 'https://... 或上传后自动回填',
                             controller: _portraitUrlCtrl,
                           ),
                           const SizedBox(height: 14),
@@ -1054,6 +1302,9 @@ class _LivePosterPreview extends StatelessWidget {
     required this.tagline,
     required this.palette,
     required this.portraitSource,
+    required this.portraitType,
+    required this.portraitMeta,
+    required this.live2dController,
     required this.blur,
   });
 
@@ -1062,10 +1313,21 @@ class _LivePosterPreview extends StatelessWidget {
   final String tagline;
   final TavernColorPalette palette;
   final String portraitSource;
+  final PortraitMediaType portraitType;
+  final PortraitMediaMeta portraitMeta;
+  final TavernLive2dController live2dController;
   final double blur;
 
   @override
   Widget build(BuildContext context) {
+    final badgeText = portraitType.isDynamic
+        ? portraitType.labelFor(
+            format: portraitMeta.format.isNotEmpty
+                ? portraitMeta.format
+                : PortraitMediaTypeExt.inferFormatFromUrl(portraitSource),
+          )
+        : null;
+
     return Container(
       height: 212,
       decoration: BoxDecoration(
@@ -1081,40 +1343,77 @@ class _LivePosterPreview extends StatelessWidget {
         children: [
           TavernPortraitImage(
             source: portraitSource,
+            portraitType: portraitType,
+            portraitMeta: portraitMeta,
+            enableVideo: true,
+            enableLive2d: true,
+            interactive: portraitMeta.interactive,
+            live2dController: live2dController,
             alignment: const Alignment(0, -0.45),
             fallbackColors: palette.gradientColors,
           ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                stops: const [0.0, 0.42, 1.0],
-                colors: [
-                  Colors.black.withOpacityCompat(0.22),
-                  Colors.transparent,
-                  Colors.black.withOpacityCompat(0.75),
-                ],
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: const [0.0, 0.42, 1.0],
+                  colors: [
+                    Colors.black.withOpacityCompat(0.22),
+                    Colors.transparent,
+                    Colors.black.withOpacityCompat(0.75),
+                  ],
+                ),
               ),
             ),
           ),
           Positioned(
             top: 12,
             left: 14,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
-              decoration: BoxDecoration(
-                color: Colors.black.withOpacityCompat(0.48),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                '实时海报预览',
-                style: TextStyle(
-                  fontSize: 11,
-                  color: palette.accentColor,
-                  fontWeight: FontWeight.w600,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 3.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacityCompat(0.48),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '实时海报预览',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: palette.accentColor,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
-              ),
+                if (badgeText != null) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 3.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.accentColor.withOpacityCompat(0.86),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      badgeText,
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           Positioned(
