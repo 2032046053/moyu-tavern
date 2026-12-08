@@ -661,6 +661,8 @@ class SessionControlDrawer extends ConsumerWidget {
                     title: const Text('预览当前上下文'),
                     onTap: () => _openMemory(context, session.remoteChatId!, preview: true)),
               ],
+              if (session.lastBilling.isNotEmpty)
+                ListTile(title: const Text('最近一次回复结算'), subtitle: Text(session.lastBilling)),
               // 4. 当前上下文 Token 占用（自动跟随模型上限，或手动切换 32K~1M）
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,

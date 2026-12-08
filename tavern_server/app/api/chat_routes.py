@@ -1,5 +1,6 @@
 import json
 import uuid
+import asyncio
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
@@ -28,6 +29,7 @@ from ..models.entities import (
     UserWorldbookDownload,
     WorldbookPackage,
 )
+from ..services.wallet_holds import reserve, release_hold, recover_expired
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion, transcribe_voice_bytes
 from ..workers.generation_hub import generation_hub
 
@@ -500,6 +502,8 @@ async def draft_memory(chat_id: str, current_user: User = Depends(get_current_us
     model = _resolve_active_official_model(db, current_user)
     if not (model.api_key if model else resolve_llm_credentials(current_user)[1]).strip():
         raise HTTPException(status_code=409, detail="当前模型尚未配置密钥")
+    if model:
+        recover_expired(db, current_user.id)
     if model and (model.input_price_per_m > 0 or model.output_price_per_m > 0) and current_user.wallet_balance <= 0:
         raise HTTPException(status_code=402, detail="钱包余额不足")
     rows = db.scalars(select(ChatMessageEntity).where(ChatMessageEntity.chat_id == chat_id,
@@ -524,18 +528,33 @@ async def draft_memory(chat_id: str, current_user: User = Depends(get_current_us
     messages = [{"role": "system", "content": "根据已有记忆和对话拟写中文剧情摘要，保留地点、关系、物品和未完成的约定。仅输出摘要，不续写剧情，不添加事实。"},
                 {"role": "user", "content": "已有记忆：\n" + note + "\n最近对话：\n" + "\n".join(reversed(snippets))}]
     usage = {}
-    try:
-        raw = "".join([part async for part in stream_llm_completion(messages, temperature=0.2,
-                      sampling={"max_tokens": 512}, user=current_user, official_model=model, usage_out=usage)])
-    except Exception:
-        raise HTTPException(status_code=502, detail="模型生成摘要失败，原记忆已保留")
-    draft, _ = extract_clean_reply_and_status(raw)
-    if not draft.strip():
-        raise HTTPException(status_code=502, detail="模型未返回可用摘要")
-    billing = None
+    request_id = uuid.uuid4().hex
+    held = False
     if model:
-        billing = generation_hub.charge_official_usage(request_id=uuid.uuid4().hex, db=db, user=current_user, official_model=model,
-                  prompt_messages=messages, raw_completion=raw, usage_out=usage)
+        try:
+            held = reserve(db, current_user.id, request_id, model, messages, 512)
+        except ValueError as exc:
+            raise HTTPException(status_code=402, detail=str(exc)) from exc
+    try:
+        try:
+            async with asyncio.timeout(120):
+                raw = "".join([part async for part in stream_llm_completion(messages, temperature=0.2,
+                              sampling={"max_tokens": 512}, user=current_user, official_model=model, usage_out=usage)])
+        except Exception:
+            raise HTTPException(status_code=502, detail="模型生成摘要失败，原记忆已保留")
+        draft, _ = extract_clean_reply_and_status(raw)
+        if not draft.strip():
+            raise HTTPException(status_code=502, detail="模型未返回可用摘要")
+        billing = None
+        if model:
+            billing = generation_hub.charge_official_usage(request_id=request_id, held=held, db=db,
+                      user=current_user, official_model=model, prompt_messages=messages,
+                      raw_completion=raw, usage_out=usage)
+    finally:
+        if held:
+            db.rollback()
+            release_hold(db, current_user.id, request_id)
+            db.commit()
     return {"note": draft.strip()[:4000], "version": version, "billing": billing}
 
 
@@ -703,6 +722,7 @@ async def send_chat_message(
     budget = _resolve_context_budget(db, current_user, session)
     official_model = budget["officialModel"]
     if official_model is not None:
+        recover_expired(db, current_user.id)
         has_price = (
             float(official_model.input_price_per_m or 0) > 0
             or float(official_model.output_price_per_m or 0) > 0
@@ -875,6 +895,7 @@ async def regenerate_last_reply(
 
     official_model = budget["officialModel"]
     if official_model is not None:
+        recover_expired(db, current_user.id)
         has_price = (
             float(official_model.input_price_per_m or 0) > 0
             or float(official_model.output_price_per_m or 0) > 0

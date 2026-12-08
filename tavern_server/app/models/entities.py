@@ -171,6 +171,15 @@ class OfficialModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class WalletHold(Base):
+    __tablename__ = "wallet_holds"
+
+    request_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    amount: Mapped[float] = mapped_column(Float)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class WalletTransaction(Base):
     """全站钱包资金流水与官方模型调用扣费记账（含缓存命中 Token 明细）。"""
 

@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from ..services.wallet_holds import recover_expired
 from ..core.database import get_db
 from ..core.security import get_current_user
 from ..models.entities import (
@@ -69,6 +70,7 @@ def get_wallet_summary(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    recover_expired(db, current_user.id)
     official_models = db.scalars(
         select(OfficialModel)
         .where(OfficialModel.is_enabled.is_(True))

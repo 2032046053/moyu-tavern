@@ -1321,3 +1321,38 @@ def test_concurrent_usage_retry_charges_only_available_balance():
         assert db.get(User, user_id).wallet_balance == 0
         ledger = db.scalars(select(WalletTransaction).where(WalletTransaction.user_id == user_id)).all()
         assert len(ledger) == 2 and sum(row.amount for row in ledger) == -1.5
+
+
+
+def test_wallet_hold_settle_cancel_and_restart_recovery():
+    from datetime import datetime, timedelta, timezone
+    from app.models.entities import User, OfficialModel, WalletHold
+    from app.services.wallet_holds import reserve, release_hold, recover_expired
+    from app.workers.generation_hub import generation_hub
+    with SessionLocal() as db:
+        user = User(email="hold@example.test", password_hash="test", nickname="旅人", wallet_balance=1)
+        model = OfficialModel(display_name="测试", model_name="test", base_url="",
+                              input_price_per_m=0, cached_input_price_per_m=0, output_price_per_m=1000)
+        db.add_all([user, model])
+        db.commit()
+        uid, mid = user.id, model.id
+        assert reserve(db, uid, "hold-a", model, [], 800)
+        assert user.wallet_balance == pytest.approx(.2)
+        with pytest.raises(ValueError):
+            reserve(db, uid, "hold-b", model, [], 800)
+        args = dict(db=db, request_id="hold-a", held=True, user=user, official_model=model,
+                    prompt_messages=[], raw_completion="", usage_out={"completion_tokens":300})
+        receipt = generation_hub.charge_official_usage(**args)
+        assert receipt["cost"] == .3 and user.wallet_balance == pytest.approx(.7)
+        assert generation_hub.charge_official_usage(**args) == receipt
+        assert reserve(db, uid, "cancel", model, [], 500)
+        assert release_hold(db, uid, "cancel") == 1
+        assert release_hold(db, uid, "cancel") == 0
+        db.commit()
+        assert user.wallet_balance == pytest.approx(.7)
+        assert reserve(db, uid, "restart", model, [], 500)
+        db.get(WalletHold, "restart").expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        db.commit()
+    with SessionLocal() as db:
+        assert recover_expired(db, uid) == 1 and recover_expired(db, uid) == 0
+        assert db.get(User, uid).wallet_balance == pytest.approx(.7)

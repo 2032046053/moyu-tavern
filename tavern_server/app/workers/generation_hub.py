@@ -13,6 +13,7 @@ from ..engine.macro_and_status import (
 )
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
 from ..models.entities import ChatMessageEntity, OfficialModel, User, WalletTransaction
+from ..services.wallet_holds import reserve, release_hold
 from ..services.llm_client import stream_llm_completion
 
 
@@ -24,6 +25,7 @@ class GenerationTaskState:
     raw_buffer: str = ""
     display_text: str = ""
     status_data: Optional[Dict[str, Any]] = None
+    billing: Optional[Dict[str, Any]] = None
     finished: bool = False
     aborted: bool = False
     error: Optional[str] = None
@@ -109,6 +111,7 @@ class GenerationHub:
                     {
                         "content": task_state.display_text,
                         "statusData": task_state.status_data,
+                        "billing": task_state.billing,
                     },
                 )
                 return
@@ -146,6 +149,7 @@ class GenerationHub:
         official_model_id: Optional[str] = None,
     ) -> None:
         db = SessionLocal()
+        held = False
         try:
             user = db.get(User, user_id)
             official_model = (
@@ -156,27 +160,31 @@ class GenerationHub:
             usage_out: Dict[str, int] = {}
             prev_len = 0
 
-            async for raw_delta in stream_llm_completion(
-                messages=prompt_messages,
-                temperature=temperature,
-                sampling=sampling,
-                user=user,
-                official_model=official_model,
-                usage_out=usage_out,
-                char_name=char_name,
-                default_location=default_location,
-            ):
-                task_state.raw_buffer += raw_delta
-                visible = strip_partial_blocks_for_display(task_state.raw_buffer)
-                if len(visible) > prev_len:
-                    delta_visible = visible[prev_len:]
-                    prev_len = len(visible)
-                    task_state.display_text = visible
-                    await self._broadcast(
-                        task_state,
-                        "chunk",
-                        {"delta": delta_visible, "content": visible},
-                    )
+            if official_model:
+                held = reserve(db, user_id, task_state.task_id, official_model, prompt_messages,
+                               int((sampling or {}).get("max_tokens") or 2048))
+            async with asyncio.timeout(300 if held else None):
+                async for raw_delta in stream_llm_completion(
+                    messages=prompt_messages,
+                    temperature=temperature,
+                    sampling=sampling,
+                    user=user,
+                    official_model=official_model,
+                    usage_out=usage_out,
+                    char_name=char_name,
+                    default_location=default_location,
+                ):
+                    task_state.raw_buffer += raw_delta
+                    visible = strip_partial_blocks_for_display(task_state.raw_buffer)
+                    if len(visible) > prev_len:
+                        delta_visible = visible[prev_len:]
+                        prev_len = len(visible)
+                        task_state.display_text = visible
+                        await self._broadcast(
+                            task_state,
+                            "chunk",
+                            {"delta": delta_visible, "content": visible},
+                        )
 
             clean_prose, parsed_status = extract_clean_reply_and_status(
                 task_state.raw_buffer,
@@ -203,6 +211,7 @@ class GenerationHub:
             if user is not None and official_model is not None:
                 billing_info = self.charge_official_usage(
                     request_id=task_state.task_id,
+                    held=held,
                     db=db,
                     user=user,
                     official_model=official_model,
@@ -216,6 +225,7 @@ class GenerationHub:
                 "statusData": parsed_status,
             }
             if billing_info is not None:
+                task_state.billing = billing_info
                 done_payload["billing"] = billing_info
 
             await self._broadcast(task_state, "done", done_payload)
@@ -248,7 +258,13 @@ class GenerationHub:
             )
             await self._broadcast(task_state, "error", {"message": err_msg})
         finally:
-            db.close()
+            try:
+                if held:
+                    db.rollback()
+                    release_hold(db, user_id, task_state.task_id)
+                    db.commit()
+            finally:
+                db.close()
 
     @staticmethod
     def _persist_message(
@@ -284,6 +300,7 @@ class GenerationHub:
         *,
         db,
         request_id: str,
+        held: bool = False,
         user: User,
         official_model: OfficialModel,
         prompt_messages: List[Dict[str, str]],
@@ -336,6 +353,9 @@ class GenerationHub:
             if previous is None:
                 raise
             return GenerationHub._billing_receipt(previous, official_model.display_name)
+        if held and release_hold(db, user.id, request_id) != 1:
+            db.rollback()
+            raise ValueError("预留已过期，未重复扣费")
         # 先取得钱包行写锁，再读余额。并发请求各自以实际可扣余额记账。
         db.execute(update(User).where(User.id == user.id).values(wallet_balance=User.wallet_balance))
         db.refresh(user)
