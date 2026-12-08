@@ -5,7 +5,6 @@ import string
 from typing import Any, Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-import httpx
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
@@ -31,6 +30,7 @@ from ..models.entities import (
     WalletTransaction,
     WorldbookPackage,
 )
+from ..services.upstream_models import query_upstream_models
 from .wallet_routes import serialize_wallet_tx
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -940,8 +940,9 @@ class AdminToggleVoucherRequest(BaseModel):
 
 
 class AdminQueryUpstreamModelsRequest(BaseModel):
-    baseUrl: str
+    baseUrl: str = ""
     apiKey: str = ""
+    modelId: str = ""
 
 
 class AdminUpsertOfficialModelRequest(BaseModel):
@@ -1263,66 +1264,21 @@ def _serialize_admin_official_model(m: OfficialModel) -> Dict[str, Any]:
 async def admin_query_upstream_models(
     req: AdminQueryUpstreamModelsRequest,
     _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
 ):
-    raw_url = req.baseUrl.strip().rstrip("/")
-    if not raw_url:
-        raise HTTPException(status_code=400, detail="请先输入上游接口 URL")
-    if raw_url.endswith("/chat/completions"):
-        raw_url = raw_url[: -len("/chat/completions")]
-    elif raw_url.endswith("/models"):
-        raw_url = raw_url[: -len("/models")]
+    raw_url = req.baseUrl.strip()
+    api_key = req.apiKey.strip()
 
-    endpoints = [f"{raw_url}/models"]
-    if not raw_url.endswith("/v1"):
-        endpoints.append(f"{raw_url}/v1/models")
+    # 编辑已有官方模型时若密钥框留空，自动复用数据库内已保存的密钥（URL 留空亦兜底复用）
+    if req.modelId.strip() and (not api_key or not raw_url):
+        existing = db.get(OfficialModel, req.modelId.strip())
+        if existing is not None:
+            if not api_key:
+                api_key = (existing.api_key or "").strip()
+            if not raw_url:
+                raw_url = (existing.base_url or "").strip()
 
-    headers = {"Accept": "application/json"}
-    if req.apiKey.strip():
-        headers["Authorization"] = f"Bearer {req.apiKey.strip()}"
-
-    payload = None
-    last_err = ""
-    async with httpx.AsyncClient(timeout=18.0, follow_redirects=True) as client:
-        for ep in endpoints:
-            try:
-                resp = await client.get(ep, headers=headers)
-                if resp.status_code == 200:
-                    payload = resp.json()
-                    if ep.endswith("/v1/models") and not raw_url.endswith("/v1"):
-                        raw_url = f"{raw_url}/v1"
-                    break
-                last_err = f"HTTP {resp.status_code}"
-            except Exception as exc:
-                last_err = str(exc)
-
-    if payload is None:
-        raise HTTPException(
-            status_code=502,
-            detail=f"查询上游模型失败（{last_err or '连接异常'}）",
-        )
-
-    items = payload.get("data", []) if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
-    models = []
-    seen = set()
-    for item in items:
-        mid = (
-            item.strip()
-            if isinstance(item, str)
-            else str(item.get("id") or item.get("name") or "").strip()
-            if isinstance(item, dict)
-            else ""
-        )
-        if not mid or mid in seen:
-            continue
-        seen.add(mid)
-        models.append(
-            {
-                "id": mid,
-                "contextTokens": infer_model_context_tokens(mid),
-            }
-        )
-    models.sort(key=lambda x: x["id"].lower())
-    return {"models": models, "baseUrl": raw_url}
+    return await query_upstream_models(raw_url, api_key)
 
 
 @router.get("/official-models")

@@ -3,12 +3,12 @@ from pathlib import Path
 from typing import List, Optional
 import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-import httpx
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
+from ..services.upstream_models import query_upstream_models
 from ..core.security import (
     build_otpauth_uri,
     create_2fa_challenge_token,
@@ -443,87 +443,13 @@ async def fetch_available_llm_models(
     if not raw_url:
         raise HTTPException(status_code=400, detail="请先填写接口地址 (Base URL)")
 
-    base_url = raw_url.rstrip("/")
-    if base_url.endswith("/chat/completions"):
-        base_url = base_url[: -len("/chat/completions")]
-    elif base_url.endswith("/models"):
-        base_url = base_url[: -len("/models")]
-
-    candidate_endpoints = [f"{base_url}/models"]
-    if not base_url.endswith("/v1"):
-        candidate_endpoints.append(f"{base_url}/v1/models")
-
-    headers = {"Accept": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-
-    last_err = ""
-    raw_payload = None
-    async with httpx.AsyncClient(timeout=18.0, follow_redirects=True) as client:
-        for endpoint in candidate_endpoints:
-            try:
-                resp = await client.get(endpoint, headers=headers)
-                if resp.status_code == 200:
-                    raw_payload = resp.json()
-                    if endpoint.endswith("/v1/models") and not base_url.endswith("/v1"):
-                        base_url = f"{base_url}/v1"
-                    break
-                last_err = f"HTTP {resp.status_code}"
-                try:
-                    err_body = resp.json()
-                    msg = (
-                        err_body.get("error", {}).get("message")
-                        if isinstance(err_body.get("error"), dict)
-                        else err_body.get("detail") or err_body.get("message")
-                    )
-                    if msg:
-                        last_err = f"{last_err}: {msg}"
-                except Exception:
-                    pass
-            except Exception as exc:
-                last_err = str(exc)
-
-    if raw_payload is None:
-        raise HTTPException(
-            status_code=502,
-            detail=f"查询模型列表失败（{last_err or '无法连接上游接口'}），请检查 URL 与 API Key",
-        )
-
-    items = []
-    if isinstance(raw_payload, dict) and isinstance(raw_payload.get("data"), list):
-        items = raw_payload["data"]
-    elif isinstance(raw_payload, list):
-        items = raw_payload
-
-    models = []
-    seen = set()
-    for item in items:
-        if isinstance(item, str):
-            mid = item.strip()
-            explicit_ctx = 0
-        elif isinstance(item, dict):
-            mid = str(item.get("id") or item.get("name") or "").strip()
-            explicit_ctx = 0
-            for k in ("context_length", "max_context_length", "input_token_limit", "context_window"):
-                v = item.get(k)
-                if isinstance(v, (int, float)) and int(v) >= 4096:
-                    explicit_ctx = int(v)
-                    break
-        else:
-            continue
-        if not mid or mid in seen:
-            continue
-        seen.add(mid)
-        models.append(
-            {
-                "id": mid,
-                "contextTokens": explicit_ctx or infer_model_context_tokens(mid),
-            }
-        )
-
-    models.sort(key=lambda x: x["id"].lower())
-    if not models:
-        raise HTTPException(status_code=404, detail="接口已连通，但未返回任何可用模型")
+    result = await query_upstream_models(
+        raw_url,
+        api_key,
+        require_non_empty=True,
+    )
+    models = result["models"]
+    base_url = result["baseUrl"]
 
     # 若使用当前已保存的渠道查询，自动同步刷新该用户缓存的模型列表
     if not req.baseUrl.strip() and not req.apiKey.strip():

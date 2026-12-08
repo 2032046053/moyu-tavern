@@ -546,6 +546,7 @@
       display: inline-flex;
       align-items: center;
       gap: 4px;
+      white-space: nowrap;
       padding: 3px 8px;
       border-radius: 999px;
       font-size: 11.5px;
@@ -1450,10 +1451,11 @@
             <input id="om-api-key" class="input" type="password" placeholder="sk-...（编辑时留空保持原密钥）" />
           </div>
         </div>
-        <div style="display:flex; gap:10px; align-items:center; margin-bottom:14px;">
-          <button type="button" class="btn btn-accent btn-sm" onclick="queryUpstreamOfficialModels()">查询上游可用模型</button>
-          <select id="om-fetched-select" class="select hidden" style="flex:1;" onchange="pickQueriedOfficialModel()"></select>
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
+          <button type="button" id="om-query-btn" class="btn btn-accent btn-sm" onclick="queryUpstreamOfficialModels()">查询上游可用模型</button>
+          <select id="om-fetched-select" class="select hidden" style="flex:1; min-width:200px;" onchange="pickQueriedOfficialModel()"></select>
         </div>
+        <div id="om-query-error" class="hidden" style="margin-bottom:12px; padding:9px 12px; border-radius:10px; font-size:12px; line-height:1.45; color:#ffd4dc; background:rgba(244,63,94,0.16); border:1px solid rgba(244,63,94,0.38); word-break:break-word;"></div>
         <div class="grid-2">
           <div class="form-group">
             <label>上游模型 ID (Model Name) *</label>
@@ -1570,7 +1572,7 @@
       el.className = `toast ${type}`;
       el.textContent = msg;
       box.appendChild(el);
-      setTimeout(() => el.remove(), 3400);
+      setTimeout(() => el.remove(), type === 'err' ? 6000 : 3400);
     }
 
     function esc(str) {
@@ -3125,20 +3127,30 @@
       document.getElementById('om-out-price').value = m ? m.outputPricePerM : 30;
       document.getElementById('om-enabled').checked = m ? Boolean(m.isEnabled) : true;
       document.getElementById('om-fetched-select').classList.add('hidden');
+      const errBox = document.getElementById('om-query-error');
+      errBox.textContent = '';
+      errBox.classList.add('hidden');
       document.getElementById('official-model-modal').classList.remove('hidden');
     }
 
     async function queryUpstreamOfficialModels() {
+      const modelId = document.getElementById('om-edit-id').value.trim();
       const baseUrl = document.getElementById('om-base-url').value.trim();
       const apiKey = document.getElementById('om-api-key').value.trim();
+      const btn = document.getElementById('om-query-btn');
+      const errBox = document.getElementById('om-query-error');
       if (!baseUrl) {
         toast('请先填写上游 URL', 'err');
         return;
       }
+      errBox.textContent = '';
+      errBox.classList.add('hidden');
+      btn.disabled = true;
+      btn.textContent = '查询中...';
       try {
         const res = await api('/api/admin/official-models/query', {
           method: 'POST',
-          body: JSON.stringify({ baseUrl, apiKey }),
+          body: JSON.stringify({ baseUrl, apiKey, modelId }),
         });
         queriedUpstreamModels = res.models || [];
         if (res.baseUrl) document.getElementById('om-base-url').value = res.baseUrl;
@@ -3147,9 +3159,20 @@
           `<option value="${esc(item.id)}">${esc(item.id)} (${Math.round(item.contextTokens / 1024)}K)</option>`
         ).join('');
         sel.classList.remove('hidden');
-        toast(`已查到 ${queriedUpstreamModels.length} 个上游模型，请在右侧下拉框选取`);
+        if (queriedUpstreamModels.length) {
+          toast(`已查到 ${queriedUpstreamModels.length} 个上游模型，请在右侧下拉框选取`);
+        } else {
+          errBox.textContent = '上游接口已连通，但返回的模型列表为空；你仍可在下方直接手动填写模型 ID 后保存。';
+          errBox.classList.remove('hidden');
+          toast('接口已连通，但未返回可用模型，可手动填写模型 ID', 'err');
+        }
       } catch (err) {
+        errBox.textContent = err.message || '查询上游模型失败';
+        errBox.classList.remove('hidden');
         toast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '查询上游可用模型';
       }
     }
 
