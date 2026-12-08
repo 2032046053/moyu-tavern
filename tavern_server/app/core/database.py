@@ -89,6 +89,10 @@ def run_lightweight_migrations() -> None:
                 )
         if "chat_sessions" in tables:
             chat_cols = {c["name"] for c in inspector.get_columns("chat_sessions")}
+            if "memory_note" not in chat_cols:
+                conn.execute(text("ALTER TABLE chat_sessions ADD COLUMN memory_note TEXT NOT NULL DEFAULT ''"))
+            if "memory_version" not in chat_cols:
+                conn.execute(text("ALTER TABLE chat_sessions ADD COLUMN memory_version INTEGER NOT NULL DEFAULT 0"))
             if "bound_worldbooks_json" not in chat_cols:
                 conn.execute(
                     text("ALTER TABLE chat_sessions ADD COLUMN bound_worldbooks_json TEXT NOT NULL DEFAULT '[]'")

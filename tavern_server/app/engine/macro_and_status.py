@@ -1,4 +1,7 @@
+from datetime import datetime
 import json
+import random
+import regex
 import re
 from typing import Any, Dict, Optional, Tuple
 
@@ -7,14 +10,106 @@ _STATUS_TAG_RE = re.compile(r"<status>\s*(\{.*?\})\s*</status>", re.DOTALL | re.
 _STATUS_FENCE_RE = re.compile(r"```status\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 
 
-def expand_macros(text: str, char_name: str, user_name: str) -> str:
-    if not text:
-        return ""
-    out = re.sub(r"\{\{char\}\}", char_name, text, flags=re.IGNORECASE)
-    out = re.sub(r"\{\{user\}\}", user_name, out, flags=re.IGNORECASE)
-    out = re.sub(r"<BOT>", char_name, out, flags=re.IGNORECASE)
-    out = re.sub(r"<USER>", user_name, out, flags=re.IGNORECASE)
-    return out
+_MACRO_RE = re.compile(
+    r"{{(char|user|persona|time|date|weekday|random:[^{}]+|roll:[^{}]+)}}|<(BOT|USER)>",
+    re.IGNORECASE,
+)
+_DICE_RE = re.compile(r"(\d{1,2})d(\d{1,5})([+-]\d{1,6})?", re.IGNORECASE)
+
+
+def expand_macros(text: str, char_name: str, user_name: str, *,
+                  persona: Optional[str] = None, dynamic: bool = False) -> str:
+    """静态设定只展开固定值，实时宏在动态注入位置展开。"""
+    fixed = {"char": char_name, "bot": char_name, "user": user_name}
+    if persona is not None:
+        fixed["persona"] = persona
+    now = datetime.now().astimezone() if dynamic else None
+
+    def replace(match: re.Match) -> str:
+        raw = match.group(1) or match.group(2)
+        key = raw.lower()
+        if key in fixed:
+            return fixed[key]
+        if now is None:
+            return match.group()
+        if key == "date":
+            return now.date().isoformat()
+        if key == "time":
+            return now.strftime("%H:%M")
+        if key == "weekday":
+            return "星期" + "一二三四五六日"[now.weekday()]
+        if key.startswith("random:"):
+            choices = [part.strip() for part in raw[7:].split(",") if part.strip()]
+            return random.choice(choices) if choices else match.group()
+        if key.startswith("roll:"):
+            dice = _DICE_RE.fullmatch(raw[5:].strip())
+            if dice:
+                count, sides = int(dice[1]), int(dice[2])
+                if count and sides:
+                    return str(sum(random.randint(1, sides) for _ in range(count))
+                               + int(dice[3] or 0))
+        return match.group()
+
+    return _MACRO_RE.sub(replace, text or "")
+
+
+_HISTORY_BLOCK_RE = re.compile(
+    r"<(status|think|thinking)>.*?</\1>|```status\s.*?```",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def card_prompt_filters(raw_card_json):
+    """只接受用于发送提示词的删除规则，跳过使用替换模板的显示脚本。"""
+    try:
+        card = json.loads(raw_card_json or "{}")
+    except (ValueError, TypeError):
+        return []
+    data = card.get("data", card) if isinstance(card, dict) else {}
+    extensions = data.get("extensions") if isinstance(data, dict) else None
+    scripts = extensions.get("regex_scripts") if isinstance(extensions, dict) else None
+    filters = []
+    for rule in scripts[:32] if isinstance(scripts, list) else []:
+        if not isinstance(rule, dict) or rule.get("disabled") or rule.get("promptOnly") is not True:
+            continue
+        if rule.get("replaceString") != "" or rule.get("minDepth") is not None or rule.get("maxDepth") is not None:
+            continue
+        source = rule.get("findRegex")
+        places = rule.get("placement")
+        if not isinstance(source, str) or not source.startswith("/") or not isinstance(places, list):
+            continue
+        pattern, sep, flags = source[1:].rpartition("/")
+        if not sep or not pattern or len(pattern) > 512 or set(flags) - set("gimsu"):
+            continue
+        options = sum(flag for letter, flag in (("i", regex.I), ("m", regex.M), ("s", regex.S))
+                      if letter in flags)
+        try:
+            compiled = regex.compile(pattern, options)
+        except regex.error:
+            continue
+        roles = {role for position, role in ((1, "user"), (2, "assistant")) if position in places}
+        if roles:
+            filters.append((roles, compiled, 0 if "g" in flags else 1))
+    return filters
+
+
+def clean_prompt_history(history, keep_recent=4, filters=()):
+    """仅清理较早的角色输出副本，保留玩家引用、近期状态和原始聊天记录。"""
+    cleaned = []
+    cutoff = len(history) - keep_recent
+    for index, item in enumerate(history):
+        content = item.get("content", "").strip()
+        if index < cutoff and item["role"] == "assistant":
+            content = _HISTORY_BLOCK_RE.sub("", content).strip()
+        for roles, pattern, count in filters:
+            if item["role"] in roles:
+                try:
+                    content = pattern.sub("", content, count=count, timeout=0.01).strip()
+                except TimeoutError:
+                    continue
+        if content:
+            cleaned.append({"role": item["role"], "content": content})
+    return cleaned
 
 
 def strip_partial_blocks_for_display(streaming_text: str) -> str:

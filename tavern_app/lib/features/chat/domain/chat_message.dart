@@ -108,6 +108,7 @@ class BoundWorldbookItem {
     required this.title,
     this.author = '',
     this.enabled = true,
+    this.priority = 100,
     this.loadMode = WorldbookLoadMode.hybrid,
     this.totalEntries = 0,
     this.constantCount = 0,
@@ -119,6 +120,7 @@ class BoundWorldbookItem {
   final String title;
   final String author;
   final bool enabled;
+  final int priority;
   final WorldbookLoadMode loadMode;
   final int totalEntries;
   final int constantCount;
@@ -159,6 +161,7 @@ class BoundWorldbookItem {
       worldbookId: worldbookId,
       title: title,
       author: author,
+      priority: priority,
       enabled: enabled ?? this.enabled,
       loadMode: loadMode ?? this.loadMode,
       totalEntries: totalEntries,

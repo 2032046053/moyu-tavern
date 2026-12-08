@@ -224,6 +224,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         title: (item['title'] ?? '未命名世界书').toString(),
         author: (item['author'] ?? '').toString(),
         enabled: item['enabled'] != false,
+        priority: (item['priority'] as num?)?.toInt() ?? 100,
         loadMode: WorldbookLoadMode.fromApi(item['loadMode']?.toString()),
         totalEntries: (item['totalEntries'] as num?)?.toInt() ?? 0,
         constantCount: (item['constantCount'] as num?)?.toInt() ?? 0,
@@ -716,6 +717,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
                 (b) => {
                   'worldbookId': b.worldbookId,
                   'enabled': b.enabled,
+                  'priority': b.priority,
                   'loadMode': b.loadMode.apiValue,
                 },
               )

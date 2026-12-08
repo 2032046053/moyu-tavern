@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../auth/presentation/auth_controller.dart';
@@ -23,6 +24,59 @@ class SessionControlDrawer extends ConsumerWidget {
   });
 
   final CharacterCardModel character;
+
+  Future<void> _openMemory(BuildContext context, String chatId,
+      {required bool preview}) async {
+    final api = TavernApiClient.instance;
+    try {
+      final data = await api.getJson(
+          '/api/chats/by-character/${character.id}?preview=true');
+      if (!context.mounted) return;
+      if (preview) {
+        final messages = (data['messages'] as List).whereType<Map>();
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('当前上下文 · 约 ${data['estimatedTokens']} Token'),
+            content: SingleChildScrollView(
+              child: SelectableText(messages
+                  .map((m) => "${m['role']}\n${m['content']}")
+                  .join('\n\n')),
+            ),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx),
+                child: const Text('关闭'))],
+          ),
+        );
+        return;
+      }
+      var note = data['note'] as String? ?? '';
+      final edited = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('本会话剧情记忆'),
+          content: TextFormField(initialValue: note, minLines: 3, maxLines: 8,
+              maxLength: 4000, onChanged: (value) => note = value,
+              decoration: const InputDecoration(hintText: '记录约定、人物关系或未解的伏笔')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            TextButton(onPressed: () => Navigator.pop(ctx, note), child: const Text('保存')),
+          ],
+        ),
+      );
+      if (edited == null) return;
+      await api.putJson('/api/chats/$chatId/memory', {
+        'note': edited, 'expectedVersion': data['version'],
+      });
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('剧情记忆已保存，将用于接下来的回复')));
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
 
   Future<void> _openBindWorldbookSheet(
     BuildContext context,
@@ -517,6 +571,14 @@ class SessionControlDrawer extends ConsumerWidget {
 
               const Divider(height: 28),
 
+              if (session.remoteChatId != null) ...[
+                ListTile(leading: const Icon(Icons.menu_book_outlined),
+                    title: const Text('剧情记忆'),
+                    onTap: () => _openMemory(context, session.remoteChatId!, preview: false)),
+                ListTile(leading: const Icon(Icons.subject),
+                    title: const Text('预览当前上下文'),
+                    onTap: () => _openMemory(context, session.remoteChatId!, preview: true)),
+              ],
               // 4. 当前上下文 Token 占用（自动跟随模型上限，或手动切换 32K~1M）
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,

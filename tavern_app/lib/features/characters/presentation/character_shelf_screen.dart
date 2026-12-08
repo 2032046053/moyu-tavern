@@ -1,3 +1,5 @@
+import 'package:file_picker/file_picker.dart';
+import '../../../core/network/tavern_api_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -83,6 +85,28 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                     context.push('/create-tavern?edit=${card.id}');
                   },
                 ),
+              if (card.isCustom)
+                for (final format in ['json', 'png'])
+                  ListTile(
+                    leading: const Icon(Icons.file_download_outlined),
+                    title: Text('导出 ${format.toUpperCase()} 角色卡'),
+                    onTap: () async {
+                      Navigator.pop(sheetCtx);
+                      try {
+                        final bytes = await TavernApiClient.instance
+                            .exportCharacterCard(card.id, format);
+                        await FilePicker.platform.saveFile(
+                          fileName: 'character-${card.id}.$format',
+                          bytes: bytes,
+                        );
+                      } catch (error) {
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('导出失败：$error')),
+                        );
+                      }
+                    },
+                  ),
               ListTile(
                 leading: const Icon(
                   Icons.delete_outline_rounded,

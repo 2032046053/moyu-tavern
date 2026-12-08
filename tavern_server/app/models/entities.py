@@ -112,6 +112,8 @@ class ChatSession(Base):
     temperature: Mapped[float] = mapped_column(Float, default=0.85)
     context_limit_tokens: Mapped[int] = mapped_column(Integer, default=0)  # 0 = 自动跟随当前模型
     disabled_lorebooks_json: Mapped[str] = mapped_column(Text, default="[]")
+    memory_note: Mapped[str] = mapped_column(Text, default="")
+    memory_version: Mapped[int] = mapped_column(Integer, default=0)
     bound_worldbooks_json: Mapped[str] = mapped_column(Text, default="[]")
     preset_id: Mapped[str] = mapped_column(String(48), default="")  # "" = 使用默认官方预设
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

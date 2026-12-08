@@ -91,11 +91,27 @@ def embed_chara_into_png(png_bytes: bytes, card_dict: Dict[str, Any]) -> bytes:
         + struct.pack(">I", crc)
     )
 
-    # 插入到 IEND 之前
-    iend_pos = png_bytes.rfind(b"\x00\x00\x00\x00IEND")
-    if iend_pos == -1:
-        return png_bytes + text_chunk
-    return png_bytes[:iend_pos] + text_chunk + png_bytes[iend_pos:]
+    # 按真实块边界遍历，同时移除旧版角色数据和优先级更高的 V3 数据。
+    result = bytearray(_PNG_SIGNATURE)
+    offset = len(_PNG_SIGNATURE)
+    while offset + 12 <= len(png_bytes):
+        length = struct.unpack_from(">I", png_bytes, offset)[0]
+        end = offset + 12 + length
+        if end > len(png_bytes):
+            break
+        kind = png_bytes[offset + 4:offset + 8]
+        if kind == b"IEND":
+            if length:
+                break
+            result.extend(text_chunk)
+            result.extend(png_bytes[offset:end])
+            return bytes(result)
+        metadata = kind in (b"tEXt", b"zTXt", b"iTXt")
+        keyword = png_bytes[offset + 8:end - 4].partition(b"\x00")[0] if metadata else b""
+        if keyword not in (b"ccv3", b"chara"):
+            result.extend(png_bytes[offset:end])
+        offset = end
+    raise ValueError("PNG 角色卡缺少完整的结束块")
 
 
 def normalize_character_card_dict(raw_card: Dict[str, Any]) -> Dict[str, Any]:
@@ -159,6 +175,9 @@ def normalize_character_card_dict(raw_card: Dict[str, Any]) -> Dict[str, Any]:
                     "id": f"emb_{idx + 1}",
                     "title": str(item.get("comment") or item.get("name") or f"设定 {idx + 1}").strip(),
                     "keywords": keys_str or "常驻设定",
+                    "secondaryKeywords": item.get("secondary_keys") or item.get("keysecondary") or [],
+                    "selectiveLogic": item.get("selectiveLogic", 0),
+                    "order": item.get("insertion_order", item.get("order", 100)),
                     "content": content,
                     "isConstant": bool(item.get("constant", False)) or not keys_str,
                 }

@@ -168,6 +168,15 @@ class TavernApiClient {
     return rawUrl;
   }
 
+  Future<Uint8List> exportCharacterCard(String id, String format) async {
+    final response = await http.get(
+      _uri('/api/characters/${Uri.encodeComponent(id)}/export?format=$format'),
+      headers: _headers(jsonBody: false),
+    ).timeout(const Duration(seconds: 30));
+    if (response.statusCode != 200) _decodeResponse(response);
+    return response.bodyBytes;
+  }
+
   /// 直接上传 SillyTavern PNG 角色卡原图或 JSON 角色卡文件至后端解析入库
   Future<Map<String, dynamic>> importCharacterCardBytes(
     Uint8List bytes, {

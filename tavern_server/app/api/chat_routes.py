@@ -2,8 +2,8 @@ import json
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-from sqlalchemy import func, select
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
@@ -44,6 +44,7 @@ class EditMessageRequest(BaseModel):
 class SessionWorldbookBindingInput(BaseModel):
     worldbookId: str
     enabled: bool = True
+    priority: int = Field(default=100, ge=0, le=1000)
     loadMode: str = "hybrid"  # hybrid | constant | selective
 
 
@@ -185,6 +186,7 @@ def _parse_bound_worldbooks(raw_json: str) -> List[Dict[str, Any]]:
             {
                 "worldbookId": wb_id,
                 "enabled": item.get("enabled") is not False,
+                "priority": item.get("priority", 100),
                 "loadMode": mode,
             }
         )
@@ -264,6 +266,7 @@ def _build_session_worldbooks_payload(
                 "title": wb.title,
                 "author": wb.author_name,
                 "enabled": b["enabled"],
+                "priority": b["priority"],
                 "loadMode": b["loadMode"],
                 "totalEntries": len(entries),
                 "constantCount": const_cnt,
@@ -347,6 +350,7 @@ def _collect_candidate_lore_entries(
                     if isinstance(item, dict):
                         cloned = dict(item)
                         cloned["bookLoadMode"] = "hybrid"
+                        cloned["bookPriority"] = 50
                         cloned["bookTitle"] = f"{character.name} 内嵌设定"
                         entries.append(cloned)
         except Exception:
@@ -367,6 +371,7 @@ def _collect_candidate_lore_entries(
                     if isinstance(item, dict):
                         cloned = dict(item)
                         cloned["bookLoadMode"] = b["loadMode"]
+                        cloned["bookPriority"] = b["priority"]
                         cloned["bookTitle"] = wb.title
                         entries.append(cloned)
         except Exception:
@@ -387,14 +392,37 @@ def _latest_affinity(messages: List[ChatMessageEntity], default_val: int) -> int
     return default_val
 
 
+class MemoryNoteRequest(BaseModel):
+    note: str = Field(max_length=4000)
+    expectedVersion: int = Field(ge=0)
+
+
+@router.put("/chats/{chat_id}/memory")
+def save_memory_note(chat_id: str, req: MemoryNoteRequest,
+                     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    result = db.execute(update(ChatSession).where(
+        ChatSession.id == chat_id, ChatSession.user_id == current_user.id,
+        ChatSession.memory_version == req.expectedVersion,
+    ).values(memory_note=req.note.strip(), memory_version=ChatSession.memory_version + 1))
+    if result.rowcount != 1:
+        db.rollback()
+        session = db.get(ChatSession, chat_id)
+        if not session or session.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        raise HTTPException(status_code=409, detail="剧情记忆已更新，请重新打开并核对内容")
+    db.commit()
+    return {"note": req.note.strip(), "version": req.expectedVersion + 1}
+
+
 @router.get("/chats/by-character/{character_id}")
 def get_or_create_chat_session(
     character_id: str,
+    preview: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     character = db.get(Character, character_id)
-    if not character:
+    if not character or (not character.is_official and character.owner_id != current_user.id):
         raise HTTPException(status_code=404, detail="角色不存在")
 
     session = db.scalar(
@@ -482,10 +510,15 @@ def get_or_create_chat_session(
         current_affinity=_latest_affinity(msgs, character.initial_affinity),
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
+        memory_note=session.memory_note,
+        raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
         preset=preset_dict,
     )
     used_tokens = estimate_messages_tokens(preview_prompt)
+    if preview:
+        return {"messages": preview_prompt, "estimatedTokens": used_tokens,
+                "note": session.memory_note, "version": session.memory_version}
 
     return {
         "chat": {
@@ -604,6 +637,8 @@ async def send_chat_message(
         current_affinity=current_aff,
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
+        memory_note=session.memory_note,
+        raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
         preset=preset_dict,
     )
@@ -659,11 +694,6 @@ async def regenerate_last_reply(
     new_branches = ser_target["branches"] + [""]
     new_branch_idx = len(new_branches) - 1
 
-    target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
-    target_msg.active_branch_index = new_branch_idx
-    target_msg.status = "generating"
-    db.commit()
-
     prior_msgs = all_msgs[:-1]
     history_pairs = []
     for m in prior_msgs:
@@ -692,6 +722,8 @@ async def regenerate_last_reply(
         current_affinity=current_aff,
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
+        memory_note=session.memory_note,
+        raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
         preset=preset_dict,
     )
@@ -707,6 +739,11 @@ async def regenerate_last_reply(
                 status_code=402,
                 detail="钱包余额不足，请前往「我的钱包」充值或兑换券，或切换为自定义 API 模型",
             )
+
+    target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
+    target_msg.active_branch_index = new_branch_idx
+    target_msg.status = "generating"
+    db.commit()
 
     task = generation_hub.start_generation(
         message_id=target_msg.id,
@@ -823,6 +860,7 @@ def update_chat_settings(
             {
                 "worldbookId": b.worldbookId,
                 "enabled": b.enabled,
+                "priority": b.priority,
                 "loadMode": b.loadMode
                 if b.loadMode in ("hybrid", "constant", "selective")
                 else "hybrid",
@@ -877,6 +915,7 @@ def update_session_worldbooks(
             {
                 "worldbookId": wb_id,
                 "enabled": bool(b.enabled),
+                "priority": b.priority,
                 "loadMode": mode,
             }
         )

@@ -369,6 +369,19 @@ async def test_full_tavern_backend_e2e_flow():
         first_msg = chat_res.json()["messages"][0]["branches"][0]
         assert "星海旅人" in first_msg
 
+        memory_url = f"/api/chats/{chat_id}/memory"
+        edit = {"note": "双方约定次日归还铜钥匙", "expectedVersion": 0}
+        saved = await client.put(memory_url, headers=user_headers, json=edit)
+        assert saved.status_code == 200 and saved.json()["version"] == 1
+        stale = await client.put(memory_url, headers=user_headers, json=edit)
+        assert stale.status_code == 409
+        forbidden = await client.put(memory_url, headers=admin_headers, json=edit)
+        assert forbidden.status_code == 404
+        preview = await client.get(f"/api/chats/by-character/{unlocked_char_id}?preview=true",
+                                   headers=user_headers)
+        assert preview.status_code == 200 and preview.json()["estimatedTokens"] > 0
+        assert any(edit["note"] in item["content"] for item in preview.json()["messages"])
+
         send_res = await client.post(
             f"/api/chats/{chat_id}/messages",
             headers=user_headers,
@@ -1138,3 +1151,54 @@ async def test_full_tavern_backend_e2e_flow():
         male_ids = {b["id"] for b in male_books.json()["worldbooks"]}
         assert new_book_id in male_ids
         assert female_wb_id not in male_ids
+
+
+
+def test_history_cleanup_and_worldbook_budget():
+    from app.engine.macro_and_status import clean_prompt_history
+    old = "铜钥匙仍在。<status>旧状态</status>"
+    history = [{"role": "assistant", "content": old}] * 5
+    cleaned = clean_prompt_history(history)
+    assert cleaned[0]["content"] == "铜钥匙仍在。"
+    assert cleaned[-1]["content"] == old and history[0]["content"] == old
+    entries = [{"constant": True, "content": "过长的剧情设定"},
+               {"constant": True, "content": "钥匙"}]
+    zones = resolve_lorebook_zones(entries, "", max_static_chars=2)
+    assert [item["content"] for item in zones["static"]] == ["钥匙"]
+
+
+
+@pytest.mark.parametrize(("key", "message", "matched"), [
+    (r"/Key\d+/", "Key42", True),
+    (r"/Key\d+/", "key42", False),
+    (r"/Key\d+/i", "key42", True),
+    ("/[/i", "钥匙", False),
+    ("KEY", "key42", True),
+])
+def test_worldbook_regex_keyword(key, message, matched):
+    zones = resolve_lorebook_zones([{"key": [key], "content": "已触发"}], message)
+    assert bool(zones["dynamic"]) is matched
+
+
+
+def test_imported_card_regex_is_prompt_only():
+    from app.engine.macro_and_status import card_prompt_filters, clean_prompt_history
+    rule = {"promptOnly": True, "placement": [2], "findRegex": "/secret/gi", "replaceString": ""}
+    history = [{"role": role, "content": "正文 Secret secret"} for role in ("assistant", "user")]
+    card = {"data": {"extensions": {"regex_scripts": [rule]}}}
+    filters = card_prompt_filters(json.dumps(card))
+    assert clean_prompt_history(history, filters=filters) == [
+        {"role": "assistant", "content": "正文"}, history[1]]
+    assert history[0]["content"] == "正文 Secret secret"
+    rule["promptOnly"] = False
+    assert card_prompt_filters(json.dumps(card)) == []
+
+
+
+def test_worldbook_priority_override():
+    cards = [{"title": "港口", "constant": True, "content": "废港", "bookPriority": 50},
+             {"title": "港口", "constant": True, "content": "新港", "bookPriority": 100}]
+    for entries in (cards, cards[::-1]):
+        assert resolve_lorebook_zones(entries, "")["static"] == [cards[1]]
+    cards[1]["enabled"] = False
+    assert resolve_lorebook_zones(cards, "")["static"] == [cards[0]]

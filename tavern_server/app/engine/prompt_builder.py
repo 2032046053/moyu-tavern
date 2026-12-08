@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Optional
 from .lorebook_engine import resolve_lorebook_zones
-from .macro_and_status import expand_macros
+from .macro_and_status import card_prompt_filters, clean_prompt_history, expand_macros
 from .preset_engine import get_default_preset_dict, normalize_prompts
 
 # 分块截断步长（每次超限时按固定 8 条消息 = 4 轮对话整块丢弃，避免逐条挤出导致前缀平移击穿 KV Cache）
@@ -17,12 +17,14 @@ def _format_lore_lines(
     entries: List[Dict[str, Any]],
     char_name: str,
     user_name: str,
+    persona: str,
+    dynamic: bool = False,
 ) -> str:
     lines: List[str] = []
     for e in entries:
         book_prefix = f"《{e['bookTitle']}》" if e.get("bookTitle") else ""
         title = str(e.get("title") or "设定").strip()
-        body = expand_macros(str(e.get("content") or "").strip(), char_name, user_name)
+        body = expand_macros(str(e.get("content") or "").strip(), char_name, user_name, persona=persona, dynamic=dynamic)
         lines.append(f"- {book_prefix}[{title}]: {body}")
     return "\n".join(lines)
 
@@ -97,7 +99,7 @@ def _resolve_slot_text(
     if identifier == "char_description":
         parts = [f"角色名称：{char_name}（{char_title}）"]
         if system_persona.strip():
-            parts.append(expand_macros(system_persona.strip(), char_name, user_name))
+            parts.append(expand_macros(system_persona.strip(), char_name, user_name, persona=user_persona))
         return "【角色与酒馆设定】\n" + "\n".join(parts)
 
     if identifier == "user_persona":
@@ -110,7 +112,7 @@ def _resolve_slot_text(
             return ""
         return (
             "【静态区 · 常驻加载世界书】\n"
-            + _format_lore_lines(static_entries, char_name, user_name)
+            + _format_lore_lines(static_entries, char_name, user_name, user_persona)
         )
 
     if identifier == "status_bar_protocol":
@@ -122,7 +124,7 @@ def _resolve_slot_text(
         return (
             "【动态区 · 按需触发世界书设定】\n"
             "以下设定因本轮对话命中关键词而临时唤醒，请自然融入当前剧情演绎：\n"
-            + _format_lore_lines(dynamic_entries, char_name, user_name)
+            + _format_lore_lines(dynamic_entries, char_name, user_name, user_persona, dynamic=True)
         )
 
     if identifier == "dynamic_status":
@@ -145,6 +147,8 @@ def build_tavern_messages(
     current_affinity: int,
     candidate_lore_entries: List[Dict[str, Any]],
     history: List[Dict[str, str]],
+    raw_card_json: str = "",
+    memory_note: str = "",
     max_context_chars: int = 24000,
     preset: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, str]]:
@@ -207,6 +211,8 @@ def build_tavern_messages(
                 str(entry.get("content") or "").strip(),
                 char_name,
                 user_name,
+                persona=user_persona,
+                dynamic=seen_history_slot or inj_pos == 1,
             )
 
         if not text.strip():
@@ -219,12 +225,11 @@ def build_tavern_messages(
         else:
             suffix_messages.append({"role": role, "content": text.strip()})
 
+    if memory_note.strip():
+        _append_or_merge_prefix(prefix_messages, "system", "【本会话剧情记忆】\n" + memory_note.strip())
+
     # 历史消息清理 + 确定性分块截断
-    clean_history = [
-        {"role": item["role"], "content": item.get("content", "").strip()}
-        for item in history
-        if item.get("content", "").strip()
-    ]
+    clean_history = clean_prompt_history(history, filters=card_prompt_filters(raw_card_json))
     fixed_overhead = (
         sum(len(m["content"]) for m in prefix_messages)
         + sum(len(m["content"]) for m in suffix_messages)
