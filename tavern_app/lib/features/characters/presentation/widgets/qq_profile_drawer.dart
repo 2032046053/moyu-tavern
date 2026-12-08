@@ -34,12 +34,19 @@ class QqProfileSideDrawer extends ConsumerWidget {
       backgroundColor: Colors.transparent,
       elevation: 0,
       child: GlassSurface(
-        blur: prefs.glassBlur + 8,
-        color: tokens.surfaceElevated.withOpacityCompat(0.97),
+        enableBlur: false,
+        color: tokens.surfaceElevated.withOpacityCompat(0.98),
         borderRadius: const BorderRadius.only(
           topRight: Radius.circular(28),
           bottomRight: Radius.circular(28),
         ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacityCompat(tokens.isDark ? 0.42 : 0.16),
+            blurRadius: 24,
+            offset: const Offset(6, 0),
+          ),
+        ],
         child: DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
@@ -58,9 +65,10 @@ class QqProfileSideDrawer extends ConsumerWidget {
           child: Column(
           children: [
             // 1. 顶部无遮挡 B站风个性装扮动态头图（与下方抽屉自然羽化衔接，完整留白展示立绘）
-            SizedBox(
-              height: 256,
-              child: Stack(
+            RepaintBoundary(
+              child: SizedBox(
+                height: 256,
+                child: Stack(
                 fit: StackFit.expand,
                 children: [
                   if (prefs.customDrawerBannerUrl?.trim().isNotEmpty ?? false)
@@ -229,6 +237,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
                   ),
                 ],
               ),
+            ),
             ),
 
             // 2. 与抽屉底色融为一体的无边框个人信息区（点击编辑旅人人设）

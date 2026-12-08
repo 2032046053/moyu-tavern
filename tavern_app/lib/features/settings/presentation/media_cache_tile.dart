@@ -3,7 +3,12 @@ import '../../../core/portrait_cache.dart';
 import '../../../core/theme/tavern_theme.dart';
 
 class MediaCacheTile extends StatefulWidget {
-  const MediaCacheTile({super.key});
+  const MediaCacheTile({
+    super.key,
+    this.compact = false,
+  });
+
+  final bool compact;
 
   @override
   State<MediaCacheTile> createState() => _MediaCacheTileState();
@@ -53,13 +58,32 @@ class _MediaCacheTileState extends State<MediaCacheTile> {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     return ListTile(
-      leading: Icon(Icons.storage_rounded, color: tokens.primaryText),
-      title: Text('媒体缓存', style: TextStyle(color: tokens.primaryText)),
+      contentPadding: widget.compact ? EdgeInsets.zero : null,
+      dense: widget.compact,
+      leading: Icon(
+        Icons.storage_rounded,
+        color: widget.compact ? tokens.accent : tokens.primaryText,
+      ),
+      title: Text(
+        '媒体缓存',
+        style: TextStyle(
+          fontSize: widget.compact ? 14 : null,
+          fontWeight: widget.compact ? FontWeight.w600 : null,
+          color: tokens.primaryText,
+        ),
+      ),
       subtitle: Text(
         '${_bytes == null ? '图片、视频与 Live2D' : '${(_bytes! / 1048576).toStringAsFixed(1)} MiB'} · 上限 512 MiB',
-        style: TextStyle(color: tokens.secondaryText),
+        style: TextStyle(
+          fontSize: widget.compact ? 12 : null,
+          color: tokens.secondaryText,
+        ),
       ),
       trailing: TextButton(
+        style: TextButton.styleFrom(
+          foregroundColor: tokens.accent,
+          visualDensity: VisualDensity.compact,
+        ),
         onPressed: _clearing ? null : _clear,
         child: Text(_clearing ? '清理中…' : '清理'),
       ),

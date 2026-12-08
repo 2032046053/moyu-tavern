@@ -12,6 +12,7 @@ Widget _buildFlexibleImage({
   Alignment alignment = Alignment.center,
   double? width,
   double? height,
+  Animation<double>? opacity,
   required Widget fallback,
 }) {
   if (!isRenderableImageUrl(path)) {
@@ -29,6 +30,7 @@ Widget _buildFlexibleImage({
           height: height,
           fit: fit,
           alignment: alignment,
+          opacity: opacity,
           gaplessPlayback: true,
           errorBuilder: (_, __, ___) => fallback,
         );
@@ -46,6 +48,7 @@ Widget _buildFlexibleImage({
       height: height,
       fit: fit,
       alignment: alignment,
+      opacity: opacity,
       gaplessPlayback: true,
       errorBuilder: (_, __, ___) => fallback,
     );
@@ -58,6 +61,7 @@ Widget _buildFlexibleImage({
       height: height,
       fit: fit,
       alignment: alignment,
+      opacity: opacity,
       gaplessPlayback: true,
       errorBuilder: (_, __, ___) => fallback,
     );
@@ -69,6 +73,7 @@ Widget _buildFlexibleImage({
     height: height,
     fit: fit,
     alignment: alignment,
+    opacity: opacity,
     gaplessPlayback: true,
     errorBuilder: (_, __, ___) => fallback,
   );
@@ -84,9 +89,12 @@ class TavernPortraitImage extends StatelessWidget {
     this.portraitMeta,
     this.alignment = const Alignment(0, -0.35),
     this.fit = BoxFit.cover,
+    this.opacity = 1.0,
+    this.enableAnimation = true,
     this.enableVideo = true,
     this.enableLive2d = false,
     this.interactive = false,
+    this.allowWhenAnimationsDisabled = true,
     this.live2dController,
     this.fallbackColors = const [
       Color(0xFF1F163D),
@@ -100,9 +108,12 @@ class TavernPortraitImage extends StatelessWidget {
   final PortraitMediaMeta? portraitMeta;
   final Alignment alignment;
   final BoxFit fit;
+  final double opacity;
+  final bool enableAnimation;
   final bool enableVideo;
   final bool enableLive2d;
   final bool interactive;
+  final bool allowWhenAnimationsDisabled;
   final TavernLive2dController? live2dController;
   final List<Color> fallbackColors;
 
@@ -113,6 +124,24 @@ class TavernPortraitImage extends StatelessWidget {
   static const String crimsonPortrait = 'assets/portraits/crimson_umbrella.jpg';
   static const String sakuraBanner = 'assets/portraits/sakura_banner.jpg';
   static const String sakuraBannerAnimated = 'assets/portraits/sakura_banner.webp';
+
+  /// 将已升级为动态 WebP 的历史内置静态资源路径自动迁移至动态版本
+  static String normalizeBuiltInAsset(String raw) {
+    final clean = raw.trim();
+    if (clean == sakuraBanner) {
+      return sakuraBannerAnimated;
+    }
+    return clean;
+  }
+
+  /// 为已升级为动态 WebP 的内置资源返回轻量静态封面路径（供圆形小头像等场景复用）
+  static String? staticPosterForBuiltInAsset(String raw) {
+    final clean = raw.trim();
+    if (clean == sakuraBanner || clean == sakuraBannerAnimated) {
+      return sakuraBanner;
+    }
+    return null;
+  }
   static const String azureBanner = 'assets/portraits/azure_banner.jpg';
   static const String sweetMaidPortrait = 'assets/portraits/sweet_maid.jpg';
   static const String snowFoxPortrait = 'assets/portraits/snow_fox.jpg';
@@ -157,16 +186,27 @@ class TavernPortraitImage extends StatelessWidget {
     );
 
     final meta = portraitMeta ?? PortraitMediaMeta.empty;
-    final path = source?.trim() ?? '';
+    final rawPath = source?.trim() ?? '';
+    final path = enableAnimation
+        ? normalizeBuiltInAsset(rawPath)
+        : (staticPosterForBuiltInAsset(rawPath) ?? rawPath);
+    final rawMediaUrl = meta.mediaUrl.trim();
+    final mediaUrl = enableAnimation
+        ? normalizeBuiltInAsset(rawMediaUrl)
+        : (staticPosterForBuiltInAsset(rawMediaUrl) ?? rawMediaUrl);
     final effectiveCandidate = meta.modelJsonUrl.isNotEmpty
         ? meta.modelJsonUrl
-        : (meta.mediaUrl.isNotEmpty ? meta.mediaUrl : path);
+        : (mediaUrl.isNotEmpty ? mediaUrl : path);
     if (effectiveCandidate.isEmpty) return gradientFallback;
 
     final resolvedType = portraitType != null &&
             portraitType != PortraitMediaType.image
         ? portraitType!
         : PortraitMediaTypeExt.inferFromUrl(effectiveCandidate);
+
+    final clampedOpacity = opacity.clamp(0.0, 1.0);
+    final opacityAnim =
+        clampedOpacity < 0.999 ? AlwaysStoppedAnimation<double>(clampedOpacity) : null;
 
     final posterPath = meta.posterUrl.trim();
     final Widget posterOrGradient = posterPath.isNotEmpty &&
@@ -175,6 +215,7 @@ class TavernPortraitImage extends StatelessWidget {
             path: posterPath,
             fit: fit,
             alignment: alignment,
+            opacity: opacityAnim,
             fallback: gradientFallback,
           )
         : gradientFallback;
@@ -246,13 +287,30 @@ class TavernPortraitImage extends StatelessWidget {
     }
 
     // 静态图片与循环动图（WebP / GIF / APNG）由 Flutter Image 原生解码并自动循环播放
-    final imagePath = path.isNotEmpty ? path : meta.mediaUrl;
-    return _buildFlexibleImage(
+    final imagePath = path.isNotEmpty ? path : mediaUrl;
+    Widget imageWidget = _buildFlexibleImage(
       path: imagePath,
       fit: fit,
       alignment: alignment,
+      opacity: opacityAnim,
       fallback: gradientFallback,
     );
+
+    if (resolvedType == PortraitMediaType.animatedImage && enableAnimation) {
+      // 加固：Android 开启「移除动画」或「过渡动画缩放=0」时，Flutter Image 默认会把动态 WebP/GIF
+      // 暂停在首帧；局部覆写 disableAnimations=false 确保用户主动启用的动态立绘与主题正常循环播放
+      final mq = MediaQuery.maybeOf(context);
+      if (allowWhenAnimationsDisabled && mq != null && mq.disableAnimations) {
+        imageWidget = MediaQuery(
+          data: mq.copyWith(disableAnimations: false),
+          child: imageWidget,
+        );
+      }
+      // 隔离动图每帧纹理刷新，避免触发父级遮罩与前景文案重复光栅化
+      imageWidget = RepaintBoundary(child: imageWidget);
+    }
+
+    return imageWidget;
   }
 }
 

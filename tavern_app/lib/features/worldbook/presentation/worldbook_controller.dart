@@ -6,6 +6,7 @@ import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
+import '../../characters/domain/portrait_media.dart';
 import '../domain/worldbook_package.dart';
 
 const List<WorldbookPackageModel> _initialWorldbooks = [
@@ -15,7 +16,7 @@ const List<WorldbookPackageModel> _initialWorldbooks = [
     author: '墨屿馆长',
     summary:
         '收录地下Livehouse演出生态、乐队排练日常、幕后庆功宴事件与专属好感演出彩蛋，下载即可解锁配套新角色「星野 奏」！',
-    coverAsset: TavernPortraitImage.sakuraBanner,
+    coverAsset: TavernPortraitImage.sakuraBannerAnimated,
     accentColor: Color(0xFFFB7299),
     tags: ['附赠新角色', '都市偶像', '轻喜剧', '音律'],
     downloadsCount: 1286,
@@ -51,7 +52,14 @@ const List<WorldbookPackageModel> _initialWorldbooks = [
       lorebookCount: 3,
       lastMessagePreview: '刚才第一首歌的副歌，你有没有认真听？',
       lastActiveLabel: '世界书解锁',
-      portraitAssetOrUrl: TavernPortraitImage.sakuraBanner,
+      portraitAssetOrUrl: TavernPortraitImage.sakuraBannerAnimated,
+      portraitType: PortraitMediaType.animatedImage,
+      portraitMeta: PortraitMediaMeta(
+        mediaUrl: TavernPortraitImage.sakuraBannerAnimated,
+        posterUrl: TavernPortraitImage.sakuraBanner,
+        format: 'webp',
+        loop: true,
+      ),
     ),
   ),
   WorldbookPackageModel(
@@ -221,6 +229,14 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     CharacterCardModel? bundled;
     if (j['bundledCharacter'] is Map<String, dynamic>) {
       final bc = j['bundledCharacter'] as Map<String, dynamic>;
+      final rawBundledPortrait = (bc['portrait_url'] ?? '').toString().trim();
+      final resolvedBundledPortrait = rawBundledPortrait.isEmpty
+          ? TavernPortraitImage.sakuraBannerAnimated
+          : TavernPortraitImage.normalizeBuiltInAsset(rawBundledPortrait);
+      final bundledPoster =
+          TavernPortraitImage.staticPosterForBuiltInAsset(resolvedBundledPortrait);
+      final bundledType =
+          PortraitMediaTypeExt.inferFromUrl(resolvedBundledPortrait);
       bundled = CharacterCardModel(
         id: (bc['id'] ?? 'wb_char_${j['id']}').toString(),
         name: (bc['name'] ?? '配套角色').toString(),
@@ -237,19 +253,31 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
         lorebookCount: entries.length,
         lastMessagePreview: (bc['tagline'] ?? '').toString(),
         lastActiveLabel: '世界书解锁',
-        portraitAssetOrUrl: (bc['portrait_url'] ?? '').toString().isEmpty
-            ? TavernPortraitImage.sakuraBanner
-            : bc['portrait_url'].toString(),
+        portraitAssetOrUrl: resolvedBundledPortrait,
+        portraitType: bundledType,
+        portraitMeta: bundledType == PortraitMediaType.animatedImage
+            ? PortraitMediaMeta(
+                mediaUrl: resolvedBundledPortrait,
+                posterUrl: bundledPoster ?? '',
+                format: PortraitMediaTypeExt.inferFormatFromUrl(
+                  resolvedBundledPortrait,
+                ),
+                loop: true,
+              )
+            : PortraitMediaMeta.empty,
       );
     }
 
     final cover = (j['coverUrl'] ?? '').toString().trim();
+    final resolvedCover = cover.isEmpty
+        ? TavernPortraitImage.sakuraBannerAnimated
+        : TavernPortraitImage.normalizeBuiltInAsset(cover);
     return WorldbookPackageModel(
       id: (j['id'] ?? '').toString(),
       title: (j['title'] ?? '未命名世界书').toString(),
       author: (j['author'] ?? '墨屿馆长').toString(),
       summary: (j['summary'] ?? '').toString(),
-      coverAsset: cover.isEmpty ? TavernPortraitImage.sakuraBanner : cover,
+      coverAsset: resolvedCover,
       accentColor: parseHexColor((j['accentHex'] ?? '#FB7299').toString()),
       tags: tags,
       entries: entries,
@@ -361,7 +389,7 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
       title: title,
       author: ref.read(authControllerProvider).user?.nickname ?? '旅人',
       summary: summary,
-      coverAsset: TavernPortraitImage.sakuraBanner,
+      coverAsset: TavernPortraitImage.sakuraBannerAnimated,
       accentColor: const Color(0xFF8B5CF6),
       tags: const ['个人导入', 'SillyTavern 兼容'],
       entries: List.unmodifiable(entries),

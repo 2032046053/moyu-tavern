@@ -1,8 +1,9 @@
 import 'package:file_picker/file_picker.dart';
-import '../../../core/network/tavern_api_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/ios_pwa_install_guide.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
@@ -234,7 +235,11 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
       bottomNavigationBar: _ThemedBottomNavBar(
         currentIndex: _activeTabIndex,
         blur: prefs.glassBlur,
-        onTap: (idx) => setState(() => _activeTabIndex = idx),
+        onTap: (idx) {
+          if (idx == _activeTabIndex) return;
+          HapticFeedback.selectionClick();
+          setState(() => _activeTabIndex = idx);
+        },
       ),
       body: Stack(
         fit: StackFit.expand,
@@ -354,14 +359,23 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                 // 仅在 iOS 浏览器（尚未添加到主屏幕）时展示轻量安装引导条
                 const IosPwaInstallBanner(),
 
-                // 子页面主体切换
+                // 子页面主体切换（保留各 Tab 滚动位置，并暂停离屏 Tab 的粒子/动图 Ticker 显著降低 GPU 与电量消耗）
                 Expanded(
                   child: IndexedStack(
                     index: _activeTabIndex,
                     children: [
-                      _buildShelfTabBody(context, prefs),
-                      const WorldbookLibraryView(),
-                      const ThemeGarbStoreView(),
+                      _TabKeepAliveSlot(
+                        active: _activeTabIndex == 0,
+                        child: _buildShelfTabBody(context, prefs),
+                      ),
+                      _TabKeepAliveSlot(
+                        active: _activeTabIndex == 1,
+                        child: const WorldbookLibraryView(),
+                      ),
+                      _TabKeepAliveSlot(
+                        active: _activeTabIndex == 2,
+                        child: const ThemeGarbStoreView(),
+                      ),
                     ],
                   ),
                 ),
@@ -397,7 +411,10 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
     }).toList();
 
     return CustomScrollView(
-      physics: const BouncingScrollPhysics(),
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      ),
+      cacheExtent: 640,
       slivers: [
         // 搜索框
         SliverToBoxAdapter(
@@ -456,47 +473,22 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
           ),
         ),
 
-        // 标签横向筛选栏
+        // 标签横向筛选栏（与世界书库、装扮页共用统一圆角胶囊样式）
         SliverToBoxAdapter(
           child: SizedBox(
-            height: 36,
+            height: 34,
             child: ListView.separated(
               padding: const EdgeInsets.symmetric(horizontal: 18),
               scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
               itemCount: allTags.length,
               separatorBuilder: (_, __) => const SizedBox(width: 8),
               itemBuilder: (context, index) {
                 final tag = allTags.elementAt(index);
-                final isSelected = tag == _selectedTag;
-                return GestureDetector(
+                return TavernFilterPill(
+                  label: tag,
+                  selected: tag == _selectedTag,
                   onTap: () => setState(() => _selectedTag = tag),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 13,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? tokens.accent
-                          : tokens.surfaceGlass,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: isSelected ? tokens.accent : tokens.glassBorder,
-                      ),
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      tag,
-                      style: TextStyle(
-                        fontSize: 12.2,
-                        fontWeight:
-                            isSelected ? FontWeight.w700 : FontWeight.w500,
-                        color:
-                            isSelected ? Colors.white : tokens.primaryText,
-                      ),
-                    ),
-                  ),
                 );
               },
             ),
@@ -622,42 +614,42 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
           ),
         ),
 
-        // 2. 顶部 265px 二次元装扮主题插画横幅（向下羽化融入背景）
+        // 2. 顶部 265px 二次元装扮主题插画横幅（原生 opacity 避免 Opacity 离屏 saveLayer 开销）
         Positioned(
           top: 0,
           left: 0,
           right: 0,
           height: 265,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Opacity(
-                opacity: tokens.isDark ? 0.42 : 0.34,
-                child: TavernPortraitImage(
+          child: RepaintBoundary(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                TavernPortraitImage(
                   source: preset.bannerAsset,
+                  opacity: tokens.isDark ? 0.42 : 0.34,
                   enableVideo: true,
                   enableLive2d: true,
                   interactive: false,
                   alignment: const Alignment(0, -0.45),
                 ),
-              ),
-              IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      stops: const [0.0, 0.45, 1.0],
-                      colors: [
-                        tokens.scaffoldBg.withOpacityCompat(0.10),
-                        tokens.scaffoldBg.withOpacityCompat(0.58),
-                        tokens.scaffoldBg,
-                      ],
+                IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: const [0.0, 0.45, 1.0],
+                        colors: [
+                          tokens.scaffoldBg.withOpacityCompat(0.10),
+                          tokens.scaffoldBg.withOpacityCompat(0.58),
+                          tokens.scaffoldBg,
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
 
@@ -840,11 +832,14 @@ class _CharacterPortraitCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
 
-    return GestureDetector(
-      onTap: onTap,
-      onLongPress: onLongPress,
-      child: Container(
-        height: 248,
+    return RepaintBoundary(
+      child: TavernPressScale(
+        pressedScale: 0.982,
+        child: GestureDetector(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: Container(
+            height: 248,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(24),
           border: Border.all(
@@ -1048,23 +1043,32 @@ class _CharacterPortraitCard extends StatelessWidget {
               right: 12,
               bottom: 12,
               child: GlassSurface(
-                blur: blur,
-                color: Colors.black.withOpacityCompat(0.48),
-                borderColor: Colors.white.withOpacityCompat(0.22),
+                enableBlur: false,
+                color: Colors.black.withOpacityCompat(0.60),
+                borderColor: Colors.white.withOpacityCompat(0.24),
                 borderRadius: BorderRadius.circular(18),
-                padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Row(
                       children: [
-                        Text(
-                          character.name,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
+                        Flexible(
+                          flex: 0,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 148),
+                            child: Text(
+                              character.name,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 17.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -1080,22 +1084,23 @@ class _CharacterPortraitCard extends StatelessWidget {
                             ),
                           ),
                         ),
+                        const SizedBox(width: 4),
                         Icon(
                           Icons.arrow_forward_ios_rounded,
-                          size: 14,
-                          color: Colors.white.withOpacityCompat(0.8),
+                          size: 13.5,
+                          color: Colors.white.withOpacityCompat(0.82),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 5),
+                    const SizedBox(height: 4),
                     Text(
                       character.tagline,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 12.4,
                         height: 1.38,
-                        color: Colors.white.withOpacityCompat(0.88),
+                        color: Colors.white.withOpacityCompat(0.90),
                       ),
                     ),
                   ],
@@ -1104,6 +1109,32 @@ class _CharacterPortraitCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    ),
+    ),
+    );
+  }
+}
+
+/// 首页底部 Tab 保活插槽：暂停离屏 Tab 的 Ticker 动画，同时在切换时提供轻盈淡入过渡
+class _TabKeepAliveSlot extends StatelessWidget {
+  const _TabKeepAliveSlot({
+    required this.active,
+    required this.child,
+  });
+
+  final bool active;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TickerMode(
+      enabled: active,
+      child: AnimatedOpacity(
+        opacity: active ? 1.0 : 0.0,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+        child: child,
       ),
     );
   }

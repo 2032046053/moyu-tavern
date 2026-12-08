@@ -73,19 +73,21 @@ class PortraitBackdrop extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // 1. 全屏背景层（支持静态图 / 动态 WebP / GIF / 循环 MP4 / Live2D）
-        TavernPortraitImage(
-          source: imageSource,
-          portraitType: activeType,
-          portraitMeta: activeMeta,
-          enableVideo: true,
-          enableLive2d: true,
-          interactive: activeMeta.interactive,
-          live2dController: live2dController,
-          alignment: hasCustomBg
-              ? Alignment.center
-              : const Alignment(0, -0.30),
-          fallbackColors: character.themeColors,
+        // 1. 全屏背景层（支持静态图 / 动态 WebP / GIF / 循环 MP4 / Live2D，独立重绘边界与聊天流解耦）
+        RepaintBoundary(
+          child: TavernPortraitImage(
+            source: imageSource,
+            portraitType: activeType,
+            portraitMeta: activeMeta,
+            enableVideo: true,
+            enableLive2d: true,
+            interactive: activeMeta.interactive,
+            live2dController: live2dController,
+            alignment: hasCustomBg
+                ? Alignment.center
+                : const Alignment(0, -0.30),
+            fallbackColors: character.themeColors,
+          ),
         ),
 
         // 2. 柔化渐变可读性遮罩（可在设置与右侧抽屉实时调节浓度）

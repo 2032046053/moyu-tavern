@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../characters/domain/portrait_media.dart';
 import '../domain/worldbook_package.dart';
 import 'worldbook_controller.dart';
 
@@ -357,28 +358,34 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
             : '全部书库 (${sectionBooks.length})';
 
     return CustomScrollView(
-      physics: const BouncingScrollPhysics(),
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      ),
+      cacheExtent: 640,
       slivers: [
-        // 顶部书库筛选栏（上架已收口至网页版馆长管理后台）
+        // 顶部书库筛选栏（与酒馆书架、装扮中心统一为单行紧凑圆角胶囊，防窄屏溢出）
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 6, 18, 12),
-            child: Row(
-              children: [
-                ChoiceChip(
-                  label: Text(sectionChipLabel),
-                  selected: !_onlyOwned,
-                  selectedColor: tokens.accent.withOpacityCompat(0.24),
-                  onSelected: (_) => setState(() => _onlyOwned = false),
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: Text('账号已领 ($ownedCount)'),
-                  selected: _onlyOwned,
-                  selectedColor: tokens.accent.withOpacityCompat(0.24),
-                  onSelected: (_) => setState(() => _onlyOwned = true),
-                ),
-              ],
+            padding: const EdgeInsets.fromLTRB(18, 4, 18, 10),
+            child: SingleChildScrollView(
+              key: const Key('worldbook_filter_bar'),
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              child: Row(
+                children: [
+                  TavernFilterPill(
+                    label: sectionChipLabel,
+                    selected: !_onlyOwned,
+                    onTap: () => setState(() => _onlyOwned = false),
+                  ),
+                  const SizedBox(width: 8),
+                  TavernFilterPill(
+                    label: '账号已领 ($ownedCount)',
+                    selected: _onlyOwned,
+                    onTap: () => setState(() => _onlyOwned = true),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -386,7 +393,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
         // 搜索栏
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
             child: GlassSurface(
               blur: 12,
               borderRadius: BorderRadius.circular(14),
@@ -420,6 +427,18 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                         ),
                       ),
                     ),
+                    if (_searchQuery.isNotEmpty)
+                      GestureDetector(
+                        onTap: () {
+                          _searchCtrl.clear();
+                          setState(() => _searchQuery = '');
+                        },
+                        child: Icon(
+                          Icons.cancel_rounded,
+                          size: 16,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -431,11 +450,36 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
         if (books.isEmpty)
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.only(top: 56),
+              padding: const EdgeInsets.fromLTRB(28, 60, 28, 24),
               child: Center(
-                child: Text(
-                  _onlyOwned ? '当前账号暂未下载任何世界书，快去免费领取吧' : '暂无匹配的世界书',
-                  style: TextStyle(fontSize: 13.5, color: tokens.secondaryText),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 52,
+                      height: 52,
+                      decoration: BoxDecoration(
+                        color: tokens.accent.withOpacityCompat(0.12),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        _onlyOwned
+                            ? Icons.auto_stories_outlined
+                            : Icons.search_off_rounded,
+                        size: 26,
+                        color: tokens.accent,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      _onlyOwned ? '当前账号暂未下载任何世界书，快去免费领取吧' : '暂无匹配的世界书',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -501,156 +545,224 @@ class _WorldbookCardItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final isDynamicCover =
+        PortraitMediaTypeExt.inferFromUrl(book.coverAsset).isDynamic;
 
-    return GlassSurface(
-      blur: blur,
-      borderRadius: BorderRadius.circular(20),
-      padding: const EdgeInsets.all(13),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTapDetail,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 左侧立绘书封
-            ClipRRect(
-              borderRadius: BorderRadius.circular(13),
-              child: SizedBox(
-                width: 84,
-                height: 114,
-                child: Stack(
-                  fit: StackFit.expand,
+    return RepaintBoundary(
+      child: TavernPressScale(
+        pressedScale: 0.984,
+        child: Container(
+          decoration: BoxDecoration(
+            color: tokens.surfaceElevated,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: isOwned
+                  ? book.accentColor.withOpacityCompat(0.38)
+                  : tokens.glassBorder,
+              width: 0.9,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacityCompat(tokens.isDark ? 0.22 : 0.055),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: onTapDetail,
+              child: Padding(
+                padding: const EdgeInsets.all(13),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    TavernPortraitImage(
-                      source: book.coverAsset,
-                      alignment: const Alignment(0, -0.35),
+                    // 左侧立绘书封
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(13),
+                      child: SizedBox(
+                        width: 82,
+                        height: 112,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            TavernPortraitImage(
+                              source: book.coverAsset,
+                              alignment: const Alignment(0, -0.35),
+                            ),
+                            if (isDynamicCover)
+                              Positioned(
+                                top: 5,
+                                right: 5,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5.5,
+                                    vertical: 1.8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: book.accentColor
+                                        .withOpacityCompat(0.90),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: const Text(
+                                    '动态',
+                                    style: TextStyle(
+                                      fontSize: 9,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            Positioned(
+                              left: 5,
+                              bottom: 5,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withOpacityCompat(0.62),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '${book.entries.length} 词条',
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    Positioned(
-                      left: 5,
-                      bottom: 5,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withOpacityCompat(0.62),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          '${book.entries.length} 词条',
-                          style: const TextStyle(
-                            fontSize: 10,
-                            color: Colors.white,
-                            fontWeight: FontWeight.w600,
+                    const SizedBox(width: 12),
+
+                    // 右侧详情与免费下载按钮
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            book.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.primaryText,
+                            ),
                           ),
-                        ),
+                          const SizedBox(height: 4),
+                          Text(
+                            book.summary,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.38,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 5,
+                            runSpacing: 4,
+                            children: book.tags.take(3).map((t) {
+                              return Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6.5,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color:
+                                      book.accentColor.withOpacityCompat(0.14),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  t,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: book.accentColor,
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                          const SizedBox(height: 9),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.downloading_rounded,
+                                size: 13,
+                                color: tokens.secondaryText,
+                              ),
+                              const SizedBox(width: 3),
+                              Expanded(
+                                child: Text(
+                                  '${book.downloadsCount} 旅人已领',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(minHeight: 30),
+                                child: FilledButton(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: isOwned
+                                        ? tokens.primaryText
+                                            .withOpacityCompat(0.12)
+                                        : book.accentColor,
+                                    foregroundColor: isOwned
+                                        ? tokens.secondaryText
+                                        : Colors.white,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 11,
+                                      vertical: 4,
+                                    ),
+                                    minimumSize: const Size(0, 30),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                  ),
+                                  onPressed: isOwned ? onTapDetail : onDownload,
+                                  child: Text(
+                                    isOwned ? '✓ 已入库' : '免费下载',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: const TextStyle(
+                                      fontSize: 11.8,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
               ),
             ),
-            const SizedBox(width: 13),
-
-            // 右侧详情与免费下载按钮
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    book.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
-                      color: tokens.primaryText,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    book.summary,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.2,
-                      height: 1.38,
-                      color: tokens.secondaryText,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 5,
-                    runSpacing: 4,
-                    children: book.tags.take(3).map((t) {
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6.5,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: book.accentColor.withOpacityCompat(0.14),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          t,
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                            color: book.accentColor,
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                  const SizedBox(height: 9),
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.downloading_rounded,
-                        size: 13,
-                        color: tokens.secondaryText,
-                      ),
-                      const SizedBox(width: 3),
-                      Text(
-                        '${book.downloadsCount} 旅人已领',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: tokens.secondaryText,
-                        ),
-                      ),
-                      const Spacer(),
-                      SizedBox(
-                        height: 30,
-                        child: FilledButton(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: isOwned
-                                ? tokens.primaryText.withOpacityCompat(0.12)
-                                : book.accentColor,
-                            foregroundColor:
-                                isOwned ? tokens.secondaryText : Colors.white,
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                          ),
-                          onPressed: isOwned ? onTapDetail : onDownload,
-                          child: Text(
-                            isOwned ? '✓ 已入库' : '免费下载',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );

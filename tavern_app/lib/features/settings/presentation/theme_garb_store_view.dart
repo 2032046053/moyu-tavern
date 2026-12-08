@@ -59,7 +59,10 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
               ];
 
     return ListView(
-      physics: const BouncingScrollPhysics(),
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      ),
+      cacheExtent: 640,
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 28),
       children: [
         Padding(
@@ -121,13 +124,10 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
               children: [
                 for (var i = 0; i < categoryItems.length; i++) ...[
                   if (i > 0) const SizedBox(width: 8),
-                  _GarbCategoryPill(
+                  TavernFilterPill(
                     label: categoryItems[i].label,
                     selected: activeCategory == categoryItems[i].key,
                     accent: activeTokens.accent,
-                    surfaceGlass: activeTokens.surfaceGlass,
-                    glassBorder: activeTokens.glassBorder,
-                    primaryText: activeTokens.primaryText,
                     onTap: () => setState(
                       () => _manualCategory = categoryItems[i].key,
                     ),
@@ -189,10 +189,13 @@ class _GarbSkinCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final currentTokens = context.tavernTokens;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: currentTokens.surfaceElevated,
-        borderRadius: BorderRadius.circular(22),
+    return RepaintBoundary(
+      child: TavernPressScale(
+        pressedScale: 0.985,
+        child: Container(
+          decoration: BoxDecoration(
+            color: currentTokens.surfaceElevated,
+            borderRadius: BorderRadius.circular(22),
         border: Border.all(
           color: isEquipped ? previewTokens.accent : currentTokens.glassBorder,
           width: isEquipped ? 1.5 : 0.85,
@@ -429,58 +432,8 @@ class _GarbSkinCard extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _GarbCategoryPill extends StatelessWidget {
-  const _GarbCategoryPill({
-    required this.label,
-    required this.selected,
-    required this.accent,
-    required this.surfaceGlass,
-    required this.glassBorder,
-    required this.primaryText,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final Color accent;
-  final Color surfaceGlass;
-  final Color glassBorder;
-  final Color primaryText;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        constraints: const BoxConstraints(minHeight: 30),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-        decoration: BoxDecoration(
-          color: selected ? accent : surfaceGlass,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: selected ? accent : glassBorder,
-            width: 0.9,
-          ),
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          label,
-          maxLines: 1,
-          softWrap: false,
-          style: TextStyle(
-            fontSize: 12,
-            height: 1.15,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? Colors.white : primaryText,
-          ),
-        ),
-      ),
+    ),
+    ),
     );
   }
 }

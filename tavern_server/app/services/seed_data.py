@@ -85,7 +85,7 @@ def seed_defaults_if_empty(db: Session) -> None:
                 title="音律联觉 · 地下乐队偶像企划书",
                 author_name="墨屿馆长",
                 summary="收录地下Livehouse演出生态、乐队排练日常、幕后庆功宴事件与专属好感演出彩蛋，免费下载即可解锁配套新角色「星野 奏」！",
-                cover_url="assets/portraits/sakura_banner.jpg",
+                cover_url="assets/portraits/sakura_banner.webp",
                 accent_hex="#FB7299",
                 tags_json=json.dumps(["附赠新角色", "都市偶像", "轻喜剧", "音律"], ensure_ascii=False),
                 entries_json=json.dumps(
@@ -122,7 +122,7 @@ def seed_defaults_if_empty(db: Session) -> None:
                         "initial_location": "Livehouse 后台休息室",
                         "initial_affinity": 68,
                         "accent_hex": "#FB7299",
-                        "portrait_url": "assets/portraits/sakura_banner.jpg",
+                        "portrait_url": "assets/portraits/sakura_banner.webp",
                     },
                     ensure_ascii=False,
                 ),

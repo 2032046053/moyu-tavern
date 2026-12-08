@@ -74,9 +74,11 @@ class ChatMessageItem extends StatelessWidget {
       );
     }
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-      child: content,
+    return RepaintBoundary(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        child: content,
+      ),
     );
   }
 
@@ -137,16 +139,19 @@ class ChatMessageItem extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 7),
-              Text(
-                characterName,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: accentColor,
-                  letterSpacing: 0.4,
+              Expanded(
+                child: Text(
+                  characterName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: accentColor,
+                    letterSpacing: 0.4,
+                  ),
                 ),
               ),
-              const Spacer(),
               if (isLatestAssistant && !message.isStreaming)
                 _BranchIndicator(
                   activeIndex: message.activeBranchIndex,
@@ -221,14 +226,23 @@ class ChatMessageItem extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: Colors.white.withOpacityCompat(0.92),
-                        shadows: const [
-                          Shadow(
-                            blurRadius: 6,
-                            color: Color(0xBB000000),
-                            offset: Offset(0, 1),
-                          ),
-                        ],
+                        color: tokens.isDark
+                            ? Colors.white.withOpacityCompat(0.92)
+                            : tokens.primaryText,
+                        shadows: tokens.isDark
+                            ? const [
+                                Shadow(
+                                  blurRadius: 6,
+                                  color: Color(0xBB000000),
+                                  offset: Offset(0, 1),
+                                ),
+                              ]
+                            : [
+                                Shadow(
+                                  blurRadius: 6,
+                                  color: tokens.scaffoldBg.withOpacityCompat(0.95),
+                                ),
+                              ],
                       ),
                     ),
                   ),

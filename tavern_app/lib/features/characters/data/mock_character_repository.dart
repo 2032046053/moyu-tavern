@@ -120,17 +120,33 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
         ? rawColors.map((c) => parseHexColor(c.toString())).toList()
         : const [Color(0xFF1F163D), Color(0xFF392363), Color(0xFF12182D)];
 
-    var portrait = (j['portraitUrl'] ?? '').toString().trim();
+    var portrait = TavernPortraitImage.normalizeBuiltInAsset(
+      (j['portraitUrl'] ?? '').toString().trim(),
+    );
     final rawMeta = j['portraitMeta'] is Map<String, dynamic>
         ? j['portraitMeta'] as Map<String, dynamic>
         : null;
-    final portraitMeta = PortraitMediaMeta.fromJson(rawMeta);
-    final portraitType = PortraitMediaTypeExt.fromApiValue(
+    var portraitMeta = PortraitMediaMeta.fromJson(rawMeta);
+    final staticPoster = TavernPortraitImage.staticPosterForBuiltInAsset(portrait);
+    var portraitType = PortraitMediaTypeExt.fromApiValue(
       j['portraitType']?.toString(),
       fallbackUrl: portraitMeta.modelJsonUrl.isNotEmpty
           ? portraitMeta.modelJsonUrl
           : (portraitMeta.mediaUrl.isNotEmpty ? portraitMeta.mediaUrl : portrait),
     );
+    // 历史库中「星野 奏」等使用 sakura_banner.jpg 的角色自动升级为动态 WebP，并保留静态封面供头像复用
+    if (portrait == TavernPortraitImage.sakuraBannerAnimated &&
+        portraitType == PortraitMediaType.image) {
+      portraitType = PortraitMediaType.animatedImage;
+      if (portraitMeta.isEmpty) {
+        portraitMeta = PortraitMediaMeta(
+          mediaUrl: portrait,
+          posterUrl: staticPoster ?? '',
+          format: 'webp',
+          loop: true,
+        );
+      }
+    }
     if (portrait.startsWith('/uploads/')) {
       portrait = '${TavernApiClient.instance.baseUrl}$portrait';
     } else if (portrait.isEmpty && portraitType == PortraitMediaType.image) {

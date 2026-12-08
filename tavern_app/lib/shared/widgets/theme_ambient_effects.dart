@@ -73,21 +73,25 @@ class _ThemeAmbientOverlayState extends State<ThemeAmbientOverlay>
     if (widget.effectType == ThemeAmbientEffectType.none) {
       return const SizedBox.shrink();
     }
-    return IgnorePointer(
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          return CustomPaint(
-            painter: _AmbientParticlePainter(
-              progress: _controller.value,
-              effectType: widget.effectType,
-              primaryColor: widget.primaryColor,
-              secondaryColor: widget.secondaryColor,
-              particleCount: widget.particleCount,
-              isDark: widget.isDark,
-            ),
-          );
-        },
+    return RepaintBoundary(
+      child: IgnorePointer(
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, _) {
+            return CustomPaint(
+              isComplex: true,
+              willChange: true,
+              painter: _AmbientParticlePainter(
+                progress: _controller.value,
+                effectType: widget.effectType,
+                primaryColor: widget.primaryColor,
+                secondaryColor: widget.secondaryColor,
+                particleCount: widget.particleCount,
+                isDark: widget.isDark,
+              ),
+            );
+          },
+        ),
       ),
     );
   }

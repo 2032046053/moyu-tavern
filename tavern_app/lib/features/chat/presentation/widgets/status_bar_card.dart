@@ -32,11 +32,11 @@ class _StatusBarCardState extends State<StatusBarCard> {
       child: GestureDetector(
         onTap: () => setState(() => _expanded = !_expanded),
         child: GlassSurface(
-          blur: widget.blur * 0.75,
+          enableBlur: false,
           borderRadius: BorderRadius.circular(14),
           color: tokens.isDark
-              ? Colors.black.withOpacityCompat(0.30)
-              : tokens.surfaceElevated.withOpacityCompat(0.88),
+              ? Colors.black.withOpacityCompat(0.32)
+              : tokens.surfaceElevated.withOpacityCompat(0.86),
           borderColor: widget.accentColor.withOpacityCompat(0.28),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           child: Column(
@@ -51,14 +51,23 @@ class _StatusBarCardState extends State<StatusBarCard> {
                     color: widget.accentColor,
                   ),
                   const SizedBox(width: 4),
-                  Text(
-                    status.timeText,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: tokens.secondaryText,
+                  Flexible(
+                    flex: 0,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 88),
+                      child: Text(
+                        status.timeText,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Icon(
                     Icons.place_outlined,
                     size: 13,
@@ -130,17 +139,13 @@ class _StatusBarCardState extends State<StatusBarCard> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Text(
-                            '当前心境：${status.mood}',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: tokens.primaryText,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
+                      Text(
+                        '当前心境：${status.mood}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: tokens.primaryText,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                       const SizedBox(height: 6),
                       ClipRRect(

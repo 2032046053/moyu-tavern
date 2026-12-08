@@ -26,6 +26,36 @@ class _RouterRefreshNotifier extends ChangeNotifier {
   }
 }
 
+CustomTransitionPage<void> _smoothSlidePage({
+  required LocalKey key,
+  required Widget child,
+  Offset beginOffset = const Offset(0.045, 0),
+}) {
+  return CustomTransitionPage<void>(
+    key: key,
+    child: child,
+    transitionDuration: const Duration(milliseconds: 240),
+    reverseTransitionDuration: const Duration(milliseconds: 200),
+    transitionsBuilder: (context, animation, secondaryAnimation, child) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      );
+      return FadeTransition(
+        opacity: curved,
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: beginOffset,
+            end: Offset.zero,
+          ).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
 final appRouterProvider = Provider<GoRouter>((ref) {
   final refreshNotifier = _RouterRefreshNotifier(ref);
   ref.onDispose(refreshNotifier.dispose);
@@ -60,36 +90,52 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/settings',
         name: 'settings',
-        builder: (context, state) => const AppSettingsScreen(),
+        pageBuilder: (context, state) => _smoothSlidePage(
+          key: state.pageKey,
+          child: const AppSettingsScreen(),
+        ),
       ),
       GoRoute(
         path: '/guide',
         name: 'guide',
-        builder: (context, state) => const NewPlayerGuideScreen(),
+        pageBuilder: (context, state) => _smoothSlidePage(
+          key: state.pageKey,
+          child: const NewPlayerGuideScreen(),
+        ),
       ),
       GoRoute(
         path: '/wallet',
         name: 'wallet',
-        builder: (context, state) => const WalletScreen(),
+        pageBuilder: (context, state) => _smoothSlidePage(
+          key: state.pageKey,
+          child: const WalletScreen(),
+        ),
       ),
       GoRoute(
         path: '/presets',
         name: 'presets',
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final charId = state.uri.queryParameters['characterId'];
           final presetId = state.uri.queryParameters['presetId'];
-          return PresetManagerScreen(
-            characterId: charId,
-            initialPresetId: presetId,
+          return _smoothSlidePage(
+            key: state.pageKey,
+            child: PresetManagerScreen(
+              characterId: charId,
+              initialPresetId: presetId,
+            ),
           );
         },
       ),
       GoRoute(
         path: '/import-worldbook',
         name: 'import_worldbook',
-        builder: (context, state) {
+        pageBuilder: (context, state) {
           final charId = state.uri.queryParameters['characterId'];
-          return ImportWorldbookScreen(initialBindCharacterId: charId);
+          return _smoothSlidePage(
+            key: state.pageKey,
+            child: ImportWorldbookScreen(initialBindCharacterId: charId),
+            beginOffset: const Offset(0, 0.05),
+          );
         },
       ),
       GoRoute(
@@ -99,30 +145,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           final autoOpenImport =
               state.uri.queryParameters['import'] == '1';
           final editingCharId = state.uri.queryParameters['edit'];
-          return CustomTransitionPage<void>(
+          return _smoothSlidePage(
             key: state.pageKey,
             child: CreateTavernScreen(
               autoOpenJsonImport: autoOpenImport,
               editingCharacterId: editingCharId,
             ),
-            transitionDuration: const Duration(milliseconds: 260),
-            transitionsBuilder:
-                (context, animation, secondaryAnimation, child) {
-              final curved = CurvedAnimation(
-                parent: animation,
-                curve: Curves.easeOutCubic,
-              );
-              return FadeTransition(
-                opacity: curved,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: const Offset(0, 0.06),
-                    end: Offset.zero,
-                  ).animate(curved),
-                  child: child,
-                ),
-              );
-            },
+            beginOffset: const Offset(0, 0.055),
           );
         },
       ),
@@ -131,27 +160,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: 'chat',
         pageBuilder: (context, state) {
           final characterId = state.pathParameters['characterId'] ?? '';
-          return CustomTransitionPage<void>(
+          return _smoothSlidePage(
             key: state.pageKey,
             child: ChatScreen(characterId: characterId),
-            transitionDuration: const Duration(milliseconds: 260),
-            transitionsBuilder:
-                (context, animation, secondaryAnimation, child) {
-              final curved = CurvedAnimation(
-                parent: animation,
-                curve: Curves.easeOutCubic,
-              );
-              return FadeTransition(
-                opacity: curved,
-                child: SlideTransition(
-                  position: Tween<Offset>(
-                    begin: const Offset(0.05, 0),
-                    end: Offset.zero,
-                  ).animate(curved),
-                  child: child,
-                ),
-              );
-            },
+            beginOffset: const Offset(0.05, 0),
           );
         },
       ),

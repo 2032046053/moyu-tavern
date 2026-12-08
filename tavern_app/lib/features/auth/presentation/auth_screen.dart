@@ -80,66 +80,19 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // 1. 二次元星夜氛围光晕背景
-          if (tokens.usePortraitBackdrop)
-            const _AuthAtmosphereBackground()
-          else
-            ColoredBox(color: tokens.scaffoldBg),
-
-          // 2. 顶部主题快速切换胶囊
-          SafeArea(
-            child: Align(
-              alignment: Alignment.topRight,
-              child: Padding(
-                padding: const EdgeInsets.only(top: 12, right: 18),
-                child: GestureDetector(
-                  onTap: () {
-                    final values = TavernThemePreset.values;
-                    final next =
-                        values[(values.indexOf(prefs.preset) + 1) % values.length];
-                    ref.read(uiPreferencesProvider.notifier).setPreset(next);
-                  },
-                  child: GlassSurface(
-                    blur: 12,
-                    borderRadius: BorderRadius.circular(999),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.auto_awesome_rounded,
-                          size: 14,
-                          color: tokens.accent,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          prefs.preset.label,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: tokens.primaryText,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          // 1. 随当前主题联动的二次元氛围背景（暗色星夜 / 浅色柔光渐变）
+          RepaintBoundary(
+            child: tokens.isDark
+                ? const _AuthAtmosphereBackground()
+                : _AuthSoftThemeBackground(tokens: tokens),
           ),
 
-          // 3. 居中毛玻璃登录/注册主体卡片
+          // 2. 居中毛玻璃登录/注册主体卡片（顶部预留 54px 避免与右上角主题胶囊重叠）
           SafeArea(
             child: Center(
               child: SingleChildScrollView(
                 physics: const BouncingScrollPhysics(),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 22,
-                  vertical: 28,
-                ),
+                padding: const EdgeInsets.fromLTRB(20, 54, 20, 28),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 420),
                   child: Column(
@@ -505,6 +458,62 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
               ),
             ),
           ),
+
+          // 3. 顶部右上角主题快速切换胶囊（置于顶层确保始终可点击且不遮挡表单）
+          SafeArea(
+            child: Align(
+              alignment: Alignment.topRight,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 10, right: 16),
+                child: TavernPressScale(
+                  pressedScale: 0.95,
+                  child: GestureDetector(
+                    onTap: () {
+                      final values = TavernThemePreset.values;
+                      final next = values[
+                          (values.indexOf(prefs.preset) + 1) % values.length];
+                      ref.read(uiPreferencesProvider.notifier).setPreset(next);
+                    },
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 168),
+                      child: GlassSurface(
+                        blur: 12,
+                        borderRadius: BorderRadius.circular(999),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 6,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.auto_awesome_rounded,
+                              size: 13.5,
+                              color: tokens.accent,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                prefs.preset.label,
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.8,
+                                  color: tokens.primaryText,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -608,10 +617,10 @@ class _AuthAtmosphereBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
+    return const Stack(
       fit: StackFit.expand,
       children: [
-        const DecoratedBox(
+        DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topLeft,
@@ -624,8 +633,68 @@ class _AuthAtmosphereBackground extends StatelessWidget {
             ),
           ),
         ),
-        const CustomPaint(
+        CustomPaint(
           painter: _StarlightPainter(),
+        ),
+      ],
+    );
+  }
+}
+
+class _AuthSoftThemeBackground extends StatelessWidget {
+  const _AuthSoftThemeBackground({required this.tokens});
+
+  final TavernThemeTokens tokens;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: tokens.homePatternColors.length >= 2
+                  ? tokens.homePatternColors
+                  : [tokens.scaffoldBg, tokens.surfaceElevated],
+            ),
+          ),
+        ),
+        Positioned(
+          top: -80,
+          right: -60,
+          child: Container(
+            width: 260,
+            height: 260,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: RadialGradient(
+                colors: [
+                  tokens.accent.withOpacityCompat(0.22),
+                  Colors.transparent,
+                ],
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          bottom: -90,
+          left: -70,
+          child: Container(
+            width: 280,
+            height: 280,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: RadialGradient(
+                colors: [
+                  tokens.secondaryAccent.withOpacityCompat(0.18),
+                  Colors.transparent,
+                ],
+              ),
+            ),
+          ),
         ),
       ],
     );

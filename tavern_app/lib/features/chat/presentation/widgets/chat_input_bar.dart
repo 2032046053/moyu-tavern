@@ -242,8 +242,10 @@ class _ChatInputBarState extends State<ChatInputBar> {
                           _cancelOnRelease
                               ? '松开手指，取消发送'
                               : '正在录音 00:${_recordSeconds.toString().padLeft(2, '0')} · 上滑取消',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 13,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                             color: _cancelOnRelease
                                 ? Colors.white
@@ -254,12 +256,14 @@ class _ChatInputBarState extends State<ChatInputBar> {
                       TextButton(
                         style: TextButton.styleFrom(
                           visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 32),
                         ),
                         onPressed: () => _finishRecording(cancelled: true),
                         child: Text(
                           '取消',
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 12.2,
                             color: _cancelOnRelease
                                 ? Colors.white
                                 : Colors.redAccent,
@@ -271,11 +275,13 @@ class _ChatInputBarState extends State<ChatInputBar> {
                           backgroundColor: widget.accentColor,
                           foregroundColor: Colors.white,
                           visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          minimumSize: const Size(0, 32),
                         ),
                         onPressed: () => _finishRecording(cancelled: false),
                         child: const Text(
                           '发送语音',
-                          style: TextStyle(fontSize: 12.5),
+                          style: TextStyle(fontSize: 12.2),
                         ),
                       ),
                     ],
@@ -294,31 +300,50 @@ class _ChatInputBarState extends State<ChatInputBar> {
                   padding: const EdgeInsets.only(bottom: 7),
                   child: Row(
                     children: [
-                      _QuickSymbolChip(
-                        label: '*动作*',
-                        onTap: () => _insertWrapper('*', '*'),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          physics: const BouncingScrollPhysics(),
+                          child: Row(
+                            children: [
+                              _QuickSymbolChip(
+                                label: '*动作*',
+                                onTap: () => _insertWrapper('*', '*'),
+                              ),
+                              const SizedBox(width: 7),
+                              _QuickSymbolChip(
+                                label: '「对话」',
+                                onTap: () => _insertWrapper('「', '」'),
+                              ),
+                              const SizedBox(width: 7),
+                              _QuickSymbolChip(
+                                label: '((OOC))',
+                                onTap: () => _insertWrapper('((', '))'),
+                              ),
+                              if (TavernApiClient.instance.hasToken)
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.bookmarks_outlined,
+                                    size: 18,
+                                  ),
+                                  tooltip: '快捷回复',
+                                  onPressed: _quickReplies,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                            ],
+                          ),
+                        ),
                       ),
-                      const SizedBox(width: 7),
-                      _QuickSymbolChip(
-                        label: '「对话」',
-                        onTap: () => _insertWrapper('「', '」'),
-                      ),
-                      const SizedBox(width: 7),
-                      _QuickSymbolChip(
-                        label: '((OOC))',
-                        onTap: () => _insertWrapper('((', '))'),
-                      ),
-                      if (TavernApiClient.instance.hasToken)
-                        IconButton(icon: const Icon(Icons.bookmarks_outlined, size: 18),
-                            tooltip: '快捷回复', onPressed: _quickReplies,
-                            visualDensity: VisualDensity.compact),
-                      const Spacer(),
+                      const SizedBox(width: 4),
                       GestureDetector(
                         onTap: () => setState(() => _showQuickSymbols = false),
-                        child: Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          size: 18,
-                          color: tokens.secondaryText,
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 18,
+                            color: tokens.secondaryText,
+                          ),
                         ),
                       ),
                     ],

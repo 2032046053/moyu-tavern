@@ -3,12 +3,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tavern_app/core/theme/tavern_theme.dart';
+import 'package:tavern_app/features/auth/presentation/auth_screen.dart';
 import 'package:tavern_app/features/characters/data/mock_character_repository.dart';
 import 'package:tavern_app/features/characters/domain/character.dart';
 import 'package:tavern_app/features/characters/domain/portrait_media.dart';
 import 'package:tavern_app/features/characters/presentation/character_shelf_screen.dart';
 import 'package:tavern_app/features/characters/presentation/create_tavern_screen.dart';
+import 'package:tavern_app/features/chat/presentation/chat_screen.dart';
+import 'package:tavern_app/features/settings/presentation/app_settings_screen.dart';
 import 'package:tavern_app/features/settings/presentation/custom_background_sheet.dart';
+import 'package:tavern_app/features/wallet/presentation/wallet_screen.dart';
+import 'package:tavern_app/features/worldbook/presentation/worldbook_controller.dart';
+import 'package:tavern_app/shared/widgets/tavern_portrait_image.dart';
 
 void main() {
   group('动态立绘与 Live2D 领域模型测试', () {
@@ -253,9 +259,18 @@ void main() {
     expect(find.byKey(const Key('drawer_custom_banner_button')), findsOneWidget);
     expect(find.text('切换账号'), findsOneWidget);
 
-    // 关闭抽屉并切换到「装扮」页，验证单行紧凑分类筛选栏与三列自定义背景入口零溢出
+    // 关闭抽屉并切换到「世界书库」页，验证单行筛选胶囊、动态封面角标与零溢出
     await tester.tap(find.byIcon(Icons.close_rounded));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('世界书库'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final wbFilterRect =
+        tester.getRect(find.byKey(const Key('worldbook_filter_bar')));
+    expect(wbFilterRect.height, lessThanOrEqualTo(44));
+    expect(find.text('动态'), findsWidgets);
+
+    // 切换到「装扮」页，验证单行紧凑分类筛选栏与三列自定义背景入口零溢出
     await tester.tap(find.text('装扮'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -265,6 +280,140 @@ void main() {
     expect(find.text('首页背景'), findsOneWidget);
     expect(find.text('侧边头图'), findsOneWidget);
     expect(find.text('聊天背景'), findsOneWidget);
+  });
+
+  testWidgets('星野奏接入动态 WebP、旧背景自动迁移，且系统关闭过渡动画时动态立绘仍正常播放',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({
+      'moyu_custom_home_bg': TavernPortraitImage.sakuraBanner,
+      'moyu_custom_drawer_banner': TavernPortraitImage.sakuraBanner,
+      'moyu_custom_chat_bg': TavernPortraitImage.sakuraBanner,
+      'moyu_custom_chat_bg_map':
+          '{"char_hoshino_kanade":"assets/portraits/sakura_banner.jpg"}',
+    });
+
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    // 1. 校验旧自定义背景 sakura_banner.jpg 自动迁移为动态 WebP
+    container.read(uiPreferencesProvider);
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    await tester.pump();
+    final prefs = container.read(uiPreferencesProvider);
+    expect(prefs.customHomeBackgroundUrl, TavernPortraitImage.sakuraBannerAnimated);
+    expect(prefs.customDrawerBannerUrl, TavernPortraitImage.sakuraBannerAnimated);
+    expect(prefs.customChatBackgroundUrl, TavernPortraitImage.sakuraBannerAnimated);
+    expect(
+      prefs.chatBackgroundByCharacter['char_hoshino_kanade'],
+      TavernPortraitImage.sakuraBannerAnimated,
+    );
+
+    // 2. 校验默认世界书「音律联觉」与「星野 奏」均已升级为动态 WebP 且保留静态头像封面
+    final lib = container.read(worldbookLibraryProvider);
+    final sakuraBook = lib.catalog.firstWhere((b) => b.id == 'wb_sakura_live');
+    expect(sakuraBook.coverAsset, TavernPortraitImage.sakuraBannerAnimated);
+    expect(
+      sakuraBook.bundledCharacter?.portraitAssetOrUrl,
+      TavernPortraitImage.sakuraBannerAnimated,
+    );
+    expect(
+      sakuraBook.bundledCharacter?.effectivePortraitType,
+      PortraitMediaType.animatedImage,
+    );
+    expect(
+      sakuraBook.bundledCharacter?.avatarPortraitSource,
+      TavernPortraitImage.sakuraBanner,
+    );
+
+    // 3. 校验云端历史角色 JSON（sakura_banner.jpg）自动归一化为动态 WebP
+    final migratedChar = CharacterListNotifier.fromServerJson(const {
+      'id': 'char_hoshino_kanade',
+      'name': '星野 奏',
+      'title': '回声地下室 · 草莓汽水主唱',
+      'portraitUrl': 'assets/portraits/sakura_banner.jpg',
+      'portraitType': 'image',
+    });
+    expect(
+      migratedChar.portraitAssetOrUrl,
+      TavernPortraitImage.sakuraBannerAnimated,
+    );
+    expect(migratedChar.effectivePortraitType, PortraitMediaType.animatedImage);
+    expect(migratedChar.dynamicBadgeLabel, '动态 WebP');
+    expect(migratedChar.avatarPortraitSource, TavernPortraitImage.sakuraBanner);
+
+    // 4. 模拟 Android 开启「移除动画 / 过渡动画缩放=0」（disableAnimations: true）
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (ctx, child) => MediaQuery(
+          data: MediaQuery.of(ctx).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: const Scaffold(
+          body: SizedBox(
+            width: 200,
+            height: 280,
+            child: TavernPortraitImage(
+              source: TavernPortraitImage.sakuraBannerAnimated,
+            ),
+          ),
+        ),
+      ),
+    );
+    final innerImageFinder = find.byType(Image);
+    expect(innerImageFinder, findsOneWidget);
+    final innerMq = MediaQuery.of(tester.element(innerImageFinder));
+    expect(innerMq.disableAnimations, isFalse);
+  });
+
+  testWidgets('窄屏大字号下登录/设置/钱包/聊天页均无布局溢出',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(320, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    Widget wrapNarrow(Widget page) {
+      return ProviderScope(
+        child: MaterialApp(
+          theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: const TextScaler.linear(1.3),
+            ),
+            child: child!,
+          ),
+          home: page,
+        ),
+      );
+    }
+
+    // 登录与注册模式
+    await tester.pumpWidget(wrapNarrow(const AuthScreen()));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('注册新旅人'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // 外观与全局设置页
+    await tester.pumpWidget(wrapNarrow(const AppSettingsScreen()));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // 钱包页
+    await tester.pumpWidget(wrapNarrow(const WalletScreen()));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // 聊天页（默认内置第一个角色）
+    final tempContainer = ProviderContainer();
+    addTearDown(tempContainer.dispose);
+    final firstCharId = tempContainer.read(characterListProvider).first.id;
+    await tester.pumpWidget(wrapNarrow(ChatScreen(characterId: firstCharId)));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('樱粉潮流主题启用动态 WebP 且自定义首页/侧边栏/聊天室背景均支持动态格式与元数据',

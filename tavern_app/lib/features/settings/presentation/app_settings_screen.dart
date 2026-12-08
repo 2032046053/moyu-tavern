@@ -148,10 +148,47 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
         children: [
-          if (supportsApkUpdate)
-            ListTile(leading: const Icon(Icons.system_update), title: const Text('检查应用更新'),
-              onTap: () => checkApkUpdate(manual: true)),
-          if (supportsPortraitCache) const MediaCacheTile(),
+          if (supportsApkUpdate || supportsPortraitCache) ...[
+            _SettingsGroupCard(
+              title: '应用更新与本地缓存',
+              blur: prefs.glassBlur,
+              children: [
+                if (supportsApkUpdate)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    leading: Icon(
+                      Icons.system_update_rounded,
+                      color: tokens.accent,
+                    ),
+                    title: Text(
+                      '检查应用更新',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '检测酒馆官方最新签名 APK 版本',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                    trailing: Icon(
+                      Icons.chevron_right_rounded,
+                      color: tokens.secondaryText,
+                    ),
+                    onTap: () => checkApkUpdate(manual: true),
+                  ),
+                if (supportsApkUpdate && supportsPortraitCache)
+                  const Divider(height: 12),
+                if (supportsPortraitCache) const MediaCacheTile(compact: true),
+              ],
+            ),
+            const SizedBox(height: 16),
+          ],
           // 1. 云端大模型 API 渠道配置
           _SettingsGroupCard(
             title: '云端大模型 API 渠道 (${TavernApiClient.instance.baseUrl})',
@@ -295,21 +332,46 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
               ),
               const SizedBox(height: 8),
               SegmentedButton<String>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  padding: WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                ),
                 segments: const [
                   ButtonSegment(
                     value: 'male',
-                    label: Text('男生', style: TextStyle(fontSize: 12.5)),
-                    icon: Icon(Icons.male_rounded, size: 16),
+                    label: Text(
+                      '男生',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    icon: Icon(Icons.male_rounded, size: 15),
                   ),
                   ButtonSegment(
                     value: 'female',
-                    label: Text('女生', style: TextStyle(fontSize: 12.5)),
-                    icon: Icon(Icons.female_rounded, size: 16),
+                    label: Text(
+                      '女生',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    icon: Icon(Icons.female_rounded, size: 15),
                   ),
                   ButtonSegment(
                     value: '',
-                    label: Text('全部', style: TextStyle(fontSize: 12.5)),
-                    icon: Icon(Icons.auto_awesome_outlined, size: 15),
+                    label: Text(
+                      '全部',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    icon: Icon(Icons.auto_awesome_outlined, size: 14),
                   ),
                 ],
                 selected: {
@@ -531,16 +593,35 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
               ],
               const Divider(height: 18),
               SegmentedButton<ReadingMode>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  padding: WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                ),
                 segments: const [
                   ButtonSegment(
                     value: ReadingMode.immersive,
-                    label: Text('沉浸小说模式'),
-                    icon: Icon(Icons.auto_stories_outlined, size: 16),
+                    label: Text(
+                      '沉浸小说模式',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    icon: Icon(Icons.auto_stories_outlined, size: 15),
                   ),
                   ButtonSegment(
                     value: ReadingMode.bubble,
-                    label: Text('现代气泡模式'),
-                    icon: Icon(Icons.chat_bubble_outline_rounded, size: 16),
+                    label: Text(
+                      '现代气泡模式',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    icon: Icon(Icons.chat_bubble_outline_rounded, size: 15),
                   ),
                 ],
                 selected: {prefs.readingMode},
@@ -704,11 +785,20 @@ class _SettingsGroupCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    return GlassSurface(
-      blur: blur,
-      borderRadius: BorderRadius.circular(20),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-      child: Column(
+    return RepaintBoundary(
+      child: GlassSurface(
+        enableBlur: false,
+        color: tokens.surfaceElevated,
+        borderRadius: BorderRadius.circular(20),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacityCompat(tokens.isDark ? 0.18 : 0.045),
+            blurRadius: 14,
+            offset: const Offset(0, 5),
+          ),
+        ],
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
@@ -724,6 +814,7 @@ class _SettingsGroupCard extends StatelessWidget {
           ...children,
         ],
       ),
+    ),
     );
   }
 }

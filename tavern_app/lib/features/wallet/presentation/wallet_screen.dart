@@ -135,7 +135,10 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
     return Scaffold(
       backgroundColor: tokens.scaffoldBg,
       appBar: AppBar(
-        backgroundColor: tokens.surfaceElevated,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+          onPressed: () => Navigator.maybePop(context),
+        ),
         title: const Text('我的钱包与官方模型'),
         actions: [
           IconButton(
@@ -148,18 +151,44 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
       body: user == null || user.isGuest
           ? Center(
               child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(
-                  '请先登录正式账号后使用钱包、兑换券与官方自带模型功能。',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: tokens.secondaryText),
+                padding: const EdgeInsets.all(28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(
+                        color: tokens.accent.withOpacityCompat(0.12),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.account_balance_wallet_outlined,
+                        size: 28,
+                        color: tokens.accent,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      '请先登录正式账号后使用钱包、兑换券与官方自带模型功能。',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        height: 1.5,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             )
           : RefreshIndicator(
               onRefresh: _loadSummary,
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 36),
                 children: [
                   // 1. 钱包余额主卡
                   Container(
@@ -170,14 +199,19 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                         end: Alignment.bottomRight,
                         colors: [
                           tokens.accent,
+                          Color.lerp(
+                            tokens.accent,
+                            tokens.secondaryAccent,
+                            0.35,
+                          )!,
                           Color.lerp(tokens.accent, Colors.black, 0.25)!,
                         ],
                       ),
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(22),
                       boxShadow: [
                         BoxShadow(
                           color: tokens.accent.withOpacityCompat(0.28),
-                          blurRadius: 16,
+                          blurRadius: 18,
                           offset: const Offset(0, 8),
                         ),
                       ],
@@ -193,17 +227,23 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                           ),
                         ),
                         const SizedBox(height: 6),
-                        Text(
-                          '¥${_balance.toStringAsFixed(4)}',
-                          style: const TextStyle(
-                            fontSize: 30,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
-                            letterSpacing: 0.4,
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            '¥${_balance.toStringAsFixed(4)}',
+                            style: const TextStyle(
+                              fontSize: 30,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                              letterSpacing: 0.4,
+                            ),
                           ),
                         ),
                         const SizedBox(height: 12),
-                        Row(
+                        Wrap(
+                          spacing: 16,
+                          runSpacing: 4,
                           children: [
                             Text(
                               '累计入账 ¥${_totalRecharged.toStringAsFixed(2)}',
@@ -212,7 +252,6 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                                 color: Colors.white70,
                               ),
                             ),
-                            const SizedBox(width: 16),
                             Text(
                               '累计模型消耗 ¥${_totalSpent.toStringAsFixed(4)}',
                               style: const TextStyle(
@@ -268,10 +307,21 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: 8),
                             FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: tokens.accent,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
+                              ),
                               onPressed: _redeeming ? null : _handleRedeem,
-                              child: Text(_redeeming ? '兑换中…' : '立即兑换'),
+                              child: Text(_redeeming ? '兑换中…' : '兑换'),
                             ),
                           ],
                         ),
@@ -498,7 +548,10 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                               ],
                             ),
                             const SizedBox(height: 4),
-                            Row(
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text(
                                   '余额 ¥${balAfter.toStringAsFixed(4)}',
@@ -507,8 +560,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                                     color: tokens.secondaryText,
                                   ),
                                 ),
-                                if (isUsage) ...[
-                                  const SizedBox(width: 8),
+                                if (isUsage)
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 6,
@@ -534,7 +586,6 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                                       ),
                                     ),
                                   ),
-                                ],
                               ],
                             ),
                             if (isUsage) ...[

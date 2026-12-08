@@ -95,7 +95,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         live2dController: _live2dController,
         child: Column(
           children: [
-            // 顶部极简毛玻璃导航栏
+            // 顶部极简毛玻璃导航栏（窄屏下收紧按钮宽度，优先保障角色名与头衔完整可读）
             SafeArea(
               bottom: false,
               child: Padding(
@@ -104,138 +104,176 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   blur: prefs.glassBlur,
                   borderRadius: BorderRadius.circular(20),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 6,
+                    horizontal: 4,
+                    vertical: 5,
                   ),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        icon: Icon(
-                          Icons.arrow_back_ios_new_rounded,
-                          size: 18,
-                          color: tokens.primaryText,
-                        ),
-                        onPressed: () {
-                          if (context.canPop()) {
-                            context.pop();
-                          } else {
-                            context.go('/');
-                          }
-                        },
-                      ),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              activeChar.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                color: tokens.primaryText,
-                              ),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final modelPillMaxW =
+                          (constraints.maxWidth * 0.28).clamp(68.0, 118.0);
+                      return Row(
+                        children: [
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 36,
+                              height: 36,
                             ),
-                            Text(
-                              session.isGenerating
-                                  ? '正在回应你的话语…'
-                                  : activeChar.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: session.isGenerating
-                                    ? activeChar.accentColor
-                                    : tokens.secondaryText,
-                              ),
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              Icons.arrow_back_ios_new_rounded,
+                              size: 17,
+                              color: tokens.primaryText,
                             ),
-                          ],
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: () => showModelSwitcherSheet(
-                          context,
-                          ref,
-                          characterId: activeChar.id,
-                          currentModel: session.activeModelName,
-                          saveImmediately: true,
-                        ),
-                        child: Container(
-                          constraints: const BoxConstraints(maxWidth: 112),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
+                            onPressed: () {
+                              if (context.canPop()) {
+                                context.pop();
+                              } else {
+                                context.go('/');
+                              }
+                            },
                           ),
-                          decoration: BoxDecoration(
-                            color: activeChar.accentColor.withOpacityCompat(0.14),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: activeChar.accentColor.withOpacityCompat(0.32),
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.bolt_rounded,
-                                size: 13,
-                                color: activeChar.accentColor,
-                              ),
-                              const SizedBox(width: 2),
-                              Flexible(
-                                child: Text(
-                                  session.lastBilling.isEmpty ? session.activeModelName : session.lastBilling.split('\n').first,
+                          const SizedBox(width: 2),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  activeChar.name,
                                   maxLines: 1,
+                                  softWrap: false,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w700,
                                     color: tokens.primaryText,
                                   ),
                                 ),
-                              ),
-                              Icon(
-                                Icons.arrow_drop_down_rounded,
-                                size: 15,
-                                color: tokens.secondaryText,
-                              ),
-                            ],
+                                Text(
+                                  session.isGenerating
+                                      ? '正在回应你的话语…'
+                                      : activeChar.title,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: session.isGenerating
+                                        ? activeChar.accentColor
+                                        : tokens.secondaryText,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: '切换沉浸/气泡模式',
-                        icon: Icon(
-                          prefs.readingMode == ReadingMode.immersive
-                              ? Icons.auto_stories_rounded
-                              : Icons.chat_bubble_outline_rounded,
-                          size: 19,
-                          color: tokens.primaryText,
-                        ),
-                        onPressed: () {
-                          final next = prefs.readingMode == ReadingMode.immersive
-                              ? ReadingMode.bubble
-                              : ReadingMode.immersive;
-                          ref
-                              .read(uiPreferencesProvider.notifier)
-                              .setReadingMode(next);
-                        },
-                      ),
-                      Builder(
-                        builder: (scaffoldCtx) => IconButton(
-                          tooltip: '会话与外观控制',
-                          icon: Icon(
-                            Icons.tune_rounded,
-                            size: 20,
-                            color: tokens.primaryText,
+                          const SizedBox(width: 6),
+                          GestureDetector(
+                            onTap: () => showModelSwitcherSheet(
+                              context,
+                              ref,
+                              characterId: activeChar.id,
+                              currentModel: session.activeModelName,
+                              saveImmediately: true,
+                            ),
+                            child: Container(
+                              constraints:
+                                  BoxConstraints(maxWidth: modelPillMaxW),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: activeChar.accentColor
+                                    .withOpacityCompat(0.14),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: activeChar.accentColor
+                                      .withOpacityCompat(0.32),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.bolt_rounded,
+                                    size: 12.5,
+                                    color: activeChar.accentColor,
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Flexible(
+                                    child: Text(
+                                      session.lastBilling.isEmpty
+                                          ? session.activeModelName
+                                          : session.lastBilling
+                                              .split('\n')
+                                              .first,
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.arrow_drop_down_rounded,
+                                    size: 14,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
-                          onPressed: () =>
-                              Scaffold.of(scaffoldCtx).openEndDrawer(),
-                        ),
-                      ),
-                    ],
+                          const SizedBox(width: 2),
+                          IconButton(
+                            tooltip: '切换沉浸/气泡模式',
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 34,
+                              height: 36,
+                            ),
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              prefs.readingMode == ReadingMode.immersive
+                                  ? Icons.auto_stories_rounded
+                                  : Icons.chat_bubble_outline_rounded,
+                              size: 18,
+                              color: tokens.primaryText,
+                            ),
+                            onPressed: () {
+                              final next =
+                                  prefs.readingMode == ReadingMode.immersive
+                                      ? ReadingMode.bubble
+                                      : ReadingMode.immersive;
+                              ref
+                                  .read(uiPreferencesProvider.notifier)
+                                  .setReadingMode(next);
+                            },
+                          ),
+                          Builder(
+                            builder: (scaffoldCtx) => IconButton(
+                              tooltip: '会话与外观控制',
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 34,
+                                height: 36,
+                              ),
+                              padding: EdgeInsets.zero,
+                              icon: Icon(
+                                Icons.tune_rounded,
+                                size: 19,
+                                color: tokens.primaryText,
+                              ),
+                              onPressed: () =>
+                                  Scaffold.of(scaffoldCtx).openEndDrawer(),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),

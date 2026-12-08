@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../shared/widgets/theme_ambient_effects.dart';
@@ -419,9 +420,21 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
         }
       }
 
-      final homeBg = sp.getString(_kHomeBgKey)?.trim();
-      final drawerBg = sp.getString(_kDrawerBannerKey)?.trim();
-      final chatBg = sp.getString(_kChatBgKey)?.trim();
+      String? migrateBg(String? raw, String spKey) {
+        final clean = raw?.trim();
+        if (clean == null || clean.isEmpty) return null;
+        if (clean == 'assets/portraits/sakura_banner.jpg') {
+          const upgraded = 'assets/portraits/sakura_banner.webp';
+          sp.setString(spKey, upgraded);
+          return upgraded;
+        }
+        return clean;
+      }
+
+      final homeBg = migrateBg(sp.getString(_kHomeBgKey), _kHomeBgKey);
+      final drawerBg =
+          migrateBg(sp.getString(_kDrawerBannerKey), _kDrawerBannerKey);
+      final chatBg = migrateBg(sp.getString(_kChatBgKey), _kChatBgKey);
       final savedDim = sp.getDouble(_kBackdropDimKey);
       final savedIconName = sp.getString(_kAppIconKey);
       AppIconStyle? savedIcon;
@@ -436,17 +449,25 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
 
       final mapRaw = sp.getString(_kChatBgMapKey);
       final parsedMap = <String, String>{};
+      var mapMigrated = false;
       if (mapRaw != null && mapRaw.isNotEmpty) {
         final decoded = jsonDecode(mapRaw);
         if (decoded is Map) {
           for (final entry in decoded.entries) {
             final k = entry.key.toString().trim();
-            final v = entry.value.toString().trim();
+            var v = entry.value.toString().trim();
+            if (v == 'assets/portraits/sakura_banner.jpg') {
+              v = 'assets/portraits/sakura_banner.webp';
+              mapMigrated = true;
+            }
             if (k.isNotEmpty && v.isNotEmpty) {
               parsedMap[k] = v;
             }
           }
         }
+      }
+      if (mapMigrated) {
+        await sp.setString(_kChatBgMapKey, jsonEncode(parsedMap));
       }
 
       final metaRaw = sp.getString(_kBgMetaMapKey);
@@ -1156,11 +1177,49 @@ ThemeData buildTavernTheme(TavernThemePreset preset) {
     brightness: brightness,
     colorScheme: colorScheme,
     scaffoldBackgroundColor: tokens.scaffoldBg,
+    splashFactory: InkSparkle.splashFactory,
     appBarTheme: AppBarTheme(
       backgroundColor: Colors.transparent,
       elevation: 0,
       scrolledUnderElevation: 0,
+      centerTitle: false,
       foregroundColor: tokens.primaryText,
+      titleTextStyle: TextStyle(
+        fontSize: 17,
+        fontWeight: FontWeight.w700,
+        color: tokens.primaryText,
+      ),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      elevation: 4,
+      backgroundColor: tokens.isDark
+          ? const Color(0xEE1E2030)
+          : const Color(0xEE2B2230),
+      contentTextStyle: const TextStyle(
+        fontSize: 12.8,
+        fontWeight: FontWeight.w500,
+        color: Colors.white,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+      ),
+      insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: tokens.surfaceElevated,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+      ),
+    ),
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
+        TargetPlatform.iOS: FadeUpwardsPageTransitionsBuilder(),
+        TargetPlatform.macOS: FadeUpwardsPageTransitionsBuilder(),
+        TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+        TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
+      },
     ),
     extensions: <ThemeExtension<dynamic>>[tokens],
   );
@@ -1173,44 +1232,175 @@ extension TavernThemeContext on BuildContext {
 }
 
 /// 通用毛玻璃容器组件（内置透明 Material 画布确保水波纹清晰呈现）
+/// 当 `enableBlur` 为 false 或底色近乎不透明（alpha >= 0.94）时自动跳过昂贵的 BackdropFilter 离屏模糊，显著提升移动端滚动帧率
 class GlassSurface extends StatelessWidget {
   const GlassSurface({
     super.key,
     required this.child,
     this.blur = 16.0,
+    this.enableBlur = true,
     this.borderRadius = const BorderRadius.all(Radius.circular(18)),
     this.padding,
     this.color,
     this.borderColor,
+    this.boxShadow,
   });
 
   final Widget child;
   final double blur;
+  final bool enableBlur;
   final BorderRadius borderRadius;
   final EdgeInsetsGeometry? padding;
   final Color? color;
   final Color? borderColor;
+  final List<BoxShadow>? boxShadow;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final effectiveColor = color ?? tokens.surfaceGlass;
+    final effectiveSigma = blur.clamp(0.0, 16.0);
+    final shouldBlur =
+        enableBlur && effectiveSigma > 0.5 && effectiveColor.a < 0.94;
+
+    final inner = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: effectiveColor,
+        borderRadius: borderRadius,
+        border: Border.all(
+          color: borderColor ?? tokens.glassBorder,
+          width: 0.9,
+        ),
+        boxShadow: boxShadow,
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: child,
+      ),
+    );
+
+    if (!shouldBlur) {
+      return ClipRRect(
+        borderRadius: borderRadius,
+        child: inner,
+      );
+    }
+
     return ClipRRect(
       borderRadius: borderRadius,
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-        child: Container(
-          padding: padding,
+        filter: ImageFilter.blur(
+          sigmaX: effectiveSigma,
+          sigmaY: effectiveSigma,
+        ),
+        child: inner,
+      ),
+    );
+  }
+}
+
+/// 轻量无侵入按压微缩放反馈容器（基于 Listener，不抢占滚动/点击/长按手势）
+class TavernPressScale extends StatefulWidget {
+  const TavernPressScale({
+    super.key,
+    required this.child,
+    this.pressedScale = 0.978,
+    this.enabled = true,
+  });
+
+  final Widget child;
+  final double pressedScale;
+  final bool enabled;
+
+  @override
+  State<TavernPressScale> createState() => _TavernPressScaleState();
+}
+
+class _TavernPressScaleState extends State<TavernPressScale> {
+  bool _pressed = false;
+
+  void _setPressed(bool next) {
+    if (!widget.enabled || _pressed == next || !mounted) return;
+    setState(() => _pressed = next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _setPressed(true),
+      onPointerUp: (_) => _setPressed(false),
+      onPointerCancel: (_) => _setPressed(false),
+      child: AnimatedScale(
+        scale: _pressed ? widget.pressedScale : 1.0,
+        duration: Duration(milliseconds: _pressed ? 85 : 165),
+        curve: _pressed ? Curves.easeOut : Curves.easeOutCubic,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// 全站统一的单行紧凑圆角筛选胶囊（用于酒馆书架、世界书库与装扮中心）
+class TavernFilterPill extends StatelessWidget {
+  const TavernFilterPill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.accent,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final Color? accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final activeAccent = accent ?? tokens.accent;
+    return TavernPressScale(
+      pressedScale: 0.95,
+      child: GestureDetector(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          constraints: const BoxConstraints(minHeight: 30),
+          padding: const EdgeInsets.symmetric(horizontal: 12.5, vertical: 5),
           decoration: BoxDecoration(
-            color: color ?? tokens.surfaceGlass,
-            borderRadius: borderRadius,
+            color: selected ? activeAccent : tokens.surfaceGlass,
+            borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: borderColor ?? tokens.glassBorder,
-              width: 0.95,
+              color: selected ? activeAccent : tokens.glassBorder,
+              width: 0.9,
             ),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: activeAccent.withOpacityCompat(0.24),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
           ),
-          child: Material(
-            type: MaterialType.transparency,
-            child: child,
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.15,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? Colors.white : tokens.primaryText,
+            ),
           ),
         ),
       ),
