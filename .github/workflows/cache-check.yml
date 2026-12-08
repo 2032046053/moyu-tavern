@@ -1,0 +1,62 @@
+name: DeepSeek 缓存实测
+on:
+  push:
+    branches: ['test/deepseek-cache-20261208']
+    paths: ['.github/workflows/cache-check.yml']
+permissions: {}
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: 测试酒馆后台已启用的 DeepSeek 缓存模型
+        env:
+          PRIVATE_KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST_KEYS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          HOST: ${{ secrets.VPS_HOST }}
+          LOGIN: ${{ secrets.VPS_USER }}
+        run: |
+          umask 077
+          key=$(mktemp)
+          hosts=$(mktemp)
+          trap 'rm -f "$key" "$hosts"' EXIT
+          printf '%s\n' "$PRIVATE_KEY" > "$key"
+          printf '%s\n' "$HOST_KEYS" > "$hosts"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$hosts" -o IdentitiesOnly=yes -i "$key" "$LOGIN@$HOST" 'cd /opt/moyu-tavern/tavern_server && .venv/bin/python -' <<'PY'
+          import asyncio, json, uuid
+          from sqlalchemy import select
+          from app.core.database import SessionLocal
+          from app.models.entities import OfficialModel
+          from app.services.llm_client import stream_llm_completion
+
+          async def main():
+              with SessionLocal() as db:
+                  rows = db.scalars(select(OfficialModel).where(OfficialModel.is_enabled.is_(True))).all()
+                  candidates = [m for m in rows if "deepseek" in (m.display_name + m.model_name).lower() and m.api_key.strip()]
+                  marked = [m for m in candidates if "缓存" in m.display_name or "cache" in m.display_name.lower()]
+                  discounted = [m for m in candidates if m.cached_input_price_per_m < m.input_price_per_m]
+                  choices = marked or discounted or candidates
+                  if len(choices) != 1:
+                      print("CANDIDATES", [(m.display_name, m.model_name) for m in choices])
+                      return 2
+                  model = choices[0]
+                  print("MODEL", model.display_name, model.model_name, flush=True)
+                  prefix = "缓存检验 " + uuid.uuid4().hex + "\n" + "\n".join(f"虚构酒馆书架第{i}格保存一本蓝色账簿。" for i in range(96))
+                  messages = [{"role":"system","content":prefix},{"role":"user","content":"请仅回复 OK。"}]
+                  for attempt in (1, 2):
+                      usage = {}
+                      reply = "".join([chunk async for chunk in stream_llm_completion(messages, official_model=model, sampling={"max_tokens":128}, usage_out=usage)])
+                      print("RESULT", attempt, json.dumps(usage), "response_chars", len(reply), flush=True)
+                      if not reply or not usage.get("prompt_tokens"):
+                          return 3
+                      if attempt == 1:
+                          await asyncio.sleep(8)
+                  return 0 if usage.get("cached_tokens", 0) > 0 else 4
+
+          try:
+              status = asyncio.run(main())
+          except Exception as exc:
+              print("REQUEST_ERROR", type(exc).__name__, getattr(getattr(exc, "response", None), "status_code", None))
+              status = 5
+          raise SystemExit(status)
+          PY
