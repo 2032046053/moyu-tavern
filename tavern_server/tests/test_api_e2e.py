@@ -227,7 +227,7 @@ def test_two_zone_static_vs_dynamic_lorebook_prompt_builder():
 
 
 @pytest.mark.asyncio
-async def test_full_tavern_backend_e2e_flow():
+async def test_full_tavern_backend_e2e_flow(monkeypatch):
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(
         transport=transport, base_url="http://testserver"
@@ -413,6 +413,32 @@ async def test_full_tavern_backend_e2e_flow():
                                    headers=user_headers)
         assert preview.status_code == 200 and preview.json()["estimatedTokens"] > 0
         assert any(edit["note"] in item["content"] for item in preview.json()["messages"])
+
+        from app.api import chat_routes
+        draft_url = f"/api/chats/{chat_id}/memory/draft"
+        assert (await client.post(draft_url, headers=admin_headers)).status_code == 404
+        with monkeypatch.context() as patch:
+            patch.setattr(chat_routes, "resolve_llm_credentials", lambda user: ("", "", ""))
+            assert (await client.post(draft_url, headers=user_headers)).status_code == 409
+            patch.setattr(chat_routes, "resolve_llm_credentials", lambda user: ("", "test", ""))
+
+            async def draft_stream(messages, **kwargs):
+                assert edit["note"] in messages[1]["content"]
+                yield "<think>草稿推理</think>次日归还铜钥匙。"
+
+            patch.setattr(chat_routes, "stream_llm_completion", draft_stream)
+            draft = await client.post(draft_url, headers=user_headers)
+            assert draft.status_code == 200
+            assert draft.json()["note"] == "次日归还铜钥匙。" and draft.json()["version"] == 1
+            assert (await client.get(preview_url, headers=user_headers)).json()["note"] == edit["note"]
+
+            async def failed_stream(messages, **kwargs):
+                raise RuntimeError("模拟上游超时")
+                yield ""
+
+            patch.setattr(chat_routes, "stream_llm_completion", failed_stream)
+            assert (await client.post(draft_url, headers=user_headers)).status_code == 502
+            assert (await client.get(preview_url, headers=user_headers)).json()["version"] == 1
 
         send_res = await client.post(
             f"/api/chats/{chat_id}/messages",
@@ -1234,3 +1260,64 @@ def test_worldbook_priority_override():
         assert resolve_lorebook_zones(entries, "")["static"] == [cards[1]]
     cards[1]["enabled"] = False
     assert resolve_lorebook_zones(cards, "")["static"] == [cards[0]]
+
+
+
+def test_long_history_recall_uses_current_branch_and_budget():
+    from app.engine.history_memory import build_history_memory
+    old = [{"role": "user", "content": "我把铜钥匙交给了青岚。"}]
+    old.extend({"role": "assistant", "content": f"今天是第{i}天。"} for i in range(45))
+    excerpt = build_history_memory(old, "铜钥匙在谁那里？", 400)
+    assert "我把铜钥匙交给了青岚。" in excerpt and len(excerpt) <= 400
+    old[0]["content"] = "我把铜钥匙交给了小雪。"
+    revised = build_history_memory(old, "铜钥匙在谁那里？", 400)
+    assert "小雪" in revised and "青岚" not in revised
+    assert build_history_memory(old, "", 80) == ""
+    del old[0]
+    assert "铜钥匙" not in build_history_memory(old, "铜钥匙", 400)
+
+
+def test_overflow_recall_reaches_prompt_without_replacing_manual_note():
+    history = [{"role": "user", "content": "我把铜钥匙交给了青岚。"}]
+    history.extend({"role": "assistant", "content": "雨落在窗外。" * 90} for _ in range(16))
+    history.append({"role": "user", "content": "铜钥匙呢？"})
+    args = dict(char_name="洛蕾莱", char_title="", system_persona="", user_name="旅人",
+                user_persona="", enable_status_bar=False, initial_location="", current_affinity=0,
+                candidate_lore_entries=[], memory_note="明早见面", max_context_chars=2600)
+    output = build_tavern_messages(history=history, **args)
+    text = "\n".join(m["content"] for m in output)
+    assert all(fragment in text for fragment in ("明早见面", "铜钥匙交给了青岚", "较早剧情摘录", "铜钥匙呢"))
+    assert not any("与当前发言相关的旧对话" in m["content"] for m in build_tavern_messages(history=history[-1:], **args))
+
+
+
+def test_concurrent_usage_retry_charges_only_available_balance():
+    from concurrent.futures import ThreadPoolExecutor
+    from sqlalchemy import select
+    from app.models.entities import User, OfficialModel, WalletTransaction
+    from app.workers.generation_hub import generation_hub
+
+    with SessionLocal() as db:
+        user = User(email="wallet-test@example.test", password_hash="test", nickname="旅人",
+                    wallet_balance=1.5)
+        model = OfficialModel(display_name="测试模型", model_name="test", base_url="",
+                              input_price_per_m=1.0, output_price_per_m=1.0)
+        db.add_all([user, model])
+        db.commit()
+        user_id, model_id = user.id, model.id
+
+    def settle(request_id):
+        with SessionLocal() as db:
+            return generation_hub.charge_official_usage(
+                db=db, user=db.get(User, user_id), official_model=db.get(OfficialModel, model_id),
+                request_id=request_id, prompt_messages=[], raw_completion="正文",
+                usage_out={"prompt_tokens": 1000000, "completion_tokens": 0})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        receipts = list(pool.map(settle, ("first", "first", "second", "second")))
+    assert receipts[0] == receipts[1] and receipts[2] == receipts[3]
+    assert receipts[0]["completionTokens"] == 0
+    with SessionLocal() as db:
+        assert db.get(User, user_id).wallet_balance == 0
+        ledger = db.scalars(select(WalletTransaction).where(WalletTransaction.user_id == user_id)).all()
+        assert len(ledger) == 2 and sum(row.amount for row in ledger) == -1.5

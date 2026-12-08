@@ -1,4 +1,5 @@
 from typing import Any, Dict, List, Optional
+from .history_memory import build_history_memory
 from .lorebook_engine import resolve_lorebook_zones
 from .macro_and_status import card_prompt_filters, clean_prompt_history, expand_macros
 from .preset_engine import get_default_preset_dict, normalize_prompts
@@ -237,6 +238,18 @@ def build_tavern_messages(
     )
     history_budget = max(2000, max_context_chars - fixed_overhead)
     selected_history = _chunked_evict_history(clean_history, history_budget)
+
+    if len(selected_history) < len(clean_history):
+        # 只有实际超出窗口时才为历史摘录预留空间，短对话维持原有编排。
+        reserve = min(1000, history_budget // 5)
+        candidate_history = _chunked_evict_history(clean_history, history_budget - reserve)
+        archived = clean_history[:len(clean_history) - len(candidate_history)]
+        query = next((m["content"] for m in reversed(candidate_history) if m["role"] == "user"), "")
+        room = history_budget - sum(len(m["content"]) for m in candidate_history)
+        excerpt = build_history_memory(archived, query, min(room, reserve))
+        if excerpt:
+            selected_history = candidate_history
+            _append_or_merge_prefix(prefix_messages, "system", excerpt)
 
     # 深度注入（Depth Injection）：
     # 先合并同一 depth + 同一 role 的注入块，再按 depth 从大到小插入（避免下标偏移）

@@ -1,4 +1,5 @@
 import json
+import uuid
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
@@ -8,7 +9,7 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import decode_access_token, get_current_user
-from ..engine.macro_and_status import expand_macros
+from ..engine.macro_and_status import expand_macros, extract_clean_reply_and_status
 from ..engine.model_context import (
     estimate_messages_tokens,
     infer_model_context_tokens,
@@ -27,7 +28,7 @@ from ..models.entities import (
     UserWorldbookDownload,
     WorldbookPackage,
 )
-from ..services.llm_client import transcribe_voice_bytes
+from ..services.llm_client import resolve_llm_credentials, stream_llm_completion, transcribe_voice_bytes
 from ..workers.generation_hub import generation_hub
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -490,6 +491,52 @@ def switch_persona(chat_id: str, req: PersonaSelection,
 class MemoryNoteRequest(BaseModel):
     note: str = Field(max_length=4000)
     expectedVersion: int = Field(ge=0)
+
+
+@router.post("/chats/{chat_id}/memory/draft")
+async def draft_memory(chat_id: str, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    model = _resolve_active_official_model(db, current_user)
+    if not (model.api_key if model else resolve_llm_credentials(current_user)[1]).strip():
+        raise HTTPException(status_code=409, detail="当前模型尚未配置密钥")
+    if model and (model.input_price_per_m > 0 or model.output_price_per_m > 0) and current_user.wallet_balance <= 0:
+        raise HTTPException(status_code=402, detail="钱包余额不足")
+    rows = db.scalars(select(ChatMessageEntity).where(ChatMessageEntity.chat_id == chat_id,
+                      ChatMessageEntity.status == "done").order_by(ChatMessageEntity.seq.desc()).limit(40)).all()
+    if not rows:
+        raise HTTPException(status_code=409, detail="暂无已完成的对话")
+    # 先记录版本。生成完成时只返回草稿，由用户审阅后通过原有版本检查保存。
+    version = session.memory_version
+    note = session.memory_note
+    snippets = []
+    remaining = min(12000, max(1000, _resolve_context_budget(db, current_user, session)["maxContextChars"] - len(note) - 2000))
+    for row in rows:
+        item = _serialize_message(row)
+        content = item["branches"][item["activeBranchIndex"]].strip()
+        if not content:
+            continue
+        line = f"{row.role}: {content}"
+        snippets.append(line[:remaining])
+        remaining -= len(snippets[-1]) + 1
+        if remaining <= 0:
+            break
+    messages = [{"role": "system", "content": "根据已有记忆和对话拟写中文剧情摘要，保留地点、关系、物品和未完成的约定。仅输出摘要，不续写剧情，不添加事实。"},
+                {"role": "user", "content": "已有记忆：\n" + note + "\n最近对话：\n" + "\n".join(reversed(snippets))}]
+    usage = {}
+    try:
+        raw = "".join([part async for part in stream_llm_completion(messages, temperature=0.2,
+                      sampling={"max_tokens": 512}, user=current_user, official_model=model, usage_out=usage)])
+    except Exception:
+        raise HTTPException(status_code=502, detail="模型生成摘要失败，原记忆已保留")
+    draft, _ = extract_clean_reply_and_status(raw)
+    if not draft.strip():
+        raise HTTPException(status_code=502, detail="模型未返回可用摘要")
+    billing = None
+    if model:
+        billing = generation_hub.charge_official_usage(request_id=uuid.uuid4().hex, db=db, user=current_user, official_model=model,
+                  prompt_messages=messages, raw_completion=raw, usage_out=usage)
+    return {"note": draft.strip()[:4000], "version": version, "billing": billing}
 
 
 @router.put("/chats/{chat_id}/memory")

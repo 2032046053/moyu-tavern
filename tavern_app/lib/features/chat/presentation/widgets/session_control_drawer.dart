@@ -99,11 +99,13 @@ class SessionControlDrawer extends ConsumerWidget {
   }
 
   Future<void> _openMemory(BuildContext context, String chatId,
-      {required bool preview}) async {
+      {required bool preview, bool generate = false}) async {
     final api = TavernApiClient.instance;
     try {
-      final data = await api.getJson(
-          '/api/chats/by-character/${character.id}?preview=true');
+      final data = generate
+          ? await api.postJson('/api/chats/$chatId/memory/draft', {},
+              timeout: const Duration(seconds: 150))
+          : await api.getJson('/api/chats/by-character/${character.id}?preview=true');
       if (!context.mounted) return;
       if (preview) {
         final messages = (data['messages'] as List).whereType<Map>();
@@ -126,7 +128,7 @@ class SessionControlDrawer extends ConsumerWidget {
       final edited = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('本会话剧情记忆'),
+          title: Text(generate ? '审阅模型生成的记忆草稿' : '本会话剧情记忆'),
           content: TextFormField(initialValue: note, minLines: 3, maxLines: 8,
               maxLength: 4000, onChanged: (value) => note = value,
               decoration: const InputDecoration(hintText: '记录约定、人物关系或未解的伏笔')),
@@ -651,6 +653,10 @@ class SessionControlDrawer extends ConsumerWidget {
                 ListTile(leading: const Icon(Icons.menu_book_outlined),
                     title: const Text('剧情记忆'),
                     onTap: () => _openMemory(context, session.remoteChatId!, preview: false)),
+                ListTile(leading: const Icon(Icons.auto_stories_outlined),
+                    title: const Text('用当前模型生成记忆草稿'),
+                    subtitle: const Text('使用最近对话，按当前模型计费，审阅后保存'),
+                    onTap: () => _openMemory(context, session.remoteChatId!, preview: false, generate: true)),
                 ListTile(leading: const Icon(Icons.subject),
                     title: const Text('预览当前上下文'),
                     onTap: () => _openMemory(context, session.remoteChatId!, preview: true)),

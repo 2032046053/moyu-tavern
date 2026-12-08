@@ -1,4 +1,7 @@
 import asyncio
+import hashlib
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from dataclasses import dataclass, field
 import json
 from typing import Any, AsyncGenerator, Dict, List, Optional
@@ -198,7 +201,8 @@ class GenerationHub:
 
             billing_info: Optional[Dict[str, Any]] = None
             if user is not None and official_model is not None:
-                billing_info = self._charge_official_usage(
+                billing_info = self.charge_official_usage(
+                    request_id=task_state.task_id,
                     db=db,
                     user=user,
                     official_model=official_model,
@@ -276,9 +280,10 @@ class GenerationHub:
         db.commit()
 
     @staticmethod
-    def _charge_official_usage(
+    def charge_official_usage(
         *,
         db,
+        request_id: str,
         user: User,
         official_model: OfficialModel,
         prompt_messages: List[Dict[str, str]],
@@ -286,11 +291,11 @@ class GenerationHub:
         usage_out: Dict[str, int],
     ) -> Dict[str, Any]:
         prompt_tokens = int(
-            usage_out.get("prompt_tokens") or estimate_messages_tokens(prompt_messages)
+            usage_out.get("prompt_tokens", estimate_messages_tokens(prompt_messages))
         )
         cached_tokens = min(prompt_tokens, int(usage_out.get("cached_tokens") or 0))
         completion_tokens = int(
-            usage_out.get("completion_tokens") or estimate_text_tokens(raw_completion)
+            usage_out.get("completion_tokens", estimate_text_tokens(raw_completion))
         )
         non_cached = max(0, prompt_tokens - cached_tokens)
 
@@ -303,35 +308,51 @@ class GenerationHub:
         )
         cost = round(max(0.0, cost), 6)
 
-        db.refresh(user)
-        new_balance = round(max(0.0, float(user.wallet_balance or 0.0) - cost), 6)
-        user.wallet_balance = new_balance
-
-        cache_hit = cached_tokens > 0
+        # 使用现有流水主键去重，让余额扣减与流水记录在同一个事务提交。
+        tx_id = "use_" + hashlib.sha256((user.id + ":" + request_id).encode()).hexdigest()[:40]
+        previous = db.get(WalletTransaction, tx_id)
+        if previous is not None:
+            return GenerationHub._billing_receipt(previous, official_model.display_name)
         tx = WalletTransaction(
+            id=tx_id,
             user_id=user.id,
             tx_type="usage",
-            amount=-cost,
-            balance_after=new_balance,
+            amount=0.0,
+            balance_after=0.0,
             description=f"调用官方模型「{official_model.display_name}」",
             official_model_id=official_model.id,
             model_name=official_model.model_name,
             prompt_tokens=prompt_tokens,
             cached_tokens=cached_tokens,
             completion_tokens=completion_tokens,
-            cache_hit=cache_hit,
+            cache_hit=cached_tokens > 0,
         )
         db.add(tx)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            previous = db.get(WalletTransaction, tx_id)
+            if previous is None:
+                raise
+            return GenerationHub._billing_receipt(previous, official_model.display_name)
+        # 先取得钱包行写锁，再读余额。并发请求各自以实际可扣余额记账。
+        db.execute(update(User).where(User.id == user.id).values(wallet_balance=User.wallet_balance))
+        db.refresh(user)
+        available = max(0.0, float(user.wallet_balance or 0.0))
+        charged = min(available, cost)
+        user.wallet_balance = round(available - charged, 6)
+        tx.amount = -charged
+        tx.balance_after = user.wallet_balance
         db.commit()
-        return {
-            "cost": cost,
-            "balanceAfter": new_balance,
-            "promptTokens": prompt_tokens,
-            "cachedTokens": cached_tokens,
-            "completionTokens": completion_tokens,
-            "cacheHit": cache_hit,
-            "modelName": official_model.display_name,
-        }
+        return GenerationHub._billing_receipt(tx, official_model.display_name)
+
+    @staticmethod
+    def _billing_receipt(tx, model_name):
+        return {"cost": abs(tx.amount), "balanceAfter": tx.balance_after,
+                "promptTokens": tx.prompt_tokens, "cachedTokens": tx.cached_tokens,
+                "completionTokens": tx.completion_tokens, "cacheHit": tx.cache_hit,
+                "modelName": model_name}
 
 
 def _sse_frame(event: str, data: Dict[str, Any]) -> str:
