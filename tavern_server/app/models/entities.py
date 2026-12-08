@@ -102,6 +102,23 @@ class UserWorldbookDownload(Base):
     downloaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class QuickReply(Base):
+    __tablename__ = "quick_replies"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("quick"))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    content: Mapped[str] = mapped_column(Text)
+
+
+class PlayerPersona(Base):
+    __tablename__ = "player_personas"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("persona"))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(Text)
+
+
 class ChatSession(Base):
     __tablename__ = "chat_sessions"
     __table_args__ = (UniqueConstraint("user_id", "character_id", name="uq_user_char_chat"),)
@@ -112,6 +129,7 @@ class ChatSession(Base):
     temperature: Mapped[float] = mapped_column(Float, default=0.85)
     context_limit_tokens: Mapped[int] = mapped_column(Integer, default=0)  # 0 = 自动跟随当前模型
     disabled_lorebooks_json: Mapped[str] = mapped_column(Text, default="[]")
+    active_persona_id: Mapped[Optional[str]] = mapped_column(ForeignKey("player_personas.id"), nullable=True)
     memory_note: Mapped[str] = mapped_column(Text, default="")
     memory_version: Mapped[int] = mapped_column(Integer, default=0)
     bound_worldbooks_json: Mapped[str] = mapped_column(Text, default="[]")

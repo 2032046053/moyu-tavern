@@ -369,6 +369,38 @@ async def test_full_tavern_backend_e2e_flow():
         first_msg = chat_res.json()["messages"][0]["branches"][0]
         assert "星海旅人" in first_msg
 
+        shortcuts = "/api/quick-replies"
+        added = await client.post(shortcuts, headers=user_headers, json={"content": " 把钥匙还给她。 "})
+        assert added.status_code == 200
+        shortcut_id = added.json()["id"]
+        assert (await client.get(shortcuts, headers=user_headers)).json()["items"] == [
+            {"id": shortcut_id, "content": "把钥匙还给她。"}]
+        assert (await client.get(shortcuts, headers=admin_headers)).json()["items"] == []
+        assert (await client.delete(f"{shortcuts}/{shortcut_id}", headers=admin_headers)).status_code == 404
+        assert (await client.delete(f"{shortcuts}/{shortcut_id}", headers=user_headers)).status_code == 200
+        assert (await client.get(shortcuts, headers=user_headers)).json()["items"] == []
+
+        persona_url = f"/api/chats/{chat_id}/personas"
+        created = await client.post(persona_url, headers=user_headers,
+                                    json={"name": "青岚", "description": "来自北港的铜器匠"})
+        assert created.status_code == 200
+        persona_id = created.json()["activeId"]
+        listing = await client.get(persona_url, headers=user_headers)
+        assert listing.json()["activeId"] == persona_id
+        assert listing.json()["personas"][0]["name"] == "青岚"
+        assert (await client.get(persona_url, headers=admin_headers)).status_code == 404
+        preview_url = f"/api/chats/by-character/{unlocked_char_id}?preview=true"
+        preview_data = (await client.get(preview_url, headers=user_headers)).json()
+        assert any("来自北港的铜器匠" in msg["content"] and "青岚" in msg["content"]
+                   for msg in preview_data["messages"])
+        switch_url = f"/api/chats/{chat_id}/persona"
+        assert (await client.put(switch_url, headers=user_headers,
+                                 json={"personaId": "missing"})).status_code == 404
+        reset = await client.put(switch_url, headers=user_headers, json={"personaId": None})
+        assert reset.status_code == 200
+        reset_preview = (await client.get(preview_url, headers=user_headers)).json()
+        assert all("来自北港的铜器匠" not in msg["content"] for msg in reset_preview["messages"])
+
         memory_url = f"/api/chats/{chat_id}/memory"
         edit = {"note": "双方约定次日归还铜钥匙", "expectedVersion": 0}
         saved = await client.put(memory_url, headers=user_headers, json=edit)

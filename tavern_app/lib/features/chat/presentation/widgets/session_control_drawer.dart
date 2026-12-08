@@ -25,6 +25,79 @@ class SessionControlDrawer extends ConsumerWidget {
 
   final CharacterCardModel character;
 
+  Future<void> _choosePersona(BuildContext context, String chatId) async {
+    final api = TavernApiClient.instance;
+    final path = '/api/chats/$chatId';
+    try {
+      final data = await api.getJson('$path/personas');
+      if (!context.mounted) return;
+      final active = data['activeId'];
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('本会话玩家身份'),
+          children: [
+            ListTile(
+              title: Text("账号默认 · ${data['defaultName']}"),
+              trailing: active == null ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(ctx, ''),
+            ),
+            for (final p in (data['personas'] as List).whereType<Map>())
+              ListTile(
+                title: Text(p['name'] as String),
+                subtitle: Text(p['description'] as String, maxLines: 2,
+                    overflow: TextOverflow.ellipsis),
+                trailing: active == p['id'] ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.pop(ctx, p['id'] as String),
+              ),
+            ListTile(leading: const Icon(Icons.add), title: const Text('创建并使用新身份'),
+                onTap: () => Navigator.pop(ctx, 'create')),
+          ],
+        ),
+      );
+      if (choice == null || !context.mounted) return;
+      if (choice == 'create') {
+        var name = '';
+        var description = '';
+        final formKey = GlobalKey<FormState>();
+        final save = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('新玩家身份'),
+            content: SingleChildScrollView(child: Form(
+              key: formKey,
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                TextFormField(maxLength: 80, decoration: const InputDecoration(labelText: '名字'),
+                    onChanged: (v) => name = v,
+                    validator: (v) => (v ?? '').trim().isEmpty ? '请输入名字' : null),
+                TextFormField(maxLength: 4000, minLines: 2, maxLines: 5,
+                    decoration: const InputDecoration(labelText: '身份与经历'),
+                    onChanged: (v) => description = v),
+              ]),
+            )),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+              TextButton(onPressed: () {
+                if (formKey.currentState!.validate()) Navigator.pop(ctx, true);
+              }, child: const Text('保存并使用')),
+            ],
+          ),
+        );
+        if (save != true) return;
+        await api.postJson('$path/personas', {'name': name, 'description': description});
+      } else {
+        await api.putJson('$path/persona', {'personaId': choice.isEmpty ? null : choice});
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('本会话身份已更新')));
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
+  }
+
   Future<void> _openMemory(BuildContext context, String chatId,
       {required bool preview}) async {
     final api = TavernApiClient.instance;
@@ -572,6 +645,9 @@ class SessionControlDrawer extends ConsumerWidget {
               const Divider(height: 28),
 
               if (session.remoteChatId != null) ...[
+                ListTile(leading: const Icon(Icons.badge_outlined),
+                    title: const Text('玩家身份'),
+                    onTap: () => _choosePersona(context, session.remoteChatId!)),
                 ListTile(leading: const Icon(Icons.menu_book_outlined),
                     title: const Text('剧情记忆'),
                     onTap: () => _openMemory(context, session.remoteChatId!, preview: false)),

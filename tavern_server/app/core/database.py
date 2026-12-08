@@ -89,6 +89,8 @@ def run_lightweight_migrations() -> None:
                 )
         if "chat_sessions" in tables:
             chat_cols = {c["name"] for c in inspector.get_columns("chat_sessions")}
+            if "active_persona_id" not in chat_cols:
+                conn.execute(text("ALTER TABLE chat_sessions ADD COLUMN active_persona_id VARCHAR(48) REFERENCES player_personas(id)"))
             if "memory_note" not in chat_cols:
                 conn.execute(text("ALTER TABLE chat_sessions ADD COLUMN memory_note TEXT NOT NULL DEFAULT ''"))
             if "memory_version" not in chat_cols:

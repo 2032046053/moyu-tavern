@@ -20,6 +20,8 @@ from ..models.entities import (
     ChatMessageEntity,
     ChatSession,
     OfficialModel,
+    PlayerPersona,
+    QuickReply,
     PromptPreset,
     User,
     UserWorldbookDownload,
@@ -392,6 +394,99 @@ def _latest_affinity(messages: List[ChatMessageEntity], default_val: int) -> int
     return default_val
 
 
+class QuickReplyInput(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)
+
+
+@router.get("/quick-replies")
+def list_quick_replies(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(QuickReply).where(QuickReply.user_id == current_user.id)
+                      .order_by(QuickReply.content, QuickReply.id)).all()
+    return {"items": [{"id": row.id, "content": row.content} for row in rows]}
+
+
+@router.post("/quick-replies")
+def add_quick_reply(req: QuickReplyInput, current_user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    if not req.content.strip():
+        raise HTTPException(status_code=422, detail="快捷回复不能为空")
+    row = QuickReply(user_id=current_user.id, content=req.content.strip())
+    db.add(row)
+    db.commit()
+    return {"id": row.id}
+
+
+@router.delete("/quick-replies/{reply_id}")
+def remove_quick_reply(reply_id: str, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    row = db.get(QuickReply, reply_id)
+    if not row or row.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="快捷回复不存在")
+    db.delete(row)
+    db.commit()
+    return {"ok": True}
+
+
+class PersonaInput(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(max_length=4000)
+
+
+class PersonaSelection(BaseModel):
+    personaId: Optional[str] = None
+
+
+def _persona_session(db, user, chat_id):
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return session
+
+
+def _player_identity(db, user, session):
+    persona = db.get(PlayerPersona, session.active_persona_id) if session.active_persona_id else None
+    if persona and persona.user_id == user.id:
+        return persona.name, persona.description
+    return user.nickname, user.user_persona
+
+
+@router.get("/chats/{chat_id}/personas")
+def list_personas(chat_id: str, current_user: User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    personas = db.scalars(select(PlayerPersona).where(PlayerPersona.user_id == current_user.id)
+                          .order_by(PlayerPersona.name, PlayerPersona.id)).all()
+    return {"activeId": session.active_persona_id, "defaultName": current_user.nickname,
+            "personas": [{"id": p.id, "name": p.name, "description": p.description} for p in personas]}
+
+
+@router.post("/chats/{chat_id}/personas")
+def create_and_select_persona(chat_id: str, req: PersonaInput,
+                              current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    if not req.name.strip():
+        raise HTTPException(status_code=422, detail="请输入人设名称")
+    persona = PlayerPersona(user_id=current_user.id, name=req.name.strip(), description=req.description.strip())
+    db.add(persona)
+    db.flush()
+    session.active_persona_id = persona.id
+    db.commit()
+    return {"activeId": persona.id}
+
+
+@router.put("/chats/{chat_id}/persona")
+def switch_persona(chat_id: str, req: PersonaSelection,
+                   current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    if req.personaId is not None:
+        persona = db.get(PlayerPersona, req.personaId)
+        if not persona or persona.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="人设不存在")
+    session.active_persona_id = req.personaId
+    db.commit()
+    return {"activeId": session.active_persona_id}
+
+
 class MemoryNoteRequest(BaseModel):
     note: str = Field(max_length=4000)
     expectedVersion: int = Field(ge=0)
@@ -499,12 +594,13 @@ def get_or_create_chat_session(
     preset_id, preset_name, preset_dict = _resolve_session_preset(
         db, current_user, session
     )
+    player_name, player_description = _player_identity(db, current_user, session)
     preview_prompt = build_tavern_messages(
         char_name=character.name,
         char_title=character.title,
         system_persona=character.system_persona,
-        user_name=current_user.nickname,
-        user_persona=current_user.user_persona,
+        user_name=player_name,
+        user_persona=player_description,
         enable_status_bar=character.enable_status_bar,
         initial_location=character.initial_location,
         current_affinity=_latest_affinity(msgs, character.initial_affinity),
@@ -626,12 +722,13 @@ async def send_chat_message(
     budget = _resolve_context_budget(db, current_user, session)
 
     _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
+    player_name, player_description = _player_identity(db, current_user, session)
     prompt_messages = build_tavern_messages(
         char_name=character.name,
         char_title=character.title,
         system_persona=character.system_persona,
-        user_name=current_user.nickname,
-        user_persona=current_user.user_persona,
+        user_name=player_name,
+        user_persona=player_description,
         enable_status_bar=character.enable_status_bar,
         initial_location=character.initial_location,
         current_affinity=current_aff,
@@ -711,12 +808,13 @@ async def regenerate_last_reply(
     budget = _resolve_context_budget(db, current_user, session)
 
     _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
+    player_name, player_description = _player_identity(db, current_user, session)
     prompt_messages = build_tavern_messages(
         char_name=character.name,
         char_title=character.title,
         system_persona=character.system_persona,
-        user_name=current_user.nickname,
-        user_persona=current_user.user_persona,
+        user_name=player_name,
+        user_persona=player_description,
         enable_status_bar=character.enable_status_bar,
         initial_location=character.initial_location,
         current_affinity=current_aff,
