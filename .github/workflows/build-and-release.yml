@@ -249,6 +249,7 @@ jobs:
           rm -f /tmp/raw.p12 /tmp/release.p12 /tmp/app-aligned.apk
 
       - name: Deploy Backend & Web UI to tavern.moyubooks.icu
+        timeout-minutes: 20
         env:
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
@@ -263,16 +264,18 @@ jobs:
           printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
 
-          SSH_OPTS="-i ~/.ssh/vps_key -o IdentitiesOnly=yes -o UserKnownHostsFile=~/.ssh/known_hosts"
+          SSH_OPTS="-i ~/.ssh/vps_key -o IdentitiesOnly=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 
+          echo '更新服务器代码与后端依赖'
           ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
             set -e
             git -C /opt/moyu-tavern fetch origin main
             git -C /opt/moyu-tavern reset --hard origin/main
-            /opt/moyu-tavern/tavern_server/.venv/bin/pip install -r /opt/moyu-tavern/tavern_server/requirements.txt -q
+            timeout 180 /opt/moyu-tavern/tavern_server/.venv/bin/pip install --timeout 20 --retries 2 -r /opt/moyu-tavern/tavern_server/requirements.txt -q
           '
 
           if [ "$BUILD_CLIENT" = "true" ] && [ -d "tavern_app/build/web" ]; then
+            echo '同步网页版文件'
             ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
               set -e
               rm -rf /opt/moyu-tavern/tavern_server/static_web
@@ -282,8 +285,10 @@ jobs:
           fi
 
           if [ "$BUILD_CLIENT" = "true" ]; then
+            echo '同步签名 APK 到酒馆服务器'
             ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'mkdir -p /opt/moyu-tavern/tavern_server/data/android-releases'
             scp $SSH_OPTS moyu-tavern-latest.apk "${VPS_USER}@${VPS_HOST}:/opt/moyu-tavern/tavern_server/data/android-releases/incoming-${{ github.run_number }}.apk"
+            echo '校验 APK 并发布版本清单'
             ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
               set -e
               cd /opt/moyu-tavern/tavern_server
@@ -292,6 +297,7 @@ jobs:
             '
           fi
 
+          echo '重启酒馆服务并验证健康状态'
           ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
             set -e
             sudo systemctl restart moyu-tavern.service
