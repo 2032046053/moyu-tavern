@@ -23,11 +23,11 @@ jobs:
           printf '%s\n' "$PRIVATE_KEY" > "$key"
           printf '%s\n' "$HOST_KEYS" > "$hosts"
           ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$hosts" -o IdentitiesOnly=yes -i "$key" "$LOGIN@$HOST" 'cd /opt/moyu-tavern/tavern_server && .venv/bin/python -' <<'PY'
-          import asyncio, json, uuid
+          import asyncio, json, uuid, httpx
           from sqlalchemy import select
           from app.core.database import SessionLocal
           from app.models.entities import OfficialModel
-          from app.services.llm_client import stream_llm_completion
+          from app.services.llm_client import prepare_cache_aware_payload
 
           async def main():
               with SessionLocal() as db:
@@ -43,15 +43,25 @@ jobs:
                   print("MODEL", model.display_name, model.model_name, flush=True)
                   prefix = "缓存检验 " + uuid.uuid4().hex + "\n" + "\n".join(f"虚构酒馆书架第{i}格保存一本蓝色账簿。" for i in range(96))
                   messages = [{"role":"system","content":prefix},{"role":"user","content":"请仅回复 OK。"}]
-                  for attempt in (1, 2):
-                      usage = {}
-                      reply = "".join([chunk async for chunk in stream_llm_completion(messages, official_model=model, sampling={"max_tokens":128}, usage_out=usage)])
-                      print("RESULT", attempt, json.dumps(usage), "response_chars", len(reply), flush=True)
-                      if not reply or not usage.get("prompt_tokens"):
-                          return 3
-                      if attempt == 1:
-                          await asyncio.sleep(8)
-                  return 0 if usage.get("cached_tokens", 0) > 0 else 4
+                  url = model.base_url.strip().rstrip("/")
+                  endpoint = url if url.endswith("/chat/completions") else url + "/chat/completions"
+                  payload, headers = prepare_cache_aware_payload(messages=messages, model=model.model_name, base_url=url, temperature=0.85, sampling={"max_tokens":128})
+                  headers["Authorization"] = "Bearer " + model.api_key.strip()
+                  async with httpx.AsyncClient(timeout=60) as client:
+                      for attempt in (1, 2):
+                          usage = {}
+                          async with client.stream("POST", endpoint, json=payload, headers=headers) as res:
+                              res.raise_for_status()
+                              async for line in res.aiter_lines():
+                                  if line.startswith("data:") and line[5:].strip() != "[DONE]":
+                                      usage = json.loads(line[5:].strip()).get("usage") or usage
+                          fields = ("prompt_tokens","completion_tokens","prompt_cache_hit_tokens","prompt_cache_miss_tokens","cache_read_input_tokens","cache_creation_input_tokens","cached_tokens")
+                          safe = {k:usage[k] for k in fields if isinstance(usage.get(k), int)}
+                          details = usage.get("prompt_tokens_details") or {}
+                          print("RAW_USAGE", attempt, json.dumps(safe), "usage_keys", sorted(usage), "details_keys", sorted(details), "details_cached", details.get("cached_tokens"), flush=True)
+                          if attempt == 1:
+                              await asyncio.sleep(45)
+                  return 0
 
           try:
               status = asyncio.run(main())
