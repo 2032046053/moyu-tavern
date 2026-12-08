@@ -150,6 +150,7 @@ def build_tavern_messages(
     history: List[Dict[str, str]],
     raw_card_json: str = "",
     memory_note: str = "",
+    archived_summary: str = "",
     max_context_chars: int = 24000,
     preset: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, str]]:
@@ -226,6 +227,8 @@ def build_tavern_messages(
         else:
             suffix_messages.append({"role": role, "content": text.strip()})
 
+    if archived_summary:
+        _append_or_merge_prefix(prefix_messages, "system", "【自动分块剧情摘要】\n" + archived_summary)
     if memory_note.strip():
         _append_or_merge_prefix(prefix_messages, "system", "【本会话剧情记忆】\n" + memory_note.strip())
 

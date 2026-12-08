@@ -16,7 +16,7 @@ from ..engine.card_parser import (
     extract_png_chara_json,
     normalize_character_card_dict,
 )
-from ..models.entities import Character, ChatMessageEntity, ChatSession, User
+from ..models.entities import ArchivedMemoryBlock, Character, ChatMessageEntity, ChatSession, User
 
 router = APIRouter(prefix="/api/characters", tags=["characters"])
 
@@ -345,6 +345,7 @@ def delete_character(
                     ChatMessageEntity.chat_id.in_(sess_ids)
                 )
             )
+            db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id.in_(sess_ids)))
             db.execute(delete(ChatSession).where(ChatSession.id.in_(sess_ids)))
         db.commit()
         return {"ok": True, "hidden": True}
@@ -359,6 +360,7 @@ def delete_character(
         db.execute(
             delete(ChatMessageEntity).where(ChatMessageEntity.chat_id.in_(sess_ids))
         )
+        db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id.in_(sess_ids)))
         db.execute(delete(ChatSession).where(ChatSession.id.in_(sess_ids)))
 
     db.delete(char)

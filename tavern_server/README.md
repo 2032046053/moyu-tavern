@@ -36,3 +36,14 @@ docker compose up -d
 ```
 
 随后参考 `deploy/nginx.tavern.conf` 配置反向代理与 HTTPS，访问 `https://api.tavern.moyubooks.icu/docs` 即可查看在线交互式接口文档！
+
+
+### 本地语义召回（可选）
+
+安装 `requirements-semantic.txt` 中的 CPU 推理依赖。将多语种
+`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` 的
+`tokenizer.json` 与 `onnx/model_quint8_avx2.onnx` 放入同一个目录，
+将后者命名为 `model.onnx`，并将进程环境变量 `TAVERN_EMBEDDING_DIR`
+指向该目录。该模型文件适用于支持 AVX2 的 x86 CPU。本项目验证的模型版本为
+`ae06c001a2546bef168b9bf8f570ccb1a16aaa27`。
+未配置模型时，长对话沿用关键词召回。句向量在本机计算，不向外部服务发送聊天历史。

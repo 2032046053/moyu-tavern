@@ -137,6 +137,15 @@ class ChatSession(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class ArchivedMemoryBlock(Base):
+    __tablename__ = "archived_memory_blocks"
+
+    chat_id: Mapped[str] = mapped_column(ForeignKey("chat_sessions.id", ondelete="CASCADE"), primary_key=True)
+    block_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_digest: Mapped[str] = mapped_column(String(64))
+    summary: Mapped[str] = mapped_column(Text)
+
+
 class ChatMessageEntity(Base):
     __tablename__ = "chat_messages"
 

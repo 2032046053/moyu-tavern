@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
@@ -18,6 +18,7 @@ from ..engine.model_context import (
 from ..engine.preset_engine import get_default_preset_dict, normalize_prompts, normalize_sampling
 from ..engine.prompt_builder import build_tavern_messages
 from ..models.entities import (
+    ArchivedMemoryBlock,
     Character,
     ChatMessageEntity,
     ChatSession,
@@ -29,6 +30,7 @@ from ..models.entities import (
     UserWorldbookDownload,
     WorldbookPackage,
 )
+from ..services.rolling_memory import rolling_memory
 from ..services.wallet_holds import reserve, release_hold, recover_expired
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion, transcribe_voice_bytes
 from ..workers.generation_hub import generation_hub
@@ -673,6 +675,7 @@ def get_or_create_chat_session(
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
         memory_note=session.memory_note,
+        archived_summary=rolling_memory(db, session.id, history_pairs),
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
         preset=preset_dict,
@@ -802,6 +805,7 @@ async def send_chat_message(
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
         memory_note=session.memory_note,
+        archived_summary=rolling_memory(db, session.id, history_pairs),
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
         preset=preset_dict,
@@ -888,6 +892,7 @@ async def regenerate_last_reply(
         candidate_lore_entries=candidate_lore,
         history=history_pairs,
         memory_note=session.memory_note,
+        archived_summary=rolling_memory(db, session.id, history_pairs),
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
         preset=preset_dict,
@@ -957,6 +962,7 @@ def update_message(
         branches[active_idx] = req.content.strip()
         msg.branches_json = json.dumps(branches, ensure_ascii=False)
 
+    db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
     db.commit()
     db.refresh(msg)
     return {"message": _serialize_message(msg)}
@@ -975,6 +981,7 @@ def delete_message(
     if not session or session.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权删除该消息")
 
+    db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
     db.delete(msg)
     db.commit()
     return {"ok": True}

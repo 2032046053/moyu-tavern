@@ -17,6 +17,17 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
+      - name: 安装并校验中文语义召回测试模型
+        run: |
+          python -m pip install -r requirements-semantic.txt
+          dir="$RUNNER_TEMP/semantic-model"
+          mkdir -p "$dir"
+          base=https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/resolve/ae06c001a2546bef168b9bf8f570ccb1a16aaa27
+          curl --fail --location --retry 3 "$base/tokenizer.json" -o "$dir/tokenizer.json"
+          curl --fail --location --retry 3 "$base/onnx/model_quint8_avx2.onnx" -o "$dir/model.onnx"
+          echo "98a01d88b7de996cdea58c32ca71208c09968d143798814b2ea09d3439dc334f  $dir/model.onnx" | sha256sum -c
+          echo "2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8  $dir/tokenizer.json" | sha256sum -c
+          echo "TAVERN_EMBEDDING_DIR=$dir" >> "$GITHUB_ENV"
       - run: python -m pytest -v
   flutter:
     runs-on: ubuntu-latest

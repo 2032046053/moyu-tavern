@@ -1356,3 +1356,36 @@ def test_wallet_hold_settle_cancel_and_restart_recovery():
     with SessionLocal() as db:
         assert recover_expired(db, uid) == 1 and recover_expired(db, uid) == 0
         assert db.get(User, uid).wallet_balance == pytest.approx(.7)
+
+
+
+def test_persistent_rolling_archive_tracks_current_source():
+    from app.services.rolling_memory import rolling_memory
+    from app.models.entities import ArchivedMemoryBlock
+    history = [{"role":"user", "content":"青岚约定明早归还铜钥匙。"}]
+    history += [{"role":"assistant", "content":"窗外下着小雨。"} for _ in range(59)]
+    with SessionLocal() as db:
+        assert rolling_memory(db, "memory-test", history[:59]) == ""
+        first = rolling_memory(db, "memory-test", history)
+        assert "青岚" in first
+    with SessionLocal() as db:
+        row = db.get(ArchivedMemoryBlock, ("memory-test", 0))
+        digest = row.source_digest
+        assert rolling_memory(db, "memory-test", history) == first
+        history[0]["content"] = "小雪约定明早归还铜钥匙。"
+        revised = rolling_memory(db, "memory-test", history)
+        assert "小雪" in revised and "青岚" not in revised
+        assert db.get(ArchivedMemoryBlock, ("memory-test", 0)).source_digest != digest
+        assert rolling_memory(db, "memory-test", history[1:]) == ""
+
+
+@pytest.mark.skipif(not os.environ.get("TAVERN_EMBEDDING_DIR"), reason="需安装本地句向量模型")
+def test_real_semantic_recall_paraphrases():
+    from app.engine.semantic_memory import rank_semantic
+    texts = ["在破晓的时候，林舟把受伤的旅客背到了医馆。",
+             "店主把午餐剩下的面包放进了柜子。",
+             "她将一枚银币藏在枕头底下。"]
+    for question, expected in [("谁救治了那个病人？", 0), ("那笔钱藏在什么地方？", 2)]:
+        assert rank_semantic(question, texts)[:1] == [expected]
+    assert rank_semantic("钱被收在哪儿？", texts) == []  # 模型对这句简略问法置信度不足
+    assert rank_semantic("怎样校准太空望远镜的光学镜片？", texts) == []

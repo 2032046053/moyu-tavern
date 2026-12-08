@@ -2,6 +2,7 @@
 from collections import Counter
 import math
 import re
+from .semantic_memory import rank_semantic
 
 _SENTENCES = re.compile(r"[^。！？!?\n]+[。！？!?]?")
 _FACTS = re.compile(r"约定|答应|承诺|欠|归还|钥匙|获得|失去|交给|前往|抵达|离开|决定|身份|秘密")
@@ -53,7 +54,13 @@ def build_history_memory(archived, query, budget):
     header = "【较早剧情摘录】"
     recall_header = "【与当前发言相关的旧对话】"
     available = budget - len(header) - len(recall_header) - 4
-    recalled = [rows[i] for i in relevant if matches[i]][:3]
+    # 大档案控制单次推理量，保留词面命中候选并均匀覆盖旧时间线。
+    candidates = list(range(len(rows)))
+    if len(candidates) > 96:
+        candidates = sorted(set(relevant[:32]) | {i * (len(rows) - 1) // 63 for i in range(64)})
+    semantic = rank_semantic(query, [rows[i][2] for i in candidates])
+    ranked = [candidates[i] for i in semantic] + [i for i in relevant if matches[i]]
+    recalled = [rows[i] for i in dict.fromkeys(ranked)][:3]
     recall_lines = _render(recalled, available // 2)
     old_budget = available - sum(len(line) + 1 for line in recall_lines)
     # 固定分块选取剧情事实，避免只截取长对话最后一段。
