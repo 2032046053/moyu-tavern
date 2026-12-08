@@ -16,16 +16,22 @@ class ApkRelease {
   final String hash;
 
   static ApkRelease parse(Map<String, dynamic> release) {
-    final match = RegExp(r'\(Build #(\d+)\)$').firstMatch(release['name'] as String);
-    if (release['tag_name'] != 'latest' || release['draft'] != false || match == null) {
+    final match =
+        RegExp(r'\(Build #(\d+)\)$').firstMatch(release['name'] as String);
+    if (release['tag_name'] != 'latest' ||
+        release['draft'] != false ||
+        match == null) {
       throw const FormatException();
     }
     final asset = (release['assets'] as List).whereType<Map>().singleWhere(
-      (a) => a['name'] == 'moyu-tavern-latest.apk' && a['state'] == 'uploaded',
-    );
+          (a) =>
+              a['name'] == 'moyu-tavern-latest.apk' && a['state'] == 'uploaded',
+        );
     final digest = asset['digest'];
     final size = asset['size'];
-    if (size is! int || size <= 0 || digest is! String ||
+    if (size is! int ||
+        size <= 0 ||
+        digest is! String ||
         !RegExp(r'^sha256:[a-f0-9]{64}$').hasMatch(digest)) {
       throw const FormatException();
     }
@@ -41,23 +47,31 @@ DateTime? _lastCheck;
 Future<void> checkApkUpdate({bool manual = false}) async {
   if (!supportsApkUpdate || _checking) return;
   final now = DateTime.now();
-  if (!manual && _lastCheck != null &&
-      now.difference(_lastCheck!) < const Duration(hours: 1)) return;
+  if (!manual &&
+      _lastCheck != null &&
+      now.difference(_lastCheck!) < const Duration(hours: 1)) {
+    return;
+  }
   _checking = true;
-  _lastCheck = now;
   try {
     final installed = await _channel.invokeMethod<int>('installedBuild');
     if (installed == null) throw const FormatException();
-    final response = await http.get(Uri.https('api.github.com',
-        '/repos/2032046053/moyu-tavern/releases/tags/latest')).timeout(const Duration(seconds: 12));
+    final response = await http
+        .get(Uri.https('api.github.com',
+            '/repos/2032046053/moyu-tavern/releases/tags/latest'))
+        .timeout(const Duration(seconds: 12));
     if (response.statusCode != 200) throw const FormatException();
-    final release = ApkRelease.parse(jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>);
+    final release = ApkRelease.parse(
+        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>);
     final context = updateNavigatorKey.currentState?.overlay?.context;
     if (context == null || !context.mounted) return;
+    _lastCheck = now;
     if (release.build <= installed) {
-      if (manual) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('当前已是最新版本（Build #$installed）')),
-      );
+      if (manual) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('当前已是最新版本（Build #$installed）')),
+        );
+      }
       return;
     }
     if (!manual && _promptedBuild == release.build) return;
@@ -86,7 +100,8 @@ class UpdateObserver extends StatefulWidget {
   State<UpdateObserver> createState() => _UpdateObserverState();
 }
 
-class _UpdateObserverState extends State<UpdateObserver> with WidgetsBindingObserver {
+class _UpdateObserverState extends State<UpdateObserver>
+    with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
@@ -125,12 +140,17 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   String? message;
 
   Future<void> update() async {
-    setState(() { busy = true; message = null; });
+    setState(() {
+      busy = true;
+      message = null;
+    });
     try {
       final release = widget.release;
       if (!downloaded) {
         await _channel.invokeMethod<void>('download', {
-          'build': release.build, 'size': release.size, 'hash': release.hash,
+          'build': release.build,
+          'size': release.size,
+          'hash': release.hash,
         });
         if (!mounted) return;
         setState(() => downloaded = true);
@@ -156,15 +176,26 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       canPop: !busy,
       child: AlertDialog(
         title: Text('发现新版本 · Build #${release.build}'),
-        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('当前 Build #${widget.installed}，安装包 ${(release.size / 1048576).toStringAsFixed(1)} MiB。'),
-          if (busy) ...[const SizedBox(height: 16), const LinearProgressIndicator(),
-            Text(downloaded ? '正在打开系统安装程序…' : '正在下载并校验安装包…')],
-          if (message != null) Text(message!),
-        ]),
+        content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                  '当前 Build #${widget.installed}，安装包 ${(release.size / 1048576).toStringAsFixed(1)} MiB。'),
+              if (busy) ...[
+                const SizedBox(height: 16),
+                const LinearProgressIndicator(),
+                Text(downloaded ? '正在打开系统安装程序…' : '正在下载并校验安装包…')
+              ],
+              if (message != null) Text(message!),
+            ]),
         actions: [
-          TextButton(onPressed: busy ? null : () => Navigator.pop(context), child: const Text('稍后')),
-          FilledButton(onPressed: busy ? null : update, child: Text(downloaded ? '继续安装' : '下载并安装')),
+          TextButton(
+              onPressed: busy ? null : () => Navigator.pop(context),
+              child: const Text('稍后')),
+          FilledButton(
+              onPressed: busy ? null : update,
+              child: Text(downloaded ? '继续安装' : '下载并安装')),
         ],
       ),
     );
