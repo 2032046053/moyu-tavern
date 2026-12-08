@@ -20,7 +20,7 @@
 
 ## 服务器 3 分钟部署指南（Docker Compose）
 
-每次代码推送到 GitHub `main` 分支后，GitHub Actions 会自动运行全套测试并构建最新镜像发布到 `ghcr.io/2032046053/moyu-tavern-server:latest`。
+线上站点由 GitHub Actions 同步代码并重启酒馆服务。自行部署时可以用 Docker Compose 从当前源码构建镜像。
 
 在你的云服务器（如 `tavern.moyubooks.icu` 所在机器）上执行：
 
@@ -32,7 +32,18 @@ cp .env.example .env
 nano .env
 
 # 一键启动（数据自动持久化在 ./data 目录）
-docker compose up -d
+docker compose up -d --build
 ```
 
-随后参考 `deploy/nginx.tavern.conf` 配置反向代理与 HTTPS，访问 `https://api.tavern.moyubooks.icu/docs` 即可查看在线交互式接口文档！
+随后参考 `deploy/nginx.tavern.conf` 配置反向代理与 HTTPS，访问 `http://127.0.0.1:8000/docs` 即可查看在线交互式接口文档！
+
+
+### 本地语义召回（可选）
+
+安装 `requirements-semantic.txt` 中的 CPU 推理依赖。将多语种
+`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` 的
+`tokenizer.json` 与 `onnx/model_quint8_avx2.onnx` 放入同一个目录，
+将后者命名为 `model.onnx`，并将进程环境变量 `TAVERN_EMBEDDING_DIR`
+指向该目录。该模型文件适用于支持 AVX2 的 x86 CPU。本项目验证的模型版本为
+`ae06c001a2546bef168b9bf8f570ccb1a16aaa27`。
+未配置模型时，长对话沿用关键词召回。句向量在本机计算，不向外部服务发送聊天历史。

@@ -108,6 +108,10 @@ class BoundWorldbookItem {
     required this.title,
     this.author = '',
     this.enabled = true,
+    this.priority = 100,
+    this.scanDepth = 8,
+    this.tokenBudget = 2048,
+    this.recursive = true,
     this.loadMode = WorldbookLoadMode.hybrid,
     this.totalEntries = 0,
     this.constantCount = 0,
@@ -119,6 +123,10 @@ class BoundWorldbookItem {
   final String title;
   final String author;
   final bool enabled;
+  final int priority;
+  final int scanDepth;
+  final int tokenBudget;
+  final bool recursive;
   final WorldbookLoadMode loadMode;
   final int totalEntries;
   final int constantCount;
@@ -152,6 +160,7 @@ class BoundWorldbookItem {
   }
 
   BoundWorldbookItem copyWith({
+    int? priority, int? scanDepth, int? tokenBudget, bool? recursive,
     bool? enabled,
     WorldbookLoadMode? loadMode,
   }) {
@@ -159,6 +168,8 @@ class BoundWorldbookItem {
       worldbookId: worldbookId,
       title: title,
       author: author,
+      priority: priority ?? this.priority, scanDepth: scanDepth ?? this.scanDepth,
+      tokenBudget: tokenBudget ?? this.tokenBudget, recursive: recursive ?? this.recursive,
       enabled: enabled ?? this.enabled,
       loadMode: loadMode ?? this.loadMode,
       totalEntries: totalEntries,

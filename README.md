@@ -1,19 +1,47 @@
-# 墨屿酒馆 (Moyu Tavern)
+# 墨屿酒馆（Moyu Tavern）
 
-面向移动端深度重绘的独立酒馆应用（**Flutter 二次元立绘氛围风客户端 + FastAPI 前后端分离架构**）。
+墨屿酒馆是一款支持网页、iOS 主屏幕和 Android 的中文 AI 角色扮演应用。你可以带着自己的角色卡和世界书开一场对话，为同一段剧情保留不同回复，再沿喜欢的分支继续写下去。
 
-## 仓库目录结构
+[打开网页版](https://tavern.moyubooks.icu) · [下载 Android 正式签名 APK](https://github.com/2032046053/moyu-tavern/releases/download/latest/moyu-tavern-latest.apk) · [查看发布记录](https://github.com/2032046053/moyu-tavern/releases/tag/latest)
 
-- `tavern_app/`：Flutter 安卓客户端源码
-  - **二次元立绘毛玻璃登录 / 注册 / 游客体验** + 旅人个人名片（`{{user}}` 人设配置）
-  - **创建专属酒馆工坊**：顶部实时立绘海报预览、6 套二次元渐变色盘、JSON 角色卡一键解析导入、快捷宏与动作符号输入
-  - **核心对话体验**：立绘毛玻璃 / 深空暗夜 / 暖纸书卷多风格切换，沉浸小说 / 气泡双模式，左右滑分支与原生状态栏卡片
-- `tavern_server/`：独立酒馆后端目录（Phase 1 接入 FastAPI + PostgreSQL + 异步 SSE 断线续传）
-- `docs/architecture.md`：全套系统架构与分阶段打磨设计方案
-- `.github/workflows/build-and-release.yml`：每次推送到 `main` 分支自动编译最新安卓安装包（`moyu-tavern-latest.apk`）并更新到仓库 **Releases (`latest`)**
+## 第一次进酒馆
 
-## 如何获取最新安卓安装包
+1. 在网页或 Android 应用注册并登录，在设置里填写旅人名片，让角色知道该如何称呼你。iPhone 用户可以在 Safari 分享菜单里选择「添加到主屏幕」。
+2. 从世界书库领取带配套角色的作品，或在角色工坊导入自己的 PNG / JSON 角色卡。
+3. 从书架选择角色开始对话。需要调整模型、记忆或剧情分支时，打开聊天页的会话设置。更多操作见应用内的新手指南。
 
-每次向 `main` 分支推送前端代码更新后，GitHub Actions 会在云端自动完成静态检查与 Release APK 打包：
-1. 打开本仓库右侧的 **Releases** 页面（标签 `latest`）。
-2. 直接在安卓手机上下载 `moyu-tavern-latest.apk` 安装即可体验最新改动，甚至无需在本机配置 Android Studio。
+## 创作与对话
+
+| 功能 | 可以做什么 |
+| --- | --- |
+| 角色卡与世界书 | 导入、导出 PNG / JSON 角色卡，保留内嵌世界书。常驻词条和命中关键词的词条按预算进入上下文，亦支持递归触发。 |
+| 玩家身份与分支 | 设置旅人人设，查看流式回复。对同一轮重新生成并切换候选回复，保留不同剧情走向。 |
+| 长对话记忆 | 从历史中召回相关片段，也可以在会话里开启模型摘要。模型摘要会产生调用费用。部署者可安装本地向量模型提升语义召回，默认使用关键词召回。 |
+| 模型与钱包 | 可使用站点配置的模型渠道或个人 API 渠道。站点渠道按配置结算，钱包记录可用于核对消费。 |
+| 外观与账号 | 可设置主题、聊天背景和 Android 桌面图标。账号支持绑定 TOTP 验证器并生成备用恢复码。 |
+
+## 开发与验证
+
+客户端位于 `tavern_app/`，基于 Flutter、Riverpod 和 go_router。后端位于 `tavern_server/`，使用 FastAPI、SQLAlchemy 和 SQLite。以下命令分别从仓库根目录开始运行。
+
+**后端**需要 Python 3.12，建议在独立虚拟环境中运行。
+
+```sh
+cd tavern_server
+python -m pip install -r requirements.txt
+python -m pytest
+python -m uvicorn app.main:app --reload
+```
+
+**客户端**需要 Flutter SDK。
+
+```sh
+cd tavern_app
+flutter pub get
+flutter analyze --no-fatal-infos
+flutter test
+```
+
+推送到 `verify/**` 分支会触发[集成验证](.github/workflows/verify.yml)。推送到 `main` 后，[生产流水线](.github/workflows/build-and-release.yml)运行后端测试并部署到 VPS。当发布提交包含客户端改动时，还会运行 Flutter 检查和测试、部署 Web 并更新固定下载地址的正式签名 APK。
+
+[后端配置与可选语义召回](tavern_server/README.md) · [架构设计文档](docs/architecture.md)

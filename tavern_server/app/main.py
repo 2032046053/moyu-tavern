@@ -96,6 +96,22 @@ def _enhance_ios_pwa_html(html: str, icon_ver: str) -> str:
     return html
 
 
+async def _recover_wallet_holds():
+    import asyncio
+    import logging
+    from .services.wallet_holds import recover_expired
+
+    def recover():
+        with SessionLocal() as db:
+            recover_expired(db)
+    while True:
+        try:
+            await asyncio.to_thread(recover)
+        except Exception:
+            logging.getLogger(__name__).exception("过期钱包预留恢复失败")
+        await asyncio.sleep(60)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
@@ -105,7 +121,13 @@ async def lifespan(_: FastAPI):
         seed_defaults_if_empty(db)
     finally:
         db.close()
-    yield
+    import asyncio
+    worker = asyncio.create_task(_recover_wallet_holds())
+    try:
+        yield
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
 
 
 def create_app() -> FastAPI:

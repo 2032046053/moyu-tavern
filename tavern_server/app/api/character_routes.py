@@ -3,6 +3,8 @@ from pathlib import Path
 from typing import List, Optional
 import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import Response
+from typing import Literal
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
@@ -10,10 +12,11 @@ from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import get_current_user
 from ..engine.card_parser import (
+    embed_chara_into_png,
     extract_png_chara_json,
     normalize_character_card_dict,
 )
-from ..models.entities import Character, ChatMessageEntity, ChatSession, User
+from ..models.entities import ChatRequestReceipt, ArchivedMemoryBlock, Character, ChatMessageEntity, ChatSession, User
 
 router = APIRouter(prefix="/api/characters", tags=["characters"])
 
@@ -220,6 +223,55 @@ async def import_character_card_file(
     return {"character": serialize_character(new_char, current_user.id)}
 
 
+@router.get("/{character_id}/export")
+def export_character_card(
+    character_id: str,
+    format: Literal["json", "png"] = "json",
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    character = db.get(Character, character_id)
+    if not character or character.owner_id != current_user.id:
+        raise HTTPException(status_code=404, detail="找不到自己的角色卡")
+    raw = json.loads(character.raw_card_json or "{}")
+    if isinstance(raw.get("data"), dict):
+        card = raw
+        data = card["data"]
+    else:
+        data = dict(raw)
+        card = {"spec": "chara_card_v2", "spec_version": "2.0", "data": data}
+    # 未修改的导入卡保留原有字段拆分、世界书和扩展。
+    old = normalize_character_card_dict(raw) if data.get("name") else {}
+    if old.get("system_persona") != character.system_persona:
+        data.update(description=character.system_persona, personality="", scenario="",
+                    mes_example="", system_prompt="")
+    if old.get("title") != character.title:
+        data["creator_notes"] = character.title
+    data.update(name=character.name, first_mes=character.opening_message,
+                tags=json.loads(character.tags_json or "[]"))
+    for key in ("description", "personality", "scenario", "mes_example", "system_prompt",
+                "creator_notes", "post_history_instructions", "creator", "character_version"):
+        data.setdefault(key, "")
+    data.setdefault("alternate_greetings", [])
+    data.setdefault("extensions", {})
+    headers = {"Content-Disposition": f'attachment; filename="character.{format}"'}
+    if format == "json":
+        return Response(json.dumps(card, ensure_ascii=False, indent=2),
+                        media_type="application/json", headers=headers)
+    portrait = Path(__file__).resolve().parents[1] / "admin_ui" / "favicon.png"
+    url = character.portrait_url or ""
+    if url.startswith("/uploads/") and url.lower().endswith(".png"):
+        root = Path(get_settings().upload_dir).resolve()
+        candidate = (root / url[len("/uploads/"):]).resolve()
+        if candidate.parent == root and candidate.is_file():
+            portrait = candidate
+    try:
+        payload = embed_chara_into_png(portrait.read_bytes(), card)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return Response(payload, media_type="image/png", headers=headers)
+
+
 @router.patch("/{character_id}")
 def update_custom_character(
     character_id: str,
@@ -293,6 +345,8 @@ def delete_character(
                     ChatMessageEntity.chat_id.in_(sess_ids)
                 )
             )
+            db.execute(delete(ChatRequestReceipt).where(ChatRequestReceipt.chat_id.in_(sess_ids)))
+            db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id.in_(sess_ids)))
             db.execute(delete(ChatSession).where(ChatSession.id.in_(sess_ids)))
         db.commit()
         return {"ok": True, "hidden": True}
@@ -307,6 +361,8 @@ def delete_character(
         db.execute(
             delete(ChatMessageEntity).where(ChatMessageEntity.chat_id.in_(sess_ids))
         )
+        db.execute(delete(ChatRequestReceipt).where(ChatRequestReceipt.chat_id.in_(sess_ids)))
+        db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id.in_(sess_ids)))
         db.execute(delete(ChatSession).where(ChatSession.id.in_(sess_ids)))
 
     db.delete(char)

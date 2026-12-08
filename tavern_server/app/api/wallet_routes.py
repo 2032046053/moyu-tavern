@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from ..services.wallet_holds import recover_expired
 from ..core.database import get_db
 from ..core.security import get_current_user
 from ..models.entities import (
@@ -56,6 +57,8 @@ def serialize_wallet_tx(
         "cachedTokens": int(tx.cached_tokens or 0),
         "completionTokens": int(tx.completion_tokens or 0),
         "cacheHit": bool(tx.cache_hit),
+        "cacheWriteTokens": tx.cache_write_tokens, "reservedAmount": tx.reserved_amount,
+        "refundedAmount": tx.refunded_amount,
         "createdAt": tx.created_at.isoformat(),
     }
     if user_info is not None:
@@ -69,6 +72,7 @@ def get_wallet_summary(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    recover_expired(db, current_user.id)
     official_models = db.scalars(
         select(OfficialModel)
         .where(OfficialModel.is_enabled.is_(True))

@@ -26,6 +26,7 @@ class ChatSessionState {
     required this.characterId,
     this.remoteChatId,
     this.activeTaskId,
+    this.lastBilling = '',
     required this.messages,
     required this.lorebooks,
     this.boundWorldbooks = const [],
@@ -46,6 +47,7 @@ class ChatSessionState {
   final String characterId;
   final String? remoteChatId;
   final String? activeTaskId;
+  final String lastBilling;
   final List<ChatMessage> messages;
   final List<LorebookToggleItem> lorebooks;
   final List<BoundWorldbookItem> boundWorldbooks;
@@ -76,6 +78,7 @@ class ChatSessionState {
     String? remoteChatId,
     String? activeTaskId,
     bool clearActiveTask = false,
+    String? lastBilling,
     List<ChatMessage>? messages,
     List<LorebookToggleItem>? lorebooks,
     List<BoundWorldbookItem>? boundWorldbooks,
@@ -96,6 +99,7 @@ class ChatSessionState {
       characterId: characterId,
       remoteChatId: remoteChatId ?? this.remoteChatId,
       activeTaskId: clearActiveTask ? null : (activeTaskId ?? this.activeTaskId),
+      lastBilling: lastBilling ?? this.lastBilling,
       messages: messages ?? this.messages,
       lorebooks: lorebooks ?? this.lorebooks,
       boundWorldbooks: boundWorldbooks ?? this.boundWorldbooks,
@@ -224,6 +228,10 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         title: (item['title'] ?? '未命名世界书').toString(),
         author: (item['author'] ?? '').toString(),
         enabled: item['enabled'] != false,
+        scanDepth: (item['scanDepth'] as num?)?.toInt() ?? 8,
+        tokenBudget: (item['tokenBudget'] as num?)?.toInt() ?? 2048,
+        recursive: item['recursive'] != false,
+        priority: (item['priority'] as num?)?.toInt() ?? 100,
         loadMode: WorldbookLoadMode.fromApi(item['loadMode']?.toString()),
         totalEntries: (item['totalEntries'] as num?)?.toInt() ?? 0,
         constantCount: (item['constantCount'] as num?)?.toInt() ?? 0,
@@ -371,7 +379,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     final chatId = state.remoteChatId!;
     state = state.copyWith(isGenerating: true);
     try {
-      final res = await TavernApiClient.instance.postJson(
+      final res = await TavernApiClient.instance.postChatRequest(
         '/api/chats/$chatId/messages',
         {
           'content': content,
@@ -451,7 +459,16 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
               isStreaming: false,
               statusData: statusObj ?? msg.statusData,
             );
+          final bill = frame.data['billing'];
+          var receipt = '';
+          if (bill is Map) {
+            final cost = (bill['cost'] as num?)?.toStringAsFixed(6);
+            final balance = (bill['balanceAfter'] as num?)?.toStringAsFixed(4);
+            receipt = '扣费 ¥$cost · 余额 ¥$balance\n'
+                "输入 ${bill['promptTokens']} · 缓存命中 ${bill['cachedTokens']} · 输出 ${bill['completionTokens']} Token";
+          }
           state = state.copyWith(
+            lastBilling: receipt,
             messages: updated,
             isGenerating: false,
             clearActiveTask: true,
@@ -486,7 +503,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     if (TavernApiClient.instance.hasToken && state.remoteChatId != null) {
       state = state.copyWith(isGenerating: true);
       try {
-        final res = await TavernApiClient.instance.postJson(
+        final res = await TavernApiClient.instance.postChatRequest(
           '/api/chats/${state.remoteChatId}/regenerate',
           const {},
         );
@@ -678,6 +695,12 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   }
 
   /// 切换指定世界书的加载区策略（按词条规则 / 静态区常驻 / 动态按需触发）
+  Future<void> configureWorldbook(BoundWorldbookItem item) async {
+    final next = state.boundWorldbooks.map((b) => b.worldbookId == item.worldbookId ? item : b).toList();
+    state = state.copyWith(boundWorldbooks: next);
+    await _persistBoundWorldbooks(next);
+  }
+
   Future<void> setBoundWorldbookMode(
     String worldbookId,
     WorldbookLoadMode mode,
@@ -716,6 +739,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
                 (b) => {
                   'worldbookId': b.worldbookId,
                   'enabled': b.enabled,
+                  'priority': b.priority, 'scanDepth': b.scanDepth, 'tokenBudget': b.tokenBudget, 'recursive': b.recursive,
                   'loadMode': b.loadMode.apiValue,
                 },
               )

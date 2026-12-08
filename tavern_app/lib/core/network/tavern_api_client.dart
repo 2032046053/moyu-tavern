@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
@@ -71,6 +72,27 @@ class TavernApiClient {
         .get(_uri(path), headers: _headers(jsonBody: false))
         .timeout(const Duration(seconds: 20));
     return _decodeResponse(resp);
+  }
+
+  Future<Map<String, dynamic>> postChatRequest(
+    String path, Map<String, dynamic> payload,
+  ) async {
+    final random = Random.secure();
+    final key = base64UrlEncode(List.generate(16, (_) => random.nextInt(256)));
+    final headers = {..._headers(), 'Idempotency-Key': key};
+    final body = jsonEncode(payload);
+    Future<Map<String, dynamic>> send() async {
+      final response = await http.post(_uri(path), headers: headers, body: body)
+          .timeout(const Duration(seconds: 25));
+      return _decodeResponse(response);
+    }
+    try {
+      return await send();
+    } on TimeoutException {
+      return send();
+    } on http.ClientException {
+      return send();
+    }
   }
 
   Future<Map<String, dynamic>> postJson(
@@ -166,6 +188,15 @@ class TavernApiClient {
       return '$_baseUrl$rawUrl';
     }
     return rawUrl;
+  }
+
+  Future<Uint8List> exportCharacterCard(String id, String format) async {
+    final response = await http.get(
+      _uri('/api/characters/${Uri.encodeComponent(id)}/export?format=$format'),
+      headers: _headers(jsonBody: false),
+    ).timeout(const Duration(seconds: 30));
+    if (response.statusCode != 200) _decodeResponse(response);
+    return response.bodyBytes;
   }
 
   /// 直接上传 SillyTavern PNG 角色卡原图或 JSON 角色卡文件至后端解析入库

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
 
@@ -71,6 +72,55 @@ class _ChatInputBarState extends State<ChatInputBar> {
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
+  }
+
+  Future<void> _quickReplies() async {
+    final api = TavernApiClient.instance;
+    const path = '/api/quick-replies';
+    try {
+      final data = await api.getJson(path);
+      if (!mounted) return;
+      final draft = _controller.text.trim();
+      final action = await showDialog<({String kind, String value})>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('快捷回复'),
+          children: [
+            ListTile(
+              leading: const Icon(Icons.add),
+              title: const Text('保存输入框内容'),
+              subtitle: draft.isEmpty ? const Text('先在聊天框写一句常用回复') : null,
+              enabled: draft.isNotEmpty,
+              onTap: () => Navigator.pop(ctx, (kind: 'save', value: draft)),
+            ),
+            for (final item in (data['items'] as List).whereType<Map>())
+              ListTile(
+                title: Text(item['content'] as String),
+                onTap: () => Navigator.pop(ctx, (kind: 'insert', value: item['content'] as String)),
+                trailing: IconButton(icon: const Icon(Icons.delete_outline), tooltip: '删除快捷回复',
+                    onPressed: () => Navigator.pop(ctx, (kind: 'delete', value: item['id'] as String))),
+              ),
+          ],
+        ),
+      );
+      if (action == null || !mounted) return;
+      if (action.kind == 'save') {
+        await api.postJson(path, {'content': action.value});
+      } else if (action.kind == 'delete') {
+        await api.deleteJson('$path/${action.value}');
+      } else {
+        final old = _controller.value;
+        final start = old.selection.isValid ? old.selection.start : old.text.length;
+        final end = old.selection.isValid ? old.selection.end : start;
+        _controller.value = TextEditingValue(
+          text: old.text.replaceRange(start, end, action.value),
+          selection: TextSelection.collapsed(offset: start + action.value.length),
+        );
+        _focusNode.requestFocus();
+      }
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+    }
   }
 
   void _insertWrapper(String prefix, String suffix) {
@@ -258,6 +308,10 @@ class _ChatInputBarState extends State<ChatInputBar> {
                         label: '((OOC))',
                         onTap: () => _insertWrapper('((', '))'),
                       ),
+                      if (TavernApiClient.instance.hasToken)
+                        IconButton(icon: const Icon(Icons.bookmarks_outlined, size: 18),
+                            tooltip: '快捷回复', onPressed: _quickReplies,
+                            visualDensity: VisualDensity.compact),
                       const Spacer(),
                       GestureDetector(
                         onTap: () => setState(() => _showQuickSymbols = false),

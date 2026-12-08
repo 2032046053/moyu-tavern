@@ -1,14 +1,19 @@
 import json
+import uuid
+import hashlib
+from datetime import datetime, timezone
+import asyncio
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-from sqlalchemy import func, select
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 from ..core.config import get_settings
-from ..core.database import get_db
+from ..core.database import SessionLocal, get_db
 from ..core.security import decode_access_token, get_current_user
-from ..engine.macro_and_status import expand_macros
+from ..engine.macro_and_status import expand_macros, extract_clean_reply_and_status
 from ..engine.model_context import (
     estimate_messages_tokens,
     infer_model_context_tokens,
@@ -16,16 +21,22 @@ from ..engine.model_context import (
 from ..engine.preset_engine import get_default_preset_dict, normalize_prompts, normalize_sampling
 from ..engine.prompt_builder import build_tavern_messages
 from ..models.entities import (
+    ArchivedMemoryBlock,
+    ChatRequestReceipt,
     Character,
     ChatMessageEntity,
     ChatSession,
     OfficialModel,
+    PlayerPersona,
+    QuickReply,
     PromptPreset,
     User,
     UserWorldbookDownload,
     WorldbookPackage,
 )
-from ..services.llm_client import transcribe_voice_bytes
+from ..services.rolling_memory import rolling_memory
+from ..services.wallet_holds import reserve, release_hold, recover_expired
+from ..services.llm_client import resolve_llm_credentials, stream_llm_completion, transcribe_voice_bytes
 from ..workers.generation_hub import generation_hub
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -44,6 +55,10 @@ class EditMessageRequest(BaseModel):
 class SessionWorldbookBindingInput(BaseModel):
     worldbookId: str
     enabled: bool = True
+    scanDepth: int = Field(default=8, ge=1, le=100)
+    tokenBudget: int = Field(default=2048, ge=1, le=32768)
+    recursive: bool = True
+    priority: int = Field(default=100, ge=0, le=1000)
     loadMode: str = "hybrid"  # hybrid | constant | selective
 
 
@@ -134,6 +149,39 @@ def _resolve_context_budget(
     }
 
 
+def _macro_times(rows):
+    if not rows:
+        return {}
+    index = ((len(rows) - 1) // 20) * 20
+    anchor = rows[index].created_at.replace(minute=0, second=0, microsecond=0)
+    previous = rows[-2] if len(rows) > 1 and rows[-1].role == "user" else rows[-1]
+    stamp = previous.created_at
+    stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+    return {"macro_anchor": anchor, "idle_seconds": (datetime.now(timezone.utc) - stamp).total_seconds()}
+
+
+def _archive(db, session, history, commit):
+    opts = _options(session)
+    size = max(0, (len(history) - opts.activeWindow) // opts.chunkSize) * opts.chunkSize
+    summary = rolling_memory(db, session.id, history, commit=commit, window=opts.activeWindow, chunk=opts.chunkSize)
+    if session.merged_count == size and size and session.merged_digest == _digest(history[:size]):
+        summary = session.merged_summary or summary
+    return opts, size if summary else 0, summary
+
+
+def _digest(history):
+    return hashlib.sha256(json.dumps(history, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _bounded_messages(budget, preset, **kwargs):
+    output = int((preset.get("sampling") or {}).get("max_tokens") or 2048)
+    try:
+        return build_tavern_messages(input_limit=max(0, min(budget["contextLimitTokens"], budget["modelContextLimit"]) - output),
+                                     preset=preset, **kwargs)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
     try:
         branches = json.loads(m.branches_json)
@@ -185,6 +233,8 @@ def _parse_bound_worldbooks(raw_json: str) -> List[Dict[str, Any]]:
             {
                 "worldbookId": wb_id,
                 "enabled": item.get("enabled") is not False,
+                "priority": item.get("priority", 100),
+                "scanDepth": item.get("scanDepth", 8), "tokenBudget": item.get("tokenBudget", 2048), "recursive": item.get("recursive", True),
                 "loadMode": mode,
             }
         )
@@ -264,6 +314,8 @@ def _build_session_worldbooks_payload(
                 "title": wb.title,
                 "author": wb.author_name,
                 "enabled": b["enabled"],
+                "priority": b["priority"],
+                "scanDepth": b["scanDepth"], "tokenBudget": b["tokenBudget"], "recursive": b["recursive"],
                 "loadMode": b["loadMode"],
                 "totalEntries": len(entries),
                 "constantCount": const_cnt,
@@ -347,6 +399,7 @@ def _collect_candidate_lore_entries(
                     if isinstance(item, dict):
                         cloned = dict(item)
                         cloned["bookLoadMode"] = "hybrid"
+                        cloned["bookPriority"] = 50
                         cloned["bookTitle"] = f"{character.name} 内嵌设定"
                         entries.append(cloned)
         except Exception:
@@ -367,6 +420,8 @@ def _collect_candidate_lore_entries(
                     if isinstance(item, dict):
                         cloned = dict(item)
                         cloned["bookLoadMode"] = b["loadMode"]
+                        cloned.update(bookId=wb.id, scanDepth=b["scanDepth"], tokenBudget=b["tokenBudget"], recursive=b["recursive"])
+                        cloned["bookPriority"] = b["priority"]
                         cloned["bookTitle"] = wb.title
                         entries.append(cloned)
         except Exception:
@@ -387,14 +442,278 @@ def _latest_affinity(messages: List[ChatMessageEntity], default_val: int) -> int
     return default_val
 
 
+class QuickReplyInput(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)
+
+
+@router.get("/quick-replies")
+def list_quick_replies(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(QuickReply).where(QuickReply.user_id == current_user.id)
+                      .order_by(QuickReply.content, QuickReply.id)).all()
+    return {"items": [{"id": row.id, "content": row.content} for row in rows]}
+
+
+@router.post("/quick-replies")
+def add_quick_reply(req: QuickReplyInput, current_user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    if not req.content.strip():
+        raise HTTPException(status_code=422, detail="快捷回复不能为空")
+    row = QuickReply(user_id=current_user.id, content=req.content.strip())
+    db.add(row)
+    db.commit()
+    return {"id": row.id}
+
+
+@router.delete("/quick-replies/{reply_id}")
+def remove_quick_reply(reply_id: str, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    row = db.get(QuickReply, reply_id)
+    if not row or row.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="快捷回复不存在")
+    db.delete(row)
+    db.commit()
+    return {"ok": True}
+
+
+class PersonaInput(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(max_length=4000)
+    avatarUrl: str = Field(default="", max_length=512)
+    sortOrder: int = Field(default=100, ge=0, le=1000)
+    injectionDepth: int = Field(default=-1, ge=-1, le=50)
+    globalDefault: bool = False
+
+
+class PersonaSelection(BaseModel):
+    personaId: Optional[str] = None
+
+
+def _persona_session(db, user, chat_id):
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return session
+
+
+def _player_identity(db, user, session):
+    selected_id = session.active_persona_id or user.default_persona_id
+    persona = db.get(PlayerPersona, selected_id) if selected_id else None
+    if persona and persona.user_id == user.id:
+        return persona.name, persona.description, persona.injection_depth
+    return user.nickname, user.user_persona, -1
+
+
+@router.get("/chats/{chat_id}/personas")
+def list_personas(chat_id: str, current_user: User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    personas = db.scalars(select(PlayerPersona).where(PlayerPersona.user_id == current_user.id)
+                          .order_by(PlayerPersona.sort_order, PlayerPersona.name, PlayerPersona.id)).all()
+    return {"activeId": session.active_persona_id, "defaultName": next((p.name for p in personas if p.id == current_user.default_persona_id), current_user.nickname),
+            "personas": [{"id": p.id, "name": p.name, "description": p.description, "avatarUrl": p.avatar_url, "sortOrder": p.sort_order,
+                          "injectionDepth": p.injection_depth} for p in personas]}
+
+
+@router.post("/chats/{chat_id}/personas")
+def create_and_select_persona(chat_id: str, req: PersonaInput,
+                              current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    if not req.name.strip():
+        raise HTTPException(status_code=422, detail="请输入人设名称")
+    persona = PlayerPersona(user_id=current_user.id, name=req.name.strip(), description=req.description.strip(),
+                           avatar_url=req.avatarUrl, sort_order=req.sortOrder, injection_depth=req.injectionDepth)
+    db.add(persona)
+    db.flush()
+    if req.globalDefault:
+        current_user.default_persona_id = persona.id
+    session.active_persona_id = persona.id
+    db.commit()
+    return {"activeId": persona.id}
+
+
+@router.put("/chats/{chat_id}/persona")
+def switch_persona(chat_id: str, req: PersonaSelection,
+                   current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    if req.personaId is not None:
+        persona = db.get(PlayerPersona, req.personaId)
+        if not persona or persona.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="人设不存在")
+    session.active_persona_id = req.personaId
+    db.commit()
+    return {"activeId": session.active_persona_id}
+
+
+class MemoryOptions(BaseModel):
+    activeWindow: int = Field(default=40, ge=4, le=200)
+    chunkSize: int = Field(default=20, ge=2, le=100)
+    keepStatus: int = Field(default=4, ge=0, le=40)
+    autoSummarize: bool = False
+    regexRules: List[str] = Field(default_factory=list, max_length=16)
+
+
+def _options(session):
+    return MemoryOptions.model_validate_json(session.memory_options_json or "{}")
+
+
+@router.put("/chats/{chat_id}/memory/options")
+def set_memory_options(chat_id: str, req: MemoryOptions, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    session.memory_options_json = req.model_dump_json()
+    session.merged_summary, session.merged_count, session.merged_digest = "", 0, ""
+    session.memory_version += 1
+    db.commit()
+    return req.model_dump()
+
+
+class MemoryNoteRequest(BaseModel):
+    note: str = Field(max_length=4000)
+    expectedVersion: int = Field(ge=0)
+
+
+@router.post("/chats/{chat_id}/memory/draft")
+async def draft_memory(chat_id: str, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    model = _resolve_active_official_model(db, current_user)
+    if not (model.api_key if model else resolve_llm_credentials(current_user)[1]).strip():
+        raise HTTPException(status_code=409, detail="当前模型尚未配置密钥")
+    if model:
+        recover_expired(db, current_user.id)
+    if model and (model.input_price_per_m > 0 or model.output_price_per_m > 0) and current_user.wallet_balance <= 0:
+        raise HTTPException(status_code=402, detail="钱包余额不足")
+    rows = db.scalars(select(ChatMessageEntity).where(ChatMessageEntity.chat_id == chat_id,
+                      ChatMessageEntity.status == "done").order_by(ChatMessageEntity.seq.desc()).limit(40)).all()
+    if not rows:
+        raise HTTPException(status_code=409, detail="暂无已完成的对话")
+    # 先记录版本。生成完成时只返回草稿，由用户审阅后通过原有版本检查保存。
+    version = session.memory_version
+    note = session.memory_note
+    snippets = []
+    remaining = min(12000, max(1000, _resolve_context_budget(db, current_user, session)["maxContextChars"] - len(note) - 2000))
+    for row in rows:
+        item = _serialize_message(row)
+        content = item["branches"][item["activeBranchIndex"]].strip()
+        if not content:
+            continue
+        line = f"{row.role}: {content}"
+        snippets.append(line[:remaining])
+        remaining -= len(snippets[-1]) + 1
+        if remaining <= 0:
+            break
+    messages = [{"role": "system", "content": "根据已有记忆和对话拟写中文剧情摘要，保留地点、关系、物品和未完成的约定。仅输出摘要，不续写剧情，不添加事实。"},
+                {"role": "user", "content": "已有记忆：\n" + note + "\n最近对话：\n" + "\n".join(reversed(snippets))}]
+    draft, billing = await _generate_summary(db, current_user, model, messages)
+    return {"note": draft[:4000], "version": version, "billing": billing}
+
+
+async def _generate_summary(db, current_user, model, messages):
+    usage = {}
+    request_id = uuid.uuid4().hex
+    held = False
+    if model:
+        try:
+            held = reserve(db, current_user.id, request_id, model, messages, 512)
+        except ValueError as exc:
+            raise HTTPException(status_code=402, detail=str(exc)) from exc
+    try:
+        try:
+            async with asyncio.timeout(120):
+                raw = "".join([part async for part in stream_llm_completion(messages, temperature=0.2,
+                              sampling={"max_tokens": 512}, user=current_user, official_model=model, usage_out=usage)])
+        except Exception:
+            raise HTTPException(status_code=502, detail="模型生成摘要失败，原记忆已保留")
+        draft, _ = extract_clean_reply_and_status(raw)
+        if not draft.strip():
+            raise HTTPException(status_code=502, detail="模型未返回可用摘要")
+        billing = None
+        if model:
+            billing = generation_hub.charge_official_usage(request_id=request_id, held=held, db=db,
+                      user=current_user, official_model=model, prompt_messages=messages,
+                      raw_completion=raw, usage_out=usage)
+    finally:
+        if held:
+            db.rollback()
+            release_hold(db, current_user.id, request_id)
+            db.commit()
+    return draft.strip(), billing
+
+
+
+_summary_jobs = {}
+
+
+async def _merge_archived(chat_id, user_id):
+    import logging
+    try:
+        with SessionLocal() as db:
+            session = db.get(ChatSession, chat_id)
+            if not session or session.user_id != user_id or not _options(session).autoSummarize:
+                return
+            user = db.get(User, user_id)
+            model = _resolve_active_official_model(db, user)
+            if not (model.api_key if model else resolve_llm_credentials(user)[1]).strip():
+                return
+            rows = db.scalars(select(ChatMessageEntity).where(ChatMessageEntity.chat_id == chat_id)
+                              .order_by(ChatMessageEntity.seq.asc())).all()
+            items = [_serialize_message(row) for row in rows]
+            source = [{"role": x["role"], "content": x["branches"][x["activeBranchIndex"]]} for x in items]
+            opts = _options(session)
+            old_count, version = session.merged_count, session.memory_version
+            start = old_count if old_count and session.merged_digest == _digest(source[:old_count]) else 0
+            end = start + opts.chunkSize
+            if end > len(source) - opts.activeWindow:
+                return
+            digest = _digest(source[:end])
+            prior = session.merged_summary if start else ""
+            content = "\n".join(m["role"] + ": " + m["content"] for m in source[start:end])
+            prompts = [{"role":"system","content":"合并已有摘要和新增剧情，保留人物、道具、关系、约定及伏笔。限400个中文字，不续写。"},
+                       {"role":"user","content":"已有摘要：\n" + prior + "\n新增剧情：\n" + content}]
+            if estimate_messages_tokens(prompts) + 512 > _resolve_context_budget(db, user, session)["contextLimitTokens"]:
+                return
+            draft, _ = await _generate_summary(db, user, model, prompts)
+            db.execute(update(ChatSession).where(ChatSession.id == chat_id,
+                       ChatSession.memory_version == version, ChatSession.merged_count == old_count)
+                       .values(merged_count=end, merged_digest=digest, merged_summary=draft[:400]))
+            db.commit()
+    except Exception as exc:
+        logging.getLogger(__name__).warning("自动剧情摘要未更新：%s", type(exc).__name__)
+
+
+def _schedule_summary(chat_id, user_id):
+    if chat_id not in _summary_jobs:
+        job = asyncio.create_task(_merge_archived(chat_id, user_id))
+        _summary_jobs[chat_id] = job
+        job.add_done_callback(lambda _: _summary_jobs.pop(chat_id, None))
+
+
+@router.put("/chats/{chat_id}/memory")
+def save_memory_note(chat_id: str, req: MemoryNoteRequest,
+                     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    result = db.execute(update(ChatSession).where(
+        ChatSession.id == chat_id, ChatSession.user_id == current_user.id,
+        ChatSession.memory_version == req.expectedVersion,
+    ).values(memory_note=req.note.strip(), memory_version=ChatSession.memory_version + 1))
+    if result.rowcount != 1:
+        db.rollback()
+        session = db.get(ChatSession, chat_id)
+        if not session or session.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        raise HTTPException(status_code=409, detail="剧情记忆已更新，请重新打开并核对内容")
+    db.commit()
+    return {"note": req.note.strip(), "version": req.expectedVersion + 1}
+
+
 @router.get("/chats/by-character/{character_id}")
 def get_or_create_chat_session(
     character_id: str,
+    preview: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     character = db.get(Character, character_id)
-    if not character:
+    if not character or (not character.is_official and character.owner_id != current_user.id):
         raise HTTPException(status_code=404, detail="角色不存在")
 
     session = db.scalar(
@@ -412,10 +731,11 @@ def get_or_create_chat_session(
         db.add(session)
         db.flush()
 
+        opening_name, opening_persona, _ = _player_identity(db, current_user, session)
         opening_text = expand_macros(
-            character.opening_message or f"欢迎光临，{current_user.nickname}。",
+            character.opening_message or f"欢迎光临，{opening_name}。",
             character.name,
-            current_user.nickname,
+            opening_name, persona=opening_persona,
         )
         init_status = (
             json.dumps(
@@ -424,7 +744,7 @@ def get_or_create_chat_session(
                     "location": character.initial_location,
                     "mood": "平静 · 略带好奇",
                     "affinity": character.initial_affinity,
-                    "innerThought": f"“今晚迎来了「{current_user.nickname}」这样有意思的访客。”",
+                    "innerThought": f"“今晚迎来了「{opening_name}」这样有意思的访客。”",
                 },
                 ensure_ascii=False,
             )
@@ -471,21 +791,34 @@ def get_or_create_chat_session(
     preset_id, preset_name, preset_dict = _resolve_session_preset(
         db, current_user, session
     )
-    preview_prompt = build_tavern_messages(
+    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
+    zone_usage = {}
+    opts, archived_count, summary = _archive(db, session, history_pairs, True)
+    preview_prompt = _bounded_messages(budget, preset_dict, zone_usage=zone_usage,
+        **_macro_times(msgs),
         char_name=character.name,
         char_title=character.title,
         system_persona=character.system_persona,
-        user_name=current_user.nickname,
-        user_persona=current_user.user_persona,
+        persona_depth=persona_depth,
+        user_name=player_name,
+        user_persona=player_description,
         enable_status_bar=character.enable_status_bar,
         initial_location=character.initial_location,
         current_affinity=_latest_affinity(msgs, character.initial_affinity),
         candidate_lore_entries=candidate_lore,
-        history=history_pairs,
+        history=history_pairs[archived_count:],
+        archived_history=history_pairs[:archived_count],
+        keep_status=opts.keepStatus, regex_rules=opts.regexRules,
+        memory_note=session.memory_note,
+        archived_summary=summary,
+        raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
-        preset=preset_dict,
     )
     used_tokens = estimate_messages_tokens(preview_prompt)
+    if preview:
+        return {"messages": preview_prompt, "estimatedTokens": used_tokens, "zoneTokens": zone_usage,
+                "note": session.memory_note, "version": session.memory_version,
+                "memoryOptions": _options(session).model_dump(), "archivedCount": archived_count}
 
     return {
         "chat": {
@@ -505,10 +838,46 @@ def get_or_create_chat_session(
     }
 
 
+def _request_fingerprint(operation, payload):
+    data = json.dumps([operation, payload], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def _replay_request(db, chat_id, key, fingerprint):
+    if key is None:
+        return None
+    receipt = db.get(ChatRequestReceipt, (chat_id, key))
+    if receipt is None:
+        return None
+    if receipt.fingerprint != fingerprint:
+        raise HTTPException(status_code=409, detail="请求标识已用于其他操作或参数")
+    if not receipt.response_json:
+        raise HTTPException(status_code=410, detail="该请求涉及的聊天记录已修改，请刷新会话")
+    return json.loads(receipt.response_json)
+
+
+def _claim_request(db, chat_id, key, fingerprint):
+    if key is None:
+        return None, None
+    receipt = ChatRequestReceipt(chat_id=chat_id, request_key=key, fingerprint=fingerprint,
+                                 task_id="tsk_" + uuid.uuid4().hex)
+    db.add(receipt)
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        replay = _replay_request(db, chat_id, key, fingerprint)
+        if replay is None:
+            raise
+        return None, replay
+    return receipt, None
+
+
 @router.post("/chats/{chat_id}/messages")
 async def send_chat_message(
     chat_id: str,
     req: SendMessageRequest,
+    request_key: Optional[str] = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -524,9 +893,15 @@ async def send_chat_message(
     if not clean_content:
         raise HTTPException(status_code=400, detail="消息内容不能为空")
 
+    fingerprint = _request_fingerprint("send", [clean_content, req.voiceDurationSec])
+    replay = _replay_request(db, chat_id, request_key, fingerprint)
+    if replay is not None:
+        return replay
+
     budget = _resolve_context_budget(db, current_user, session)
     official_model = budget["officialModel"]
     if official_model is not None:
+        recover_expired(db, current_user.id)
         has_price = (
             float(official_model.input_price_per_m or 0) > 0
             or float(official_model.output_price_per_m or 0) > 0
@@ -536,6 +911,10 @@ async def send_chat_message(
                 status_code=402,
                 detail="钱包余额不足，请前往「我的钱包」充值或兑换券，或切换为自定义 API 模型",
             )
+
+    receipt, replay = _claim_request(db, chat_id, request_key, fingerprint)
+    if replay is not None:
+        return replay
 
     max_seq = (
         db.scalar(
@@ -564,7 +943,7 @@ async def send_chat_message(
         status="generating",
     )
     db.add_all([user_msg, ai_msg])
-    db.commit()
+    db.flush()
     db.refresh(user_msg)
     db.refresh(ai_msg)
 
@@ -593,23 +972,43 @@ async def send_chat_message(
     budget = _resolve_context_budget(db, current_user, session)
 
     _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
-    prompt_messages = build_tavern_messages(
+    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
+    opts, archived_count, summary = _archive(db, session, history_pairs, False)
+    prompt_messages = _bounded_messages(budget, preset_dict,
+        **_macro_times(all_msgs),
         char_name=character.name,
         char_title=character.title,
         system_persona=character.system_persona,
-        user_name=current_user.nickname,
-        user_persona=current_user.user_persona,
+        persona_depth=persona_depth,
+        user_name=player_name,
+        user_persona=player_description,
         enable_status_bar=character.enable_status_bar,
         initial_location=character.initial_location,
         current_affinity=current_aff,
         candidate_lore_entries=candidate_lore,
-        history=history_pairs,
+        history=history_pairs[archived_count:],
+        archived_history=history_pairs[:archived_count],
+        keep_status=opts.keepStatus, regex_rules=opts.regexRules,
+        memory_note=session.memory_note,
+        archived_summary=summary,
+        raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
-        preset=preset_dict,
     )
     used_tokens = estimate_messages_tokens(prompt_messages)
 
-    task = generation_hub.start_generation(
+    task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex
+    response = {
+        "userMessage": _serialize_message(user_msg),
+        "assistantMessage": _serialize_message(ai_msg),
+        "taskId": task_id,
+        "contextTokensUsed": used_tokens,
+        "contextLimitTokens": budget["contextLimitTokens"],
+    }
+    if receipt is not None:
+        receipt.response_json = json.dumps(response, ensure_ascii=False)
+    db.commit()
+    generation_hub.start_generation(
+        task_id=task_id, chat_id=chat_id,
         message_id=ai_msg.id,
         branch_index=0,
         prompt_messages=prompt_messages,
@@ -623,18 +1022,15 @@ async def send_chat_message(
         official_model_id=official_model.id if official_model is not None else None,
     )
 
-    return {
-        "userMessage": _serialize_message(user_msg),
-        "assistantMessage": _serialize_message(ai_msg),
-        "taskId": task.task_id,
-        "contextTokensUsed": used_tokens,
-        "contextLimitTokens": budget["contextLimitTokens"],
-    }
+    if opts.autoSummarize and archived_count > session.merged_count:
+        _schedule_summary(chat_id, current_user.id)
+    return response
 
 
 @router.post("/chats/{chat_id}/regenerate")
 async def regenerate_last_reply(
     chat_id: str,
+    request_key: Optional[str] = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -645,6 +1041,11 @@ async def regenerate_last_reply(
     character = db.get(Character, session.character_id)
     if not character:
         raise HTTPException(status_code=404, detail="角色不存在")
+
+    fingerprint = _request_fingerprint("regenerate", {})
+    replay = _replay_request(db, chat_id, request_key, fingerprint)
+    if replay is not None:
+        return replay
 
     all_msgs = db.scalars(
         select(ChatMessageEntity)
@@ -658,11 +1059,6 @@ async def regenerate_last_reply(
     ser_target = _serialize_message(target_msg)
     new_branches = ser_target["branches"] + [""]
     new_branch_idx = len(new_branches) - 1
-
-    target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
-    target_msg.active_branch_index = new_branch_idx
-    target_msg.status = "generating"
-    db.commit()
 
     prior_msgs = all_msgs[:-1]
     history_pairs = []
@@ -681,23 +1077,32 @@ async def regenerate_last_reply(
     budget = _resolve_context_budget(db, current_user, session)
 
     _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
-    prompt_messages = build_tavern_messages(
+    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
+    opts, archived_count, summary = _archive(db, session, history_pairs, False)
+    prompt_messages = _bounded_messages(budget, preset_dict,
+        **_macro_times(prior_msgs),
         char_name=character.name,
         char_title=character.title,
         system_persona=character.system_persona,
-        user_name=current_user.nickname,
-        user_persona=current_user.user_persona,
+        persona_depth=persona_depth,
+        user_name=player_name,
+        user_persona=player_description,
         enable_status_bar=character.enable_status_bar,
         initial_location=character.initial_location,
         current_affinity=current_aff,
         candidate_lore_entries=candidate_lore,
-        history=history_pairs,
+        history=history_pairs[archived_count:],
+        archived_history=history_pairs[:archived_count],
+        keep_status=opts.keepStatus, regex_rules=opts.regexRules,
+        memory_note=session.memory_note,
+        archived_summary=summary,
+        raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
-        preset=preset_dict,
     )
 
     official_model = budget["officialModel"]
     if official_model is not None:
+        recover_expired(db, current_user.id)
         has_price = (
             float(official_model.input_price_per_m or 0) > 0
             or float(official_model.output_price_per_m or 0) > 0
@@ -708,7 +1113,24 @@ async def regenerate_last_reply(
                 detail="钱包余额不足，请前往「我的钱包」充值或兑换券，或切换为自定义 API 模型",
             )
 
-    task = generation_hub.start_generation(
+    receipt, replay = _claim_request(db, chat_id, request_key, fingerprint)
+    if replay is not None:
+        return replay
+    target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
+    target_msg.active_branch_index = new_branch_idx
+    target_msg.status = "generating"
+    db.flush()
+
+    task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex
+    response = {
+        "assistantMessage": _serialize_message(target_msg),
+        "taskId": task_id,
+    }
+    if receipt is not None:
+        receipt.response_json = json.dumps(response, ensure_ascii=False)
+    db.commit()
+    generation_hub.start_generation(
+        task_id=task_id, chat_id=chat_id,
         message_id=target_msg.id,
         branch_index=new_branch_idx,
         prompt_messages=prompt_messages,
@@ -722,10 +1144,7 @@ async def regenerate_last_reply(
         official_model_id=official_model.id if official_model is not None else None,
     )
 
-    return {
-        "assistantMessage": _serialize_message(target_msg),
-        "taskId": task.task_id,
-    }
+    return response
 
 
 @router.patch("/messages/{message_id}")
@@ -754,6 +1173,11 @@ def update_message(
         branches[active_idx] = req.content.strip()
         msg.branches_json = json.dumps(branches, ensure_ascii=False)
 
+    generation_hub.forget_payload(msg.chat_id)
+    session.merged_count, session.merged_digest, session.merged_summary = 0, "", ""
+    session.memory_version += 1
+    db.execute(update(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == msg.chat_id).values(response_json=""))
+    db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
     db.commit()
     db.refresh(msg)
     return {"message": _serialize_message(msg)}
@@ -772,6 +1196,11 @@ def delete_message(
     if not session or session.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权删除该消息")
 
+    generation_hub.forget_payload(msg.chat_id)
+    session.merged_count, session.merged_digest, session.merged_summary = 0, "", ""
+    session.memory_version += 1
+    db.execute(update(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == msg.chat_id).values(response_json=""))
+    db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
     db.delete(msg)
     db.commit()
     return {"ok": True}
@@ -823,6 +1252,8 @@ def update_chat_settings(
             {
                 "worldbookId": b.worldbookId,
                 "enabled": b.enabled,
+                "priority": b.priority,
+                "scanDepth": b.scanDepth, "tokenBudget": b.tokenBudget, "recursive": b.recursive,
                 "loadMode": b.loadMode
                 if b.loadMode in ("hybrid", "constant", "selective")
                 else "hybrid",
@@ -877,6 +1308,8 @@ def update_session_worldbooks(
             {
                 "worldbookId": wb_id,
                 "enabled": bool(b.enabled),
+                "priority": b.priority,
+                "scanDepth": b.scanDepth, "tokenBudget": b.tokenBudget, "recursive": b.recursive,
                 "loadMode": mode,
             }
         )
@@ -904,18 +1337,27 @@ def update_session_worldbooks(
     )
 
 
+@router.get("/chats/{chat_id}/last-payload")
+def last_payload(chat_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    session = _persona_session(db, current_user, chat_id)
+    return generation_hub.last_payload(session.id) or {}
+
+
 @router.get("/tasks/{task_id}/stream")
 async def stream_generation_task(
     task_id: str,
     token: Optional[str] = Query(default=None),
+    authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db),
 ):
     """SSE 实时订阅生成任务增量输出（支持 Header Bearer 或 ?token= 鉴权）。"""
-    if token:
-        uid = decode_access_token(token)
-        if not uid or not db.get(User, uid):
-            raise HTTPException(status_code=401, detail="无效的访问令牌")
-
+    credential = token or (authorization[7:] if authorization and authorization.startswith("Bearer ") else "")
+    uid = decode_access_token(credential) if credential else None
+    if not uid or not db.get(User, uid):
+        raise HTTPException(status_code=401, detail="无效的访问令牌")
+    task = generation_hub.get_task(task_id)
+    if not task or task.owner_id != uid:
+        raise HTTPException(status_code=404, detail="任务不存在")
     return StreamingResponse(
         generation_hub.subscribe_sse(task_id),
         media_type="text/event-stream",
@@ -932,6 +1374,9 @@ def abort_generation_task(
     task_id: str,
     current_user: User = Depends(get_current_user),
 ):
+    task = generation_hub.get_task(task_id)
+    if not task or task.owner_id != current_user.id:
+        raise HTTPException(status_code=404, detail="任务不存在")
     aborted = generation_hub.abort_task(task_id)
     return {"ok": aborted}
 

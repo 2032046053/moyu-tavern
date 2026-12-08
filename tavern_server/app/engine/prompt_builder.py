@@ -1,6 +1,9 @@
+import json
 from typing import Any, Dict, List, Optional
+from .model_context import enforce_prompt_budget, estimate_messages_tokens
+from .history_memory import build_history_memory
 from .lorebook_engine import resolve_lorebook_zones
-from .macro_and_status import expand_macros
+from .macro_and_status import card_prompt_filters, clean_prompt_history, expand_macros
 from .preset_engine import get_default_preset_dict, normalize_prompts
 
 # 分块截断步长（每次超限时按固定 8 条消息 = 4 轮对话整块丢弃，避免逐条挤出导致前缀平移击穿 KV Cache）
@@ -17,12 +20,15 @@ def _format_lore_lines(
     entries: List[Dict[str, Any]],
     char_name: str,
     user_name: str,
+    persona: str,
+    dynamic: bool = False,
+    macro_context=None,
 ) -> str:
     lines: List[str] = []
     for e in entries:
         book_prefix = f"《{e['bookTitle']}》" if e.get("bookTitle") else ""
         title = str(e.get("title") or "设定").strip()
-        body = expand_macros(str(e.get("content") or "").strip(), char_name, user_name)
+        body = expand_macros(str(e.get("content") or "").strip(), char_name, user_name, persona=persona, dynamic=dynamic, **(macro_context or {}))
         lines.append(f"- {book_prefix}[{title}]: {body}")
     return "\n".join(lines)
 
@@ -82,6 +88,7 @@ def _append_or_merge_prefix(
 
 def _resolve_slot_text(
     identifier: str,
+    macro_context=None,
     *,
     char_name: str,
     char_title: str,
@@ -97,7 +104,7 @@ def _resolve_slot_text(
     if identifier == "char_description":
         parts = [f"角色名称：{char_name}（{char_title}）"]
         if system_persona.strip():
-            parts.append(expand_macros(system_persona.strip(), char_name, user_name))
+            parts.append(expand_macros(system_persona.strip(), char_name, user_name, persona=user_persona, **(macro_context or {})))
         return "【角色与酒馆设定】\n" + "\n".join(parts)
 
     if identifier == "user_persona":
@@ -110,7 +117,7 @@ def _resolve_slot_text(
             return ""
         return (
             "【静态区 · 常驻加载世界书】\n"
-            + _format_lore_lines(static_entries, char_name, user_name)
+            + _format_lore_lines(static_entries, char_name, user_name, user_persona, macro_context=macro_context)
         )
 
     if identifier == "status_bar_protocol":
@@ -122,7 +129,7 @@ def _resolve_slot_text(
         return (
             "【动态区 · 按需触发世界书设定】\n"
             "以下设定因本轮对话命中关键词而临时唤醒，请自然融入当前剧情演绎：\n"
-            + _format_lore_lines(dynamic_entries, char_name, user_name)
+            + _format_lore_lines(dynamic_entries, char_name, user_name, user_persona, dynamic=True, macro_context=macro_context)
         )
 
     if identifier == "dynamic_status":
@@ -145,7 +152,18 @@ def build_tavern_messages(
     current_affinity: int,
     candidate_lore_entries: List[Dict[str, Any]],
     history: List[Dict[str, str]],
+    raw_card_json: str = "",
+    memory_note: str = "",
+    archived_summary: str = "",
     max_context_chars: int = 24000,
+    persona_depth=-1,
+    keep_status=4,
+    regex_rules=(),
+    archived_history=None,
+    macro_anchor=None,
+    idle_seconds=None,
+    input_limit: Optional[int] = None,
+    zone_usage: Optional[dict] = None,
     preset: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, str]]:
     """基于预设编排管道（Prompt Orchestration Pipeline）与 KV-Cache 静态前缀保护组装最终 messages：
@@ -160,10 +178,24 @@ def build_tavern_messages(
     active_preset = preset if isinstance(preset, dict) else get_default_preset_dict()
     prompts = normalize_prompts(active_preset.get("prompts"))
 
+    try:
+        card = json.loads(raw_card_json or "{}")
+    except (ValueError, TypeError):
+        card = {}
+    card_data = card.get("data", card) if isinstance(card, dict) else {}
+    fields = card_data if isinstance(card_data, dict) else {}
+    macro_context = dict(description=str(fields.get("description") or system_persona),
+                         scenario=str(fields.get("scenario") or initial_location),
+                         anchor=macro_anchor, idle_seconds=idle_seconds)
+    card_post = card_data.get("post_history_instructions") if isinstance(card_data, dict) else None
+    card_post = card_post.strip() if isinstance(card_post, str) else ""
+    if card_post and not any(e.get("identifier") == "post_history_instructions" for e in prompts):
+        prompts = [*prompts, {"identifier": "post_history_instructions", "role": "system"}]
+
     recent_text = "\n".join(m.get("content", "") for m in history[-8:])
     zones = resolve_lorebook_zones(
         all_entries=candidate_lore_entries,
-        recent_messages_text=recent_text,
+        recent_messages_text=recent_text, history=history,
     )
     static_entries = zones["static"]
     dynamic_entries = zones["dynamic"]
@@ -183,6 +215,8 @@ def build_tavern_messages(
         is_slot = bool(entry.get("is_slot", False))
         inj_pos = int(entry.get("injection_position", 0))
         inj_depth = max(0, int(entry.get("injection_depth", 0)))
+        if ident == "user_persona" and persona_depth >= 0:
+            inj_pos, inj_depth = 1, persona_depth
 
         if ident == "chat_history":
             seen_history_slot = True
@@ -191,6 +225,7 @@ def build_tavern_messages(
         if is_slot:
             text = _resolve_slot_text(
                 ident,
+                macro_context=macro_context,
                 char_name=char_name,
                 char_title=char_title,
                 system_persona=system_persona,
@@ -203,10 +238,16 @@ def build_tavern_messages(
                 dynamic_entries=dynamic_entries,
             )
         else:
+            source = str(entry.get("content") or "").strip()
+            if ident == "post_history_instructions" and card_post:
+                source = card_post.replace("{{original}}", source)
             text = expand_macros(
-                str(entry.get("content") or "").strip(),
+                source,
                 char_name,
                 user_name,
+                persona=user_persona,
+                dynamic=seen_history_slot or inj_pos == 1,
+                **macro_context,
             )
 
         if not text.strip():
@@ -219,12 +260,19 @@ def build_tavern_messages(
         else:
             suffix_messages.append({"role": role, "content": text.strip()})
 
+    if archived_summary:
+        _append_or_merge_prefix(prefix_messages, "system", "【自动分块剧情摘要】\n" + archived_summary)
+    if memory_note.strip():
+        _append_or_merge_prefix(prefix_messages, "system", "【本会话剧情记忆】\n" + memory_note.strip())
+
     # 历史消息清理 + 确定性分块截断
-    clean_history = [
-        {"role": item["role"], "content": item.get("content", "").strip()}
-        for item in history
-        if item.get("content", "").strip()
-    ]
+    clean_history = clean_prompt_history(history, keep_recent=keep_status, filters=card_prompt_filters(raw_card_json, regex_rules))
+    if archived_history:
+        query = next((m["content"] for m in reversed(clean_history) if m["role"] == "user"), "")
+        archived = clean_prompt_history(archived_history, keep_recent=0, filters=card_prompt_filters(raw_card_json, regex_rules))
+        excerpt = build_history_memory(archived, query, 750)
+        if excerpt:
+            _append_or_merge_prefix(prefix_messages, "system", excerpt)
     fixed_overhead = (
         sum(len(m["content"]) for m in prefix_messages)
         + sum(len(m["content"]) for m in suffix_messages)
@@ -232,6 +280,18 @@ def build_tavern_messages(
     )
     history_budget = max(2000, max_context_chars - fixed_overhead)
     selected_history = _chunked_evict_history(clean_history, history_budget)
+
+    if len(selected_history) < len(clean_history):
+        # 只有实际超出窗口时才为历史摘录预留空间，短对话维持原有编排。
+        reserve = min(1000, history_budget // 5)
+        candidate_history = _chunked_evict_history(clean_history, history_budget - reserve)
+        archived = clean_history[:len(clean_history) - len(candidate_history)]
+        query = next((m["content"] for m in reversed(candidate_history) if m["role"] == "user"), "")
+        room = history_budget - sum(len(m["content"]) for m in candidate_history)
+        excerpt = build_history_memory(archived, query, min(room, reserve))
+        if excerpt:
+            selected_history = candidate_history
+            _append_or_merge_prefix(prefix_messages, "system", excerpt)
 
     # 深度注入（Depth Injection）：
     # 先合并同一 depth + 同一 role 的注入块，再按 depth 从大到小插入（避免下标偏移）
@@ -258,4 +318,15 @@ def build_tavern_messages(
                 "content": f"你正在扮演角色「{char_name}」，与「{user_name}」进行沉浸式角色扮演。",
             }
         ]
+    history_ids = {id(m) for m in selected_history}
+    prefix_ids = {id(m) for m in prefix_messages}
+    if input_limit is not None:
+        protected = {id(m) for m in messages if id(m) not in history_ids}
+        if selected_history:
+            protected.add(id(selected_history[-1]))
+        messages = enforce_prompt_budget(messages, input_limit, protected)
+    if zone_usage is not None:
+        for m in messages:
+            zone = "prefix" if id(m) in prefix_ids else "history" if id(m) in history_ids else "dynamic"
+            zone_usage[zone] = zone_usage.get(zone, 0) + estimate_messages_tokens([m])
     return messages

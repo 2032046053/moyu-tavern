@@ -1,3 +1,5 @@
+import regex
+from .model_context import estimate_text_tokens
 from typing import Any, Dict, List, Set, Tuple
 
 
@@ -6,10 +8,24 @@ _CONSTANT_PLACEHOLDER_KEYS = {"常驻", "常驻设定", "常驻激活", "常驻�
 
 def _parse_keywords(raw: Any) -> List[str]:
     if isinstance(raw, list):
-        items = [str(k).strip().lower() for k in raw]
+        items = [str(k).strip() for k in raw]
     else:
-        items = [k.strip().lower() for k in str(raw or "").replace("，", ",").split(",")]
+        items = [k.strip() for k in str(raw or "").replace("，", ",").split(",")]
     return [k for k in items if k and k not in _CONSTANT_PLACEHOLDER_KEYS]
+
+
+def _keyword_matches(keyword: str, text: str) -> bool:
+    if keyword.startswith("/"):
+        pattern, separator, flags = keyword[1:].rpartition("/")
+        if separator and flags in ("", "i"):
+            if not pattern or len(pattern) > 512:
+                return False
+            try:
+                return regex.search(pattern, text, regex.I if flags else 0,
+                                    timeout=0.01) is not None
+            except (regex.error, TimeoutError):
+                return False
+    return keyword.lower() in text.lower()
 
 
 def _entry_matches_buffer(entry: Dict[str, Any], scan_buffer: str) -> bool:
@@ -24,7 +40,7 @@ def _entry_matches_buffer(entry: Dict[str, Any], scan_buffer: str) -> bool:
     primary_keys = _parse_keywords(entry.get("keywords") or entry.get("key") or entry.get("keys"))
     if not primary_keys:
         return False
-    if not any(kw in scan_buffer for kw in primary_keys):
+    if not any(_keyword_matches(kw, scan_buffer) for kw in primary_keys):
         return False
 
     secondary_keys = _parse_keywords(
@@ -33,8 +49,16 @@ def _entry_matches_buffer(entry: Dict[str, Any], scan_buffer: str) -> bool:
     if not secondary_keys:
         return True
 
-    logic = int(entry.get("selectiveLogic", 0) or 0)
-    hits = [kw in scan_buffer for kw in secondary_keys]
+    try:
+        logic = int(entry.get("selectiveLogic", 0) or 0)
+    except (TypeError, ValueError):
+        logic = 0
+    excluded = [kw[1:] for kw in secondary_keys if kw.startswith("!") and len(kw) > 1]
+    if any(_keyword_matches(word, scan_buffer) for word in excluded):
+        return False
+    hits = [_keyword_matches(kw, scan_buffer) for kw in secondary_keys if not kw.startswith("!")]
+    if not hits:
+        return True
     if logic == 0:
         return any(hits)
     if logic == 1:
@@ -52,7 +76,7 @@ def _entry_order(entry: Dict[str, Any], fallback_idx: int) -> Tuple[int, int]:
         order_val = int(raw_order)
     except Exception:
         order_val = 100
-    return (order_val, fallback_idx)
+    return (-int(entry.get("bookPriority", 0)), order_val, fallback_idx)
 
 
 def resolve_lorebook_zones(
@@ -61,6 +85,7 @@ def resolve_lorebook_zones(
     max_recursion_depth: int = 2,
     max_static_chars: int = 5000,
     max_dynamic_chars: int = 3500,
+    history=None,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """酒馆双区世界书解析引擎（Static 静态区 vs Dynamic 动态按需触发区）。
 
@@ -80,11 +105,21 @@ def resolve_lorebook_zones(
     static_candidates: List[Tuple[int, Dict[str, Any]]] = []
     dynamic_candidates: List[Tuple[int, Dict[str, Any]]] = []
 
+    priorities = {}
+    for entry in all_entries:
+        title = str(entry.get("title") or "").strip()
+        if title and "bookPriority" in entry and entry.get("enabled") is not False and not entry.get("disable") and str(entry.get("content") or "").strip():
+            priorities[title] = max(priorities.get(title, 0), entry["bookPriority"])
+
     for idx, entry in enumerate(all_entries):
         if entry.get("enabled") is False or entry.get("disable") is True:
             continue
         content = str(entry.get("content") or "").strip()
         if not content:
+            continue
+
+        title = str(entry.get("title") or "").strip()
+        if "bookPriority" in entry and entry["bookPriority"] < priorities.get(title, 0):
             continue
 
         book_mode = str(entry.get("bookLoadMode") or "hybrid").strip().lower()
@@ -105,29 +140,43 @@ def resolve_lorebook_zones(
     static_candidates.sort(key=lambda pair: _entry_order(pair[1], pair[0]))
     static_selected: List[Dict[str, Any]] = []
     used_static = 0
-    scan_buffer = recent_messages_text.lower()
+    book_usage = {}
+    def admit(entry, content):
+        if "bookId" not in entry:
+            return True
+        book = entry["bookId"]
+        tokens = estimate_text_tokens(content)
+        if book_usage.get(book, 0) + tokens > entry.get("tokenBudget", 2048):
+            return False
+        book_usage[book] = book_usage.get(book, 0) + tokens
+        return True
+    scan_buffer = ""
 
     for _, entry in static_candidates:
         content = str(entry.get("content") or "").strip()
-        if used_static + len(content) > max_static_chars and static_selected:
-            break
+        if used_static + len(content) > max_static_chars or not admit(entry, content):
+            continue
         static_selected.append(entry)
         used_static += len(content)
-        scan_buffer += "\n" + content.lower()
+        scan_buffer += "\n" + content
 
     # 2. 动态区：基于最近对话 + 静态区内容进行关键词匹配与递归激活
     activated_dynamic_indices: Set[int] = set()
     for _ in range(max_recursion_depth + 1):
-        newly_added = False
+        next_contents = []
         for orig_idx, entry in dynamic_candidates:
             if orig_idx in activated_dynamic_indices:
                 continue
-            if _entry_matches_buffer(entry, scan_buffer):
+            source = recent_messages_text if history is None else "\n".join(
+                m["content"] for m in history[-entry.get("scanDepth", 8):])
+            if entry.get("recursive", True):
+                source += "\n" + scan_buffer
+            if _entry_matches_buffer(entry, source):
                 activated_dynamic_indices.add(orig_idx)
-                scan_buffer += "\n" + str(entry.get("content") or "").lower()
-                newly_added = True
-        if not newly_added:
+                next_contents.append(str(entry.get("content") or ""))
+        if not next_contents:
             break
+        scan_buffer += "\n" + "\n".join(next_contents)
 
     dynamic_matched = [
         (orig_idx, entry)
@@ -140,8 +189,8 @@ def resolve_lorebook_zones(
     used_dynamic = 0
     for _, entry in dynamic_matched:
         content = str(entry.get("content") or "").strip()
-        if used_dynamic + len(content) > max_dynamic_chars and dynamic_selected:
-            break
+        if used_dynamic + len(content) > max_dynamic_chars or not admit(entry, content):
+            continue
         dynamic_selected.append(entry)
         used_dynamic += len(content)
 
@@ -170,8 +219,8 @@ def activate_lorebook_entries(
     used = 0
     for entry in combined:
         content = str(entry.get("content") or "").strip()
-        if used + len(content) > max_total_chars and selected:
-            break
+        if used + len(content) > max_total_chars:
+            continue
         selected.append(entry)
         used += len(content)
     return selected
