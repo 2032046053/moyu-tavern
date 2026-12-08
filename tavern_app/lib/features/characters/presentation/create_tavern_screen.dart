@@ -1371,8 +1371,10 @@ class _LivePosterPreview extends StatelessWidget {
           Positioned(
             top: 12,
             left: 14,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
+            right: 14,
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
               children: [
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -1385,6 +1387,8 @@ class _LivePosterPreview extends StatelessWidget {
                   ),
                   child: Text(
                     '实时海报预览',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11,
                       color: palette.accentColor,
@@ -1392,8 +1396,7 @@ class _LivePosterPreview extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (badgeText != null) ...[
-                  const SizedBox(width: 6),
+                if (badgeText != null)
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 9,
@@ -1405,6 +1408,8 @@ class _LivePosterPreview extends StatelessWidget {
                     ),
                     child: Text(
                       badgeText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 10.5,
                         color: Colors.white,
@@ -1412,7 +1417,6 @@ class _LivePosterPreview extends StatelessWidget {
                       ),
                     ),
                   ),
-                ],
               ],
             ),
           ),

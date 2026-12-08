@@ -13,6 +13,7 @@ import '../../settings/presentation/theme_garb_store_view.dart';
 import '../../worldbook/presentation/worldbook_library_view.dart';
 import '../data/mock_character_repository.dart';
 import '../domain/character.dart';
+import '../domain/portrait_media.dart';
 import 'widgets/portrait_import_sheet.dart';
 import 'widgets/qq_profile_drawer.dart';
 
@@ -238,10 +239,11 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // 1. 首页背景层（支持用户自定义全屏背景，或默认二次元装扮特化横幅与底纹）
+          // 1. 首页背景层（支持用户自定义静态/动态/Live2D全屏背景，或默认二次元装扮特化横幅与底纹）
           _HomeSpecializedBackdrop(
             preset: prefs.preset,
             customBackgroundUrl: prefs.customHomeBackgroundUrl,
+            customBackgroundMeta: prefs.backgroundMetaByKey['home'],
             dimOpacity: prefs.backdropDim,
           ),
 
@@ -263,65 +265,84 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                       ),
                       child: Row(
                         children: [
-                          GestureDetector(
-                            key: const Key('open_left_drawer_avatar'),
-                            onTap: () => Scaffold.of(scaffoldCtx).openDrawer(),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                TavernUserAvatar(
-                                  source: currentUser?.avatarUrl,
-                                  fallbackText: currentUser?.nickname ?? '旅',
-                                  accentColor: tokens.accent,
-                                  radius: 19,
-                                  frameStyle: prefs.preset.frameStyle,
-                                ),
-                                const SizedBox(width: 10),
-                                Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      currentUser?.nickname ?? '旅人',
-                                      style: TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w800,
-                                        color: tokens.primaryText,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 1.5),
-                                    Row(
+                          Expanded(
+                            child: GestureDetector(
+                              key: const Key('open_left_drawer_avatar'),
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => Scaffold.of(scaffoldCtx).openDrawer(),
+                              child: Row(
+                                children: [
+                                  TavernUserAvatar(
+                                    source: currentUser?.avatarUrl,
+                                    fallbackText: currentUser?.nickname ?? '旅',
+                                    accentColor: tokens.accent,
+                                    radius: 19,
+                                    frameStyle: prefs.preset.frameStyle,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        const Icon(
-                                          Icons.circle,
-                                          size: 7,
-                                          color: Color(0xFF4ADE80),
-                                        ),
-                                        const SizedBox(width: 4),
                                         Text(
-                                          currentUser?.statusText ??
-                                              '在线 · 墨屿酒馆',
+                                          currentUser?.nickname ?? '旅人',
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            fontSize: 11,
-                                            color: tokens.secondaryText,
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w800,
+                                            color: tokens.primaryText,
                                           ),
+                                        ),
+                                        const SizedBox(height: 1.5),
+                                        Row(
+                                          children: [
+                                            const Icon(
+                                              Icons.circle,
+                                              size: 7,
+                                              color: Color(0xFF4ADE80),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Expanded(
+                                              child: Text(
+                                                currentUser?.statusText ??
+                                                    '在线 · 墨屿酒馆',
+                                                maxLines: 1,
+                                                softWrap: false,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: tokens.secondaryText,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ],
                                     ),
-                                  ],
-                                ),
-                              ],
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                          const Spacer(),
+                          const SizedBox(width: 8),
                           // 点击编号铭牌直接进入「装扮」中心
                           GestureDetector(
                             onTap: () => setState(() => _activeTabIndex = 2),
-                            child: GarbSerialBadge(
-                              preset: prefs.preset,
-                              compact: true,
-                              mini: true,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 132),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerRight,
+                                child: GarbSerialBadge(
+                                  preset: prefs.preset,
+                                  compact: true,
+                                  mini: true,
+                                ),
+                              ),
                             ),
                           ),
                         ],
@@ -528,11 +549,13 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
   const _HomeSpecializedBackdrop({
     required this.preset,
     this.customBackgroundUrl,
+    this.customBackgroundMeta,
     this.dimOpacity = 0.48,
   });
 
   final TavernThemePreset preset;
   final String? customBackgroundUrl;
+  final Map<String, dynamic>? customBackgroundMeta;
   final double dimOpacity;
 
   @override
@@ -540,6 +563,10 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
     final tokens = context.tavernTokens;
     final cleanCustom = customBackgroundUrl?.trim();
     if (cleanCustom != null && cleanCustom.isNotEmpty) {
+      final meta = (customBackgroundMeta != null &&
+              customBackgroundMeta!.isNotEmpty)
+          ? PortraitMediaMeta.fromJson(customBackgroundMeta)
+          : PortraitMediaMeta(mediaUrl: cleanCustom);
       final veilBase = tokens.isDark ? Colors.black : tokens.scaffoldBg;
       final topAlpha = tokens.isDark
           ? (dimOpacity + 0.08).clamp(0.15, 0.88)
@@ -552,6 +579,7 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
         children: [
           TavernPortraitImage(
             source: cleanCustom,
+            portraitMeta: meta,
             enableVideo: true,
             enableLive2d: true,
             interactive: false,
@@ -607,20 +635,25 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
                 opacity: tokens.isDark ? 0.42 : 0.34,
                 child: TavernPortraitImage(
                   source: preset.bannerAsset,
+                  enableVideo: true,
+                  enableLive2d: true,
+                  interactive: false,
                   alignment: const Alignment(0, -0.45),
                 ),
               ),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    stops: const [0.0, 0.45, 1.0],
-                    colors: [
-                      tokens.scaffoldBg.withOpacityCompat(0.10),
-                      tokens.scaffoldBg.withOpacityCompat(0.58),
-                      tokens.scaffoldBg,
-                    ],
+              IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: const [0.0, 0.45, 1.0],
+                      colors: [
+                        tokens.scaffoldBg.withOpacityCompat(0.10),
+                        tokens.scaffoldBg.withOpacityCompat(0.58),
+                        tokens.scaffoldBg,
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -685,34 +718,39 @@ class _ThemedBottomNavBar extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        child: SizedBox(
-          height: 58,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 58),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _NavItem(
-                icon: Icons.local_bar_outlined,
-                activeIcon: Icons.local_bar_rounded,
-                label: '酒馆',
-                selected: currentIndex == 0,
-                accent: tokens.accent,
-                onTap: () => onTap(0),
+              Expanded(
+                child: _NavItem(
+                  icon: Icons.local_bar_outlined,
+                  activeIcon: Icons.local_bar_rounded,
+                  label: '酒馆',
+                  selected: currentIndex == 0,
+                  accent: tokens.accent,
+                  onTap: () => onTap(0),
+                ),
               ),
-              _NavItem(
-                icon: Icons.auto_stories_outlined,
-                activeIcon: Icons.auto_stories_rounded,
-                label: '世界书库',
-                selected: currentIndex == 1,
-                accent: tokens.accent,
-                onTap: () => onTap(1),
+              Expanded(
+                child: _NavItem(
+                  icon: Icons.auto_stories_outlined,
+                  activeIcon: Icons.auto_stories_rounded,
+                  label: '世界书库',
+                  selected: currentIndex == 1,
+                  accent: tokens.accent,
+                  onTap: () => onTap(1),
+                ),
               ),
-              _NavItem(
-                icon: Icons.style_outlined,
-                activeIcon: Icons.style_rounded,
-                label: '装扮',
-                selected: currentIndex == 2,
-                accent: tokens.accent,
-                onTap: () => onTap(2),
+              Expanded(
+                child: _NavItem(
+                  icon: Icons.style_outlined,
+                  activeIcon: Icons.style_rounded,
+                  label: '装扮',
+                  selected: currentIndex == 2,
+                  accent: tokens.accent,
+                  onTap: () => onTap(2),
+                ),
               ),
             ],
           ),
@@ -747,7 +785,7 @@ class _NavItem extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -766,6 +804,9 @@ class _NavItem extends StatelessWidget {
             const SizedBox(height: 2),
             Text(
               label,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
@@ -852,108 +893,154 @@ class _CharacterPortraitCard extends StatelessWidget {
             ),
             Positioned(
               top: 12,
-              left: 14,
-              right: 14,
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withOpacityCompat(0.46),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: Colors.white.withOpacityCompat(0.20),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          character.isCustom
-                              ? Icons.auto_fix_high_rounded
-                              : Icons.menu_book_rounded,
-                          size: 12,
-                          color: character.accentColor,
+              left: 12,
+              right: 12,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final hasDynamicBadge = character.dynamicBadgeLabel != null;
+                  final activeLabel = character.lastActiveLabel.trim();
+                  // 手机窄屏且存在动态立绘角标时，隐藏与左侧语义重复的来源标签，确保右侧角标与“更多”按钮完整显示
+                  final isRedundantLabel =
+                      activeLabel == '云端自建' || activeLabel == '官方精选';
+                  final showActiveLabel = activeLabel.isNotEmpty &&
+                      (!hasDynamicBadge ||
+                          (constraints.maxWidth >= 380 && !isRedundantLabel));
+                  final maxDynamicBadgeWidth =
+                      (constraints.maxWidth * 0.34).clamp(56.0, 112.0);
+                  final maxActiveLabelWidth =
+                      (constraints.maxWidth * 0.26).clamp(48.0, 88.0);
+
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacityCompat(0.46),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: Colors.white.withOpacityCompat(0.20),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  character.isCustom
+                                      ? Icons.auto_fix_high_rounded
+                                      : Icons.menu_book_rounded,
+                                  size: 12,
+                                  color: character.accentColor,
+                                ),
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text(
+                                    character.isCustom
+                                        ? '自建 · 可编辑'
+                                        : '官方 · 世界书 ${character.lorebookCount}',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                        const SizedBox(width: 5),
-                        Text(
-                          character.isCustom
-                              ? '自建 / 已导入 · 可编辑'
-                              : '官方预设 · 世界书 ${character.lorebookCount}',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: Colors.white,
-                            fontWeight: FontWeight.w500,
+                      ),
+                      if (hasDynamicBadge) ...[
+                        const SizedBox(width: 6),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: maxDynamicBadgeWidth,
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color:
+                                  character.accentColor.withOpacityCompat(0.84),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              character.dynamicBadgeLabel!,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                color: Colors.white,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
                           ),
                         ),
                       ],
-                    ),
-                  ),
-                  if (character.dynamicBadgeLabel != null) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: character.accentColor.withOpacityCompat(0.84),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        character.dynamicBadgeLabel!,
-                        style: const TextStyle(
-                          fontSize: 10.5,
-                          color: Colors.white,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                  const Spacer(),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 3.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withOpacityCompat(0.42),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      character.lastActiveLabel,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Colors.white70,
-                      ),
-                    ),
-                  ),
-                  if (onMoreTap != null) ...[
-                    const SizedBox(width: 6),
-                    GestureDetector(
-                      onTap: onMoreTap,
-                      child: Container(
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          color: Colors.black.withOpacityCompat(0.46),
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: Colors.white.withOpacityCompat(0.22),
+                      if (showActiveLabel) ...[
+                        const SizedBox(width: 6),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: maxActiveLabelWidth,
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacityCompat(0.42),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              activeLabel,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Colors.white70,
+                              ),
+                            ),
                           ),
                         ),
-                        child: const Icon(
-                          Icons.more_horiz_rounded,
-                          size: 16,
-                          color: Colors.white,
+                      ],
+                      if (onMoreTap != null) ...[
+                        const SizedBox(width: 6),
+                        GestureDetector(
+                          onTap: onMoreTap,
+                          child: Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacityCompat(0.46),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: Colors.white.withOpacityCompat(0.22),
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.more_horiz_rounded,
+                              size: 16,
+                              color: Colors.white,
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                  ],
-                ],
+                      ],
+                    ],
+                  );
+                },
               ),
             ),
             Positioned(

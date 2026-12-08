@@ -16,6 +16,7 @@ class PortraitBackdrop extends StatelessWidget {
     required this.dimOpacity,
     required this.child,
     this.customBackgroundUrl,
+    this.customBackgroundMeta,
     this.ambientEffect = ThemeAmbientEffectType.none,
     this.live2dController,
   });
@@ -23,6 +24,7 @@ class PortraitBackdrop extends StatelessWidget {
   final CharacterCardModel character;
   final double dimOpacity;
   final String? customBackgroundUrl;
+  final Map<String, dynamic>? customBackgroundMeta;
   final ThemeAmbientEffectType ambientEffect;
   final TavernLive2dController? live2dController;
   final Widget child;
@@ -48,7 +50,9 @@ class PortraitBackdrop extends StatelessWidget {
         ? PortraitMediaTypeExt.inferFromUrl(cleanCustom)
         : character.effectivePortraitType;
     final activeMeta = hasCustomBg
-        ? PortraitMediaMeta(mediaUrl: cleanCustom)
+        ? (customBackgroundMeta != null && customBackgroundMeta!.isNotEmpty
+            ? PortraitMediaMeta.fromJson(customBackgroundMeta)
+            : PortraitMediaMeta(mediaUrl: cleanCustom))
         : character.portraitMeta;
 
     // 浅色主题下使用与主题底色融合的柔雾遮罩，暗黑主题下使用深色压暗渐变，确保对话文字清晰可读

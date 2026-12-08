@@ -112,6 +112,7 @@ class TavernPortraitImage extends StatelessWidget {
   static const String linwanPortrait = 'assets/portraits/linwan.jpg';
   static const String crimsonPortrait = 'assets/portraits/crimson_umbrella.jpg';
   static const String sakuraBanner = 'assets/portraits/sakura_banner.jpg';
+  static const String sakuraBannerAnimated = 'assets/portraits/sakura_banner.webp';
   static const String azureBanner = 'assets/portraits/azure_banner.jpg';
   static const String sweetMaidPortrait = 'assets/portraits/sweet_maid.jpg';
   static const String snowFoxPortrait = 'assets/portraits/snow_fox.jpg';
@@ -132,7 +133,7 @@ class TavernPortraitImage extends StatelessWidget {
     (label: '堕羽圣徒', assetPath: fallenSeraphPortrait),
     (label: '雨夜浪客', assetPath: rainRoninPortrait),
     (label: '青莲谪仙', assetPath: immortalSagePortrait),
-    (label: '音律樱粉', assetPath: sakuraBanner),
+    (label: '音律樱粉', assetPath: sakuraBannerAnimated),
     (label: '甜莓女仆', assetPath: sweetMaidPortrait),
     (label: '霜雪狐娘', assetPath: snowFoxPortrait),
     (label: '蜜桃精灵', assetPath: peachSpritePortrait),

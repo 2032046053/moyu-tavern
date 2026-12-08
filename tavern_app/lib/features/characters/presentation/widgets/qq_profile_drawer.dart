@@ -8,7 +8,9 @@ import '../../../auth/presentation/change_password_sheet.dart';
 import '../../../auth/presentation/two_factor_sheet.dart';
 import '../../../auth/presentation/user_profile_sheet.dart';
 import '../../../settings/presentation/community_contact_sheet.dart';
+import '../../../settings/presentation/custom_background_sheet.dart';
 import '../../data/mock_character_repository.dart';
+import '../../domain/portrait_media.dart';
 
 /// B站个性装扮头图 + QQ 左侧个人中心抽屉融合版
 class QqProfileSideDrawer extends ConsumerWidget {
@@ -55,16 +57,30 @@ class QqProfileSideDrawer extends ConsumerWidget {
           ),
           child: Column(
           children: [
-            // 1. 顶部 B站风个性装扮横幅头图（加高展示完整上半身立绘 + 底部主题色名片区）
+            // 1. 顶部无遮挡 B站风个性装扮动态头图（与下方抽屉自然羽化衔接，完整留白展示立绘）
             SizedBox(
-              height: 292,
+              height: 256,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  if (tokens.hasHomeHeroBanner)
+                  if (prefs.customDrawerBannerUrl?.trim().isNotEmpty ?? false)
+                    TavernPortraitImage(
+                      source: prefs.customDrawerBannerUrl,
+                      portraitMeta: PortraitMediaMeta.fromJson(
+                        prefs.backgroundMetaByKey['drawer'],
+                      ),
+                      enableVideo: true,
+                      enableLive2d: true,
+                      interactive: false,
+                      alignment: const Alignment(0, -0.45),
+                    )
+                  else if (tokens.hasHomeHeroBanner)
                     TavernPortraitImage(
                       source: prefs.preset.bannerAsset,
-                      alignment: const Alignment(0, -0.58),
+                      enableVideo: true,
+                      enableLive2d: true,
+                      interactive: false,
+                      alignment: const Alignment(0, -0.52),
                     )
                   else
                     DecoratedBox(
@@ -74,257 +90,271 @@ class QqProfileSideDrawer extends ConsumerWidget {
                         ),
                       ),
                     ),
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        stops: const [0.0, 0.56, 0.80, 1.0],
-                        colors: [
-                          Colors.black.withOpacityCompat(0.08),
-                          Colors.transparent,
-                          tokens.surfaceElevated.withOpacityCompat(0.76),
-                          tokens.surfaceElevated,
-                        ],
+                  // 仅在最底部做轻柔羽化，让立绘主体充分展示并无缝融入抽屉底色
+                  IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          stops: const [0.0, 0.70, 0.90, 1.0],
+                          colors: [
+                            Colors.black.withOpacityCompat(0.06),
+                            Colors.transparent,
+                            tokens.surfaceElevated.withOpacityCompat(0.58),
+                            tokens.surfaceElevated,
+                          ],
+                        ),
                       ),
                     ),
                   ),
 
-                  // 顶部仅保留右上角关闭按钮，完整留白展示立绘面部
+                  // 顶部左侧快捷更换头图（支持动态/Live2D），右侧关闭按钮，完整留白展示立绘面部
                   SafeArea(
                     bottom: false,
                     child: Align(
-                      alignment: Alignment.topRight,
+                      alignment: Alignment.topCenter,
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(0, 8, 12, 0),
-                        child: IconButton(
-                          visualDensity: VisualDensity.compact,
-                          style: IconButton.styleFrom(
-                            backgroundColor:
-                                Colors.black.withOpacityCompat(0.36),
-                          ),
-                          icon: const Icon(
-                            Icons.close_rounded,
-                            size: 18,
-                            color: Colors.white,
-                          ),
-                          onPressed: () => Navigator.pop(context),
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                        child: Row(
+                          children: [
+                            IconButton(
+                              key: const Key('drawer_custom_banner_button'),
+                              tooltip: '自定义侧边栏头图（支持动态 / Live2D）',
+                              visualDensity: VisualDensity.compact,
+                              style: IconButton.styleFrom(
+                                backgroundColor:
+                                    Colors.black.withOpacityCompat(0.32),
+                              ),
+                              icon: const Icon(
+                                Icons.wallpaper_rounded,
+                                size: 17,
+                                color: Colors.white,
+                              ),
+                              onPressed: () {
+                                Navigator.pop(context);
+                                showCustomBackgroundSheet(
+                                  context,
+                                  initialScope:
+                                      CustomBackgroundScope.drawerBanner,
+                                );
+                              },
+                            ),
+                            const Spacer(),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              style: IconButton.styleFrom(
+                                backgroundColor:
+                                    Colors.black.withOpacityCompat(0.36),
+                              ),
+                              icon: const Icon(
+                                Icons.close_rounded,
+                                size: 18,
+                                color: Colors.white,
+                              ),
+                              onPressed: () => Navigator.pop(context),
+                            ),
+                          ],
                         ),
                       ),
                     ),
                   ),
 
-                  // 在线状态与缩小后的装扮编号胶囊水平对齐，轻盈悬浮于名片卡上方不遮挡立绘
-                  Positioned(
-                    left: 12,
-                    right: 12,
-                    bottom: 92,
-                    child: Row(
-                      children: [
-                        GestureDetector(
-                          onTap: () => ref
-                              .read(authControllerProvider.notifier)
-                              .cycleOnlineStatus(),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8.5,
-                              vertical: 3.2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacityCompat(0.42),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: Colors.white.withOpacityCompat(0.30),
-                                width: 0.8,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.circle,
-                                  size: 6.5,
-                                  color: Color(0xFF4ADE80),
-                                ),
-                                const SizedBox(width: 4.5),
-                                Text(
-                                  user?.statusText ?? '在线 · 墨屿酒馆',
-                                  style: const TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w500,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const Spacer(),
-                        GarbSerialBadge(
-                          preset: prefs.preset,
-                          mini: true,
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  // 底部高级感轻奢香槟白/微金质感个人名片卡
+                  // 在线状态与装扮编号胶囊贴近头图底缘，不再遮挡人物上半身立绘
                   Positioned(
                     left: 12,
                     right: 12,
                     bottom: 8,
-                    child: GestureDetector(
-                      onTap: () {
-                        Navigator.pop(context);
-                        showUserProfileSheet(context);
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 9,
-                        ),
-                        decoration: BoxDecoration(
-                          color: tokens.isDark
-                              ? Color.lerp(
-                                  tokens.surfaceElevated,
-                                  tokens.accent,
-                                  0.14,
-                                )!
-                                  .withOpacityCompat(0.92)
-                              : Color.lerp(
-                                  tokens.surfaceElevated,
-                                  tokens.secondaryAccent,
-                                  0.18,
-                                )!
-                                  .withOpacityCompat(0.95),
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(
-                            color: Color.lerp(
-                              tokens.accent,
-                              tokens.secondaryAccent,
-                              0.55,
-                            )!
-                                .withOpacityCompat(0.34),
-                            width: 1.0,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: tokens.accent.withOpacityCompat(0.08),
-                              blurRadius: 12,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: Row(
-                        children: [
-                          TavernUserAvatar(
-                            source: user?.avatarUrl,
-                            fallbackText: user?.nickname ?? '旅',
-                            accentColor: tokens.accent,
-                            radius: 28,
-                            frameStyle: prefs.preset.frameStyle,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Row(
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        user?.nickname ?? '旅人',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 18.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: tokens.primaryText,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 5,
-                                        vertical: 1,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: tokens.accent,
-                                        borderRadius: BorderRadius.circular(5),
-                                      ),
-                                      child: const Text(
-                                        'LV6',
-                                        style: TextStyle(
-                                          fontSize: 9.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 7),
-                                    GestureDetector(
-                                      onTap: () {
-                                        Navigator.pop(context);
-                                        ref
-                                            .read(
-                                                authControllerProvider.notifier)
-                                            .logout();
-                                      },
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 2.5,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          borderRadius:
-                                              BorderRadius.circular(999),
-                                          border: Border.all(
-                                            color: tokens.secondaryText
-                                                .withOpacityCompat(0.45),
-                                          ),
-                                        ),
-                                        child: Text(
-                                          '切换账号',
-                                          style: TextStyle(
-                                            fontSize: 10.5,
-                                            color: tokens.secondaryText,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: GestureDetector(
+                            onTap: () => ref
+                                .read(authControllerProvider.notifier)
+                                .cycleOnlineStatus(),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8.5,
+                                vertical: 3.2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withOpacityCompat(0.42),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: Colors.white.withOpacityCompat(0.30),
+                                  width: 0.8,
                                 ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  (user?.userPersona.isNotEmpty ?? false)
-                                      ? user!.userPersona
-                                      : '点击编辑你的 {{user}} 专属旅人人设…',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: tokens.secondaryText,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.circle,
+                                    size: 6.5,
+                                    color: Color(0xFF4ADE80),
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 4.5),
+                                  Flexible(
+                                    child: Text(
+                                      user?.statusText ?? '在线 · 墨屿酒馆',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w500,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ],
                         ),
-                      ),
+                        const SizedBox(width: 6),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 172),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerRight,
+                            child: GarbSerialBadge(
+                              preset: prefs.preset,
+                              mini: true,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ),
             ),
 
-            // 2. 中部功能菜单列表
+            // 2. 与抽屉底色融为一体的无边框个人信息区（点击编辑旅人人设）
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                Navigator.pop(context);
+                showUserProfileSheet(context);
+              },
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                child: Row(
+                  children: [
+                    TavernUserAvatar(
+                      source: user?.avatarUrl,
+                      fallbackText: user?.nickname ?? '旅',
+                      accentColor: tokens.accent,
+                      radius: 24,
+                      frameStyle: prefs.preset.frameStyle,
+                    ),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  user?.nickname ?? '旅人',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 17.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: tokens.accent,
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: const Text(
+                                  'LV6',
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 7),
+                              GestureDetector(
+                                onTap: () {
+                                  Navigator.pop(context);
+                                  ref
+                                      .read(authControllerProvider.notifier)
+                                      .logout();
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: tokens.secondaryText
+                                          .withOpacityCompat(0.38),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '切换账号',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: tokens.secondaryText,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            (user?.userPersona.isNotEmpty ?? false)
+                                ? user!.userPersona
+                                : '点击编辑你的 {{user}} 专属旅人人设…',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            Divider(
+              height: 1,
+              thickness: 0.6,
+              indent: 16,
+              endIndent: 16,
+              color: tokens.glassBorder.withOpacityCompat(0.55),
+            ),
+
+            // 3. 中部功能菜单列表
             Expanded(
               child: ListView(
                 physics: const BouncingScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+                padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
                 children: [
                   _DrawerMenuItem(
                     icon: Icons.add_business_rounded,

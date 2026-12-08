@@ -382,7 +382,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                 dense: true,
                 leading: Icon(Icons.wallpaper_rounded, color: tokens.accent),
                 title: Text(
-                  '自定义首页 / 聊天室背景图',
+                  '自定义首页 / 侧边栏 / 聊天室背景',
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
@@ -391,8 +391,8 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                 ),
                 subtitle: Text(
                   prefs.hasAnyCustomBackground
-                      ? '已设置自定义背景（支持相册上传、图片链接与内置壁纸）'
-                      : '上传相册图片或粘贴链接，打造专属酒馆氛围',
+                      ? '已设置自定义背景（支持动态 WebP / GIF / MP4 / Live2D）'
+                      : '支持上传动态 WebP / GIF / MP4、Live2D 或静态高清壁纸',
                   style: TextStyle(fontSize: 12, color: tokens.secondaryText),
                 ),
                 trailing: Icon(

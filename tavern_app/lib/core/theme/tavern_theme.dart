@@ -238,7 +238,7 @@ extension TavernThemePresetMeta on TavernThemePreset {
       };
 
   String get bannerAsset => switch (this) {
-        TavernThemePreset.bilibiliSakura => 'assets/portraits/sakura_banner.jpg',
+        TavernThemePreset.bilibiliSakura => 'assets/portraits/sakura_banner.webp',
         TavernThemePreset.sweetMaid => 'assets/portraits/sweet_maid.jpg',
         TavernThemePreset.snowFox => 'assets/portraits/snow_fox.jpg',
         TavernThemePreset.peachSprite => 'assets/portraits/peach_sprite.jpg',
@@ -295,8 +295,10 @@ class UiPreferences {
     this.backdropDim = 0.48,
     this.glassBlur = 15.0,
     this.customHomeBackgroundUrl,
+    this.customDrawerBannerUrl,
     this.customChatBackgroundUrl,
     this.chatBackgroundByCharacter = const {},
+    this.backgroundMetaByKey = const {},
     this.appIconStyle = AppIconStyle.girl,
   });
 
@@ -307,8 +309,10 @@ class UiPreferences {
   final double backdropDim;
   final double glassBlur;
   final String? customHomeBackgroundUrl;
+  final String? customDrawerBannerUrl;
   final String? customChatBackgroundUrl;
   final Map<String, String> chatBackgroundByCharacter;
+  final Map<String, Map<String, dynamic>> backgroundMetaByKey;
   final AppIconStyle appIconStyle;
 
   /// 解析某角色聊天室实际生效的自定义背景（角色专属 > 全局聊天背景 > null 回退立绘）
@@ -320,8 +324,22 @@ class UiPreferences {
     return null;
   }
 
+  /// 解析某角色聊天室自定义背景关联的动态 / Live2D 元数据
+  Map<String, dynamic>? resolveChatBackgroundMeta(String characterId) {
+    final perChar = chatBackgroundByCharacter[characterId]?.trim();
+    if (perChar != null && perChar.isNotEmpty) {
+      return backgroundMetaByKey['char:$characterId'];
+    }
+    final globalChat = customChatBackgroundUrl?.trim();
+    if (globalChat != null && globalChat.isNotEmpty) {
+      return backgroundMetaByKey['chat'];
+    }
+    return null;
+  }
+
   bool get hasAnyCustomBackground =>
       (customHomeBackgroundUrl?.trim().isNotEmpty ?? false) ||
+      (customDrawerBannerUrl?.trim().isNotEmpty ?? false) ||
       (customChatBackgroundUrl?.trim().isNotEmpty ?? false) ||
       chatBackgroundByCharacter.isNotEmpty;
 
@@ -334,9 +352,12 @@ class UiPreferences {
     double? glassBlur,
     String? customHomeBackgroundUrl,
     bool clearCustomHomeBackground = false,
+    String? customDrawerBannerUrl,
+    bool clearCustomDrawerBanner = false,
     String? customChatBackgroundUrl,
     bool clearCustomChatBackground = false,
     Map<String, String>? chatBackgroundByCharacter,
+    Map<String, Map<String, dynamic>>? backgroundMetaByKey,
     AppIconStyle? appIconStyle,
   }) {
     return UiPreferences(
@@ -349,11 +370,15 @@ class UiPreferences {
       customHomeBackgroundUrl: clearCustomHomeBackground
           ? null
           : (customHomeBackgroundUrl ?? this.customHomeBackgroundUrl),
+      customDrawerBannerUrl: clearCustomDrawerBanner
+          ? null
+          : (customDrawerBannerUrl ?? this.customDrawerBannerUrl),
       customChatBackgroundUrl: clearCustomChatBackground
           ? null
           : (customChatBackgroundUrl ?? this.customChatBackgroundUrl),
       chatBackgroundByCharacter:
           chatBackgroundByCharacter ?? this.chatBackgroundByCharacter,
+      backgroundMetaByKey: backgroundMetaByKey ?? this.backgroundMetaByKey,
       appIconStyle: appIconStyle ?? this.appIconStyle,
     );
   }
@@ -362,8 +387,10 @@ class UiPreferences {
 class UiPreferencesNotifier extends Notifier<UiPreferences> {
   static const _kPresetKey = 'moyu_ui_preset';
   static const _kHomeBgKey = 'moyu_custom_home_bg';
+  static const _kDrawerBannerKey = 'moyu_custom_drawer_banner';
   static const _kChatBgKey = 'moyu_custom_chat_bg';
   static const _kChatBgMapKey = 'moyu_custom_chat_bg_map';
+  static const _kBgMetaMapKey = 'moyu_custom_bg_meta_map';
   static const _kBackdropDimKey = 'moyu_ui_backdrop_dim';
   static const _kAppIconKey = 'moyu_app_icon_style';
 
@@ -393,6 +420,7 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
       }
 
       final homeBg = sp.getString(_kHomeBgKey)?.trim();
+      final drawerBg = sp.getString(_kDrawerBannerKey)?.trim();
       final chatBg = sp.getString(_kChatBgKey)?.trim();
       final savedDim = sp.getDouble(_kBackdropDimKey);
       final savedIconName = sp.getString(_kAppIconKey);
@@ -421,6 +449,20 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
         }
       }
 
+      final metaRaw = sp.getString(_kBgMetaMapKey);
+      final parsedMeta = <String, Map<String, dynamic>>{};
+      if (metaRaw != null && metaRaw.isNotEmpty) {
+        final decoded = jsonDecode(metaRaw);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final k = entry.key.toString().trim();
+            if (k.isNotEmpty && entry.value is Map) {
+              parsedMeta[k] = Map<String, dynamic>.from(entry.value as Map);
+            }
+          }
+        }
+      }
+
       state = state.copyWith(
         preset: savedPreset ?? state.preset,
         backdropDim: savedDim?.clamp(0.15, 0.85) ?? state.backdropDim,
@@ -428,12 +470,18 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
             ? homeBg
             : null,
         clearCustomHomeBackground: homeBg == null || homeBg.isEmpty,
+        customDrawerBannerUrl: (drawerBg != null && drawerBg.isNotEmpty)
+            ? drawerBg
+            : null,
+        clearCustomDrawerBanner: drawerBg == null || drawerBg.isEmpty,
         customChatBackgroundUrl: (chatBg != null && chatBg.isNotEmpty)
             ? chatBg
             : null,
         clearCustomChatBackground: chatBg == null || chatBg.isEmpty,
         chatBackgroundByCharacter:
             parsedMap.isNotEmpty ? parsedMap : state.chatBackgroundByCharacter,
+        backgroundMetaByKey:
+            parsedMeta.isNotEmpty ? parsedMeta : state.backgroundMetaByKey,
         appIconStyle: savedIcon ?? state.appIconStyle,
       );
       if (savedIcon != null && savedIcon != AppIconStyle.girl) {
@@ -526,29 +574,79 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   void setGlassBlur(double blur) =>
       state = state.copyWith(glassBlur: blur.clamp(4.0, 28.0));
 
-  void setCustomHomeBackground(String? url) {
+  Map<String, Map<String, dynamic>> _nextMetaMap(
+    String key,
+    Map<String, dynamic>? meta, {
+    required bool remove,
+  }) {
+    final next = Map<String, Map<String, dynamic>>.from(
+      state.backgroundMetaByKey,
+    );
+    if (remove || meta == null || meta.isEmpty) {
+      next.remove(key);
+    } else {
+      next[key] = Map<String, dynamic>.from(meta);
+    }
+    _persistString(_kBgMetaMapKey, next.isEmpty ? null : jsonEncode(next));
+    return next;
+  }
+
+  void setCustomHomeBackground(String? url, {Map<String, dynamic>? meta}) {
     final clean = url?.trim() ?? '';
     if (clean.isEmpty) {
-      state = state.copyWith(clearCustomHomeBackground: true);
+      state = state.copyWith(
+        clearCustomHomeBackground: true,
+        backgroundMetaByKey: _nextMetaMap('home', null, remove: true),
+      );
       _persistString(_kHomeBgKey, null);
     } else {
-      state = state.copyWith(customHomeBackgroundUrl: clean);
+      state = state.copyWith(
+        customHomeBackgroundUrl: clean,
+        backgroundMetaByKey: _nextMetaMap('home', meta, remove: meta == null),
+      );
       _persistString(_kHomeBgKey, clean);
     }
   }
 
-  void setCustomChatBackground(String? url) {
+  void setCustomDrawerBanner(String? url, {Map<String, dynamic>? meta}) {
     final clean = url?.trim() ?? '';
     if (clean.isEmpty) {
-      state = state.copyWith(clearCustomChatBackground: true);
+      state = state.copyWith(
+        clearCustomDrawerBanner: true,
+        backgroundMetaByKey: _nextMetaMap('drawer', null, remove: true),
+      );
+      _persistString(_kDrawerBannerKey, null);
+    } else {
+      state = state.copyWith(
+        customDrawerBannerUrl: clean,
+        backgroundMetaByKey: _nextMetaMap('drawer', meta, remove: meta == null),
+      );
+      _persistString(_kDrawerBannerKey, clean);
+    }
+  }
+
+  void setCustomChatBackground(String? url, {Map<String, dynamic>? meta}) {
+    final clean = url?.trim() ?? '';
+    if (clean.isEmpty) {
+      state = state.copyWith(
+        clearCustomChatBackground: true,
+        backgroundMetaByKey: _nextMetaMap('chat', null, remove: true),
+      );
       _persistString(_kChatBgKey, null);
     } else {
-      state = state.copyWith(customChatBackgroundUrl: clean);
+      state = state.copyWith(
+        customChatBackgroundUrl: clean,
+        backgroundMetaByKey: _nextMetaMap('chat', meta, remove: meta == null),
+      );
       _persistString(_kChatBgKey, clean);
     }
   }
 
-  void setCharacterChatBackground(String characterId, String? url) {
+  void setCharacterChatBackground(
+    String characterId,
+    String? url, {
+    Map<String, dynamic>? meta,
+  }) {
     final next = Map<String, String>.from(state.chatBackgroundByCharacter);
     final clean = url?.trim() ?? '';
     if (clean.isEmpty) {
@@ -556,19 +654,31 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
     } else {
       next[characterId] = clean;
     }
-    state = state.copyWith(chatBackgroundByCharacter: next);
+    final nextMeta = _nextMetaMap(
+      'char:$characterId',
+      meta,
+      remove: clean.isEmpty || meta == null,
+    );
+    state = state.copyWith(
+      chatBackgroundByCharacter: next,
+      backgroundMetaByKey: nextMeta,
+    );
     _persistString(_kChatBgMapKey, next.isEmpty ? null : jsonEncode(next));
   }
 
   void clearAllCustomBackgrounds() {
     state = state.copyWith(
       clearCustomHomeBackground: true,
+      clearCustomDrawerBanner: true,
       clearCustomChatBackground: true,
       chatBackgroundByCharacter: const {},
+      backgroundMetaByKey: const {},
     );
     _persistString(_kHomeBgKey, null);
+    _persistString(_kDrawerBannerKey, null);
     _persistString(_kChatBgKey, null);
     _persistString(_kChatBgMapKey, null);
+    _persistString(_kBgMetaMapKey, null);
   }
 }
 

@@ -4,6 +4,7 @@ import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../characters/domain/portrait_media.dart';
 import 'custom_background_sheet.dart';
 
 /// B站个性装扮风：全方位二次元主题装扮屋
@@ -37,29 +38,51 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
       return true;
     }).toList();
 
+    final husbandCount =
+        TavernThemePreset.values.where((p) => p.isHusbandTheme).length;
+    final girlCount = TavernThemePreset.values.length - husbandCount;
+    final totalCount = TavernThemePreset.values.length;
+    final categoryItems = gender == 'female'
+        ? [
+            (key: 'husband', label: '心动男神 ($husbandCount)'),
+            (key: 'all', label: '全部装扮 ($totalCount)'),
+          ]
+        : gender == 'male'
+            ? [
+                (key: 'girl', label: '少女/经典 ($girlCount)'),
+                (key: 'all', label: '全部装扮 ($totalCount)'),
+              ]
+            : [
+                (key: 'all', label: '全部 ($totalCount)'),
+                (key: 'husband', label: '心动男神 ($husbandCount)'),
+                (key: 'girl', label: '少女/经典 ($girlCount)'),
+              ];
+
     return ListView(
       physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(18, 6, 18, 28),
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 28),
       children: [
         Padding(
-          padding: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.only(bottom: 8),
           child: Row(
             children: [
               Icon(
                 Icons.style_rounded,
-                size: 18,
+                size: 16,
                 color: activeTokens.accent,
               ),
-              const SizedBox(width: 7),
+              const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   gender == 'female'
-                      ? '已为你专属甄选「心动男神」装扮系列（支持全站特效换肤）'
+                      ? '已为你专属甄选「心动男神」装扮系列'
                       : gender == 'male'
-                          ? '已为你专属甄选「二次元少女 / 经典」装扮系列'
-                          : '选择二次元特化装扮（全站背景、挂件与气泡联动换肤）',
+                          ? '已为你专属甄选「少女 / 经典」装扮系列'
+                          : '二次元特化装扮 · 全站背景与气泡联动换肤',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 12,
                     fontWeight: FontWeight.w600,
                     color: activeTokens.secondaryText,
                   ),
@@ -68,14 +91,18 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
             ],
           ),
         ),
-        // 自定义背景快捷入口卡片（支持自定义首页背景与全局聊天室背景）
+        // 自定义背景快捷入口卡片（单行三列：首页背景、侧边头图、聊天背景，全格式动态支持）
         Padding(
-          padding: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.only(bottom: 10),
           child: _CustomBackgroundBannerCard(
             prefs: prefs,
             onTapHome: () => showCustomBackgroundSheet(
               context,
               initialScope: CustomBackgroundScope.home,
+            ),
+            onTapDrawer: () => showCustomBackgroundSheet(
+              context,
+              initialScope: CustomBackgroundScope.drawerBanner,
             ),
             onTapChat: () => showCustomBackgroundSheet(
               context,
@@ -83,43 +110,31 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
             ),
           ),
         ),
-        // 分类筛选胶囊：按性别默认隔开，也支持按需切换查看全部
+        // 单行紧凑分类筛选胶囊（与酒馆书架筛选栏风格统一，避免换行占用过多纵向空间）
         Padding(
-          padding: const EdgeInsets.only(bottom: 14),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final item in gender == 'female'
-                  ? const [
-                      (key: 'husband', label: '女生专属 · 心动男神 (7)'),
-                      (key: 'all', label: '全部装扮'),
-                    ]
-                  : gender == 'male'
-                      ? const [
-                          (key: 'girl', label: '男生专属 · 少女/经典 (9)'),
-                          (key: 'all', label: '全部装扮'),
-                        ]
-                      : const [
-                          (key: 'all', label: '全部装扮'),
-                          (key: 'husband', label: '心动男神 (7)'),
-                          (key: 'girl', label: '二次元少女 / 经典'),
-                        ])
-                ChoiceChip(
-                  label: Text(
-                    item.label,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: activeCategory == item.key
-                          ? FontWeight.w700
-                          : FontWeight.w500,
+          padding: const EdgeInsets.only(bottom: 10),
+          child: SingleChildScrollView(
+            key: const Key('theme_category_filter_bar'),
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            child: Row(
+              children: [
+                for (var i = 0; i < categoryItems.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  _GarbCategoryPill(
+                    label: categoryItems[i].label,
+                    selected: activeCategory == categoryItems[i].key,
+                    accent: activeTokens.accent,
+                    surfaceGlass: activeTokens.surfaceGlass,
+                    glassBorder: activeTokens.glassBorder,
+                    primaryText: activeTokens.primaryText,
+                    onTap: () => setState(
+                      () => _manualCategory = categoryItems[i].key,
                     ),
                   ),
-                  selected: activeCategory == item.key,
-                  selectedColor: activeTokens.accent.withOpacityCompat(0.20),
-                  onSelected: (_) => setState(() => _manualCategory = item.key),
-                ),
-            ],
+                ],
+              ],
+            ),
           ),
         ),
         ...filteredPresets.map((preset) {
@@ -241,31 +256,58 @@ class _GarbSkinCard extends StatelessWidget {
                   particleCount: 10,
                   isDark: true,
                 ),
-                // 右上角专属特效徽标胶囊
+                // 右上角动态立绘标记 + 专属特效徽标胶囊
                 Positioned(
                   top: 10,
                   right: 10,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withOpacityCompat(0.46),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: Colors.white.withOpacityCompat(0.24),
-                        width: 0.7,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (PortraitMediaTypeExt.inferFromUrl(preset.bannerAsset)
+                          .isDynamic) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7.5,
+                            vertical: 3.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: previewTokens.accent.withOpacityCompat(0.88),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Text(
+                            '动态 WebP',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacityCompat(0.46),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: Colors.white.withOpacityCompat(0.24),
+                            width: 0.7,
+                          ),
+                        ),
+                        child: Text(
+                          preset.effectBadgeLabel,
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
                       ),
-                    ),
-                    child: Text(
-                      preset.effectBadgeLabel,
-                      style: const TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
-                      ),
-                    ),
+                    ],
                   ),
                 ),
                 // 底部区域：左侧头像 + 右侧「上行小号白字标题 / 下行色板圆点与右下角编号胶囊」，完全不挡上方立绘人脸
@@ -314,12 +356,18 @@ class _GarbSkinCard extends StatelessWidget {
                                 _ColorDot(color: previewTokens.accent),
                                 const SizedBox(width: 5),
                                 _ColorDot(color: previewTokens.secondaryAccent),
-                                const Spacer(),
-                                Flexible(
-                                  flex: 0,
-                                  child: GarbSerialBadge(
-                                    preset: preset,
-                                    mini: true,
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerRight,
+                                      child: GarbSerialBadge(
+                                        preset: preset,
+                                        mini: true,
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ],
@@ -385,6 +433,58 @@ class _GarbSkinCard extends StatelessWidget {
   }
 }
 
+class _GarbCategoryPill extends StatelessWidget {
+  const _GarbCategoryPill({
+    required this.label,
+    required this.selected,
+    required this.accent,
+    required this.surfaceGlass,
+    required this.glassBorder,
+    required this.primaryText,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final Color accent;
+  final Color surfaceGlass;
+  final Color glassBorder;
+  final Color primaryText;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        constraints: const BoxConstraints(minHeight: 30),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? accent : surfaceGlass,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected ? accent : glassBorder,
+            width: 0.9,
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          label,
+          maxLines: 1,
+          softWrap: false,
+          style: TextStyle(
+            fontSize: 12,
+            height: 1.15,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? Colors.white : primaryText,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ColorDot extends StatelessWidget {
   const _ColorDot({required this.color});
 
@@ -408,24 +508,33 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
   const _CustomBackgroundBannerCard({
     required this.prefs,
     required this.onTapHome,
+    required this.onTapDrawer,
     required this.onTapChat,
   });
 
   final UiPreferences prefs;
   final VoidCallback onTapHome;
+  final VoidCallback onTapDrawer;
   final VoidCallback onTapChat;
+
+  static String _describeUrl(String? rawUrl, String emptyFallback) {
+    final clean = rawUrl?.trim() ?? '';
+    if (clean.isEmpty) return emptyFallback;
+    final type = PortraitMediaTypeExt.inferFromUrl(clean);
+    if (!type.isDynamic) return '已自定义';
+    final fmt = PortraitMediaTypeExt.inferFormatFromUrl(clean);
+    return type.labelFor(format: fmt);
+  }
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    final hasHome = prefs.customHomeBackgroundUrl?.trim().isNotEmpty ?? false;
-    final hasChat = prefs.customChatBackgroundUrl?.trim().isNotEmpty ?? false;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       decoration: BoxDecoration(
         color: tokens.surfaceElevated,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(
           color: prefs.hasAnyCustomBackground
               ? tokens.accent.withOpacityCompat(0.5)
@@ -434,9 +543,9 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacityCompat(0.06),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
+            color: Colors.black.withOpacityCompat(0.05),
+            blurRadius: 14,
+            offset: const Offset(0, 5),
           ),
         ],
       ),
@@ -446,36 +555,39 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
           Row(
             children: [
               Container(
-                width: 34,
-                height: 34,
+                width: 28,
+                height: 28,
                 decoration: BoxDecoration(
                   color: tokens.accent.withOpacityCompat(0.14),
-                  borderRadius: BorderRadius.circular(11),
+                  borderRadius: BorderRadius.circular(9),
                 ),
                 child: Icon(
                   Icons.wallpaper_rounded,
-                  size: 19,
+                  size: 16,
                   color: tokens.accent,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       '自定义专属背景',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 14.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w700,
                         color: tokens.primaryText,
                       ),
                     ),
-                    const SizedBox(height: 1),
                     Text(
-                      '上传相册壁纸、粘贴图片链接或选用内置高清插画',
+                      '支持 WebP / GIF / MP4 / Live2D 与静态插画',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 10.8,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -484,24 +596,37 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           Row(
             children: [
               Expanded(
                 child: _BgEntryTile(
                   label: '首页背景',
-                  subtitle: hasHome ? '已自定义' : '跟随主题',
+                  subtitle: _describeUrl(prefs.customHomeBackgroundUrl, '跟随主题'),
                   imageUrl: prefs.customHomeBackgroundUrl,
+                  metaMap: prefs.backgroundMetaByKey['home'],
                   accent: tokens.accent,
                   onTap: onTapHome,
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 7),
               Expanded(
                 child: _BgEntryTile(
-                  label: '聊天室背景',
-                  subtitle: hasChat ? '已自定义' : '跟随角色立绘',
+                  label: '侧边头图',
+                  subtitle: _describeUrl(prefs.customDrawerBannerUrl, '跟随主题'),
+                  imageUrl: prefs.customDrawerBannerUrl,
+                  metaMap: prefs.backgroundMetaByKey['drawer'],
+                  accent: tokens.accent,
+                  onTap: onTapDrawer,
+                ),
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: _BgEntryTile(
+                  label: '聊天背景',
+                  subtitle: _describeUrl(prefs.customChatBackgroundUrl, '跟随立绘'),
                   imageUrl: prefs.customChatBackgroundUrl,
+                  metaMap: prefs.backgroundMetaByKey['chat'],
                   accent: tokens.accent,
                   onTap: onTapChat,
                 ),
@@ -519,6 +644,7 @@ class _BgEntryTile extends StatelessWidget {
     required this.label,
     required this.subtitle,
     required this.imageUrl,
+    this.metaMap,
     required this.accent,
     required this.onTap,
   });
@@ -526,76 +652,108 @@ class _BgEntryTile extends StatelessWidget {
   final String label;
   final String subtitle;
   final String? imageUrl;
+  final Map<String, dynamic>? metaMap;
   final Color accent;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    final hasImg = imageUrl != null && imageUrl!.trim().isNotEmpty;
+    final cleanUrl = imageUrl?.trim() ?? '';
+    final hasImg = cleanUrl.isNotEmpty;
+    final mediaType = hasImg
+        ? PortraitMediaTypeExt.inferFromUrl(cleanUrl)
+        : PortraitMediaType.image;
+    final meta = PortraitMediaMeta.fromJson(metaMap);
+    final thumbUrl = hasImg
+        ? meta.resolvePosterOrImageUrl(cleanUrl, mediaType)
+        : null;
+
+    Widget buildThumb() {
+      if (!hasImg) {
+        return Container(
+          color: accent.withOpacityCompat(0.12),
+          child: Icon(
+            Icons.add_photo_alternate_outlined,
+            size: 16,
+            color: accent,
+          ),
+        );
+      }
+      if (thumbUrl != null && thumbUrl.isNotEmpty) {
+        return TavernPortraitImage(
+          source: thumbUrl,
+          enableVideo: false,
+          enableLive2d: false,
+          alignment: Alignment.center,
+        );
+      }
+      return Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              accent.withOpacityCompat(0.82),
+              accent.withOpacityCompat(0.45),
+            ],
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Icon(
+          mediaType == PortraitMediaType.live2d
+              ? Icons.auto_awesome_motion_rounded
+              : Icons.play_circle_fill_rounded,
+          size: 16,
+          color: Colors.white,
+        ),
+      );
+    }
 
     return InkWell(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(12),
       onTap: onTap,
       child: Container(
-        height: 62,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
         decoration: BoxDecoration(
           color: tokens.surfaceGlass,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: hasImg ? accent.withOpacityCompat(0.45) : tokens.glassBorder,
           ),
         ),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BorderRadius.circular(8),
               child: SizedBox(
-                width: 42,
-                height: 42,
-                child: hasImg
-                    ? TavernPortraitImage(
-                        source: imageUrl,
-                        alignment: Alignment.center,
-                      )
-                    : Container(
-                        color: accent.withOpacityCompat(0.12),
-                        child: Icon(
-                          Icons.add_photo_alternate_outlined,
-                          size: 19,
-                          color: accent,
-                        ),
-                      ),
+                width: 28,
+                height: 28,
+                child: buildThumb(),
               ),
             ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.8,
-                      fontWeight: FontWeight.w700,
-                      color: tokens.primaryText,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: hasImg ? accent : tokens.secondaryText,
-                    ),
-                  ),
-                ],
+            const SizedBox(height: 4),
+            Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: tokens.primaryText,
+              ),
+            ),
+            const SizedBox(height: 1),
+            Text(
+              subtitle,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 10,
+                color: hasImg ? accent : tokens.secondaryText,
               ),
             ),
           ],

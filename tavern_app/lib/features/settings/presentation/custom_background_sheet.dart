@@ -10,12 +10,14 @@ import '../../characters/presentation/widgets/portrait_import_sheet.dart';
 /// 自定义背景生效范围
 enum CustomBackgroundScope {
   home, // 首页背景
+  drawerBanner, // 左侧个人中心头图
   globalChat, // 全部聊天室默认背景
   characterChat, // 仅当前角色聊天室背景
 }
 
 /// 打开「自定义背景」底部配置弹窗
-/// 支持：从相册/本地上传图片、粘贴图片 URL、挑选内置高清壁纸、实时调节背景遮罩浓度、一键恢复默认
+/// 支持：从相册/本地上传静态或动态（WebP / GIF / MP4 / WebM）、导入真 Live2D（.zip / .moc3）、
+/// 粘贴直链、挑选内置动态/高清壁纸、实时调节遮罩浓度、一键恢复默认
 Future<void> showCustomBackgroundSheet(
   BuildContext context, {
   String? characterId,
@@ -76,9 +78,21 @@ class _CustomBackgroundSheetState
   String? _currentUrlForScope(UiPreferences prefs) {
     return switch (_scope) {
       CustomBackgroundScope.home => prefs.customHomeBackgroundUrl,
+      CustomBackgroundScope.drawerBanner => prefs.customDrawerBannerUrl,
       CustomBackgroundScope.globalChat => prefs.customChatBackgroundUrl,
       CustomBackgroundScope.characterChat => widget.characterId != null
           ? prefs.chatBackgroundByCharacter[widget.characterId!]
+          : null,
+    };
+  }
+
+  Map<String, dynamic>? _currentMetaForScope(UiPreferences prefs) {
+    return switch (_scope) {
+      CustomBackgroundScope.home => prefs.backgroundMetaByKey['home'],
+      CustomBackgroundScope.drawerBanner => prefs.backgroundMetaByKey['drawer'],
+      CustomBackgroundScope.globalChat => prefs.backgroundMetaByKey['chat'],
+      CustomBackgroundScope.characterChat => widget.characterId != null
+          ? prefs.backgroundMetaByKey['char:${widget.characterId!}']
           : null,
     };
   }
@@ -87,21 +101,28 @@ class _CustomBackgroundSheetState
     final prefs = ref.read(uiPreferencesProvider);
     final cur = _currentUrlForScope(prefs) ?? '';
     // data: URI 太长，不直接塞进输入框，避免影响阅读
-    _urlCtrl.text = cur.startsWith('data:image/') ? '' : cur;
+    _urlCtrl.text = cur.startsWith('data:') ? '' : cur;
   }
 
-  void _applyUrl(String? url) {
+  void _applyUrl(String? url, {Map<String, dynamic>? meta}) {
     final notifier = ref.read(uiPreferencesProvider.notifier);
     switch (_scope) {
       case CustomBackgroundScope.home:
-        notifier.setCustomHomeBackground(url);
+        notifier.setCustomHomeBackground(url, meta: meta);
+        break;
+      case CustomBackgroundScope.drawerBanner:
+        notifier.setCustomDrawerBanner(url, meta: meta);
         break;
       case CustomBackgroundScope.globalChat:
-        notifier.setCustomChatBackground(url);
+        notifier.setCustomChatBackground(url, meta: meta);
         break;
       case CustomBackgroundScope.characterChat:
         if (widget.characterId != null) {
-          notifier.setCharacterChatBackground(widget.characterId!, url);
+          notifier.setCharacterChatBackground(
+            widget.characterId!,
+            url,
+            meta: meta,
+          );
         }
         break;
     }
@@ -111,6 +132,7 @@ class _CustomBackgroundSheetState
   String _scopeTitle(CustomBackgroundScope scope) {
     return switch (scope) {
       CustomBackgroundScope.home => '首页背景',
+      CustomBackgroundScope.drawerBanner => '侧边栏头图',
       CustomBackgroundScope.globalChat => '全部聊天室',
       CustomBackgroundScope.characterChat =>
         widget.characterName != null && widget.characterName!.isNotEmpty
@@ -155,7 +177,7 @@ class _CustomBackgroundSheetState
       final parsed = PortraitImportResult.fromApiJson(rawRes);
       if (!mounted) return;
       final targetUrl = parsed.portraitMeta.resolveMediaUrl(parsed.portraitUrl);
-      _applyUrl(targetUrl);
+      _applyUrl(targetUrl, meta: parsed.portraitMeta.toJson());
       final label = parsed.portraitType.labelFor(format: parsed.portraitMeta.format);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('已应用$label作为${_scopeTitle(_scope)}')),
@@ -176,17 +198,19 @@ class _CustomBackgroundSheetState
   Future<void> _importLive2dBackdrop() async {
     if (_uploading) return;
     final currentUrl = _currentUrlForScope(ref.read(uiPreferencesProvider));
+    final currentMeta = _currentMetaForScope(ref.read(uiPreferencesProvider));
     final imported = await showPortraitImportSheet(
       context,
       initialUrl: currentUrl,
       initialType: PortraitMediaTypeExt.inferFromUrl(currentUrl),
+      initialMeta: PortraitMediaMeta.fromJson(currentMeta),
       initialTab: PortraitImportTab.live2d,
       title: '导入 Live2D 作为${_scopeTitle(_scope)}',
     );
     if (imported == null || !mounted) return;
     final targetUrl =
         imported.portraitMeta.resolveMediaUrl(imported.portraitUrl);
-    _applyUrl(targetUrl);
+    _applyUrl(targetUrl, meta: imported.portraitMeta.toJson());
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('已应用 Live2D 模型作为${_scopeTitle(_scope)}')),
     );
@@ -198,12 +222,25 @@ class _CustomBackgroundSheetState
     final prefs = ref.watch(uiPreferencesProvider);
     final prefsNotifier = ref.read(uiPreferencesProvider.notifier);
     final currentUrl = _currentUrlForScope(prefs);
+    final currentMetaMap = _currentMetaForScope(prefs);
+    final currentMeta = PortraitMediaMeta.fromJson(currentMetaMap);
     final hasCurrent = currentUrl != null && currentUrl.trim().isNotEmpty;
+    final currentType = hasCurrent
+        ? PortraitMediaTypeExt.inferFromUrl(currentUrl)
+        : PortraitMediaType.image;
+    final currentBadge = hasCurrent && currentType.isDynamic
+        ? currentType.labelFor(
+            format: currentMeta.format.isNotEmpty
+                ? currentMeta.format
+                : PortraitMediaTypeExt.inferFormatFromUrl(currentUrl),
+          )
+        : null;
 
     final scopes = <CustomBackgroundScope>[
       if (widget.characterId != null) CustomBackgroundScope.characterChat,
-      CustomBackgroundScope.globalChat,
       CustomBackgroundScope.home,
+      CustomBackgroundScope.drawerBanner,
+      CustomBackgroundScope.globalChat,
     ];
 
     final veilBase = tokens.isDark ? Colors.black : tokens.scaffoldBg;
@@ -286,29 +323,55 @@ class _CustomBackgroundSheetState
 
                 const SizedBox(height: 10),
 
-                // 生效范围切换
-                SegmentedButton<CustomBackgroundScope>(
-                  segments: scopes
-                      .map(
-                        (s) => ButtonSegment<CustomBackgroundScope>(
-                          value: s,
+                // 生效范围切换（横向自适应胶囊，窄屏下 3~4 项不挤压截断）
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: scopes.map((s) {
+                      final selected = _scope == s;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
                           label: Text(
                             _scopeTitle(s),
                             maxLines: 1,
+                            softWrap: false,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight:
+                                  selected ? FontWeight.w700 : FontWeight.w500,
+                              color: selected
+                                  ? Colors.white
+                                  : tokens.primaryText,
+                            ),
                           ),
+                          selected: selected,
+                          showCheckmark: false,
+                          selectedColor: tokens.accent,
+                          backgroundColor: tokens.surfaceGlass,
+                          side: BorderSide(
+                            color: selected ? tokens.accent : tokens.glassBorder,
+                          ),
+                          onSelected: (_) {
+                            setState(() => _scope = s);
+                            _syncUrlField();
+                          },
                         ),
-                      )
-                      .toList(),
-                  selected: {_scope},
-                  onSelectionChanged: (set) {
-                    setState(() => _scope = set.first);
-                    _syncUrlField();
-                  },
+                      );
+                    }).toList(),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '均支持循环动态 WebP / GIF / MP4 / WebM 与真 Live2D（.moc3）模型',
+                  style: TextStyle(
+                    fontSize: 11.2,
+                    color: tokens.secondaryText,
+                  ),
                 ),
 
-                const SizedBox(height: 14),
+                const SizedBox(height: 10),
 
                 // 实时效果预览框
                 ClipRRect(
@@ -326,10 +389,13 @@ class _CustomBackgroundSheetState
                         if (hasCurrent)
                           TavernPortraitImage(
                             source: currentUrl,
+                            portraitMeta: currentMeta,
                             enableVideo: true,
                             enableLive2d: true,
                             interactive: false,
-                            alignment: Alignment.center,
+                            alignment: _scope == CustomBackgroundScope.drawerBanner
+                                ? const Alignment(0, -0.45)
+                                : Alignment.center,
                             fit: BoxFit.cover,
                           )
                         else
@@ -345,7 +411,9 @@ class _CustomBackgroundSheetState
                                 ),
                                 const SizedBox(height: 6),
                                 Text(
-                                  '当前使用默认背景',
+                                  _scope == CustomBackgroundScope.drawerBanner
+                                      ? '当前跟随主题默认头图'
+                                      : '当前使用默认背景',
                                   style: TextStyle(
                                     fontSize: 13,
                                     color: tokens.secondaryText,
@@ -354,20 +422,48 @@ class _CustomBackgroundSheetState
                               ],
                             ),
                           ),
-                        if (hasCurrent)
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  veilBase.withOpacityCompat(
-                                    (prefs.backdropDim * 0.85).clamp(0.15, 0.86),
-                                  ),
-                                  veilBase.withOpacityCompat(
-                                    (prefs.backdropDim + 0.14).clamp(0.24, 0.92),
-                                  ),
-                                ],
+                        if (hasCurrent &&
+                            _scope != CustomBackgroundScope.drawerBanner)
+                          IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    veilBase.withOpacityCompat(
+                                      (prefs.backdropDim * 0.85)
+                                          .clamp(0.15, 0.86),
+                                    ),
+                                    veilBase.withOpacityCompat(
+                                      (prefs.backdropDim + 0.14)
+                                          .clamp(0.24, 0.92),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (currentBadge != null)
+                          Positioned(
+                            top: 10,
+                            left: 10,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.accent.withOpacityCompat(0.88),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                currentBadge,
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
                               ),
                             ),
                           ),
@@ -619,6 +715,32 @@ class _CustomBackgroundSheetState
                                 source: item.assetPath,
                                 alignment: const Alignment(0, -0.35),
                               ),
+                              if (PortraitMediaTypeExt.inferFromUrl(
+                                      item.assetPath)
+                                  .isDynamic)
+                                Positioned(
+                                  top: 5,
+                                  right: 5,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 5.5,
+                                      vertical: 1.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          tokens.accent.withOpacityCompat(0.88),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: const Text(
+                                      '动态',
+                                      style: TextStyle(
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               Positioned(
                                 left: 0,
                                 right: 0,
