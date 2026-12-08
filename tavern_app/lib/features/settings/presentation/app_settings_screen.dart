@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/android_update.dart';
+import '../../../core/portrait_cache.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/ios_pwa_install_guide.dart';
@@ -12,6 +13,7 @@ import '../../auth/presentation/two_factor_sheet.dart';
 import '../../auth/presentation/user_profile_sheet.dart';
 import 'custom_background_sheet.dart';
 import 'model_switcher_sheet.dart';
+import 'media_cache_tile.dart';
 
 /// 全局设置与外观偏好页面（含云端大模型 API 渠道配置）
 class AppSettingsScreen extends ConsumerStatefulWidget {
@@ -146,10 +148,11 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
         children: [
-          // 1. 云端大模型 API 渠道配置
           if (supportsApkUpdate)
             ListTile(leading: const Icon(Icons.system_update), title: const Text('检查应用更新'),
               onTap: () => checkApkUpdate(manual: true)),
+          if (supportsPortraitCache) const MediaCacheTile(),
+          // 1. 云端大模型 API 渠道配置
           _SettingsGroupCard(
             title: '云端大模型 API 渠道 (${TavernApiClient.instance.baseUrl})',
             blur: prefs.glassBlur,

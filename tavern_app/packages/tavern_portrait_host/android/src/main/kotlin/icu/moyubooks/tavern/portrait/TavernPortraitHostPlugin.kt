@@ -15,6 +15,7 @@ import android.view.TextureView
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -27,38 +28,80 @@ import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FilterInputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.ExecutorService
 
 /**
- * 墨屿酒馆 Android 零外部依赖原生动态立绘插件：
+ * 墨屿酒馆 Android 原生动态立绘插件：
  * 1. icu.moyubooks.tavern/portrait_video：基于 TextureView + MediaPlayer 的硬件加速静音无缝循环 MP4 渲染视图
  * 2. icu.moyubooks.tavern/portrait_live2d：基于透明 WebView 的真 Live2D Cubism (.moc3) WebGL 渲染视图与双向 JS 桥
  */
 class TavernPortraitHostPlugin : FlutterPlugin {
+    private var cacheChannel: MethodChannel? = null
+
+    companion object {
+        private var sharedCache: PortraitMediaCache? = null
+        private val workers = Executors.newFixedThreadPool(4)
+
+        @Synchronized
+        private fun mediaCache(context: Context): PortraitMediaCache {
+            return sharedCache ?: PortraitMediaCache(
+                File(context.applicationContext.cacheDir, "portrait_media"),
+            ).also { sharedCache = it }
+        }
+    }
+
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         val registry = binding.platformViewRegistry
         val messenger = binding.binaryMessenger
+        val cache = mediaCache(binding.applicationContext)
+        val main = Handler(Looper.getMainLooper())
+        cacheChannel = MethodChannel(messenger, "icu.moyubooks.tavern/portrait_cache").apply {
+            setMethodCallHandler { call, result ->
+                workers.execute {
+                    try {
+                        val value: Any? = when (call.method) {
+                            "imageBytes" -> cache.imageBytes(requireNotNull(call.argument<String>("url")))
+                            "info" -> mapOf("bytes" to cache.size(), "maxBytes" to cache.maxBytes)
+                            "clear" -> { cache.clear(); null }
+                            else -> { main.post { result.notImplemented() }; return@execute }
+                        }
+                        main.post { result.success(value) }
+                    } catch (_: Exception) {
+                        main.post { result.error("media_cache", "媒体缓存暂时无法读取，请重试。", null) }
+                    }
+                }
+            }
+        }
         registry.registerViewFactory(
             "icu.moyubooks.tavern/portrait_video",
-            TavernLoopingVideoViewFactory(messenger),
+            TavernLoopingVideoViewFactory(messenger, cache, workers),
         )
         registry.registerViewFactory(
             "icu.moyubooks.tavern/portrait_live2d",
-            TavernLive2dWebViewFactory(messenger),
+            TavernLive2dWebViewFactory(messenger, cache),
         )
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        cacheChannel?.setMethodCallHandler(null)
+        cacheChannel = null
         // PlatformView 实例各自通过 dispose() 释放资源
     }
 }
 
 private class TavernLoopingVideoViewFactory(
     private val messenger: BinaryMessenger,
+    private val cache: PortraitMediaCache,
+    private val workers: ExecutorService,
 ) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
         @Suppress("UNCHECKED_CAST")
         val params = args as? Map<String, Any?> ?: emptyMap()
-        return TavernLoopingVideoPlatformView(context, messenger, viewId, params)
+        return TavernLoopingVideoPlatformView(context, messenger, viewId, params, cache, workers)
     }
 }
 
@@ -67,6 +110,8 @@ private class TavernLoopingVideoPlatformView(
     messenger: BinaryMessenger,
     viewId: Int,
     params: Map<String, Any?>,
+    private val cache: PortraitMediaCache,
+    private val workers: ExecutorService,
 ) : PlatformView, TextureView.SurfaceTextureListener, MethodChannel.MethodCallHandler {
 
     private val container = FrameLayout(context).apply {
@@ -98,6 +143,8 @@ private class TavernLoopingVideoPlatformView(
     private var viewWidth: Int = 0
     private var viewHeight: Int = 0
     private var disposed: Boolean = false
+    private var loadGeneration = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     init {
         container.addView(textureView)
@@ -147,6 +194,7 @@ private class TavernLoopingVideoPlatformView(
     }
 
     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+        loadGeneration++
         releasePlayer()
         surface?.release()
         surface = null
@@ -158,11 +206,27 @@ private class TavernLoopingVideoPlatformView(
     }
 
     private fun startPlaybackIfReady() {
-        val targetSurface = surface ?: return
+        if (surface == null) return
         if (disposed || currentUrl.isEmpty()) return
         if (!currentUrl.startsWith("http://") && !currentUrl.startsWith("https://")) return
 
         releasePlayer()
+        val requestUrl = currentUrl
+        val generation = ++loadGeneration
+        workers.execute {
+            val cachedFile = runCatching { cache.videoFile(requestUrl) }.getOrNull()
+            mainHandler.post {
+                if (disposed || generation != loadGeneration || surface == null) {
+                    cachedFile?.delete()
+                } else {
+                    preparePlayer(requestUrl, cachedFile)
+                }
+            }
+        }
+    }
+
+    private fun preparePlayer(url: String, cachedFile: File?) {
+        val targetSurface = surface ?: run { cachedFile?.delete(); return }
         val mp = MediaPlayer()
         mediaPlayer = mp
         try {
@@ -200,10 +264,17 @@ private class TavernLoopingVideoPlatformView(
                 releasePlayer()
                 true
             }
-            mp.setDataSource(currentUrl)
+            if (cachedFile != null) {
+                FileInputStream(cachedFile).use { mp.setDataSource(it.fd) }
+            } else {
+                mp.setDataSource(url)
+            }
             mp.prepareAsync()
         } catch (_: Exception) {
             releasePlayer()
+        } finally {
+            // MediaPlayer 已持有自己的文件描述符，不保留重复视频副本。
+            cachedFile?.delete()
         }
     }
 
@@ -243,6 +314,7 @@ private class TavernLoopingVideoPlatformView(
 
     override fun dispose() {
         disposed = true
+        loadGeneration++
         channel.setMethodCallHandler(null)
         releasePlayer()
         surface?.release()
@@ -252,11 +324,12 @@ private class TavernLoopingVideoPlatformView(
 
 private class TavernLive2dWebViewFactory(
     private val messenger: BinaryMessenger,
+    private val cache: PortraitMediaCache,
 ) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
         @Suppress("UNCHECKED_CAST")
         val params = args as? Map<String, Any?> ?: emptyMap()
-        return TavernLive2dPlatformView(context, messenger, viewId, params)
+        return TavernLive2dPlatformView(context, messenger, viewId, params, cache)
     }
 }
 
@@ -266,6 +339,7 @@ private class TavernLive2dPlatformView(
     messenger: BinaryMessenger,
     viewId: Int,
     params: Map<String, Any?>,
+    private val cache: PortraitMediaCache,
 ) : PlatformView, MethodChannel.MethodCallHandler {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -304,6 +378,33 @@ private class TavernLive2dPlatformView(
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             }
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?, request: WebResourceRequest?,
+                ): WebResourceResponse? {
+                    if (request == null || request.isForMainFrame || request.method != "GET") return null
+                    val scheme = request.url.scheme
+                    if (scheme != "https" && scheme != "http") return null
+                    if (request.requestHeaders.keys.any {
+                            it.equals("Authorization", true) || it.equals("Cookie", true) || it.equals("Range", true)
+                        }) return null
+                    return try {
+                        val response = cache.open(request.url.toString(), request.requestHeaders)
+                        val body = response.body ?: run { response.close(); return null }
+                        val type = body.contentType()
+                        val stream = object : FilterInputStream(body.byteStream()) {
+                            override fun close() { super.close(); response.close() }
+                        }
+                        val headers = response.headers.toMultimap().mapValues { it.value.joinToString(", ") }
+                        WebResourceResponse(
+                            type?.let { "${it.type}/${it.subtype}" } ?: "application/octet-stream",
+                            type?.charset()?.name(), response.code,
+                            response.message.ifEmpty { "OK" }, headers, stream,
+                        )
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
                     request: WebResourceRequest?,

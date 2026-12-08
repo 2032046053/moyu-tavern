@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../core/network/tavern_api_client.dart';
+import '../../core/portrait_cache.dart';
 import '../../core/theme/tavern_theme.dart';
 import '../../features/characters/domain/portrait_media.dart';
 import 'dynamic_portrait_platform.dart';
@@ -39,8 +40,8 @@ Widget _buildFlexibleImage({
 
   if (path.startsWith('/uploads/')) {
     final fullUrl = '${TavernApiClient.instance.baseUrl}$path';
-    return Image.network(
-      fullUrl,
+    return Image(
+      image: portraitNetworkImage(fullUrl),
       width: width,
       height: height,
       fit: fit,
@@ -51,8 +52,8 @@ Widget _buildFlexibleImage({
   }
 
   if (path.startsWith('http://') || path.startsWith('https://')) {
-    return Image.network(
-      path,
+    return Image(
+      image: portraitNetworkImage(path),
       width: width,
       height: height,
       fit: fit,

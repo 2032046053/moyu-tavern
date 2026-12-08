@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/network/tavern_api_client.dart';
+import '../../../../core/portrait_cache.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../auth/presentation/auth_controller.dart';
@@ -51,7 +52,7 @@ class SessionControlDrawer extends ConsumerWidget {
             for (final p in (data['personas'] as List).whereType<Map>())
               ListTile(
                 leading: (p['avatarUrl'] as String? ?? '').startsWith('https://')
-                    ? CircleAvatar(backgroundImage: NetworkImage(p['avatarUrl'] as String)) : null,
+                    ? CircleAvatar(backgroundImage: portraitNetworkImage(p['avatarUrl'] as String)) : null,
                 title: Text(p['name'] as String),
                 subtitle: Text(p['description'] as String, maxLines: 2,
                     overflow: TextOverflow.ellipsis),

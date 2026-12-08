@@ -49,3 +49,6 @@ jobs:
       - run: flutter test
       - run: flutter build web --release
       - run: flutter build apk --debug
+      - name: 验证 Android 媒体磁盘缓存
+        working-directory: tavern_app/android
+        run: ./gradlew :tavern_portrait_host:testDebugUnitTest
