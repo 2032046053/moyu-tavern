@@ -12,6 +12,7 @@ from .api.admin_routes import (
     router as admin_router,
 )
 from .api.auth_routes import router as auth_router
+from .api.android_update_routes import router as android_update_router
 from .api.character_routes import router as character_router
 from .api.chat_routes import router as chat_router
 from .api.portrait_routes import router as portrait_router
@@ -164,6 +165,7 @@ def create_app() -> FastAPI:
     app.mount("/uploads", StaticFiles(directory=str(upload_path)), name="uploads")
 
     app.include_router(auth_router)
+    app.include_router(android_update_router)
     app.include_router(character_router)
     app.include_router(portrait_router)
     app.include_router(worldbook_router)

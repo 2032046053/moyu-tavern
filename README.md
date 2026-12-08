@@ -2,11 +2,13 @@
 
 墨屿酒馆是一款支持网页、iOS 主屏幕和 Android 的中文 AI 角色扮演应用。你可以带着自己的角色卡和世界书开一场对话，为同一段剧情保留不同回复，再沿喜欢的分支继续写下去。
 
-[打开网页版](https://tavern.moyubooks.icu) · [下载 Android 正式签名 APK](https://github.com/2032046053/moyu-tavern/releases/download/latest/moyu-tavern-latest.apk) · [查看发布记录](https://github.com/2032046053/moyu-tavern/releases/tag/latest)
+[打开网页版](https://tavern.moyubooks.icu) · [下载 Android 正式签名 APK](https://tavern.moyubooks.icu/downloads/moyu-tavern-latest.apk) · [查看发布记录](https://github.com/2032046053/moyu-tavern/releases/tag/latest)
 
 ## 第一次进酒馆
 
-支持应用内更新的 Android 版本会在启动或返回前台时检查正式 APK。发现新版后，点「下载并安装」，按系统提示确认覆盖安装。也可以在设置中点「检查应用更新」。Build #40 及更早版本需要先通过上方下载链接手动覆盖安装一次，之后即可在应用内获取更新提醒。
+Android 版本会在启动或返回前台时检查正式 APK。发现新版后，点「下载并安装」，按系统提示确认覆盖安装。也可以在设置中点「检查应用更新」。版本检查和安装包下载均通过 `tavern.moyubooks.icu`，安装前校验大小、SHA-256、包名及构建号。使用 Build #42 及更早版本的用户，如果受网络限制无法连接 GitHub，请通过上方酒馆域名的下载链接手动覆盖安装一次，之后使用新的应用内更新渠道。
+
+正式流水线将签名 APK 同步到 VPS 的 `tavern_server/data/android-releases/`，完整写入独立构建目录后原子切换版本清单。`GET /api/app/android/latest` 返回构建号、大小和 SHA-256，`GET /downloads/moyu-tavern-latest.apk` 直接提供最新安装包，支持 HEAD 和 Range。App 使用含构建号和摘要的固定版本地址下载，发布新版本时旧地址仍可用。GitHub Release 同时保留备用下载。可用性仍取决于用户到酒馆服务器的实际网络连接。
 
 Android 媒体磁盘缓存会复用已完整读取的图片、动图、循环视频及 Live2D 资源，重启后继续读取本地文件。缓存上限为 512 MiB，按最近使用情况淘汰，可在设置的「媒体缓存」中查看占用并清理。有效期遵循资源服务器的策略，未声明策略的公开资源默认缓存一天，过期后校验更新。首次加载、资源地址变化或系统清理缓存后需要重新下载。
 

@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: moyu-production-deploy
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
     name: 全栈测试、打包安卓 APK 并同步部署至服务器
@@ -277,6 +281,17 @@ jobs:
             tar -C tavern_app/build/web -czf - . | ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'tar -C /opt/moyu-tavern/tavern_server/static_web -xzf -'
           fi
 
+          if [ "$BUILD_CLIENT" = "true" ]; then
+            ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'mkdir -p /opt/moyu-tavern/tavern_server/data/android-releases'
+            scp $SSH_OPTS moyu-tavern-latest.apk "${VPS_USER}@${VPS_HOST}:/opt/moyu-tavern/tavern_server/data/android-releases/incoming-${{ github.run_number }}.apk"
+            ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
+              set -e
+              cd /opt/moyu-tavern/tavern_server
+              .venv/bin/python -m app.services.android_release data/android-releases/incoming-${{ github.run_number }}.apk --build ${{ github.run_number }} --directory data/android-releases
+              rm data/android-releases/incoming-${{ github.run_number }}.apk
+            '
+          fi
+
           ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
             set -e
             sudo systemctl restart moyu-tavern.service
@@ -291,6 +306,12 @@ jobs:
             if [ "$ok" -ne 1 ]; then exit 7; fi
             curl -fsSI http://127.0.0.1:8000/admin | head -n 1
           '
+          if [ "$BUILD_CLIENT" = "true" ]; then
+            curl --fail --silent --show-error --retry 3 https://tavern.moyubooks.icu/api/app/android/latest > /tmp/android-release.json
+            python -c 'import hashlib,json,pathlib; r=json.load(open("/tmp/android-release.json")); p=pathlib.Path("moyu-tavern-latest.apk"); assert r["build"] == int("${{ github.run_number }}"); assert r["size"] == p.stat().st_size; assert r["sha256"] == hashlib.file_digest(p.open("rb"), "sha256").hexdigest()'
+            curl --fail --silent --show-error --range 0-31 https://tavern.moyubooks.icu/downloads/moyu-tavern-latest.apk > /tmp/android-prefix
+            python -c 'from pathlib import Path; assert Path("/tmp/android-prefix").read_bytes() == Path("moyu-tavern-latest.apk").read_bytes()[:32]'
+          fi
           rm -f ~/.ssh/vps_key
 
       - name: Upload APK to Actions Artifacts

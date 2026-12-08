@@ -15,38 +15,29 @@ import 'package:tavern_app/main.dart';
 
 void main() {
   final hash = List.filled(64, 'a').join();
-  final asset = {
-    'name': 'moyu-tavern-latest.apk',
-    'size': 100,
-    'state': 'uploaded',
-    'digest': 'sha256:$hash'
-  };
   final release = {
-    'name': '墨屿酒馆 (Build #39)',
-    'tag_name': 'latest',
-    'draft': false,
-    'prerelease': true,
-    'assets': [asset]
+    'build': 39,
+    'size': 100,
+    'sha256': hash,
   };
 
-  test('识别滚动发布的正式 APK 构建号与摘要', () {
+  test('识别酒馆域名发布的正式 APK 构建号与摘要', () {
     final apk = ApkRelease.parse(release);
     expect(apk.build, 39);
     expect(apk.size, 100);
     expect(apk.hash, hash);
   });
 
-  test('忽略草稿和缺少有效摘要的发布', () {
-    expect(() => ApkRelease.parse({...release, 'draft': true}),
-        throwsFormatException);
-    expect(
-        () => ApkRelease.parse({
-              ...release,
-              'assets': [
-                {...asset, 'digest': null}
-              ]
-            }),
-        throwsFormatException);
+  test('拒绝无效构建号、大小和摘要', () {
+    for (final invalid in [
+      {...release, 'build': 0},
+      {...release, 'build': '39'},
+      {...release, 'size': -1},
+      {...release, 'sha256': null},
+      {...release, 'sha256': 'sha256:$hash'},
+    ]) {
+      expect(() => ApkRelease.parse(invalid), throwsFormatException);
+    }
   });
 
   testWidgets('应用启动、联网恢复、下载安装及手动检查更新', (tester) async {
@@ -156,17 +147,18 @@ void main() {
       await tester.pumpAndSettle();
     },
         () => MockClient((request) async {
-              if (request.url.host != 'api.github.com') {
+              expectSync(request.url.host, isNot(contains('github')));
+              if (request.url.path != '/api/app/android/latest') {
                 return http.Response('{}', 200);
               }
-              expectSync(request.url.path,
-                  '/repos/2032046053/moyu-tavern/releases/tags/latest');
+              expectSync(request.url.host, 'tavern.moyubooks.icu');
+              expectSync(request.url.scheme, 'https');
               releaseRequests++;
               if (offline) return http.Response('{}', 503);
               return http.Response.bytes(
                   utf8.encode(jsonEncode({
                     ...release,
-                    'name': '墨屿酒馆 (Build #$availableBuild)',
+                    'build': availableBuild,
                   })),
                   200);
             }));

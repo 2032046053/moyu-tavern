@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     app_version: str = "0.2.0"
     database_url: str = "sqlite:///./data/tavern.db"
     upload_dir: str = "./data/uploads"
+    android_release_dir: str = "./data/android-releases"
 
     # JWT 安全配置（生产部署务必在 .env 中修改 jwt_secret）
     jwt_secret: str = "moyu-tavern-dev-secret-please-override-in-prod-2026"

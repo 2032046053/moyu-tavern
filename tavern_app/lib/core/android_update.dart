@@ -16,26 +16,18 @@ class ApkRelease {
   final String hash;
 
   static ApkRelease parse(Map<String, dynamic> release) {
-    final match =
-        RegExp(r'\(Build #(\d+)\)$').firstMatch(release['name'] as String);
-    if (release['tag_name'] != 'latest' ||
-        release['draft'] != false ||
-        match == null) {
-      throw const FormatException();
-    }
-    final asset = (release['assets'] as List).whereType<Map>().singleWhere(
-          (a) =>
-              a['name'] == 'moyu-tavern-latest.apk' && a['state'] == 'uploaded',
-        );
-    final digest = asset['digest'];
-    final size = asset['size'];
-    if (size is! int ||
+    final build = release['build'];
+    final size = release['size'];
+    final hash = release['sha256'];
+    if (build is! int ||
+        build <= 0 ||
+        size is! int ||
         size <= 0 ||
-        digest is! String ||
-        !RegExp(r'^sha256:[a-f0-9]{64}$').hasMatch(digest)) {
+        hash is! String ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(hash)) {
       throw const FormatException();
     }
-    return ApkRelease(int.parse(match.group(1)!), size, digest.substring(7));
+    return ApkRelease(build, size, hash);
   }
 }
 
@@ -57,8 +49,7 @@ Future<void> checkApkUpdate({bool manual = false}) async {
     final installed = await _channel.invokeMethod<int>('installedBuild');
     if (installed == null) throw const FormatException();
     final response = await http
-        .get(Uri.https('api.github.com',
-            '/repos/2032046053/moyu-tavern/releases/tags/latest'))
+        .get(Uri.https('tavern.moyubooks.icu', '/api/app/android/latest'))
         .timeout(const Duration(seconds: 12));
     if (response.statusCode != 200) throw const FormatException();
     final release = ApkRelease.parse(

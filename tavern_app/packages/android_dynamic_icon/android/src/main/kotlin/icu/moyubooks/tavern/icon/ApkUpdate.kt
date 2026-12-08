@@ -70,14 +70,15 @@ internal class ApkUpdate(private val context: Context) {
     }
 
     private fun download(build: Int, size: Int, hash: String) {
-        require(size > 0 && hash.matches(Regex("[0-9a-f]{64}")))
+        require(build > 0 && size > 0 && hash.matches(Regex("[0-9a-f]{64}")))
         directory.mkdirs()
         val temporary = File.createTempFile("download-", ".apk", directory)
-        val connection = URL("https://github.com/2032046053/moyu-tavern/releases/download/latest/moyu-tavern-latest.apk")
+        val connection = URL("https://tavern.moyubooks.icu/api/app/android/releases/$build/$hash.apk")
             .openConnection() as HttpsURLConnection
         try {
             connection.connectTimeout = 15000
             connection.readTimeout = 30000
+            connection.instanceFollowRedirects = false
             require(connection.responseCode == 200)
             val digest = MessageDigest.getInstance("SHA-256")
             connection.inputStream.use { input ->
