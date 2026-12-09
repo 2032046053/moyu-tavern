@@ -208,12 +208,13 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
       return;
     }
     final fmt = PortraitMediaTypeExt.inferFormatFromUrl(raw);
+    final keepPoster = raw == _portraitUrl ? _portraitMeta.posterUrl : '';
     setState(() {
       _portraitType = inferred;
       _portraitUrl = raw;
       _portraitMeta = PortraitMediaMeta(
         mediaUrl: raw,
-        posterUrl: _portraitMeta.posterUrl,
+        posterUrl: keepPoster,
         format: fmt,
         loop: inferred != PortraitMediaType.image,
         muted: true,

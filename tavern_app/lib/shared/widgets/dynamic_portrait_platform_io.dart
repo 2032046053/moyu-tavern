@@ -18,12 +18,14 @@ class PlatformLoopingVideoView extends StatefulWidget {
     required this.url,
     this.alignment = const Alignment(0, -0.35),
     this.muted = true,
+    this.circular = false,
     this.fallback,
   });
 
   final String url;
   final Alignment alignment;
   final bool muted;
+  final bool circular;
   final Widget? fallback;
 
   @override
@@ -67,6 +69,7 @@ class _PlatformLoopingVideoViewState extends State<PlatformLoopingVideoView> {
               'alignmentX': widget.alignment.x,
               'alignmentY': widget.alignment.y,
               'muted': widget.muted,
+              'circular': widget.circular,
             },
             creationParamsCodec: const StandardMessageCodec(),
             onPlatformViewCreated: (int viewId) {
@@ -88,6 +91,7 @@ class PlatformLive2dView extends StatefulWidget {
     required this.playerUrl,
     required this.playerId,
     this.interactive = true,
+    this.circular = false,
     this.controller,
     this.fallback,
   });
@@ -95,6 +99,7 @@ class PlatformLive2dView extends StatefulWidget {
   final String playerUrl;
   final String playerId;
   final bool interactive;
+  final bool circular;
   final TavernLive2dController? controller;
   final Widget? fallback;
 
@@ -205,6 +210,7 @@ class _PlatformLive2dViewState extends State<PlatformLive2dView> {
       creationParams: <String, dynamic>{
         'playerUrl': cleanUrl,
         'interactive': widget.interactive,
+        'circular': widget.circular,
       },
       creationParamsCodec: const StandardMessageCodec(),
       onPlatformViewCreated: (int viewId) {

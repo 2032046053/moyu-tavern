@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
+import '../../../characters/domain/portrait_media.dart';
 import '../../domain/chat_message.dart';
 import 'rich_rp_text.dart';
 import 'status_bar_card.dart';
@@ -14,6 +15,9 @@ class ChatMessageItem extends StatelessWidget {
     required this.message,
     required this.characterName,
     this.characterPortrait,
+    this.characterPortraitType,
+    this.characterPortraitMeta,
+    this.enableDynamicCharacterAvatar = true,
     this.userName,
     this.userAvatar,
     required this.accentColor,
@@ -28,6 +32,9 @@ class ChatMessageItem extends StatelessWidget {
   final ChatMessage message;
   final String characterName;
   final String? characterPortrait;
+  final PortraitMediaType? characterPortraitType;
+  final PortraitMediaMeta? characterPortraitMeta;
+  final bool enableDynamicCharacterAvatar;
   final String? userName;
   final String? userAvatar;
   final Color accentColor;
@@ -201,6 +208,10 @@ class ChatMessageItem extends StatelessWidget {
             padding: const EdgeInsets.only(top: 2),
             child: TavernUserAvatar(
               source: characterPortrait,
+              portraitType: characterPortraitType,
+              portraitMeta: characterPortraitMeta,
+              enableDynamicMedia: enableDynamicCharacterAvatar,
+              useDefaultUserAvatarFallback: false,
               fallbackText: characterName,
               accentColor: accentColor,
               radius: 24,

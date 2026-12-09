@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Outline
 import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.MediaPlayer
@@ -13,6 +14,7 @@ import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -138,6 +140,7 @@ private class TavernLoopingVideoPlatformView(
     private var alignmentX: Float = ((params["alignmentX"] as? Number)?.toFloat() ?: 0f).coerceIn(-1f, 1f)
     private var alignmentY: Float = ((params["alignmentY"] as? Number)?.toFloat() ?: -0.35f).coerceIn(-1f, 1f)
     private var muted: Boolean = (params["muted"] as? Boolean) ?: true
+    private val circular: Boolean = (params["circular"] as? Boolean) ?: false
     private var videoWidth: Int = 0
     private var videoHeight: Int = 0
     private var viewWidth: Int = 0
@@ -147,6 +150,15 @@ private class TavernLoopingVideoPlatformView(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     init {
+        if (circular) {
+            // 原生圆形轮廓裁剪，确保圆形头像中的动态视频无方角穿透
+            container.outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+            container.clipToOutline = true
+        }
         container.addView(textureView)
         textureView.surfaceTextureListener = this
         channel.setMethodCallHandler(this)
@@ -346,6 +358,7 @@ private class TavernLive2dPlatformView(
     private val channel = MethodChannel(messenger, "icu.moyubooks.tavern/portrait_live2d_$viewId")
     private val webView: WebView
     private var currentUrl: String = (params["playerUrl"] as? String)?.trim().orEmpty()
+    private val circular: Boolean = (params["circular"] as? Boolean) ?: false
     private var disposed: Boolean = false
 
     private inner class NativeJsBridge {
@@ -414,6 +427,14 @@ private class TavernLive2dPlatformView(
                 }
             }
             addJavascriptInterface(NativeJsBridge(), "MoyuNativeHost")
+            if (circular) {
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setOval(0, 0, view.width, view.height)
+                    }
+                }
+                clipToOutline = true
+            }
         }
 
         channel.setMethodCallHandler(this)

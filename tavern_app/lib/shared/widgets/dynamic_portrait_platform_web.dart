@@ -19,12 +19,14 @@ class PlatformLoopingVideoView extends StatefulWidget {
     required this.url,
     this.alignment = const Alignment(0, -0.35),
     this.muted = true,
+    this.circular = false,
     this.fallback,
   });
 
   final String url;
   final Alignment alignment;
   final bool muted;
+  final bool circular;
   final Widget? fallback;
 
   @override
@@ -62,6 +64,11 @@ class _PlatformLoopingVideoViewState extends State<PlatformLoopingVideoView> {
         ..pointerEvents = 'none'
         ..display = 'block'
         ..backgroundColor = 'transparent';
+      if (widget.circular) {
+        el.style
+          ..borderRadius = '50%'
+          ..overflow = 'hidden';
+      }
       _videoEl = el;
       try {
         el.play();
@@ -125,6 +132,7 @@ class PlatformLive2dView extends StatefulWidget {
     required this.playerUrl,
     required this.playerId,
     this.interactive = true,
+    this.circular = false,
     this.controller,
     this.fallback,
   });
@@ -132,6 +140,7 @@ class PlatformLive2dView extends StatefulWidget {
   final String playerUrl;
   final String playerId;
   final bool interactive;
+  final bool circular;
   final TavernLive2dController? controller;
   final Widget? fallback;
 
@@ -159,6 +168,11 @@ class _PlatformLive2dViewState extends State<PlatformLive2dView> {
         ..background = 'transparent'
         ..display = 'block'
         ..pointerEvents = widget.interactive ? 'auto' : 'none';
+      if (widget.circular) {
+        frame.style
+          ..borderRadius = '50%'
+          ..overflow = 'hidden';
+      }
       _iframe = frame;
       return frame;
     });

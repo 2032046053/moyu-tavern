@@ -505,7 +505,10 @@ class SessionControlDrawer extends ConsumerWidget {
               Row(
                 children: [
                   TavernUserAvatar(
-                    source: character.avatarPortraitSource,
+                    source: character.avatarMediaSource,
+                    portraitType: character.effectivePortraitType,
+                    portraitMeta: character.portraitMeta,
+                    useDefaultUserAvatarFallback: false,
                     fallbackText: character.name,
                     accentColor: character.accentColor,
                     radius: 21,

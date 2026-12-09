@@ -14,6 +14,7 @@ import 'package:tavern_app/features/settings/presentation/app_settings_screen.da
 import 'package:tavern_app/features/settings/presentation/custom_background_sheet.dart';
 import 'package:tavern_app/features/wallet/presentation/wallet_screen.dart';
 import 'package:tavern_app/features/worldbook/presentation/worldbook_controller.dart';
+import 'package:tavern_app/shared/widgets/dynamic_portrait_platform.dart';
 import 'package:tavern_app/shared/widgets/tavern_portrait_image.dart';
 
 void main() {
@@ -490,5 +491,120 @@ void main() {
     await tester.pumpAndSettle();
     expect(container.read(uiPreferencesProvider).hasAnyCustomBackground, isFalse);
     expect(container.read(uiPreferencesProvider).backgroundMetaByKey, isEmpty);
+  });
+
+  testWidgets('导入自定义立绘后角色头像自动裁切为对应立绘，视频/动图/Live2D 头像均支持动态播放且不回退初始头像',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+
+    // 1. MP4 循环视频立绘（无静态封面）：avatarMediaSource 指向视频直链，头像使用圆形视频播放器且不出现 defaultUserAvatar
+    const mp4Char = CharacterCardModel(
+      id: 'char_victoria_mp4',
+      name: '维多利亚·阿什福德',
+      title: '自定义视频角色',
+      tagline: '你好',
+      tags: ['自建'],
+      openingMessage: '你好',
+      themeColors: [Color(0xFF1F163D), Color(0xFF392363)],
+      accentColor: Color(0xFFFB7299),
+      lorebookCount: 0,
+      lastMessagePreview: '你好',
+      lastActiveLabel: '刚刚',
+      isCustom: true,
+      portraitAssetOrUrl: '/uploads/portraits/victoria.mp4',
+      portraitType: PortraitMediaType.video,
+      portraitMeta: PortraitMediaMeta(
+        mediaUrl: '/uploads/portraits/victoria.mp4',
+        format: 'mp4',
+      ),
+    );
+    expect(mp4Char.avatarMediaSource, contains('/uploads/portraits/victoria.mp4'));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: TavernUserAvatar(
+              source: mp4Char.avatarMediaSource,
+              portraitType: mp4Char.effectivePortraitType,
+              portraitMeta: mp4Char.portraitMeta,
+              useDefaultUserAvatarFallback: false,
+              fallbackText: mp4Char.name,
+              accentColor: mp4Char.accentColor,
+              radius: 24,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final videoFinder = find.byType(PlatformLoopingVideoView);
+    expect(videoFinder, findsOneWidget);
+    final videoWidget = tester.widget<PlatformLoopingVideoView>(videoFinder);
+    expect(videoWidget.circular, isTrue);
+    expect(videoWidget.url, contains('/uploads/portraits/victoria.mp4'));
+    expect(videoWidget.alignment.y, lessThan(0));
+    // 确认不会误渲染默认的初始男生头像资源
+    for (final img in tester.widgetList<Image>(find.byType(Image))) {
+      final provider = img.image;
+      if (provider is AssetImage) {
+        expect(provider.assetName, isNot(TavernPortraitImage.defaultUserAvatar));
+      }
+    }
+
+    // 2. 动态 WebP 立绘头像：即使系统禁用过渡动画，依然强制开启动画播放
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (ctx, child) => MediaQuery(
+          data: MediaQuery.of(ctx).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: const Scaffold(
+          body: Center(
+            child: TavernUserAvatar(
+              source: TavernPortraitImage.sakuraBannerAnimated,
+              portraitType: PortraitMediaType.animatedImage,
+              useDefaultUserAvatarFallback: false,
+              fallbackText: '星野奏',
+              accentColor: Color(0xFFFB7299),
+              radius: 24,
+            ),
+          ),
+        ),
+      ),
+    );
+    final webpImgFinder = find.byType(Image);
+    expect(webpImgFinder, findsOneWidget);
+    final webpImg = tester.widget<Image>(webpImgFinder);
+    expect((webpImg.image as AssetImage).assetName, TavernPortraitImage.sakuraBannerAnimated);
+    expect(MediaQuery.of(tester.element(webpImgFinder)).disableAnimations, isFalse);
+
+    // 3. Live2D 立绘头像：渲染非交互圆形 Live2D 视图
+    const l2dMeta = PortraitMediaMeta(
+      bundleId: 'l2d_av_demo',
+      modelJsonUrl: '/uploads/live2d/l2d_av_demo/hero.model3.json',
+    );
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: TavernUserAvatar(
+              source: '/uploads/live2d/l2d_av_demo/hero.model3.json',
+              portraitType: PortraitMediaType.live2d,
+              portraitMeta: l2dMeta,
+              useDefaultUserAvatarFallback: false,
+              fallbackText: '星绘',
+              accentColor: Color(0xFFFB7299),
+              radius: 24,
+            ),
+          ),
+        ),
+      ),
+    );
+    final l2dFinder = find.byType(PlatformLive2dView);
+    expect(l2dFinder, findsOneWidget);
+    final l2dWidget = tester.widget<PlatformLive2dView>(l2dFinder);
+    expect(l2dWidget.circular, isTrue);
+    expect(l2dWidget.interactive, isFalse);
   });
 }

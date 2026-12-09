@@ -112,9 +112,16 @@ class CharacterCardModel {
     return PortraitMediaTypeExt.inferFromUrl(candidate);
   }
 
-  /// 用于圆形头像与封面缩略图的安全图片地址
+  /// 用于仅支持静态图片组件（如纯 Image 缩略图）的安全图片地址
   String? get avatarPortraitSource =>
       portraitMeta.resolvePosterOrImageUrl(portraitAssetOrUrl, effectivePortraitType);
+
+  /// 用于圆形角色头像的真实立绘媒体地址（支持静态图、动态 WebP/GIF、循环 MP4/WebM 视频与 Live2D 裁切动态播放）
+  String? get avatarMediaSource {
+    final media = portraitMeta.resolveMediaUrl(portraitAssetOrUrl).trim();
+    if (media.isNotEmpty) return media;
+    return avatarPortraitSource;
+  }
 
   /// 媒体类型角标文案（静态图片返回 null）
   String? get dynamicBadgeLabel {

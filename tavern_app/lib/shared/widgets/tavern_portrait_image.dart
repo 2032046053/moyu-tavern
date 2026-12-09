@@ -314,7 +314,7 @@ class TavernPortraitImage extends StatelessWidget {
   }
 }
 
-/// 圆形二次元头像组件（支持 B站个性装扮同款头像框挂件与角标徽章！）
+/// 圆形二次元头像组件（支持静态图、动态 WebP/GIF、循环 MP4/WebM 视频与 Live2D 头部裁切，以及 B站风头像框挂件）
 class TavernUserAvatar extends StatelessWidget {
   const TavernUserAvatar({
     super.key,
@@ -324,6 +324,11 @@ class TavernUserAvatar extends StatelessWidget {
     this.radius = 21,
     this.borderWidth = 1.6,
     this.frameStyle,
+    this.portraitType,
+    this.portraitMeta,
+    this.enableDynamicMedia = true,
+    this.alignment = const Alignment(0, -0.42),
+    this.useDefaultUserAvatarFallback = true,
   });
 
   final String? source;
@@ -332,20 +337,43 @@ class TavernUserAvatar extends StatelessWidget {
   final double radius;
   final double borderWidth;
   final AvatarFrameStyle? frameStyle;
+  final PortraitMediaType? portraitType;
+  final PortraitMediaMeta? portraitMeta;
+  final bool enableDynamicMedia;
+  final Alignment alignment;
+  final bool useDefaultUserAvatarFallback;
 
   @override
   Widget build(BuildContext context) {
     final size = radius * 2;
+    final meta = portraitMeta ?? PortraitMediaMeta.empty;
     final rawSource = source?.trim() ?? '';
-    final path = (rawSource.isEmpty || !isRenderableImageUrl(rawSource))
-        ? TavernPortraitImage.defaultUserAvatar
-        : rawSource;
+    final resolvedMedia = meta.resolveMediaUrl(rawSource).trim();
+    final effectiveCandidate = resolvedMedia.isNotEmpty ? resolvedMedia : rawSource;
 
-    final Widget fallback = Container(
-      color: accentColor.withAlpha(64),
+    final resolvedType = portraitType != null &&
+            portraitType != PortraitMediaType.image
+        ? portraitType!
+        : (effectiveCandidate.isNotEmpty
+            ? PortraitMediaTypeExt.inferFromUrl(effectiveCandidate)
+            : PortraitMediaType.image);
+
+    final safeFirstChar =
+        fallbackText.trim().isNotEmpty ? fallbackText.trim().characters.first : '酒';
+    final Widget letterFallback = Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            accentColor.withAlpha(205),
+            accentColor.withAlpha(115),
+          ],
+        ),
+      ),
       alignment: Alignment.center,
       child: Text(
-        fallbackText.characters.first,
+        safeFirstChar,
         style: TextStyle(
           fontSize: radius * 0.8,
           fontWeight: FontWeight.w700,
@@ -354,14 +382,103 @@ class TavernUserAvatar extends StatelessWidget {
       ),
     );
 
-    final image = _buildFlexibleImage(
-      path: path,
-      width: size,
-      height: size,
-      fit: BoxFit.cover,
-      alignment: const Alignment(0, -0.30),
-      fallback: fallback,
-    );
+    final posterPath = meta.posterUrl.trim();
+    final Widget posterOrFallback = posterPath.isNotEmpty &&
+            isRenderableImageUrl(posterPath)
+        ? _buildFlexibleImage(
+            path: posterPath,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            alignment: alignment,
+            fallback: letterFallback,
+          )
+        : letterFallback;
+
+    Widget avatarMedia;
+    if (resolvedType == PortraitMediaType.video && effectiveCandidate.isNotEmpty) {
+      if (enableDynamicMedia) {
+        avatarMedia = SizedBox(
+          width: size,
+          height: size,
+          child: PlatformLoopingVideoView(
+            url: effectiveCandidate,
+            alignment: alignment,
+            muted: true,
+            circular: true,
+            fallback: posterOrFallback,
+          ),
+        );
+      } else {
+        avatarMedia = posterOrFallback;
+      }
+    } else if (resolvedType == PortraitMediaType.live2d &&
+        effectiveCandidate.isNotEmpty) {
+      if (enableDynamicMedia) {
+        final playerId =
+            'l2d_av_${Object.hash(effectiveCandidate, meta.modelJsonUrl, meta.bundleId)}';
+        final playerUrl = meta.buildLive2dPlayerUrl(
+          effectiveCandidate,
+          playerId: playerId,
+          interactiveOverride: false,
+        );
+        avatarMedia = playerUrl.isNotEmpty
+            ? SizedBox(
+                width: size,
+                height: size,
+                child: PlatformLive2dView(
+                  playerUrl: playerUrl,
+                  playerId: playerId,
+                  interactive: false,
+                  circular: true,
+                  fallback: posterOrFallback,
+                ),
+              )
+            : posterOrFallback;
+      } else {
+        avatarMedia = posterOrFallback;
+      }
+    } else {
+      final imageCandidate = effectiveCandidate.isNotEmpty &&
+              isRenderableImageUrl(effectiveCandidate)
+          ? (enableDynamicMedia
+              ? TavernPortraitImage.normalizeBuiltInAsset(effectiveCandidate)
+              : (TavernPortraitImage.staticPosterForBuiltInAsset(
+                      effectiveCandidate) ??
+                  effectiveCandidate))
+          : (posterPath.isNotEmpty && isRenderableImageUrl(posterPath)
+              ? posterPath
+              : (useDefaultUserAvatarFallback
+                  ? TavernPortraitImage.defaultUserAvatar
+                  : ''));
+
+      if (imageCandidate.isEmpty) {
+        avatarMedia = letterFallback;
+      } else {
+        Widget img = _buildFlexibleImage(
+          path: imageCandidate,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          alignment: alignment,
+          fallback: letterFallback,
+        );
+        final imgType = PortraitMediaTypeExt.inferFromUrl(imageCandidate);
+        if ((resolvedType == PortraitMediaType.animatedImage ||
+                imgType == PortraitMediaType.animatedImage) &&
+            enableDynamicMedia) {
+          final mq = MediaQuery.maybeOf(context);
+          if (mq != null && mq.disableAnimations) {
+            img = MediaQuery(
+              data: mq.copyWith(disableAnimations: false),
+              child: img,
+            );
+          }
+          img = RepaintBoundary(child: img);
+        }
+        avatarMedia = img;
+      }
+    }
 
     final activeFrame = frameStyle;
     if (activeFrame == null || activeFrame == AvatarFrameStyle.minimalist) {
@@ -375,7 +492,7 @@ class TavernUserAvatar extends StatelessWidget {
             width: borderWidth,
           ),
         ),
-        child: ClipOval(child: image),
+        child: ClipOval(child: avatarMedia),
       );
     }
 
@@ -481,7 +598,7 @@ class TavernUserAvatar extends StatelessWidget {
                 shape: BoxShape.circle,
                 color: Colors.white,
               ),
-              child: ClipOval(child: image),
+              child: ClipOval(child: avatarMedia),
             ),
           ),
           // 右下角挂件徽标（对标 B站大会员/装扮小角标）

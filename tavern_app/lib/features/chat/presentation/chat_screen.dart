@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -289,12 +290,35 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   padding: const EdgeInsets.only(top: 10, bottom: 14),
                   itemCount: messages.length,
                   itemBuilder: (context, reversedIndex) {
-                    final msg = messages[messages.length - 1 - reversedIndex];
+                    final msgIndex = messages.length - 1 - reversedIndex;
+                    final msg = messages[msgIndex];
+                    final activePortraitType = activeChar.effectivePortraitType;
+                    // 动图（WebP/GIF）全消息自动循环；循环视频在 Web 端全可视消息可动，
+                    // Android 端限制最新 3 条 AI 消息开视频解码，防止硬件解码器超限黑屏；Live2D 限制最新 1 条。
+                    var allowDynamicAvatar = true;
+                    if (msg.role == MessageRole.assistant) {
+                      if (activePortraitType == PortraitMediaType.video &&
+                          !kIsWeb) {
+                        var newerAiCount = 0;
+                        for (var k = messages.length - 1; k > msgIndex; k--) {
+                          if (messages[k].role == MessageRole.assistant) {
+                            newerAiCount++;
+                          }
+                        }
+                        allowDynamicAvatar = newerAiCount < 3;
+                      } else if (activePortraitType ==
+                          PortraitMediaType.live2d) {
+                        allowDynamicAvatar = msg.id == latestAssistantId;
+                      }
+                    }
                     return ChatMessageItem(
                       key: ValueKey(msg.id),
                       message: msg,
                       characterName: activeChar.name,
-                      characterPortrait: activeChar.avatarPortraitSource,
+                      characterPortrait: activeChar.avatarMediaSource,
+                      characterPortraitType: activePortraitType,
+                      characterPortraitMeta: activeChar.portraitMeta,
+                      enableDynamicCharacterAvatar: allowDynamicAvatar,
                       userName: currentUser?.nickname,
                       userAvatar: currentUser?.avatarUrl,
                       accentColor: activeChar.accentColor,
