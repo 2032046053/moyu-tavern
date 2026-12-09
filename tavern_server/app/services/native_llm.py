@@ -70,6 +70,8 @@ def native_chunk(protocol, event, usage):
         if "output_tokens" in event.get("usage", {}):
             usage["completion_tokens"] = event["usage"]["output_tokens"]
         delta = event.get("delta", {})
+        if delta.get("stop_reason"):
+            usage["finish_reason"] = str(delta["stop_reason"])
         return delta.get("text", "") if delta.get("type") == "text_delta" else ""
     counts = event.get("usageMetadata")
     if counts:
@@ -77,5 +79,7 @@ def native_chunk(protocol, event, usage):
                      cached_tokens=counts.get("cachedContentTokenCount", 0),
                      completion_tokens=counts.get("candidatesTokenCount", 0) + counts.get("thoughtsTokenCount", 0))
     candidates = event.get("candidates") or []
+    if candidates and candidates[0].get("finishReason"):
+        usage["finish_reason"] = str(candidates[0]["finishReason"])
     parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
     return "".join(part.get("text", "") for part in parts if not part.get("thought"))

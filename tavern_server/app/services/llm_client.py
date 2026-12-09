@@ -235,7 +235,11 @@ async def stream_llm_completion(
                     choices = chunk_obj.get("choices") or []
                     if not choices:
                         continue
-                    delta = choices[0].get("delta") or {}
+                    choice0 = choices[0]
+                    finish_reason = choice0.get("finish_reason")
+                    if finish_reason and usage_out is not None:
+                        usage_out["finish_reason"] = str(finish_reason)
+                    delta = choice0.get("delta") or {}
                     # 兼容 DeepSeek R1 reasoning_content 包裹进 <think>
                     reasoning = delta.get("reasoning_content")
                     if reasoning:

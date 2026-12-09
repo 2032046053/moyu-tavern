@@ -31,25 +31,30 @@ class RichRpText extends StatelessWidget {
 
   static final RegExp _htmlCommentRe = RegExp(r'<!--[\s\S]*?-->');
 
-  /// 清理 ST 美化正则生成的 <style>/<script>/<svg> 网页代码块（含被截断未闭合的样式块）
+  /// 清理 ST 美化正则生成的已闭合 `<style>`/`<script>`/`<svg>` 网页代码块
   static final RegExp _htmlNoiseBlockRe = RegExp(
     r'<(style|script|svg)\b[^>]*>[\s\S]*?</\1\s*>',
     caseSensitive: false,
   );
+  /// 仅清理被旧版截断的未闭合样式头到下一个结构标签为止，绝不一路吞到文末正文
   static final RegExp _unclosedStyleBlockRe = RegExp(
-    r'<(?:style|script)\b[^>]*>[\s\S]*?(?=<(?:details|summary|now_plot|content|story|text|正文)\b|$)',
+    r'<(?:style|script)\b[^>]*>[\s\S]*?(?=<(?:details|summary|now_plot|content|story|text|正文)\b)',
     caseSensitive: false,
   );
   static final RegExp _htmlWrapperTagRe = RegExp(
-    r'</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|small|label|hr|img|now_plot|plot|content|story|body_text|正文)\b[^>]*>',
+    r'</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|small|label|hr|img|now_plot|plot|content|story|body_text|main_text|正文)\b[^>]*>',
+    caseSensitive: false,
+  );
+  static final RegExp _emptyFenceRe = RegExp(
+    r'(?:^|\n)[ \t]*```(?:html|css|js|javascript)?[ \t]*(?=\n|$)',
     caseSensitive: false,
   );
   static final RegExp _multiBlankLineRe = RegExp(r'\n{3,}');
 
-  /// 匹配 <details>...</details> 或常见预设/角色卡折叠标签块
+  /// 匹配 `<details>...</details>` 或常见预设/角色卡折叠标签块
   static final RegExp _collapsibleBlockRe = RegExp(
     r'<details\b[^>]*>([\s\S]*?)</details>|'
-    r'<(think|thinking|thought|cot|analysis|reasoning|memory|summary|update|table_update|stat|status_block|ooc|note|小剧场|状态栏|思考|记忆|内心|剧场)\b[^>]*>([\s\S]*?)</\2>',
+    r'<(think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场)\b[^>]*>([\s\S]*?)</\2>',
     caseSensitive: false,
   );
 
@@ -65,7 +70,7 @@ class RichRpText extends StatelessWidget {
 
   static String _friendlyTitleForTag(String tag) {
     return switch (tag.toLowerCase()) {
-      'think' || 'thinking' || 'thought' || 'cot' || 'analysis' || 'reasoning' || '思考' =>
+      'think' || 'thinking' || 'thought' || 'draft' || 'cot' || 'analysis' || 'reasoning' || 'plan' || 'planning' || 'review' || 'check' || 'checklist' || 'scratchpad' || '思考' || '草稿' || '审查' =>
         '思维链 · 推理过程',
       'memory' || '记忆' => '记忆摘要',
       'summary' => '剧情总结',
@@ -95,7 +100,22 @@ class RichRpText extends StatelessWidget {
     cleaned = cleaned
         .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
         .replaceAll(_htmlWrapperTagRe, '')
+        .replaceAll(_emptyFenceRe, '\n')
         .replaceAll(_multiBlankLineRe, '\n\n');
+    // 清理未配对的孤立 </details> 标签
+    final openDetails =
+        RegExp(r'<details\b[^>]*>', caseSensitive: false).allMatches(cleaned).length;
+    final closeDetails =
+        RegExp(r'</details\s*>', caseSensitive: false).allMatches(cleaned).length;
+    if (closeDetails > openDetails) {
+      for (var k = 0; k < closeDetails - openDetails; k++) {
+        final pos = cleaned.toLowerCase().lastIndexOf('</details>');
+        if (pos != -1) {
+          cleaned = cleaned.substring(0, pos) +
+              cleaned.substring(pos + '</details>'.length);
+        }
+      }
+    }
     final segments = <_RpSegment>[];
     var cursor = 0;
 
@@ -143,7 +163,7 @@ class RichRpText extends StatelessWidget {
       // 流式输出时隐藏尾部尚未闭合的 <details / <thinking / <cot 等标签，避免闪烁
       if (isStreaming) {
         final unclosed = RegExp(
-          r'<(?:details|think|thinking|thought|cot|analysis|reasoning|memory|update|stat|状态栏|小剧场|思考|记忆)\b[^>]*$',
+          r'<(?:details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|scratchpad|memory|update|stat|状态栏|小剧场|思考|草稿|审查|记忆)\b[^>]*$',
           caseSensitive: false,
         ).firstMatch(tail);
         if (unclosed != null) {

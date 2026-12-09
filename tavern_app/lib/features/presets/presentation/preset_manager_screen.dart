@@ -1692,12 +1692,12 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
         ),
         sliderTile(
           title: '最大回复长度 (Max Tokens)',
-          subtitle: '单次回复允许生成的最大 Token 上限',
+          subtitle: '单次回复允许生成的最大 Token 上限（带长思维链的预设建议设为 6144~16384）',
           valueText: '${s.maxTokens}',
           value: s.maxTokens.toDouble(),
           min: 256,
-          max: 8192,
-          divisions: 31,
+          max: 16384,
+          divisions: 63,
           onChanged: (v) => _updateEditing(
             current.copyWith(
               sampling: s.copyWith(maxTokens: (v / 256).round() * 256),

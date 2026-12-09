@@ -628,7 +628,13 @@ def parse_imported_preset_json(
         ),
         "max_tokens": sampling_src.get(
             "max_tokens",
-            data.get("openai_max_tokens", data.get("max_tokens", 2048)),
+            data.get(
+                "openai_max_tokens",
+                data.get(
+                    "claude_max_tokens",
+                    data.get("max_output_tokens", data.get("max_tokens", 4096)),
+                ),
+            ),
         ),
         "squash_mid_system": sampling_src.get(
             "squash_mid_system", data.get("squash_system_messages", False)

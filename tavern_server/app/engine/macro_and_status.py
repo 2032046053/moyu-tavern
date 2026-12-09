@@ -195,65 +195,193 @@ _PATTERN_TAG_RE = re.compile(r"<([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)>")
 _CLOSING_TAG_RE = re.compile(r"<\\?/([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)>")
 _HTML_NOISE_BLOCK_RE = re.compile(r"<(style|script|svg)\b[^>]*>[\s\S]*?</\1\s*>", re.IGNORECASE)
 _HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
-_UNCLOSED_STYLE_RE = re.compile(
-    r"<(style|script)\b[^>]*>[\s\S]*?(?=<(?:details|summary|now_plot|content|story|text|正文)\b|$)",
-    re.IGNORECASE,
-)
 _HTML_WRAPPER_TAG_RE = re.compile(
-    r"</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|i|b|u|em|strong|small|label|hr|img|now_plot|plot|content|story|body_text|正文)\b[^>]*>",
+    r"</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|i|b|u|em|strong|small|label|hr|img|p|now_plot|plot|content|story|body_text|main_text|正文)\b[^>]*>",
     re.IGNORECASE,
 )
+_ANY_HTML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*\b[^>]*>")
 _BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
-_EMPTY_FENCE_RE = re.compile(r"(?:^|\n)[ \t]*```(?:html)?[ \t]*(?=\n|$)", re.IGNORECASE)
+_EMPTY_FENCE_RE = re.compile(r"(?:^|\n)[ \t]*```(?:html|css|js|javascript)?[ \t]*(?=\n|$)", re.IGNORECASE)
 _MULTI_BLANK_LINE_RE = re.compile(r"\n{3,}")
+_DETAILS_OPEN_RE = re.compile(r"<details\b[^>]*>", re.IGNORECASE)
+_DETAILS_CLOSE_RE = re.compile(r"</details\s*>", re.IGNORECASE)
+_SUMMARY_BLOCK_RE = re.compile(r"<summary\b[^>]*>([\s\S]*?)</summary\s*>", re.IGNORECASE)
 _WEB_FRONTEND_TEMPLATE_RE = re.compile(
     r"<!doctype\s+html|<html\b|<head\b|<script\b|正文美化\.html|build-reading-external",
     re.IGNORECASE,
 )
+_FOLD_HINT_RE = re.compile(
+    r"stthink|think|thinking|thought|draft|cot|reason|analysis|review|check|summary|memory|memo|思维|思考|推理|草稿|审查|摘要|总结|记忆|小剧场|状态栏",
+    re.IGNORECASE,
+)
+_PROSE_WRAPPER_TAGS = {
+    "now_plot", "plot", "content", "story", "body_text", "main_text", "text", "response", "reply", "正文",
+}
+_PURE_TAG_RE = re.compile(r"^\s*</?[A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*\b[^>]*>\s*$")
+_PLACEHOLDER_REF_RE = re.compile(r"\{\{match\}\}|\$(?:\d{1,2}|&|<[A-Za-z_]\w*>)")
+
+
+def _clean_template_noise(tpl: str) -> str:
+    """在单条正则替换模板内部剥离 <style>/<script>/<svg> 与 HTML 注释（含旧截断残留），绝不跨界影响外部正文。"""
+    if not tpl:
+        return ""
+    s = _HTML_COMMENT_RE.sub("", tpl)
+    s = _HTML_NOISE_BLOCK_RE.sub("", s)
+    # 若模板内部仍有未闭合的 <style>/<script>/<svg>，仅截断到下一个 <details 或模板末尾
+    while True:
+        m = re.search(r"<(?:style|script|svg)\b[^>]*>", s, re.IGNORECASE)
+        if not m:
+            break
+        next_det = _DETAILS_OPEN_RE.search(s, m.end())
+        if next_det:
+            s = s[:m.start()] + s[next_det.start():]
+        else:
+            s = s[:m.start()]
+            break
+    # 清理模板内部被截断的未闭合 HTML 注释
+    cm = s.find("<!--")
+    if cm != -1:
+        next_det = _DETAILS_OPEN_RE.search(s, cm)
+        s = s[:cm] + (s[next_det.start():] if next_det else "")
+    s = _EMPTY_FENCE_RE.sub("\n", s)
+    return s
 
 
 def _is_web_frontend_template(replace_string: str) -> bool:
-    """判断 ST 正则替换串是否为依赖浏览器 iframe / JS 运行的整页网页美化模板。"""
+    """判断不含 <details> 的 ST 正则替换串是否为依赖浏览器 iframe / JS 运行的整页网页美化模板。"""
     if not replace_string:
         return False
     if _WEB_FRONTEND_TEMPLATE_RE.search(replace_string):
         return True
-    # 兼容被旧上限截断的 ``` 网页美化注释块（无 <details> 折叠意图但带长注释/样式）
-    if len(replace_string) > 1500 and "```" in replace_string and "<!--" in replace_string and "<details" not in replace_string.lower():
+    if len(replace_string) > 1500 and "```" in replace_string and "<!--" in replace_string:
         return True
     return False
 
 
-def _extract_plain_from_match(match, trim_strings=()) -> str:
-    """当跳过网页前端美化模板时，保留捕获到的纯净正文内容，避免正文被吞掉。"""
-    groups = [g for g in match.groups() if isinstance(g, str) and g.strip()]
-    if groups:
-        text = "\n".join(groups)
-    else:
-        text = match.group(0)
+def _is_fold_intent(script_name: str, source: str, replacement: str) -> bool:
+    """判断一条正则的语义是否为折叠思维链/草稿/摘要，防止被展开成裸文本。"""
+    tags = _PATTERN_TAG_RE.findall(source)
+    if tags and all(t.lower() in _PROSE_WRAPPER_TAGS for t in tags):
+        return False
+    if any(_FOLD_HINT_RE.search(t) for t in tags):
+        return True
+    if _FOLD_HINT_RE.search(script_name or ""):
+        return True
+    if "stthink" in (replacement or "").lower():
+        return True
+    return False
+
+
+def _default_fold_title(script_name: str, source: str) -> str:
+    name = (script_name or "").strip()
+    if name:
+        return name[:24]
+    low = (source or "").lower()
+    if "summary" in low or "摘要" in low or "总结" in low:
+        return "摘要"
+    if "memory" in low or "记忆" in low:
+        return "记忆"
+    return "思维链"
+
+
+def _extract_plain_from_match(match, trim_strings=(), template: str = "") -> str:
+    """从正则匹配中安全提取纯净内容（优先按模板引用的捕获组，避免嵌套捕获组重复拼接）。"""
+    selected: list[str] = []
+    # 1. 若模板明确引用了数字捕获组（$1/$2...），优先提取对应组
+    if template:
+        refs = []
+        for m in re.finditer(r"\$(\d{1,2})", template):
+            idx = int(m.group(1))
+            if idx > 0 and idx not in refs:
+                refs.append(idx)
+        for idx in refs:
+            try:
+                val = match.group(idx)
+            except (IndexError, regex.error):
+                continue
+            if isinstance(val, str) and val.strip() and not _PURE_TAG_RE.match(val):
+                selected.append(val)
+    # 2. 否则使用非纯标签的捕获组
+    if not selected:
+        for g in match.groups():
+            if isinstance(g, str) and g.strip() and not _PURE_TAG_RE.match(g):
+                selected.append(g)
+    # 去除被更长捕获组完全包含的嵌套子组，避免正文重复
+    if len(selected) > 1:
+        deduped: list[str] = []
+        for item in selected:
+            if any(other != item and item in other for other in selected):
+                continue
+            if item not in deduped:
+                deduped.append(item)
+        selected = deduped or selected[:1]
+    text = "\n".join(selected) if selected else match.group(0)
     for t in trim_strings:
         if t:
             text = text.replace(t, "")
-    return text
+    text = _HTML_WRAPPER_TAG_RE.sub("", text)
+    return text.strip()
+
+
+def _render_details_replacement(replacement: str, match, trim_strings, fallback_title: str) -> str:
+    """将含 <details> 的 ST 折叠美化正则（无论是否携带 CSS/JS/SVG）归一化为干净的原生折叠块。"""
+    cleaned_tpl = _clean_template_noise(replacement)
+    open_m = _DETAILS_OPEN_RE.search(cleaned_tpl)
+    if not open_m:
+        body = _extract_plain_from_match(match, trim_strings, replacement)
+        return f"\n<details><summary>{fallback_title}</summary>\n{body}\n</details>\n" if body else ""
+
+    prefix_tpl = cleaned_tpl[:open_m.start()]
+    rest = cleaned_tpl[open_m.end():]
+    close_m = _DETAILS_CLOSE_RE.search(rest)
+    inner_tpl = rest[:close_m.start()] if close_m else rest
+    suffix_tpl = rest[close_m.end():] if close_m else ""
+
+    title = fallback_title
+    sum_m = _SUMMARY_BLOCK_RE.search(inner_tpl)
+    if sum_m:
+        raw_title = _expand_replacement(sum_m.group(1), match, trim_strings)
+        plain_title = re.sub(r"\s+", " ", _ANY_HTML_TAG_RE.sub(" ", raw_title)).strip()
+        if plain_title:
+            title = plain_title[:32]
+        inner_tpl = inner_tpl[:sum_m.start()] + inner_tpl[sum_m.end():]
+
+    if _PLACEHOLDER_REF_RE.search(inner_tpl):
+        body_raw = _expand_replacement(inner_tpl, match, trim_strings)
+    else:
+        body_raw = _extract_plain_from_match(match, trim_strings, replacement)
+    body_clean = _BR_TAG_RE.sub("\n", body_raw)
+    body_clean = _HTML_WRAPPER_TAG_RE.sub("", body_clean).strip()
+    if not body_clean:
+        body_clean = _extract_plain_from_match(match, trim_strings, replacement)
+
+    prefix_out = _HTML_WRAPPER_TAG_RE.sub("", _BR_TAG_RE.sub("\n", _expand_replacement(prefix_tpl, match, trim_strings))).strip() if prefix_tpl.strip() else ""
+    suffix_out = _HTML_WRAPPER_TAG_RE.sub("", _BR_TAG_RE.sub("\n", _expand_replacement(suffix_tpl, match, trim_strings))).strip() if suffix_tpl.strip() else ""
+
+    parts = []
+    if prefix_out:
+        parts.append(prefix_out)
+    if body_clean:
+        parts.append(f"<details><summary>{title}</summary>\n{body_clean}\n</details>")
+    if suffix_out:
+        parts.append(suffix_out)
+    return "\n" + "\n".join(parts) + "\n" if parts else ""
 
 
 def strip_web_markup_for_display(text: str) -> str:
-    """清理 ST 网页美化正则产出的 <style>/<script>/<svg> 与外壳 HTML 标签，保留 <details>/<summary> 折叠块与纯净正文。"""
+    """清理已闭合的网页样式/脚本块、注释与外壳 HTML 标签，保留 <details>/<summary> 折叠块，绝不跨界吞正文。"""
     if not text or ("<" not in text and "```" not in text):
         return text
     cleaned = _HTML_COMMENT_RE.sub("", text)
     cleaned = _HTML_NOISE_BLOCK_RE.sub("", cleaned)
-    if re.search(r"<(?:style|script)\b", cleaned, re.IGNORECASE):
-        cleaned = _UNCLOSED_STYLE_RE.sub("", cleaned)
     cleaned = _BR_TAG_RE.sub("\n", cleaned)
     cleaned = _HTML_WRAPPER_TAG_RE.sub("", cleaned)
     cleaned = _EMPTY_FENCE_RE.sub("\n", cleaned)
     # 清理未配对的孤立 </details> 标签，避免页面尾部露出闭合标签
-    open_cnt = len(re.findall(r"<details\b[^>]*>", cleaned, re.IGNORECASE))
-    close_cnt = len(re.findall(r"</details\s*>", cleaned, re.IGNORECASE))
+    open_cnt = len(_DETAILS_OPEN_RE.findall(cleaned))
+    close_cnt = len(_DETAILS_CLOSE_RE.findall(cleaned))
     if close_cnt > open_cnt:
-        extra = close_cnt - open_cnt
-        for _ in range(extra):
+        for _ in range(close_cnt - open_cnt):
             idx = cleaned.lower().rfind("</details>")
             if idx != -1:
                 cleaned = cleaned[:idx] + cleaned[idx + len("</details>"):]
@@ -350,22 +478,85 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
         if not compiled:
             continue
         pattern, source, is_global = compiled
+        script_name = str(script.get("scriptName") or "")
         replacement = str(script.get("replaceString") or "")
         trim_strings = script.get("trimStrings") if isinstance(script.get("trimStrings"), list) else ()
-        is_web_tpl = (not for_prompt) and _is_web_frontend_template(replacement)
+        sub_count = 0 if is_global else 1
+        should_hide_unclosed = False
+
         try:
-            if is_web_tpl:
-                # 网页 iframe / JS 正文美化脚本在原生端无法执行脚本渲染，直接保留捕获到的纯净正文
-                text = pattern.sub(lambda m: _extract_plain_from_match(m, trim_strings), text,
-                                   count=0 if is_global else 1, timeout=0.2)
-            else:
+            if for_prompt:
                 text = pattern.sub(lambda m: _expand_replacement(replacement, m, trim_strings), text,
-                                   count=0 if is_global else 1, timeout=0.2)
+                                   count=sub_count, timeout=1.5)
+            elif not replacement.strip():
+                # 类型 1：纯删除规则
+                should_hide_unclosed = True
+                text = pattern.sub("", text, count=sub_count, timeout=1.5)
+            elif _DETAILS_OPEN_RE.search(replacement):
+                # 类型 2：折叠卡片规则（优先于网页模板判定，绝不被内部 <script> 或注释误杀成裸文本）
+                should_hide_unclosed = True
+                fallback_title = _default_fold_title(script_name, source)
+                text = pattern.sub(
+                    lambda m: _render_details_replacement(replacement, m, trim_strings, fallback_title),
+                    text, count=sub_count, timeout=1.5,
+                )
+            elif _is_web_frontend_template(replacement):
+                # 类型 3：整页 iframe / JS 美化模板（如 正文美化.html）
+                if _is_fold_intent(script_name, source, replacement):
+                    should_hide_unclosed = True
+                    fallback_title = _default_fold_title(script_name, source)
+                    text = pattern.sub(
+                        lambda m: (
+                            f"\n<details><summary>{fallback_title}</summary>\n"
+                            f"{_extract_plain_from_match(m, trim_strings, replacement)}\n</details>\n"
+                            if _extract_plain_from_match(m, trim_strings, replacement) else ""
+                        ),
+                        text, count=sub_count, timeout=1.5,
+                    )
+                else:
+                    text = pattern.sub(
+                        lambda m: _extract_plain_from_match(m, trim_strings, replacement),
+                        text, count=sub_count, timeout=1.5,
+                    )
+            elif re.search(r"<(?:style|script|svg|div|span|section|table)\b|<!--", replacement, re.IGNORECASE):
+                # 类型 4：纯 HTML + CSS 小组件（先在模板内部剥离样式，绝不跨界吞正文）
+                clean_tpl = _BR_TAG_RE.sub("\n", _clean_template_noise(replacement))
+                clean_tpl = _HTML_WRAPPER_TAG_RE.sub("", clean_tpl).strip()
+                if not clean_tpl and len(replacement) > 120:
+                    # 模板因历史旧长度上限被截断导致清空：自动按语义兜底（思考折叠 / 正文保留）
+                    if _is_fold_intent(script_name, source, replacement):
+                        should_hide_unclosed = True
+                        fallback_title = _default_fold_title(script_name, source)
+                        text = pattern.sub(
+                            lambda m: (
+                                f"\n<details><summary>{fallback_title}</summary>\n"
+                                f"{_extract_plain_from_match(m, trim_strings, replacement)}\n</details>\n"
+                                if _extract_plain_from_match(m, trim_strings, replacement) else ""
+                            ),
+                            text, count=sub_count, timeout=1.5,
+                        )
+                    else:
+                        text = pattern.sub(
+                            lambda m: _extract_plain_from_match(m, trim_strings, replacement),
+                            text, count=sub_count, timeout=1.5,
+                        )
+                else:
+                    text = pattern.sub(
+                        lambda m: _expand_replacement(clean_tpl, m, trim_strings),
+                        text, count=sub_count, timeout=1.5,
+                    )
+            else:
+                # 类型 5：普通纯文本 / Markdown 正则替换
+                text = pattern.sub(
+                    lambda m: _expand_replacement(replacement, m, trim_strings),
+                    text, count=sub_count, timeout=1.5,
+                )
         except TimeoutError:
             continue
-        if streaming and text:
-            # 1) 若正则针对 <tag>...</tag> 块，流式期间隐藏已出现但尚未闭合的 <tag> 尾部
-            tags = _PATTERN_TAG_RE.findall(source)
+
+        if streaming and text and should_hide_unclosed:
+            # 1) 仅对删除/折叠规则隐藏尚未闭合的 <tag> 尾部（绝不隐藏 <now_plot>/<content> 等正文流）
+            tags = [t for t in _PATTERN_TAG_RE.findall(source) if t.lower() not in _PROSE_WRAPPER_TAGS]
             for tag in tags:
                 open_m = None
                 for m in re.finditer(rf"<{re.escape(tag)}(?:\s[^>]*)?>", text, re.IGNORECASE):
@@ -376,7 +567,7 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                         text = text[:open_m.start()]
             # 2) 若正则用于删除开头的未带开标签思维链（如 ^[\s\S]*?<\/thinking>），在闭合标签出现前先隐藏
             if not tags and not replacement.strip():
-                close_tags = _CLOSING_TAG_RE.findall(source)
+                close_tags = [t for t in _CLOSING_TAG_RE.findall(source) if t.lower() not in _PROSE_WRAPPER_TAGS]
                 if close_tags and (source.startswith("^") or source.startswith("[\\s\\S]*?") or source.startswith(".*?")) and not any(
                     re.search(rf"</{re.escape(t)}\s*>", text, re.IGNORECASE) for t in close_tags
                 ):

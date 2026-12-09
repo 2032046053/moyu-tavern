@@ -214,7 +214,7 @@ class GenerationHub:
                 if official_model_id
                 else None
             )
-            usage_out: Dict[str, int] = {}
+            usage_out: Dict[str, Any] = {}
             prev_len = 0
             regex_scripts = [
                 *((sampling or {}).get("regex_scripts") or ()),
@@ -266,6 +266,27 @@ class GenerationHub:
                     char_name=char_name, user_name=user_name,
                 )
                 clean_prose = cleaned or clean_prose
+
+            # 若上游模型因长度上限或安全策略提前截断，附带明确提示便于排查
+            finish_reason = str(usage_out.get("finish_reason") or "").strip().lower()
+            if finish_reason in ("length", "max_tokens"):
+                max_tok = int((sampling or {}).get("max_tokens") or 2048)
+                clean_prose = (
+                    f"{clean_prose}\n\n"
+                    f"*(提示：本次回复已达预设最大长度上限 {max_tok} Tokens 而截断，可在「预设中心 → 采样参数与正则」调高 Max Tokens 后重生成)*"
+                ).strip()
+            elif finish_reason in (
+                "content_filter",
+                "safety",
+                "prohibited_content",
+                "blocklist",
+                "recitation",
+                "spii",
+            ):
+                clean_prose = (
+                    f"{clean_prose}\n\n"
+                    f"*(提示：本次回复被上游模型安全策略提前中断 [{finish_reason}]，可调整表述或切换模型重试)*"
+                ).strip()
 
             task_state.display_text = clean_prose
             task_state.status_data = parsed_status

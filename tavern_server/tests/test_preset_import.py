@@ -290,9 +290,104 @@ def test_web_iframe_body_beautifier_preserves_clean_prose():
         "</details>"
     )
     cleaned = apply_regex_scripts(raw_reply, scripts)
-    assert "<details><summary>思维链</summary>内部检查步骤</details>" in cleaned
+    assert "<details><summary>思维链</summary>\n内部检查步骤\n</details>" in cleaned
     assert "今天晚上大概会一直下雨吧。" in cleaned
     assert "build-reading-external" not in cleaned
     assert "<!DOCTYPE" not in cleaned
     assert "```" not in cleaned
     assert cleaned.count("<details") == cleaned.count("</details>")
+
+
+def test_stthink_with_script_and_truncated_weather_never_unfold_or_eat_prose():
+    from app.engine.macro_and_status import apply_regex_scripts
+
+    scripts = [
+        # 1. stthink 含 <script> 与 "正文美化" 注释，绝不能误判成正文模板而展开成裸文本
+        {
+            "scriptName": "思维链",
+            "findRegex": "/<draft>([\\s\\S]*?)<\\/draft>/g",
+            "replaceString": (
+                '<div class="stthink-root"><style>/* borrowed from 正文美化 */ .stthink{}</style>'
+                '<details class="stthink"><summary><span class="stthink-title">思维链</span></summary>'
+                '<div class="stthink-body">$1</div></details>'
+                '<script>document.querySelector(".stthink");</script></div>'
+            ),
+            "placement": [2],
+        },
+        # 2. 旧版截断残留未闭合 <style> 的天气卡，绝不能跨界吞掉后面的正文
+        {
+            "scriptName": "天气卡",
+            "findRegex": "/<weather>([\\s\\S]*?)<\\/weather>/g",
+            "replaceString": '<div class="stw2"><style>.stw2{color:#fff;}' + (".x{}" * 40),
+            "placement": [2],
+        },
+        # 3. 带嵌套捕获组的网页 iframe 正文美化，正文必须完整保留且不重复
+        {
+            "scriptName": "正文美化",
+            "findRegex": "/(<now_plot>)([\\s\\S]*?)(<\\/now_plot>)/g",
+            "replaceString": "```html\n<!DOCTYPE html><html><body><script>render(`$2`);</script></body></html>\n```",
+            "placement": [2],
+            "markdownOnly": True,
+        },
+        # 4. 摘要折叠（含多余 </details> 与 HTML 注释）
+        {
+            "scriptName": "摘要",
+            "findRegex": "/<sum>([\\s\\S]*?)<\\/sum>/g",
+            "replaceString": "<!-- c --><details><summary>摘要</summary>$1</details></details>",
+            "placement": [2],
+        },
+    ]
+
+    raw = (
+        "<draft>特图大人检查步骤 Step.1~6</draft>\n"
+        "<weather>雨/夜 20:42</weather>\n"
+        "<now_plot>窗外的雨越下越大。\n「别发呆了，快过来。」</now_plot>\n"
+        "<sum>【20:42】雨夜对话摘要。</sum>"
+    )
+    out = apply_regex_scripts(raw, scripts)
+    assert "<details><summary>思维链</summary>\n特图大人检查步骤 Step.1~6\n</details>" in out
+    assert "雨/夜 20:42" in out
+    assert "窗外的雨越下越大。" in out
+    assert "「别发呆了，快过来。」" in out
+    assert out.count("窗外的雨越下越大。") == 1
+    assert "<details><summary>摘要</summary>\n【20:42】雨夜对话摘要。\n</details>" in out
+    assert "<style>" not in out and "<script>" not in out and "<!DOCTYPE" not in out
+    assert out.count("<details>") == 2 and out.count("</details>") == 2
+
+    # 旧版 4KB 截断得连 <details> 都被砍掉的 stthink 思考正则，仍按语义兜底折叠
+    truncated_think = [{
+        "scriptName": "思考折叠",
+        "findRegex": "/<draft>([\\s\\S]*?)<\\/draft>/g",
+        "replaceString": '<div class="stthink-root"><style>.stthink{margin:0;}' + (".a{}" * 40),
+        "placement": [2],
+    }]
+    folded = apply_regex_scripts("<draft>秘密推理</draft>\n正常正文。", truncated_think)
+    assert "<details><summary>思考折叠</summary>" in folded
+    assert "正常正文。" in folded
+
+    # 流式阶段：未闭合的 <draft> 隐藏，但未闭合的 <now_plot> 正文必须实时吐字可见
+    assert apply_regex_scripts("<draft>还在思考", scripts, streaming=True) == ""
+    stream_prose = apply_regex_scripts(
+        "<draft>思考完毕</draft>\n<now_plot>她轻轻抬起头", scripts, streaming=True
+    )
+    assert "她轻轻抬起头" in stream_prose
+    assert "<now_plot>" not in stream_prose
+
+
+def test_import_default_max_tokens_and_native_finish_reason():
+    from app.services.native_llm import native_chunk
+
+    raw = json.dumps({
+        "prompts": [{"identifier": "main", "content": "规则"}, {"identifier": "chatHistory", "marker": True}],
+        "prompt_order": [{"character_id": 100001, "order": ["main", "chatHistory"]}],
+    })
+    _, _, sampling, _ = parse_imported_preset_json(raw)
+    assert sampling["max_tokens"] == 4096
+
+    usage = {}
+    native_chunk("claude", {"delta": {"type": "message_delta", "stop_reason": "max_tokens"}}, usage)
+    assert usage["finish_reason"] == "max_tokens"
+
+    g_usage = {}
+    native_chunk("gemini", {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": []}}]}, g_usage)
+    assert g_usage["finish_reason"] == "MAX_TOKENS"
