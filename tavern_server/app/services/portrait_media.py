@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -274,9 +275,21 @@ def save_portrait_media_file(
 
     portraits_dir = upload_dir / "portraits"
     portraits_dir.mkdir(parents=True, exist_ok=True)
-    file_id = uuid.uuid4().hex[:14]
-    out_name = f"prt_{file_id}{suffix}"
-    (portraits_dir / out_name).write_bytes(data)
+    # 按内容 SHA-256 去重原子落盘：多名玩家重复上传同一张立绘/视频只存 1 份
+    digest = hashlib.sha256(data).hexdigest()[:20]
+    out_name = f"prt_{digest}{suffix}"
+    target_path = portraits_dir / out_name
+    if not (target_path.is_file() and target_path.stat().st_size == len(data)):
+        tmp_path = portraits_dir / f".tmp_{uuid.uuid4().hex[:10]}_{out_name}"
+        try:
+            tmp_path.write_bytes(data)
+            os.replace(tmp_path, target_path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
     media_url = f"/uploads/portraits/{out_name}"
 
     poster_url = ""
@@ -306,8 +319,20 @@ def _save_poster_bytes(target_dir: Path, data: bytes, filename: str) -> str:
     p_type, suffix, _, _ = detect_portrait_media(data, filename)
     if p_type == "video":
         raise ValueError("封面图必须为 PNG / JPG / WebP / GIF 图片")
-    out_name = f"poster_{uuid.uuid4().hex[:12]}{suffix}"
-    (target_dir / out_name).write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()[:20]
+    out_name = f"poster_{digest}{suffix}"
+    target_path = target_dir / out_name
+    if not (target_path.is_file() and target_path.stat().st_size == len(data)):
+        tmp_path = target_dir / f".tmp_{uuid.uuid4().hex[:10]}_{out_name}"
+        try:
+            tmp_path.write_bytes(data)
+            os.replace(tmp_path, target_path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
     return f"/uploads/portraits/{out_name}"
 
 
@@ -620,8 +645,13 @@ def save_live2d_bundle(
 
     has_physics = bool(str(file_refs.get("Physics") or "").strip())
 
-    # 落盘到 <upload_dir>/live2d/<bundle_id>/
-    bundle_id = f"l2d_{uuid.uuid4().hex[:14]}"
+    # 按包内全量文件指纹去重落盘到 <upload_dir>/live2d/<bundle_id>/（相同模型包只占 1 份磁盘）
+    bundle_hasher = hashlib.sha256()
+    for rel in sorted(entries.keys()):
+        bundle_hasher.update(rel.encode("utf-8"))
+        bundle_hasher.update(b"\x00")
+        bundle_hasher.update(hashlib.sha256(entries[rel]).digest())
+    bundle_id = f"l2d_{bundle_hasher.hexdigest()[:18]}"
     bundle_root = (upload_dir / "live2d" / bundle_id).resolve()
     bundle_root.mkdir(parents=True, exist_ok=True)
 
@@ -629,6 +659,8 @@ def save_live2d_bundle(
         target = (bundle_root / rel).resolve()
         if not str(target).startswith(str(bundle_root)):
             raise ValueError("检测到非法文件路径，已中止导入")
+        if target.is_file() and target.stat().st_size == len(content):
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
 

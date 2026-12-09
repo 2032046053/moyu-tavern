@@ -880,6 +880,64 @@
           </div>
         </div>
 
+        <div class="table-card" style="padding: 22px; margin-bottom: 18px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px;">
+            <div>
+              <h3 style="font-size:16px; margin-bottom:4px;">💾 服务器存储监控与一键瘦身</h3>
+              <p id="storage-disk-summary" style="font-size:12.5px; color:var(--text-sub);">正在扫描磁盘、数据库与上传资源…</p>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn btn-ghost btn-sm" onclick="loadStorageSummary()">重新扫描</button>
+              <button id="btn-storage-cleanup" class="btn btn-primary btn-sm" onclick="runStorageCleanup()">一键安全瘦身</button>
+            </div>
+          </div>
+
+          <div style="height:8px; border-radius:999px; background:rgba(255,255,255,0.08); overflow:hidden; margin-bottom:14px;">
+            <div id="storage-disk-bar" style="height:100%; width:0%; background:linear-gradient(90deg, var(--primary), var(--accent)); transition:width 0.35s ease;"></div>
+          </div>
+
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:12px; margin-bottom:14px;">
+            <div class="entry-card" style="margin:0; padding:12px;">
+              <div style="font-size:12px; color:var(--text-sub);">SQLite 数据库 &amp; 碎片</div>
+              <div id="st-store-db" style="font-size:18px; font-weight:700; margin:4px 0;">-</div>
+              <div id="st-store-db-sub" style="font-size:11.5px; color:var(--text-muted);">-</div>
+            </div>
+            <div class="entry-card" style="margin:0; padding:12px;">
+              <div style="font-size:12px; color:var(--text-sub);">Android 历史安装包</div>
+              <div id="st-store-apk" style="font-size:18px; font-weight:700; margin:4px 0;">-</div>
+              <div id="st-store-apk-sub" style="font-size:11.5px; color:var(--text-muted);">-</div>
+            </div>
+            <div class="entry-card" style="margin:0; padding:12px;">
+              <div style="font-size:12px; color:var(--text-sub);">角色卡原图 &amp; 世界书封面</div>
+              <div id="st-store-cards" style="font-size:18px; font-weight:700; margin:4px 0;">-</div>
+              <div id="st-store-cards-sub" style="font-size:11.5px; color:var(--text-muted);">-</div>
+            </div>
+            <div class="entry-card" style="margin:0; padding:12px;">
+              <div style="font-size:12px; color:var(--text-sub);">动态立绘 / 头像 / Live2D</div>
+              <div id="st-store-media" style="font-size:18px; font-weight:700; margin:4px 0;">-</div>
+              <div id="st-store-media-sub" style="font-size:11.5px; color:var(--text-muted);">-</div>
+            </div>
+          </div>
+
+          <div style="display:flex; flex-wrap:wrap; gap:14px; font-size:12.5px; color:var(--text-sub); align-items:center;">
+            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" id="opt-prune-apks" checked /> 裁剪旧版 APK（仅留最新 2 版）
+            </label>
+            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" id="opt-clean-cards" checked /> 清理孤立角色卡/封面
+            </label>
+            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" id="opt-clean-receipts" checked /> 清理过期聊天回执
+            </label>
+            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" id="opt-compact-db" checked /> 截断 WAL &amp; 压缩数据库
+            </label>
+            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; color:#f39c12;" title="仅在确认不需要保留玩家仅存于本地浏览器的自定义背景时勾选">
+              <input type="checkbox" id="opt-clean-portraits" /> 深度清理未入库立绘/Live2D（谨慎）
+            </label>
+          </div>
+        </div>
+
         <div class="table-card" style="padding: 22px;">
           <h3 style="font-size:16px; margin-bottom:12px;">快捷管理指引</h3>
           <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap:14px;">
@@ -1756,8 +1814,115 @@
         const llmEl = document.getElementById('st-llm-status');
         llmEl.textContent = s.llm.configured ? '🟢 已接入密钥' : '⚪ 待配置密钥';
         document.getElementById('st-llm-model').textContent = `模型: ${s.llm.model}`;
+        loadStorageSummary();
       } catch (err) {
         toast(err.message, 'err');
+      }
+    }
+
+    function fmtBytes(bytes) {
+      const n = Number(bytes || 0);
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+      return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    }
+
+    function renderStorageSummary(st) {
+      if (!st) return;
+      const disk = st.disk || {};
+      const bar = document.getElementById('storage-disk-bar');
+      const pct = Math.max(0, Math.min(100, Number(disk.usedPercent || 0)));
+      if (bar) {
+        bar.style.width = `${pct}%`;
+        bar.style.background = pct >= 85
+          ? 'linear-gradient(90deg, #f39c12, #ff5c6c)'
+          : 'linear-gradient(90deg, var(--primary), var(--accent))';
+      }
+      const sumEl = document.getElementById('storage-disk-summary');
+      if (sumEl) {
+        sumEl.textContent = `磁盘总计 ${fmtBytes(disk.totalBytes)} · 已用 ${fmtBytes(disk.usedBytes)} (${pct}%) · 可用 ${fmtBytes(disk.freeBytes)} · 酒馆应用数据 ${fmtBytes(st.appDataTotalBytes)}（可安全释放约 ${fmtBytes(st.safeReclaimableBytes)}）`;
+      }
+
+      const db = st.database || {};
+      const tc = db.tableCounts || {};
+      const dbEl = document.getElementById('st-store-db');
+      if (dbEl) dbEl.textContent = fmtBytes(db.totalBytes);
+      const dbSub = document.getElementById('st-store-db-sub');
+      if (dbSub) {
+        dbSub.textContent = `WAL ${fmtBytes(db.walBytes)} · 碎片 ${fmtBytes(db.reclaimableFreelistBytes)} · 回执 ${tc.chatReceipts || 0} 条`;
+      }
+
+      const apk = st.androidReleases || {};
+      const apkEl = document.getElementById('st-store-apk');
+      if (apkEl) apkEl.textContent = fmtBytes(apk.totalBytes);
+      const apkSub = document.getElementById('st-store-apk-sub');
+      if (apkSub) {
+        apkSub.textContent = `共 ${apk.versionCount || 0} 版 (最新 #${apk.latestBuild || '-'}) · 可清 ${apk.oldVersionCount || 0} 版 (${fmtBytes(apk.reclaimableBytes)})`;
+      }
+
+      const cards = st.cardsAndCovers || {};
+      const cardsEl = document.getElementById('st-store-cards');
+      if (cardsEl) cardsEl.textContent = fmtBytes(cards.totalBytes);
+      const cardsSub = document.getElementById('st-store-cards-sub');
+      if (cardsSub) {
+        cardsSub.textContent = `${cards.fileCount || 0} 个文件 · 孤立可清 ${cards.orphanCount || 0} 个 (${fmtBytes(cards.reclaimableBytes)})`;
+      }
+
+      const prt = st.portraitsAndAvatars || {};
+      const l2d = st.live2dBundles || {};
+      const mediaEl = document.getElementById('st-store-media');
+      if (mediaEl) mediaEl.textContent = fmtBytes((prt.totalBytes || 0) + (l2d.totalBytes || 0));
+      const mediaSub = document.getElementById('st-store-media-sub');
+      if (mediaSub) {
+        mediaSub.textContent = `立绘/头像 ${prt.fileCount || 0} 个 · Live2D ${l2d.bundleCount || 0} 套（已启用去重）`;
+      }
+    }
+
+    async function loadStorageSummary() {
+      try {
+        const st = await api('/api/admin/storage/summary');
+        renderStorageSummary(st);
+      } catch (err) {
+        const sumEl = document.getElementById('storage-disk-summary');
+        if (sumEl) sumEl.textContent = `存储扫描失败：${err.message}`;
+      }
+    }
+
+    async function runStorageCleanup() {
+      const deepClean = Boolean(document.getElementById('opt-clean-portraits')?.checked);
+      if (deepClean && !confirm('你勾选了「深度清理未入库立绘/Live2D」，若玩家在浏览器本地设置了未绑定角色的自定义背景可能会失效。确定继续吗？')) {
+        return;
+      }
+      const btn = document.getElementById('btn-storage-cleanup');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '清理压缩中…';
+      }
+      try {
+        const res = await api('/api/admin/storage/cleanup', {
+          method: 'POST',
+          body: JSON.stringify({
+            pruneApks: Boolean(document.getElementById('opt-prune-apks')?.checked),
+            keepApks: 2,
+            cleanupOrphanCardsCovers: Boolean(document.getElementById('opt-clean-cards')?.checked),
+            cleanupOldReceipts: Boolean(document.getElementById('opt-clean-receipts')?.checked),
+            keepReceipts: 300,
+            compactDatabase: Boolean(document.getElementById('opt-compact-db')?.checked),
+            cleanupUnreferencedPortraits: deepClean,
+            graceHours: 24,
+          }),
+        });
+        if (res.summary) renderStorageSummary(res.summary);
+        const c = res.cleanup || {};
+        toast(`瘦身完成！共释放 ${fmtBytes(c.totalFreedBytes)}（清旧 APK ${c.apks?.removedVersions || 0} 版、孤立卡/封面 ${c.cardsAndCovers?.removedFiles || 0} 个、过期回执 ${c.receipts?.removedRows || 0} 条）`, 'ok');
+      } catch (err) {
+        toast(`存储瘦身失败：${err.message}`, 'err');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '一键安全瘦身';
+        }
       }
     }
 

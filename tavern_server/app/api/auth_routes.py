@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
+from ..services.storage_manager import save_deduplicated_upload
 from ..services.upstream_models import query_upstream_models
 from ..core.security import (
     build_otpauth_uri,
@@ -479,7 +480,11 @@ async def upload_user_image(
 
     settings = get_settings()
     upload_dir = Path(settings.upload_dir)
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    out_name = f"img_{uuid.uuid4().hex[:14]}{suffix}"
-    (upload_dir / out_name).write_bytes(data)
-    return {"url": f"/uploads/{out_name}"}
+    url, _ = save_deduplicated_upload(
+        upload_dir,
+        prefix="img",
+        suffix=suffix,
+        data=data,
+        url_prefix="/uploads",
+    )
+    return {"url": url}

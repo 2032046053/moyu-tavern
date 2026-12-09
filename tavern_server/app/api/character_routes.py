@@ -21,6 +21,11 @@ from ..services.portrait_media import (
     save_live2d_bundle,
     save_portrait_media_file,
 )
+from ..services.storage_manager import (
+    cleanup_unreferenced_managed_files,
+    extract_character_upload_urls,
+    save_deduplicated_upload,
+)
 
 router = APIRouter(prefix="/api/characters", tags=["characters"])
 
@@ -212,13 +217,16 @@ async def import_character_card_file(
                 status_code=400,
                 detail="该 PNG 图片中未检测到 Character Card V2/V3 角色卡数据（若经微信/QQ转发未勾选原图，会导致元数据丢失）",
             )
-        # 将 PNG 原图保存作为角色背景立绘
+        # 将 PNG 原图按内容指纹去重保存作为角色背景立绘
         settings = get_settings()
         upload_dir = Path(settings.upload_dir)
-        upload_dir.mkdir(parents=True, exist_ok=True)
-        img_name = f"card_{uuid.uuid4().hex[:14]}.png"
-        (upload_dir / img_name).write_bytes(raw_bytes)
-        saved_portrait_url = f"/uploads/{img_name}"
+        saved_portrait_url, _ = save_deduplicated_upload(
+            upload_dir,
+            prefix="card",
+            suffix=".png",
+            data=raw_bytes,
+            url_prefix="/uploads",
+        )
     elif filename.endswith((".jpg", ".jpeg", ".webp")) or raw_bytes[:3] == b"\xff\xd8\xff":
         raise HTTPException(
             status_code=400,
@@ -352,6 +360,7 @@ def update_custom_character(
         char.accent_hex = req.accentHex.strip()
     if req.themeColors is not None and len(req.themeColors) >= 2:
         char.theme_colors_json = json.dumps(req.themeColors)
+    old_urls = extract_character_upload_urls(char)
     if req.portraitUrl is not None or req.portraitType is not None or req.portraitMeta is not None:
         try:
             existing_meta = json.loads(char.portrait_meta_json or "{}")
@@ -375,6 +384,9 @@ def update_custom_character(
 
     db.commit()
     db.refresh(char)
+    stale_urls = old_urls - extract_character_upload_urls(char)
+    if stale_urls:
+        cleanup_unreferenced_managed_files(db, stale_urls, Path(get_settings().upload_dir))
     return {"character": serialize_character(char, current_user.id)}
 
 
@@ -392,6 +404,7 @@ def update_character_portrait(
     if char.is_official or (char.owner_id != current_user.id and not current_user.is_admin):
         raise HTTPException(status_code=403, detail="仅支持为自己账号下的角色更新立绘")
 
+    old_urls = extract_character_upload_urls(char)
     norm_url, norm_type, norm_meta = normalize_portrait_fields(
         req.portraitUrl, req.portraitType, req.portraitMeta
     )
@@ -400,6 +413,9 @@ def update_character_portrait(
     char.portrait_meta_json = json.dumps(norm_meta, ensure_ascii=False)
     db.commit()
     db.refresh(char)
+    stale_urls = old_urls - extract_character_upload_urls(char)
+    if stale_urls:
+        cleanup_unreferenced_managed_files(db, stale_urls, Path(get_settings().upload_dir))
     return {"character": serialize_character(char, current_user.id)}
 
 
@@ -418,6 +434,7 @@ async def upload_and_bind_character_portrait(
     if char.is_official or (char.owner_id != current_user.id and not current_user.is_admin):
         raise HTTPException(status_code=403, detail="仅支持为自己账号下的角色更新立绘")
 
+    old_urls = extract_character_upload_urls(char)
     data = await file.read()
     poster_data = await poster.read() if poster is not None else None
     try:
@@ -436,6 +453,9 @@ async def upload_and_bind_character_portrait(
     char.portrait_meta_json = json.dumps(res["portraitMeta"], ensure_ascii=False)
     db.commit()
     db.refresh(char)
+    stale_urls = old_urls - extract_character_upload_urls(char)
+    if stale_urls:
+        cleanup_unreferenced_managed_files(db, stale_urls, Path(get_settings().upload_dir))
     return {**res, "character": serialize_character(char, current_user.id)}
 
 
@@ -455,6 +475,7 @@ async def upload_and_bind_character_live2d(
     if char.is_official or (char.owner_id != current_user.id and not current_user.is_admin):
         raise HTTPException(status_code=403, detail="仅支持为自己账号下的角色绑定 Live2D 模型")
 
+    old_urls = extract_character_upload_urls(char)
     incoming: list[UploadFile] = []
     if files:
         incoming.extend(files)
@@ -485,6 +506,9 @@ async def upload_and_bind_character_live2d(
     char.portrait_meta_json = json.dumps(res["portraitMeta"], ensure_ascii=False)
     db.commit()
     db.refresh(char)
+    stale_urls = old_urls - extract_character_upload_urls(char)
+    if stale_urls:
+        cleanup_unreferenced_managed_files(db, stale_urls, Path(get_settings().upload_dir))
     return {**res, "character": serialize_character(char, current_user.id)}
 
 
@@ -536,6 +560,9 @@ def delete_character(
         db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id.in_(sess_ids)))
         db.execute(delete(ChatSession).where(ChatSession.id.in_(sess_ids)))
 
+    old_urls = extract_character_upload_urls(char)
     db.delete(char)
     db.commit()
+    if old_urls:
+        cleanup_unreferenced_managed_files(db, old_urls, Path(get_settings().upload_dir))
     return {"ok": True, "deleted": True}

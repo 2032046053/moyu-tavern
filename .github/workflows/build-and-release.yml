@@ -271,7 +271,7 @@ jobs:
             set -e
             git -C /opt/moyu-tavern fetch origin main
             git -C /opt/moyu-tavern reset --hard origin/main
-            timeout 180 /opt/moyu-tavern/tavern_server/.venv/bin/pip install --timeout 20 --retries 2 -r /opt/moyu-tavern/tavern_server/requirements.txt -q
+            timeout 180 /opt/moyu-tavern/tavern_server/.venv/bin/pip install --no-cache-dir --timeout 20 --retries 2 -r /opt/moyu-tavern/tavern_server/requirements.txt -q
           '
 
           if [ "$BUILD_CLIENT" = "true" ] && [ -d "tavern_app/build/web" ]; then
@@ -292,7 +292,7 @@ jobs:
             ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
               set -e
               cd /opt/moyu-tavern/tavern_server
-              .venv/bin/python -m app.services.android_release data/android-releases/incoming-${{ github.run_number }}.apk --build ${{ github.run_number }} --directory data/android-releases
+              .venv/bin/python -m app.services.android_release data/android-releases/incoming-${{ github.run_number }}.apk --build ${{ github.run_number }} --directory data/android-releases --keep 2
               rm data/android-releases/incoming-${{ github.run_number }}.apk
             '
           fi

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -30,7 +31,86 @@ def read_release(directory: Path, build: int | None = None) -> AndroidRelease:
     return release
 
 
-def publish_release(source: Path, build: int, directory: Path) -> AndroidRelease:
+def _path_size(path: Path) -> int:
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    total = 0
+    if path.is_dir():
+        for item in path.rglob("*"):
+            if item.is_file():
+                try:
+                    total += item.stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
+def prune_old_releases(
+    directory: Path,
+    *,
+    keep: int = 2,
+    stale_temp_seconds: int = 3600,
+) -> dict[str, int]:
+    """裁剪历史旧版 APK 目录与超时残留临时文件，仅保留最新 keep 个版本，防止服务器磁盘持续膨胀。"""
+    if not directory.is_dir():
+        return {"removedCount": 0, "freedBytes": 0, "keptCount": 0}
+
+    latest_build = 0
+    try:
+        if (directory / "latest.json").is_file():
+            latest_build = read_release(directory).build
+    except Exception:
+        latest_build = 0
+
+    version_dirs: list[tuple[int, Path]] = []
+    removed_count = 0
+    freed_bytes = 0
+    now = time.time()
+
+    for entry in directory.iterdir():
+        if entry.is_dir() and entry.name.isdigit():
+            version_dirs.append((int(entry.name), entry))
+        elif entry.name.startswith(("incoming-", ".publishing-", ".latest-")):
+            try:
+                if now - entry.stat().st_mtime >= stale_temp_seconds:
+                    freed_bytes += _path_size(entry)
+                    if entry.is_dir():
+                        shutil.rmtree(entry, ignore_errors=True)
+                    else:
+                        entry.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    version_dirs.sort(key=lambda item: item[0], reverse=True)
+    keep_n = max(1, int(keep))
+    keep_builds = {b for b, _ in version_dirs[:keep_n]}
+    if latest_build > 0:
+        keep_builds.add(latest_build)
+
+    for build_num, folder in version_dirs:
+        if build_num in keep_builds:
+            continue
+        freed_bytes += _path_size(folder)
+        shutil.rmtree(folder, ignore_errors=True)
+        removed_count += 1
+
+    return {
+        "removedCount": removed_count,
+        "freedBytes": freed_bytes,
+        "keptCount": len(version_dirs) - removed_count,
+    }
+
+
+def publish_release(
+    source: Path,
+    build: int,
+    directory: Path,
+    *,
+    keep: int | None = None,
+) -> AndroidRelease:
     directory.mkdir(parents=True, exist_ok=True)
     # 先完整写入独立版本目录，再切换清单。下载中的旧版本文件保持可用。
     with tempfile.TemporaryDirectory(prefix=".publishing-", dir=directory) as staging:
@@ -64,6 +144,8 @@ def publish_release(source: Path, build: int, directory: Path) -> AndroidRelease
             os.replace(temporary_manifest, directory / "latest.json")
         finally:
             temporary_manifest.unlink(missing_ok=True)
+    if keep is not None and keep >= 1:
+        prune_old_releases(directory, keep=keep)
     return release
 
 
@@ -72,5 +154,6 @@ if __name__ == "__main__":
     parser.add_argument("apk", type=Path)
     parser.add_argument("--build", type=int, required=True)
     parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--keep", type=int, default=2, help="自动保留的最新历史 APK 版本数量")
     args = parser.parse_args()
-    print(publish_release(args.apk, args.build, args.directory).model_dump_json())
+    print(publish_release(args.apk, args.build, args.directory, keep=args.keep).model_dump_json())

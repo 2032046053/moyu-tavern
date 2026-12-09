@@ -30,6 +30,14 @@ from ..models.entities import (
     WalletTransaction,
     WorldbookPackage,
 )
+from ..services.storage_manager import (
+    cleanup_unreferenced_managed_files,
+    extract_character_upload_urls,
+    extract_worldbook_upload_urls,
+    inspect_storage_summary,
+    run_storage_cleanup,
+    save_deduplicated_upload,
+)
 from ..services.upstream_models import query_upstream_models
 from .wallet_routes import serialize_wallet_tx
 
@@ -362,6 +370,7 @@ def admin_delete_worldbook(
     if not wb:
         raise HTTPException(status_code=404, detail="世界书不存在")
 
+    old_urls = extract_worldbook_upload_urls(wb)
     db.execute(
         delete(UserWorldbookDownload).where(
             UserWorldbookDownload.worldbook_id == book_id
@@ -369,6 +378,8 @@ def admin_delete_worldbook(
     )
     db.delete(wb)
     db.commit()
+    if old_urls:
+        cleanup_unreferenced_managed_files(db, old_urls, Path(get_settings().upload_dir))
     return {"ok": True}
 
 
@@ -482,13 +493,16 @@ async def admin_parse_worldbook_or_card_import(
                 status_code=400,
                 detail="该 PNG 图片中未检测到 Character Card V2/V3 角色卡数据（若经微信/QQ转发未勾选原图，会导致元数据丢失）",
             )
-        # 将 PNG 原图保存到 uploads 目录，自动作为世界书封面与配套角色立绘
+        # 将 PNG 原图按内容指纹去重保存到 uploads 目录，自动作为世界书封面与配套角色立绘
         settings = get_settings()
         upload_dir = Path(settings.upload_dir)
-        upload_dir.mkdir(parents=True, exist_ok=True)
-        img_name = f"admin_card_{uuid.uuid4().hex[:14]}.png"
-        (upload_dir / img_name).write_bytes(raw_bytes)
-        saved_cover_url = f"/uploads/{img_name}"
+        saved_cover_url, _ = save_deduplicated_upload(
+            upload_dir,
+            prefix="admin_card",
+            suffix=".png",
+            data=raw_bytes,
+            url_prefix="/uploads",
+        )
     elif is_other_img:
         raise HTTPException(
             status_code=400,
@@ -814,6 +828,16 @@ def admin_delete_user(
         db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id.in_(chat_ids)))
         db.execute(delete(ChatSession).where(ChatSession.user_id == user_id))
 
+    owned_chars = db.scalars(
+        select(Character).where(
+            Character.owner_id == user_id,
+            Character.is_official.is_(False),
+        )
+    ).all()
+    stale_urls: set[str] = set()
+    for c in owned_chars:
+        stale_urls.update(extract_character_upload_urls(c))
+
     db.execute(
         delete(UserWorldbookDownload).where(
             UserWorldbookDownload.user_id == user_id
@@ -827,6 +851,8 @@ def admin_delete_user(
     )
     db.delete(target)
     db.commit()
+    if stale_urls:
+        cleanup_unreferenced_managed_files(db, stale_urls, Path(get_settings().upload_dir))
     return {"ok": True}
 
 
@@ -848,10 +874,14 @@ async def admin_upload_cover_image(
 
     settings = get_settings()
     upload_dir = Path(settings.upload_dir)
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    out_name = f"wb_{uuid.uuid4().hex[:14]}{suffix}"
-    (upload_dir / out_name).write_bytes(data)
-    return {"url": f"/uploads/{out_name}"}
+    url, _ = save_deduplicated_upload(
+        upload_dir,
+        prefix="wb",
+        suffix=suffix,
+        data=data,
+        url_prefix="/uploads",
+    )
+    return {"url": url}
 
 
 @router.get("/system-llm")
@@ -1438,3 +1468,74 @@ def admin_update_community_contact(
         row.value_json = json.dumps(payload, ensure_ascii=False)
     db.commit()
     return {"contact": payload}
+
+
+# ───────────────────────── 9. 服务器存储诊断与一键瘦身 ─────────────────────────
+
+
+class AdminStorageCleanupRequest(BaseModel):
+    pruneApks: bool = True
+    keepApks: int = Field(default=2, ge=1, le=10)
+    cleanupOrphanCardsCovers: bool = True
+    cleanupOldReceipts: bool = True
+    keepReceipts: int = Field(default=300, ge=0, le=5000)
+    compactDatabase: bool = True
+    # 默认关闭：避免误删仅保存在玩家客户端本地配置里的自定义首页/聊天室背景
+    cleanupUnreferencedPortraits: bool = False
+    graceHours: int = Field(default=24, ge=0, le=720)
+
+
+@router.get("/storage/summary")
+def admin_storage_summary(
+    keep_apks: int = Query(default=2, ge=1, le=10),
+    grace_hours: int = Query(default=24, ge=0, le=720),
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """实时盘点服务器磁盘、SQLite 数据库碎片、历史 APK 与各类上传文件占用。"""
+    settings = get_settings()
+    web_dist = Path(__file__).resolve().parent.parent / "static_web"
+    return inspect_storage_summary(
+        db,
+        upload_dir=Path(settings.upload_dir),
+        release_dir=Path(settings.android_release_dir),
+        web_dist_dir=web_dist,
+        db_url=settings.database_url,
+        keep_apks=keep_apks,
+        orphan_grace_hours=grace_hours,
+    )
+
+
+@router.post("/storage/cleanup")
+def admin_storage_cleanup(
+    req: AdminStorageCleanupRequest,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """执行服务器存储瘦身（旧版 APK 裁剪、孤立角色卡/封面回收、过期幂等回执清理与 SQLite 压缩）。"""
+    settings = get_settings()
+    web_dist = Path(__file__).resolve().parent.parent / "static_web"
+    result = run_storage_cleanup(
+        db,
+        upload_dir=Path(settings.upload_dir),
+        release_dir=Path(settings.android_release_dir),
+        db_url=settings.database_url,
+        prune_apks=req.pruneApks,
+        keep_apks=req.keepApks,
+        cleanup_orphan_cards_covers=req.cleanupOrphanCardsCovers,
+        cleanup_old_receipts=req.cleanupOldReceipts,
+        keep_receipts=req.keepReceipts,
+        compact_database=req.compactDatabase,
+        cleanup_unreferenced_portraits=req.cleanupUnreferencedPortraits,
+        grace_hours=req.graceHours,
+    )
+    summary = inspect_storage_summary(
+        db,
+        upload_dir=Path(settings.upload_dir),
+        release_dir=Path(settings.android_release_dir),
+        web_dist_dir=web_dist,
+        db_url=settings.database_url,
+        keep_apks=req.keepApks,
+        orphan_grace_hours=req.graceHours,
+    )
+    return {"cleanup": result, "summary": summary}

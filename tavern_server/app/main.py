@@ -229,6 +229,42 @@ async def _recover_wallet_holds():
         await asyncio.sleep(60)
 
 
+async def _periodic_storage_maintenance():
+    """后台零风险定期轻维护（每 6 小时执行一次）：
+    1. 自动裁剪超出最新 2 版的历史 Android APK 与超时临时包；
+    2. 清理过期聊天幂等回执（保留最新 500 条）；
+    3. 截断 SQLite WAL 日志并按需压缩碎片，防止长期运行后磁盘缓慢膨胀。
+    绝不触碰任何用户立绘或自定义背景文件。
+    """
+    import asyncio
+    import logging
+    from .services.android_release import prune_old_releases
+    from .services.storage_manager import (
+        cleanup_old_chat_receipts,
+        compact_sqlite_database,
+    )
+
+    def maintain():
+        settings = get_settings()
+        prune_old_releases(Path(settings.android_release_dir), keep=2)
+        with SessionLocal() as db:
+            cleanup_old_chat_receipts(db, keep_latest=500)
+        compact_sqlite_database(
+            settings.database_url,
+            force_vacuum=False,
+            vacuum_threshold_bytes=4 * 1024 * 1024,
+        )
+
+    # 启动后稍作延迟，避免与服务刚拉起时的健康检查争抢 IO
+    await asyncio.sleep(30)
+    while True:
+        try:
+            await asyncio.to_thread(maintain)
+        except Exception:
+            logging.getLogger(__name__).exception("定期存储轻维护失败")
+        await asyncio.sleep(6 * 3600)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
@@ -240,11 +276,13 @@ async def lifespan(_: FastAPI):
         db.close()
     import asyncio
     worker = asyncio.create_task(_recover_wallet_holds())
+    storage_worker = asyncio.create_task(_periodic_storage_maintenance())
     try:
         yield
     finally:
         worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
+        storage_worker.cancel()
+        await asyncio.gather(worker, storage_worker, return_exceptions=True)
         await close_shared_http_client()
 
 
