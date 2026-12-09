@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import '../../core/network/tavern_api_client.dart';
 import '../../core/portrait_cache.dart';
@@ -186,25 +187,43 @@ class TavernPortraitImage extends StatelessWidget {
   static const String kurohaPortrait = 'assets/portraits/kuroha.jpg';
   static const String linwanPortrait = 'assets/portraits/linwan.jpg';
   static const String crimsonPortrait = 'assets/portraits/crimson_umbrella.jpg';
-  static const String sakuraBanner = 'assets/portraits/sakura_banner.jpg';
-  static const String sakuraBannerAnimated = 'assets/portraits/sakura_banner.webp';
+  static const String _legacySakuraBanner = 'assets/portraits/sakura_banner.jpg';
+  static const String _legacySakuraBannerAnimated =
+      'assets/portraits/sakura_banner.webp';
+  static const String sakuraBanner = 'assets/portraits/sakura_banner_hd.jpg';
+  static const String sakuraBannerAnimated =
+      'assets/portraits/sakura_banner_hd.webp';
 
-  /// 将已升级为动态 WebP 的历史内置静态资源路径自动迁移至动态版本
+  /// 将已升级为 2K 超清动态 WebP 的历史内置资源路径自动迁移至新版破缓存路径
   static String normalizeBuiltInAsset(String raw) {
     final clean = raw.trim();
-    if (clean == sakuraBanner) {
+    if (clean == sakuraBanner ||
+        clean == _legacySakuraBanner ||
+        clean == _legacySakuraBannerAnimated) {
       return sakuraBannerAnimated;
     }
     return clean;
   }
 
-  /// 为已升级为动态 WebP 的内置资源返回轻量静态封面路径（供圆形小头像等场景复用）
+  /// 为已升级为动态 WebP 的内置资源返回真 2K 静态封面路径（供圆形小头像与宽屏景深底衬复用）
   static String? staticPosterForBuiltInAsset(String raw) {
     final clean = raw.trim();
-    if (clean == sakuraBanner || clean == sakuraBannerAnimated) {
+    if (clean == sakuraBanner ||
+        clean == sakuraBannerAnimated ||
+        clean == _legacySakuraBanner ||
+        clean == _legacySakuraBannerAnimated) {
       return sakuraBanner;
     }
     return null;
+  }
+
+  /// 判断资源是否为内置竖版动态主题立绘（电脑宽屏时应采用双层景深舞台避免拉伸放大）
+  static bool isBuiltInPortraitDynamic(String raw) {
+    final clean = raw.trim();
+    return clean == sakuraBannerAnimated ||
+        clean == _legacySakuraBannerAnimated ||
+        clean == sakuraBanner ||
+        clean == _legacySakuraBanner;
   }
   static const String azureBanner = 'assets/portraits/azure_banner.jpg';
   static const String sweetMaidPortrait = 'assets/portraits/sweet_maid.jpg';
@@ -761,6 +780,121 @@ class TavernUserAvatar extends StatelessWidget {
                 size: badgeSize * 0.60,
                 color: Colors.white,
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 电脑宽屏专属「双层景深超清动态立绘舞台」
+/// - 底层：使用同源 2K 静态母版做电影大光圈景深虚化全景衬底，色调 100% 融为一体且无黑边
+/// - 中层：以 BoxFit.fitHeight 无拉伸完整展示 1080×1558 超清动态 WebP，向下超采样实现发丝级锐度
+/// - 两侧使用平滑水平羽化 ShaderMask 丝滑融入暖阳景深底衬，并支持双层 2.5D 鼠标景深视差
+class WideDynamicPortraitStage extends StatelessWidget {
+  const WideDynamicPortraitStage({
+    super.key,
+    required this.animatedSource,
+    this.backdropSource,
+    this.portraitAlignment = const Alignment(-0.08, 0.0),
+    this.parallax = Offset.zero,
+    this.blurSigma = 28.0,
+    this.backdropDim = 0.24,
+  });
+
+  final String animatedSource;
+  final String? backdropSource;
+  final Alignment portraitAlignment;
+  final Offset parallax;
+  final double blurSigma;
+  final double backdropDim;
+
+  @override
+  Widget build(BuildContext context) {
+    final normalizedAnim = TavernPortraitImage.normalizeBuiltInAsset(animatedSource);
+    final resolvedBackdrop = (backdropSource?.trim().isNotEmpty ?? false)
+        ? backdropSource!.trim()
+        : (TavernPortraitImage.staticPosterForBuiltInAsset(normalizedAnim) ??
+            normalizedAnim);
+
+    return ClipRect(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // 1. 同源 2K 全景大光圈景深虚化层（慢速视差，提供柔和彩窗暖光与无黑边延展）
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            transform: Matrix4.identity()
+              ..translateByDouble(-parallax.dx * 8.0, -parallax.dy * 5.0, 0.0, 1.0)
+              ..scaleByDouble(1.09, 1.09, 1.0, 1.0),
+            transformAlignment: Alignment.center,
+            child: ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(
+                sigmaX: blurSigma,
+                sigmaY: blurSigma,
+                tileMode: TileMode.clamp,
+              ),
+              child: TavernPortraitImage(
+                source: resolvedBackdrop,
+                enableAnimation: false,
+                maxDecodeWidth: 960,
+                alignment: const Alignment(0.0, -0.35),
+                fit: BoxFit.cover,
+              ),
+            ),
+          ),
+
+          // 轻柔暖樱环境调色，让虚化背景与清晰主体拉开自然空间层次
+          if (backdropDim > 0)
+            IgnorePointer(
+              child: ColoredBox(
+                color: const Color(0xFF1A101B).withOpacityCompat(backdropDim),
+              ),
+            ),
+
+          // 2. 黄金位 1:1 零拉伸超清动态立绘主体（fitHeight 向下超采样 + 水平双边柔和羽化 + 立体前景视差）
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            transform: Matrix4.identity()
+              ..translateByDouble(-parallax.dx * 15.0, -parallax.dy * 7.0, 0.0, 1.0)
+              ..scaleByDouble(1.025, 1.025, 1.0, 1.0),
+            transformAlignment: Alignment.center,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final h = constraints.maxHeight;
+                // 保持 1080:1558 原始立绘宽高比，在任意宽屏高度下绝不拉伸变糊或切头切脸
+                final idealW = (h * (1080.0 / 1558.0)).clamp(320.0, constraints.maxWidth);
+                return Align(
+                  alignment: portraitAlignment,
+                  child: SizedBox(
+                    width: idealW,
+                    height: h,
+                    child: ShaderMask(
+                      shaderCallback: (rect) => const LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        stops: [0.0, 0.14, 0.86, 1.0],
+                        colors: [
+                          Colors.transparent,
+                          Colors.white,
+                          Colors.white,
+                          Colors.transparent,
+                        ],
+                      ).createShader(rect),
+                      blendMode: BlendMode.dstIn,
+                      child: TavernPortraitImage(
+                        source: normalizedAnim,
+                        fit: BoxFit.fitHeight,
+                        alignment: Alignment.topCenter,
+                        maxDecodeWidth: null,
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         ],

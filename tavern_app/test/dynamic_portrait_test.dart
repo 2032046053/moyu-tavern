@@ -286,11 +286,11 @@ void main() {
   testWidgets('星野奏接入动态 WebP、旧背景自动迁移，且系统关闭过渡动画时动态立绘仍正常播放',
       (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({
-      'moyu_custom_home_bg': TavernPortraitImage.sakuraBanner,
-      'moyu_custom_drawer_banner': TavernPortraitImage.sakuraBanner,
+      'moyu_custom_home_bg': 'assets/portraits/sakura_banner.jpg',
+      'moyu_custom_drawer_banner': 'assets/portraits/sakura_banner.webp',
       'moyu_custom_chat_bg': TavernPortraitImage.sakuraBanner,
       'moyu_custom_chat_bg_map':
-          '{"char_hoshino_kanade":"assets/portraits/sakura_banner.jpg"}',
+          '{"char_hoshino_kanade":"assets/portraits/sakura_banner.webp"}',
     });
 
     final container = ProviderContainer();
@@ -422,7 +422,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     expect(
       TavernThemePreset.bilibiliSakura.bannerAsset,
-      'assets/portraits/sakura_banner.webp',
+      TavernPortraitImage.sakuraBannerAnimated,
     );
     expect(
       PortraitMediaTypeExt.inferFromUrl(

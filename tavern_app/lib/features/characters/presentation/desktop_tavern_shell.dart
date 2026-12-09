@@ -501,17 +501,27 @@ class _DesktopCinemaBackdrop extends StatelessWidget {
             : PortraitMediaMeta(mediaUrl: cleanCustom))
         : null;
     final isDynamic = PortraitMediaTypeExt.inferFromUrl(source).isDynamic;
+    final useWideDynamicStage =
+        TavernPortraitImage.isBuiltInPortraitDynamic(source);
 
-    Widget bgMedia = TavernPortraitImage(
-      source: source,
-      portraitMeta: meta,
-      enableVideo: true,
-      enableLive2d: true,
-      interactive: false,
-      maxDecodeWidth: isDynamic ? null : 1920,
-      alignment: hasCustom ? Alignment.center : preset.wallpaperAlignment,
-      fit: BoxFit.cover,
-    );
+    Widget bgMedia = useWideDynamicStage
+        ? WideDynamicPortraitStage(
+            animatedSource: source,
+            portraitAlignment: const Alignment(-0.04, 0.0),
+            parallax: parallax,
+            blurSigma: 26.0,
+            backdropDim: tokens.isDark ? 0.28 : 0.10,
+          )
+        : TavernPortraitImage(
+            source: source,
+            portraitMeta: meta,
+            enableVideo: true,
+            enableLive2d: true,
+            interactive: false,
+            maxDecodeWidth: isDynamic ? null : 1920,
+            alignment: hasCustom ? Alignment.center : preset.wallpaperAlignment,
+            fit: BoxFit.cover,
+          );
 
     if (enableBreathing && !isDynamic) {
       bgMedia = LivingPortraitMotion(
@@ -522,15 +532,17 @@ class _DesktopCinemaBackdrop extends StatelessWidget {
       );
     }
 
-    bgMedia = AnimatedContainer(
-      duration: const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-      transform: Matrix4.identity()
-        ..translateByDouble(-parallax.dx * 10.0, -parallax.dy * 7.0, 0.0, 1.0)
-        ..scaleByDouble(1.038, 1.038, 1.0, 1.0),
-      transformAlignment: Alignment.center,
-      child: bgMedia,
-    );
+    if (!useWideDynamicStage) {
+      bgMedia = AnimatedContainer(
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+        transform: Matrix4.identity()
+          ..translateByDouble(-parallax.dx * 10.0, -parallax.dy * 7.0, 0.0, 1.0)
+          ..scaleByDouble(1.038, 1.038, 1.0, 1.0),
+        transformAlignment: Alignment.center,
+        child: bgMedia,
+      );
+    }
 
     final veilAlphaTop = tokens.isDark
         ? (dimOpacity * 0.65).clamp(0.24, 0.72)

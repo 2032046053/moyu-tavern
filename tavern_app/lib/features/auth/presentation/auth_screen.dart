@@ -1346,19 +1346,30 @@ class _CinemaStageBackdrop extends StatelessWidget {
         : (mq.size.width * mq.devicePixelRatio).round().clamp(1280, 1920);
     final isDynamic =
         scene.isDynamic || PortraitMediaTypeExt.inferFromUrl(scene.assetPath).isDynamic;
+    final useWideDynamicStage =
+        isWideWeb && TavernPortraitImage.isBuiltInPortraitDynamic(scene.assetPath);
 
     Widget stageMedia = AnimatedSwitcher(
       duration: const Duration(milliseconds: 700),
       switchInCurve: Curves.easeOutCubic,
       switchOutCurve: Curves.easeInCubic,
       child: SizedBox.expand(
-        key: ValueKey('stage_img_${scene.id}'),
-        child: TavernPortraitImage(
-          source: scene.assetPath,
-          maxDecodeWidth: isDynamic ? null : decodeW,
-          alignment: scene.alignment,
-          fit: BoxFit.cover,
-        ),
+        key: ValueKey('stage_img_${scene.id}_wide_$useWideDynamicStage'),
+        child: useWideDynamicStage
+            ? WideDynamicPortraitStage(
+                animatedSource: scene.assetPath,
+                backdropSource: scene.avatarAsset,
+                portraitAlignment: const Alignment(-0.08, 0.0),
+                parallax: parallax,
+                blurSigma: 28.0,
+                backdropDim: 0.22,
+              )
+            : TavernPortraitImage(
+                source: scene.assetPath,
+                maxDecodeWidth: isDynamic ? null : decodeW,
+                alignment: scene.alignment,
+                fit: BoxFit.cover,
+              ),
       ),
     );
 
@@ -1371,8 +1382,8 @@ class _CinemaStageBackdrop extends StatelessWidget {
       );
     }
 
-    // 桌面端鼠标轻柔 3D 视差平移（放大 1.045 倍确保四周不露黑边）
-    if (isWideWeb) {
+    // 桌面端鼠标轻柔 3D 视差平移（双层景深舞台内部已自带分层视差，此处仅作用于横版全屏场景）
+    if (isWideWeb && !useWideDynamicStage) {
       stageMedia = AnimatedContainer(
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
@@ -1389,11 +1400,11 @@ class _CinemaStageBackdrop extends StatelessWidget {
       children: [
         const ColoredBox(color: Color(0xFF0A0B14)),
 
-        // 1. 高清 1080P / 动态 WebP 舞台底图
+        // 1. 高清 1080P / 双层景深动态 WebP 舞台底图
         RepaintBoundary(child: ClipRect(child: stageMedia)),
 
         // 2. 分端定向影院级渐隐遮罩：
-        //    - 电脑端：左侧大片区域极度通透以展现壁纸震撼感，仅左底与右侧登录区做柔和深影聚光
+        //    - 电脑端：双层动态立绘模式下中央 C 位极度通透不发灰，仅左右两侧柔和托底文案与登录卡片
         //    - 手机端：顶部清透完整露脸，中下部丝滑衔接登录卡片
         IgnorePointer(
           child: DecoratedBox(
@@ -1402,13 +1413,22 @@ class _CinemaStageBackdrop extends StatelessWidget {
                   ? LinearGradient(
                       begin: Alignment.centerLeft,
                       end: Alignment.centerRight,
-                      stops: const [0.0, 0.45, 0.72, 1.0],
-                      colors: [
-                        const Color(0xFF0A0B16).withOpacityCompat(0.42),
-                        const Color(0xFF0A0B16).withOpacityCompat(0.18),
-                        const Color(0xFF0A0B16).withOpacityCompat(0.56),
-                        const Color(0xFF0A0B16).withOpacityCompat(0.82),
-                      ],
+                      stops: useWideDynamicStage
+                          ? const [0.0, 0.26, 0.62, 1.0]
+                          : const [0.0, 0.45, 0.72, 1.0],
+                      colors: useWideDynamicStage
+                          ? [
+                              const Color(0xFF0E0B18).withOpacityCompat(0.46),
+                              const Color(0xFF0E0B18).withOpacityCompat(0.04),
+                              const Color(0xFF0E0B18).withOpacityCompat(0.16),
+                              const Color(0xFF0E0B18).withOpacityCompat(0.66),
+                            ]
+                          : [
+                              const Color(0xFF0A0B16).withOpacityCompat(0.42),
+                              const Color(0xFF0A0B16).withOpacityCompat(0.18),
+                              const Color(0xFF0A0B16).withOpacityCompat(0.56),
+                              const Color(0xFF0A0B16).withOpacityCompat(0.82),
+                            ],
                     )
                   : LinearGradient(
                       begin: Alignment.topCenter,
@@ -1515,7 +1535,7 @@ class _BrandEmblem extends StatelessWidget {
       child: Image.asset(
         imageAsset,
         fit: BoxFit.cover,
-        filterQuality: FilterQuality.medium,
+        filterQuality: FilterQuality.high,
       ),
     );
   }
@@ -1731,7 +1751,7 @@ class _DesktopSceneThumbState extends State<_DesktopSceneThumb> {
               TavernPortraitImage(
                 source: s.isDynamic ? s.avatarAsset : s.assetPath,
                 enableAnimation: false,
-                maxDecodeWidth: 360,
+                maxDecodeWidth: 480,
                 alignment: s.alignment,
               ),
               DecoratedBox(

@@ -302,7 +302,7 @@ extension TavernThemePresetMeta on TavernThemePreset {
 
   /// 装扮卡片/侧边栏主视觉头图（优先展现主题专属角色或高清场景）
   String get bannerAsset => switch (this) {
-        TavernThemePreset.bilibiliSakura => 'assets/portraits/sakura_banner.webp',
+        TavernThemePreset.bilibiliSakura => 'assets/portraits/sakura_banner_hd.webp',
         TavernThemePreset.sweetMaid => 'assets/portraits/sweet_maid.jpg',
         TavernThemePreset.snowFox => 'assets/portraits/snow_fox.jpg',
         TavernThemePreset.peachSprite => 'assets/portraits/peach_sprite.jpg',
@@ -540,8 +540,10 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
       String? migrateBg(String? raw, String spKey) {
         final clean = raw?.trim();
         if (clean == null || clean.isEmpty) return null;
-        if (clean == 'assets/portraits/sakura_banner.jpg') {
-          const upgraded = 'assets/portraits/sakura_banner.webp';
+        if (clean == 'assets/portraits/sakura_banner.jpg' ||
+            clean == 'assets/portraits/sakura_banner.webp' ||
+            clean == 'assets/portraits/sakura_banner_hd.jpg') {
+          const upgraded = 'assets/portraits/sakura_banner_hd.webp';
           sp.setString(spKey, upgraded);
           return upgraded;
         }
@@ -585,8 +587,10 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
           for (final entry in decoded.entries) {
             final k = entry.key.toString().trim();
             var v = entry.value.toString().trim();
-            if (v == 'assets/portraits/sakura_banner.jpg') {
-              v = 'assets/portraits/sakura_banner.webp';
+            if (v == 'assets/portraits/sakura_banner.jpg' ||
+                v == 'assets/portraits/sakura_banner.webp' ||
+                v == 'assets/portraits/sakura_banner_hd.jpg') {
+              v = 'assets/portraits/sakura_banner_hd.webp';
               mapMigrated = true;
             }
             if (k.isNotEmpty && v.isNotEmpty) {

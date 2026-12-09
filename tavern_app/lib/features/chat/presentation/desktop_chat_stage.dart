@@ -472,21 +472,30 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
             : PortraitMediaMeta(mediaUrl: cleanCustom))
         : null;
     final isDynamic = PortraitMediaTypeExt.inferFromUrl(source).isDynamic;
+    final useWideDynamicStage =
+        TavernPortraitImage.isBuiltInPortraitDynamic(source);
 
     if (!hasCustom && !tokens.hasHomeHeroBanner) {
       return ColoredBox(color: tokens.scaffoldBg);
     }
 
-    Widget bg = TavernPortraitImage(
-      source: source,
-      portraitMeta: meta,
-      enableVideo: true,
-      enableLive2d: false,
-      interactive: false,
-      maxDecodeWidth: isDynamic ? null : 1920,
-      alignment: hasCustom ? Alignment.center : preset.wallpaperAlignment,
-      fit: BoxFit.cover,
-    );
+    Widget bg = useWideDynamicStage
+        ? WideDynamicPortraitStage(
+            animatedSource: source,
+            portraitAlignment: const Alignment(0.0, 0.0),
+            blurSigma: 26.0,
+            backdropDim: tokens.isDark ? 0.28 : 0.12,
+          )
+        : TavernPortraitImage(
+            source: source,
+            portraitMeta: meta,
+            enableVideo: true,
+            enableLive2d: false,
+            interactive: false,
+            maxDecodeWidth: isDynamic ? null : 1920,
+            alignment: hasCustom ? Alignment.center : preset.wallpaperAlignment,
+            fit: BoxFit.cover,
+          );
 
     if (enableBreathing && !isDynamic) {
       bg = LivingPortraitMotion(

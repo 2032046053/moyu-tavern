@@ -9,6 +9,7 @@ import 'package:tavern_app/features/characters/presentation/character_shelf_scre
 import 'package:tavern_app/features/chat/presentation/chat_screen.dart';
 import 'package:tavern_app/features/settings/presentation/app_settings_screen.dart';
 import 'package:tavern_app/features/wallet/presentation/wallet_screen.dart';
+import 'package:tavern_app/shared/widgets/tavern_portrait_image.dart';
 
 void main() {
   group('桌面端剧场版与手机端App布局分离及共享状态测试', () {
@@ -189,6 +190,13 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
       expect(find.textContaining('密码'), findsWidgets);
+      expect(tester.takeException(), isNull);
+
+      // 3. 切换至「星野 奏」动态立绘剧幕 -> 电脑宽屏自动启用 WideDynamicPortraitStage 双层超清舞台
+      await tester.tap(find.text('星野 奏'));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.byType(WideDynamicPortraitStage), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
