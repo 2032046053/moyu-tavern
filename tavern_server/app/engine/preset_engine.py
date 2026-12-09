@@ -464,6 +464,54 @@ def normalize_prompts(raw: Any) -> List[Dict[str, Any]]:
     return normalized
 
 
+def _as_bool(value: Any, default: bool = True) -> bool:
+    """宽松解析布尔值（兼容 "false" / 0 / null 等第三方导出写法）。"""
+    if value is None:
+        return default
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("false", "0", "no", "off", ""):
+            return False
+        return True
+    return bool(value)
+
+
+def _as_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _pick_order_entries(prompt_order_raw: Any) -> List[Dict[str, Any]]:
+    """选取 SillyTavern prompt_order 中真正生效的那一组编排。
+
+    ST 全局策略固定使用 character_id=100001；character_id 可能被导出为字符串；
+    若 100001 不存在或为空，则取条目最多的一组（避开仅含少量占位的 100000）。
+    """
+    blocks = [prompt_order_raw] if isinstance(prompt_order_raw, dict) else prompt_order_raw
+    if not isinstance(blocks, list):
+        return []
+    candidates: List[Tuple[str, List[Dict[str, Any]]]] = []
+    for blk in blocks:
+        if not isinstance(blk, dict) or not isinstance(blk.get("order"), list):
+            continue
+        items: List[Dict[str, Any]] = []
+        for x in blk["order"]:
+            if isinstance(x, str) and x.strip():
+                items.append({"identifier": x.strip(), "enabled": True})
+            elif isinstance(x, dict):
+                items.append(x)
+        if items:
+            candidates.append((str(blk.get("character_id", "")).strip(), items))
+    if not candidates:
+        return []
+    for cid, items in candidates:
+        if cid == "100001":
+            return items
+    return max(candidates, key=lambda c: len(c[1]))[1]
+
+
 def parse_imported_preset_json(
     raw_text: str,
     fallback_name: str = "导入预设",
@@ -511,22 +559,7 @@ def parse_imported_preset_json(
         raise ValueError("未在 JSON 中找到有效的 prompts 列表")
 
     # 2. 判断是否为 SillyTavern 格式（存在 prompt_order 或 marker 字段）
-    prompt_order_raw = data.get("prompt_order")
-    order_entries: List[Dict[str, Any]] = []
-    if isinstance(prompt_order_raw, list) and prompt_order_raw:
-        # 优先取 character_id == 100001（ST 默认全局顺序），否则取最后一项
-        chosen = None
-        for blk in prompt_order_raw:
-            if isinstance(blk, dict) and blk.get("character_id") == 100001:
-                chosen = blk
-                break
-        if chosen is None:
-            for blk in reversed(prompt_order_raw):
-                if isinstance(blk, dict) and isinstance(blk.get("order"), list):
-                    chosen = blk
-                    break
-        if chosen and isinstance(chosen.get("order"), list):
-            order_entries = [x for x in chosen["order"] if isinstance(x, dict)]
+    order_entries = _pick_order_entries(data.get("prompt_order"))
 
     by_ident: Dict[str, Dict[str, Any]] = {}
     for idx, p in enumerate(raw_prompts):
@@ -555,7 +588,7 @@ def parse_imported_preset_json(
                 "identifier": mapped_id,
                 "name": mapped_name,
                 "role": "system",
-                "enabled": enabled_override if enabled_override is not None else (p.get("enabled") is not False),
+                "enabled": enabled_override if enabled_override is not None else _as_bool(p.get("enabled")),
                 "is_slot": True,
                 "injection_position": 1 if mapped_id == "world_info_after" else 0,
                 "injection_depth": 1 if mapped_id == "world_info_after" else 0,
@@ -567,15 +600,15 @@ def parse_imported_preset_json(
         if is_marker and not content.strip() and raw_ident not in SLOT_IDENTIFIERS:
             return None
 
-        enabled = enabled_override if enabled_override is not None else (p.get("enabled") is not False)
+        enabled = enabled_override if enabled_override is not None else _as_bool(p.get("enabled"))
         return {
             "identifier": raw_ident or f"entry_{len(converted)}",
             "name": str(p.get("name") or raw_ident or f"条目 {len(converted) + 1}").strip(),
             "role": str(p.get("role") or "system").strip().lower(),
             "enabled": enabled,
             "is_slot": bool(p.get("is_slot", False)) or (raw_ident in SLOT_IDENTIFIERS),
-            "injection_position": int(p.get("injection_position", 0) or 0),
-            "injection_depth": int(p.get("injection_depth", 0) or 0),
+            "injection_position": _as_int(p.get("injection_position"), 0),
+            "injection_depth": _as_int(p.get("injection_depth"), 0),
             "content": content,
         }
 
@@ -586,14 +619,15 @@ def parse_imported_preset_json(
             if not ident or ident not in by_ident:
                 continue
             used_idents.add(ident)
-            c = _convert_one(by_ident[ident], enabled_override=bool(o.get("enabled", True)))
+            c = _convert_one(by_ident[ident], enabled_override=_as_bool(o.get("enabled"), True))
             if c:
                 converted.append(c)
-        # 补充未在 order 中列出但启用的条目
+        # 未出现在 prompt_order 中的条目在 SillyTavern 里属于「未编排 / 未启用」的备选库，
+        # 必须默认关闭（仅保留在列表末尾供用户手动开启），否则会把大量无关规则灌进每轮对话。
         for ident, p in by_ident.items():
             if ident in used_idents:
                 continue
-            c = _convert_one(p)
+            c = _convert_one(p, enabled_override=False)
             if c:
                 converted.append(c)
     else:
@@ -603,6 +637,11 @@ def parse_imported_preset_json(
             c = _convert_one(p)
             if c:
                 converted.append(c)
+
+    # 历史对话插槽是对话主体，不允许被关闭，否则整段聊天记录会丢失。
+    for p in converted:
+        if p["identifier"] == "chat_history":
+            p["enabled"] = True
 
     # 自动补齐状态栏协议与动态状态插槽（若导入的 ST 预设中没有）
     existing_ids = {p["identifier"] for p in converted}

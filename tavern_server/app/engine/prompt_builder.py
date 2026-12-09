@@ -206,7 +206,12 @@ def build_tavern_messages(
     depth_injections: List[tuple[int, int, str, str]] = []
 
     seen_history_slot = False
+    # ST 预设的 {{setvar}}/{{getvar}} 按条目编排顺序求值，同一次组装共享变量表
+    variables: Dict[str, str] = {}
     for idx, entry in enumerate(prompts):
+        if str(entry.get("identifier") or "") == "chat_history":
+            seen_history_slot = True  # 历史插槽不可关闭，防止前后置条目错位
+            continue
         if not entry.get("enabled", True):
             continue
 
@@ -247,6 +252,7 @@ def build_tavern_messages(
                 user_name,
                 persona=user_persona,
                 dynamic=seen_history_slot or inj_pos == 1,
+                variables=variables,
                 **macro_context,
             )
 

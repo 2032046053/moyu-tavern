@@ -18,9 +18,68 @@ _MACRO_RE = re.compile(
 _DICE_RE = re.compile(r"(\d{1,2})d(\d{1,5})([+-]\d{1,6})?", re.IGNORECASE)
 
 
+_ST_COMMENT_RE = re.compile(r"\{\{\s*//[\s\S]*?\}\}")
+_ST_VAR_RE = re.compile(
+    r"\{\{\s*(setvar|addvar|incvar|decvar|getvar|setglobalvar|addglobalvar|incglobalvar|decglobalvar|getglobalvar)\s*::([^{}]*?)\}\}",
+    re.IGNORECASE,
+)
+_ST_TRIM_RE = re.compile(r"(?:[ \t]*\r?\n)*[ \t]*\{\{\s*trim\s*\}\}[ \t]*(?:\r?\n[ \t]*)*", re.IGNORECASE)
+_ST_SIMPLE_RE = re.compile(r"\{\{\s*(newline|noop)\s*\}\}", re.IGNORECASE)
+
+
+def _to_number(value: Any) -> Optional[float]:
+    try:
+        return float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _format_number(value: float) -> str:
+    return str(int(value)) if value == int(value) else str(value)
+
+
+def expand_st_macros(text: str, variables: Optional[Dict[str, str]] = None) -> str:
+    """展开 SillyTavern 预设常用的无状态/变量宏：
+    - `{{// 注释}}` 整段移除，避免作者备注被当成规则发给模型；
+    - `{{setvar::名::值}}` / `{{addvar}}` / `{{incvar}}` / `{{decvar}}` 及 global 版本：写入变量并输出空串；
+    - `{{getvar::名}}` / `{{getglobalvar::名}}`：读取变量（未定义为空串）；
+    - `{{trim}}`（吞掉两侧换行）、`{{newline}}`、`{{noop}}`。
+    变量按调用顺序逐条求值，调用方应在同一次组装内复用同一个 variables 字典。
+    """
+    if not text or "{{" not in text:
+        return text or ""
+    store = variables if variables is not None else {}
+    text = _ST_COMMENT_RE.sub("", text)
+
+    def var_replace(match: re.Match) -> str:
+        op = match.group(1).lower()
+        scope = "g:" if "global" in op else "l:"
+        base = op.replace("global", "")
+        name, _sep, value = match.group(2).partition("::")
+        key = scope + name.strip()
+        if base == "getvar":
+            return str(store.get(key, ""))
+        if base == "setvar":
+            store[key] = value
+        elif base == "addvar":
+            current = store.get(key, "")
+            a, b = _to_number(current), _to_number(value)
+            store[key] = _format_number(a + b) if a is not None and b is not None else str(current) + value
+        elif base in ("incvar", "decvar"):
+            current = _to_number(store.get(key, 0)) or 0.0
+            store[key] = _format_number(current + (1 if base == "incvar" else -1))
+        return ""
+
+    text = _ST_VAR_RE.sub(var_replace, text)
+    text = _ST_TRIM_RE.sub("", text)
+    return _ST_SIMPLE_RE.sub(lambda m: "\n" if m.group(1).lower() == "newline" else "", text)
+
+
 def expand_macros(text: str, char_name: str, user_name: str, *,
-                  persona: Optional[str] = None, dynamic: bool = False, description=None, scenario=None, anchor=None, idle_seconds=None) -> str:
+                  persona: Optional[str] = None, dynamic: bool = False, description=None, scenario=None, anchor=None, idle_seconds=None,
+                  variables: Optional[Dict[str, str]] = None) -> str:
     """静态设定只展开固定值，实时宏在动态注入位置展开。"""
+    text = expand_st_macros(text, variables)
     fixed = {"char": char_name, "bot": char_name, "user": user_name}
     if persona is not None:
         fixed["persona"] = persona
