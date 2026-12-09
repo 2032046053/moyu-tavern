@@ -62,8 +62,12 @@ class _SafeGZipMiddleware:
             return
 
         path = scope.get("path") or ""
-        # SSE 流式订阅与二进制上传目录直通，零额外内存缓冲
-        if path.startswith("/api/tasks/") or path.startswith("/uploads/"):
+        # SSE 流式订阅与二进制媒体目录直通，零额外内存缓冲
+        if (
+            path.startswith("/api/tasks/")
+            or path.startswith("/uploads/")
+            or path.startswith("/admin/themes/")
+        ):
             await self.app(scope, receive, send)
             return
 
@@ -353,8 +357,19 @@ def create_app() -> FastAPI:
     # 独立网页版馆长管理后台（/admin）与统一站点图标，必须在 SPA 通配路由之前注册
     admin_ui_dir = Path(__file__).resolve().parent / "admin_ui"
     admin_html = admin_ui_dir / "index.html"
+    admin_themes_dir = admin_ui_dir / "themes"
     app_favicon = admin_ui_dir / "favicon.png"
     prince_favicon = admin_ui_dir / "favicon_prince.jpg"
+
+    if admin_themes_dir.is_dir():
+        app.mount(
+            "/admin/themes",
+            _CachedStaticFiles(
+                directory=str(admin_themes_dir),
+                cache_control="public, max-age=2592000, immutable",
+            ),
+            name="admin_themes",
+        )
 
     _icon_no_cache_headers = {
         "Cache-Control": "no-cache, must-revalidate",
@@ -443,7 +458,7 @@ def create_app() -> FastAPI:
     @app.get("/admin", include_in_schema=False)
     @app.get("/admin/", include_in_schema=False)
     def serve_admin_console():
-        return FileResponse(str(admin_html))
+        return FileResponse(str(admin_html), headers=_icon_no_cache_headers)
 
     # 若存在编译好的 Flutter Web 静态产物，则在根域名直接提供网页版访问！
     web_dist = Path(__file__).resolve().parent.parent / "static_web"

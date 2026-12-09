@@ -12,31 +12,229 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <style>
     :root {
-      --bg-base: #0d0f17;
-      --bg-panel: #151926;
-      --bg-card: #1b2032;
-      --bg-hover: #232a42;
-      --bg-input: #101420;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(251, 114, 153, 0.38);
+      --bg-base: #0c0e18;
+      --bg-panel: rgba(18, 22, 38, 0.72);
+      --bg-panel-solid: #161b2e;
+      --bg-card: rgba(27, 33, 56, 0.66);
+      --bg-hover: rgba(255, 255, 255, 0.08);
+      --bg-input: rgba(11, 14, 26, 0.74);
+      --bg-sidebar: rgba(14, 18, 32, 0.78);
+      --bg-topbar: rgba(16, 20, 36, 0.72);
+      --bg-table-head: rgba(255, 255, 255, 0.045);
+      --bg-table-hover: rgba(255, 255, 255, 0.04);
+      --border: rgba(255, 255, 255, 0.13);
+      --border-soft: rgba(255, 255, 255, 0.07);
+      --border-strong: rgba(251, 114, 153, 0.48);
       --primary: #fb7299;
-      --primary-hover: #ff85a7;
-      --primary-soft: rgba(251, 114, 153, 0.14);
-      --accent: #7c6cff;
-      --accent-soft: rgba(124, 108, 255, 0.16);
+      --primary-end: #9d7bff;
+      --primary-hover: #ff8aad;
+      --primary-soft: rgba(251, 114, 153, 0.18);
+      --accent: #8b7cff;
+      --accent-text: #cbc4ff;
+      --accent-soft: rgba(139, 124, 255, 0.18);
       --success: #2ecc71;
-      --success-soft: rgba(46, 204, 113, 0.15);
+      --success-text: #62eba0;
+      --success-soft: rgba(46, 204, 113, 0.18);
       --warning: #f39c12;
-      --warning-soft: rgba(243, 156, 18, 0.16);
+      --warning-text: #ffc564;
+      --warning-soft: rgba(243, 156, 18, 0.18);
       --danger: #ff5c6c;
-      --danger-soft: rgba(255, 92, 108, 0.15);
-      --text-main: #f3f5fb;
-      --text-sub: #9aa3ba;
-      --text-muted: #677189;
-      --radius-lg: 16px;
-      --radius-md: 11px;
-      --radius-sm: 8px;
-      --shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
+      --danger-text: #ff929d;
+      --danger-soft: rgba(255, 92, 108, 0.18);
+      --info-text: #6eb3ff;
+      --info-soft: rgba(59, 130, 246, 0.18);
+      --pink-text: #ff85a7;
+      --pink-soft: rgba(251, 114, 153, 0.18);
+      --text-main: #f6f7fd;
+      --text-sub: #b4bdd6;
+      --text-muted: #8490ad;
+      --radius-xl: 22px;
+      --radius-lg: 18px;
+      --radius-md: 13px;
+      --radius-sm: 9px;
+      --shadow: 0 20px 54px rgba(4, 6, 16, 0.48);
+      --shadow-soft: 0 10px 30px rgba(4, 6, 16, 0.28);
+      --glass-blur: 16px;
+      --wall-veil-color: 10, 12, 24;
+      --wall-veil-alpha: 0.56;
+      --hero-gradient: linear-gradient(120deg, rgba(16, 18, 36, 0.88) 0%, rgba(28, 24, 58, 0.62) 55%, rgba(251, 114, 153, 0.16) 100%);
+      --btn-ghost-bg: rgba(255, 255, 255, 0.08);
+      --btn-ghost-hover: rgba(255, 255, 255, 0.16);
+      --modal-backdrop: rgba(6, 8, 18, 0.68);
+      --modal-footer-bg: rgba(0, 0, 0, 0.22);
+      --toast-bg: rgba(24, 29, 48, 0.94);
+    }
+
+    /* ── 主题 1：月夜酒馆 · 墨紫星穹（默认暗色旗舰） ── */
+    :root[data-theme="moonlit_tavern"] {
+      --bg-base: #0d0e1a;
+      --primary: #b48cff;
+      --primary-end: #fb7299;
+      --primary-soft: rgba(180, 140, 255, 0.20);
+      --border-strong: rgba(180, 140, 255, 0.52);
+      --accent: #72d6ff;
+      --accent-text: #a5e6ff;
+      --accent-soft: rgba(114, 214, 255, 0.16);
+      --wall-veil-color: 12, 13, 28;
+      --hero-gradient: linear-gradient(120deg, rgba(14, 15, 32, 0.90) 0%, rgba(36, 26, 68, 0.64) 56%, rgba(180, 140, 255, 0.16) 100%);
+    }
+
+    /* ── 主题 2：樱落花窗 · 浅粉璃光（清新亮色二次元） ── */
+    :root[data-theme="sakura_window"] {
+      --bg-base: #fff4f7;
+      --bg-panel: rgba(255, 251, 253, 0.80);
+      --bg-panel-solid: #fff9fb;
+      --bg-card: rgba(255, 255, 255, 0.82);
+      --bg-hover: rgba(251, 114, 153, 0.10);
+      --bg-input: rgba(255, 255, 255, 0.88);
+      --bg-sidebar: rgba(255, 248, 251, 0.84);
+      --bg-topbar: rgba(255, 250, 252, 0.82);
+      --bg-table-head: rgba(251, 114, 153, 0.08);
+      --bg-table-hover: rgba(251, 114, 153, 0.06);
+      --border: rgba(226, 135, 163, 0.28);
+      --border-soft: rgba(226, 135, 163, 0.16);
+      --border-strong: rgba(240, 88, 136, 0.48);
+      --primary: #e85583;
+      --primary-end: #ff8fb1;
+      --primary-hover: #f26894;
+      --primary-soft: rgba(232, 85, 131, 0.14);
+      --accent: #3c8dad;
+      --accent-text: #1f6b8a;
+      --accent-soft: rgba(60, 141, 173, 0.14);
+      --success: #169c57;
+      --success-text: #117d45;
+      --success-soft: rgba(22, 156, 87, 0.14);
+      --warning: #d4820a;
+      --warning-text: #a86200;
+      --warning-soft: rgba(212, 130, 10, 0.15);
+      --danger: #dc3a52;
+      --danger-text: #b8223a;
+      --danger-soft: rgba(220, 58, 82, 0.13);
+      --info-text: #1c62d4;
+      --info-soft: rgba(28, 98, 212, 0.13);
+      --pink-text: #c93469;
+      --pink-soft: rgba(232, 85, 131, 0.14);
+      --text-main: #2a1d28;
+      --text-sub: #654f60;
+      --text-muted: #8b7486;
+      --shadow: 0 20px 50px rgba(176, 82, 118, 0.18);
+      --shadow-soft: 0 10px 26px rgba(176, 82, 118, 0.11);
+      --wall-veil-color: 255, 245, 248;
+      --hero-gradient: linear-gradient(120deg, rgba(255, 246, 250, 0.92) 0%, rgba(255, 236, 244, 0.72) 56%, rgba(255, 255, 255, 0.25) 100%);
+      --btn-ghost-bg: rgba(232, 85, 131, 0.08);
+      --btn-ghost-hover: rgba(232, 85, 131, 0.16);
+      --modal-backdrop: rgba(58, 30, 44, 0.42);
+      --modal-footer-bg: rgba(232, 85, 131, 0.06);
+      --toast-bg: rgba(255, 252, 254, 0.96);
+    }
+
+    /* ── 主题 3：霓虹幻夜 · 赛博电光（极客暗色） ── */
+    :root[data-theme="cyber_neon"] {
+      --bg-base: #090814;
+      --bg-panel: rgba(16, 13, 34, 0.74);
+      --bg-panel-solid: #141129;
+      --bg-card: rgba(26, 20, 52, 0.68);
+      --bg-sidebar: rgba(12, 10, 28, 0.80);
+      --bg-topbar: rgba(15, 12, 34, 0.74);
+      --primary: #ff3e9d;
+      --primary-end: #00e5ff;
+      --primary-soft: rgba(255, 62, 157, 0.20);
+      --border: rgba(0, 229, 255, 0.20);
+      --border-strong: rgba(255, 62, 157, 0.56);
+      --accent: #00e5ff;
+      --accent-text: #7ef2ff;
+      --accent-soft: rgba(0, 229, 255, 0.15);
+      --wall-veil-color: 10, 7, 24;
+      --hero-gradient: linear-gradient(120deg, rgba(12, 8, 28, 0.90) 0%, rgba(44, 14, 62, 0.64) 55%, rgba(0, 229, 255, 0.18) 100%);
+    }
+
+    /* ── 主题 4：晴空海道 · 夏日清蓝（通透亮色新海诚风） ── */
+    :root[data-theme="azure_crossing"] {
+      --bg-base: #eef7ff;
+      --bg-panel: rgba(248, 252, 255, 0.80);
+      --bg-panel-solid: #f7fbff;
+      --bg-card: rgba(255, 255, 255, 0.84);
+      --bg-hover: rgba(34, 142, 232, 0.10);
+      --bg-input: rgba(255, 255, 255, 0.90);
+      --bg-sidebar: rgba(244, 250, 255, 0.85);
+      --bg-topbar: rgba(246, 251, 255, 0.82);
+      --bg-table-head: rgba(34, 142, 232, 0.08);
+      --bg-table-hover: rgba(34, 142, 232, 0.055);
+      --border: rgba(84, 156, 218, 0.28);
+      --border-soft: rgba(84, 156, 218, 0.16);
+      --border-strong: rgba(29, 134, 226, 0.50);
+      --primary: #1c82e0;
+      --primary-end: #4dc0ff;
+      --primary-hover: #2d91ec;
+      --primary-soft: rgba(28, 130, 224, 0.14);
+      --accent: #0097a7;
+      --accent-text: #007280;
+      --accent-soft: rgba(0, 151, 167, 0.14);
+      --success: #169c57;
+      --success-text: #0e7c44;
+      --success-soft: rgba(22, 156, 87, 0.14);
+      --warning: #d68107;
+      --warning-text: #a15e00;
+      --warning-soft: rgba(214, 129, 7, 0.15);
+      --danger: #dc3a52;
+      --danger-text: #b8223a;
+      --danger-soft: rgba(220, 58, 82, 0.13);
+      --info-text: #1361c8;
+      --info-soft: rgba(19, 97, 200, 0.13);
+      --pink-text: #c93469;
+      --pink-soft: rgba(232, 85, 131, 0.14);
+      --text-main: #13283d;
+      --text-sub: #47627d;
+      --text-muted: #6c859e;
+      --shadow: 0 20px 50px rgba(24, 96, 162, 0.16);
+      --shadow-soft: 0 10px 26px rgba(24, 96, 162, 0.10);
+      --wall-veil-color: 238, 247, 255;
+      --hero-gradient: linear-gradient(120deg, rgba(244, 250, 255, 0.92) 0%, rgba(225, 242, 255, 0.72) 56%, rgba(255, 255, 255, 0.22) 100%);
+      --btn-ghost-bg: rgba(28, 130, 224, 0.08);
+      --btn-ghost-hover: rgba(28, 130, 224, 0.16);
+      --modal-backdrop: rgba(16, 40, 68, 0.42);
+      --modal-footer-bg: rgba(28, 130, 224, 0.06);
+      --toast-bg: rgba(250, 253, 255, 0.96);
+    }
+
+    /* ── 主题 5：暮色余晖 · 落霞鎏金（暖色黄昏暗调） ── */
+    :root[data-theme="sunset_shore"] {
+      --bg-base: #13111f;
+      --bg-panel: rgba(24, 20, 38, 0.74);
+      --bg-panel-solid: #1b172c;
+      --bg-card: rgba(36, 28, 54, 0.66);
+      --bg-sidebar: rgba(19, 16, 32, 0.80);
+      --bg-topbar: rgba(22, 18, 36, 0.74);
+      --primary: #ff8e53;
+      --primary-end: #ff5e8e;
+      --primary-soft: rgba(255, 142, 83, 0.20);
+      --border: rgba(255, 182, 132, 0.20);
+      --border-strong: rgba(255, 142, 83, 0.54);
+      --accent: #f6c453;
+      --accent-text: #ffe094;
+      --accent-soft: rgba(246, 196, 83, 0.16);
+      --wall-veil-color: 18, 14, 30;
+      --hero-gradient: linear-gradient(120deg, rgba(22, 17, 38, 0.90) 0%, rgba(62, 34, 52, 0.64) 55%, rgba(255, 168, 92, 0.18) 100%);
+    }
+
+    /* ── 主题 6：星尘铁塔 · 仲夏微夜（文艺深蓝高对比） ── */
+    :root[data-theme="starry_tower"] {
+      --bg-base: #0b111e;
+      --bg-panel: rgba(15, 23, 40, 0.76);
+      --bg-panel-solid: #121c30;
+      --bg-card: rgba(23, 35, 58, 0.68);
+      --bg-sidebar: rgba(12, 19, 34, 0.82);
+      --bg-topbar: rgba(14, 22, 38, 0.76);
+      --primary: #60a5fa;
+      --primary-end: #a78bfa;
+      --primary-soft: rgba(96, 165, 250, 0.20);
+      --border: rgba(148, 197, 255, 0.18);
+      --border-strong: rgba(96, 165, 250, 0.52);
+      --accent: #f7c873;
+      --accent-text: #fde2a8;
+      --accent-soft: rgba(247, 200, 115, 0.16);
+      --wall-veil-color: 9, 15, 28;
+      --hero-gradient: linear-gradient(120deg, rgba(10, 18, 34, 0.90) 0%, rgba(22, 36, 62, 0.66) 56%, rgba(247, 200, 115, 0.16) 100%);
     }
 
     * {
@@ -45,14 +243,61 @@
       padding: 0;
     }
 
+    ::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--border);
+      border-radius: 999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--primary);
+    }
+
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-      background: radial-gradient(circle at 12% 0%, rgba(251, 114, 153, 0.12), transparent 36%),
-                  radial-gradient(circle at 88% 8%, rgba(124, 108, 255, 0.12), transparent 38%),
-                  var(--bg-base);
+      background-color: var(--bg-base);
       color: var(--text-main);
       min-height: 100vh;
       line-height: 1.5;
+      overflow-x: hidden;
+      transition: color 0.25s ease, background-color 0.25s ease;
+    }
+
+    /* ───────── 全屏二次元壁纸舞台 & 氛围粒子 ───────── */
+    #bg-wallpaper-stage {
+      position: fixed;
+      inset: 0;
+      z-index: -3;
+      background-size: cover;
+      background-position: center center;
+      background-repeat: no-repeat;
+      transform: scale(1.015);
+      transition: background-image 0.45s ease-in-out, opacity 0.35s ease;
+    }
+
+    #bg-wallpaper-veil {
+      position: fixed;
+      inset: 0;
+      z-index: -2;
+      background:
+        radial-gradient(circle at 14% 12%, var(--primary-soft), transparent 44%),
+        radial-gradient(circle at 86% 10%, var(--accent-soft), transparent 44%),
+        rgba(var(--wall-veil-color), var(--wall-veil-alpha));
+      transition: background 0.35s ease;
+      pointer-events: none;
+    }
+
+    #anime-ambient-canvas {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      opacity: 0.78;
     }
 
     button, input, textarea, select {
@@ -87,28 +332,30 @@
     .toast {
       pointer-events: auto;
       min-width: 240px;
-      max-width: 400px;
+      max-width: 420px;
       padding: 12px 16px;
       border-radius: var(--radius-md);
-      background: #20263b;
+      background: var(--toast-bg);
+      backdrop-filter: blur(16px);
       border: 1px solid var(--border);
       box-shadow: var(--shadow);
       font-size: 13.5px;
+      color: var(--text-main);
       display: flex;
       align-items: center;
       gap: 10px;
-      animation: slideIn 0.2s ease;
+      animation: slideIn 0.22s ease;
     }
 
     .toast.ok { border-left: 4px solid var(--success); }
     .toast.err { border-left: 4px solid var(--danger); }
 
     @keyframes slideIn {
-      from { opacity: 0; transform: translateY(-8px); }
-      to { opacity: 1; transform: translateY(0); }
+      from { opacity: 0; transform: translateY(-8px) scale(0.98); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
     }
 
-    /* ───────── 登录门禁页 ───────── */
+    /* ───────── 登录门禁页（二次元左右双栏画廊门禁） ───────── */
     .auth-wrap {
       min-height: 100vh;
       display: flex;
@@ -117,47 +364,134 @@
       padding: 24px;
     }
 
-    .auth-card {
+    .auth-shell {
       width: 100%;
-      max-width: 430px;
-      background: rgba(21, 25, 38, 0.92);
-      backdrop-filter: blur(18px);
+      max-width: 880px;
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      background: var(--bg-panel);
+      backdrop-filter: blur(var(--glass-blur));
+      -webkit-backdrop-filter: blur(var(--glass-blur));
       border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 34px 30px;
+      border-radius: 26px;
+      overflow: hidden;
       box-shadow: var(--shadow);
+    }
+
+    .auth-showcase {
+      position: relative;
+      min-height: 460px;
+      background-size: cover;
+      background-position: center;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 24px;
+      color: #fff;
+    }
+
+    .auth-showcase::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(10, 12, 26, 0.34) 0%, rgba(10, 12, 26, 0.16) 45%, rgba(10, 12, 26, 0.86) 100%);
+    }
+
+    .auth-showcase > * {
+      position: relative;
+      z-index: 1;
+    }
+
+    .anime-badge-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(14, 16, 30, 0.56);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      color: #fff;
+      width: fit-content;
+    }
+
+    .auth-theme-dots {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 14px;
+      flex-wrap: wrap;
+    }
+
+    .auth-theme-dot {
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      border: 2px solid rgba(255, 255, 255, 0.52);
+      background-size: cover;
+      background-position: center;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+      transition: transform 0.18s ease, border-color 0.18s ease;
+    }
+
+    .auth-theme-dot:hover {
+      transform: scale(1.12);
+    }
+
+    .auth-theme-dot.active {
+      border-color: #fff;
+      transform: scale(1.16);
+      box-shadow: 0 0 0 3px var(--primary);
+    }
+
+    .auth-card {
+      padding: 34px 32px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
     }
 
     .brand-head {
       display: flex;
       align-items: center;
       gap: 12px;
-      margin-bottom: 22px;
+      margin-bottom: 20px;
     }
 
     .brand-logo {
       width: 44px;
       height: 44px;
-      border-radius: 13px;
-      background: linear-gradient(135deg, var(--primary), var(--accent));
+      border-radius: 14px;
+      background: linear-gradient(135deg, var(--primary), var(--primary-end));
       display: flex;
       align-items: center;
       justify-content: center;
       font-weight: 800;
       font-size: 20px;
       color: #fff;
-      box-shadow: 0 8px 22px rgba(251, 114, 153, 0.32);
+      box-shadow: 0 8px 22px var(--primary-soft);
       flex-shrink: 0;
+      overflow: hidden;
+    }
+
+    .brand-logo img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
     }
 
     .brand-title h1 {
-      font-size: 19px;
-      font-weight: 700;
+      font-size: 18px;
+      font-weight: 800;
       letter-spacing: 0.3px;
     }
 
     .brand-title p {
-      font-size: 12.5px;
+      font-size: 12px;
       color: var(--text-sub);
     }
 
@@ -173,7 +507,7 @@
 
     .auth-tab {
       padding: 8px 10px;
-      border-radius: 8px;
+      border-radius: 9px;
       font-size: 13px;
       font-weight: 600;
       color: var(--text-sub);
@@ -181,9 +515,9 @@
     }
 
     .auth-tab.active {
-      background: var(--bg-card);
-      color: var(--text-main);
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+      background: linear-gradient(135deg, var(--primary), var(--primary-end));
+      color: #fff;
+      box-shadow: 0 4px 14px var(--primary-soft);
     }
 
     .form-group {
@@ -195,7 +529,7 @@
       font-size: 12.5px;
       color: var(--text-sub);
       margin-bottom: 6px;
-      font-weight: 500;
+      font-weight: 600;
     }
 
     .input, .textarea, .select {
@@ -206,11 +540,17 @@
       padding: 10px 12px;
       color: var(--text-main);
       outline: none;
-      transition: border-color 0.18s;
+      transition: border-color 0.18s, box-shadow 0.18s;
     }
 
     .input:focus, .textarea:focus, .select:focus {
       border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-soft);
+    }
+
+    .select option {
+      background: var(--bg-panel-solid);
+      color: var(--text-main);
     }
 
     .textarea {
@@ -231,52 +571,56 @@
       white-space: nowrap;
     }
 
-    .btn-primary {
-      background: linear-gradient(135deg, var(--primary), #e85a86);
-      color: #fff;
-      box-shadow: 0 6px 18px rgba(251, 114, 153, 0.25);
+    .btn:active {
+      transform: scale(0.975);
     }
-    .btn-primary:hover { filter: brightness(1.07); }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--primary), var(--primary-end));
+      color: #fff;
+      box-shadow: 0 6px 18px var(--primary-soft);
+    }
+    .btn-primary:hover { filter: brightness(1.07); transform: translateY(-1px); }
 
     .btn-accent {
       background: var(--accent-soft);
-      color: #b4abff;
-      border: 1px solid rgba(124, 108, 255, 0.34);
+      color: var(--accent-text);
+      border: 1px solid var(--border);
     }
-    .btn-accent:hover { background: rgba(124, 108, 255, 0.26); }
+    .btn-accent:hover { filter: brightness(1.08); }
 
     .btn-ghost {
-      background: rgba(255, 255, 255, 0.05);
+      background: var(--btn-ghost-bg);
       color: var(--text-main);
       border: 1px solid var(--border);
     }
-    .btn-ghost:hover { background: rgba(255, 255, 255, 0.1); }
+    .btn-ghost:hover { background: var(--btn-ghost-hover); }
 
     .btn-success {
       background: var(--success-soft);
-      color: #58e694;
-      border: 1px solid rgba(46, 204, 113, 0.32);
+      color: var(--success-text);
+      border: 1px solid rgba(46, 204, 113, 0.35);
     }
-    .btn-success:hover { background: rgba(46, 204, 113, 0.25); }
+    .btn-success:hover { filter: brightness(1.08); }
 
     .btn-warning {
       background: var(--warning-soft);
-      color: #ffbe55;
-      border: 1px solid rgba(243, 156, 18, 0.34);
+      color: var(--warning-text);
+      border: 1px solid rgba(243, 156, 18, 0.38);
     }
-    .btn-warning:hover { background: rgba(243, 156, 18, 0.26); }
+    .btn-warning:hover { filter: brightness(1.08); }
 
     .btn-danger {
       background: var(--danger-soft);
-      color: #ff828e;
-      border: 1px solid rgba(255, 92, 108, 0.32);
+      color: var(--danger-text);
+      border: 1px solid rgba(255, 92, 108, 0.35);
     }
-    .btn-danger:hover { background: rgba(255, 92, 108, 0.25); }
+    .btn-danger:hover { filter: brightness(1.08); }
 
     .btn-sm {
-      padding: 5px 10px;
+      padding: 5.5px 11px;
       font-size: 12px;
-      border-radius: 6px;
+      border-radius: 8px;
     }
 
     .btn-block {
@@ -288,64 +632,106 @@
       margin-top: 14px;
       padding: 10px 12px;
       border-radius: var(--radius-sm);
-      background: rgba(124, 108, 255, 0.1);
-      border: 1px solid rgba(124, 108, 255, 0.22);
+      background: var(--accent-soft);
+      border: 1px solid var(--border);
       font-size: 12px;
-      color: #c3bcff;
+      color: var(--accent-text);
     }
 
-    /* ───────── 主控制台布局 ───────── */
+    /* ───────── 主控制台多布局体系（floating / topbar / compact） ───────── */
     .admin-layout {
       display: grid;
-      grid-template-columns: 248px 1fr;
+      grid-template-columns: 266px 1fr;
       min-height: 100vh;
+      gap: 18px;
+      padding: 16px 20px 28px;
+      max-width: 1680px;
+      margin: 0 auto;
+      align-items: start;
     }
 
     .sidebar {
-      background: rgba(17, 21, 33, 0.96);
-      border-right: 1px solid var(--border);
-      padding: 22px 16px;
+      background: var(--bg-sidebar);
+      backdrop-filter: blur(var(--glass-blur));
+      -webkit-backdrop-filter: blur(var(--glass-blur));
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      padding: 20px 14px 16px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       position: sticky;
-      top: 0;
-      height: 100vh;
+      top: 16px;
+      height: calc(100vh - 32px);
+      box-shadow: var(--shadow-soft);
+      overflow-y: auto;
+    }
+
+    .nav-group-label {
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.9px;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      padding: 10px 12px 4px;
     }
 
     .nav-list {
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      margin-top: 24px;
+      gap: 4px;
+      margin-top: 10px;
     }
 
     .nav-item {
+      position: relative;
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 11px 14px;
+      padding: 10px 13px;
       border-radius: var(--radius-md);
       color: var(--text-sub);
       font-weight: 600;
-      font-size: 14px;
+      font-size: 13.5px;
       text-align: left;
+      border: 1px solid transparent;
+    }
+
+    .nav-item .nav-ico {
+      font-size: 15.5px;
+      width: 22px;
+      text-align: center;
+      flex-shrink: 0;
     }
 
     .nav-item:hover {
       background: var(--bg-hover);
       color: var(--text-main);
+      transform: translateX(2px);
     }
 
     .nav-item.active {
-      background: var(--primary-soft);
-      color: var(--primary);
-      border: 1px solid var(--border-strong);
+      background: linear-gradient(135deg, var(--primary-soft), var(--accent-soft));
+      color: var(--text-main);
+      border-color: var(--border-strong);
+      box-shadow: 0 6px 18px var(--primary-soft);
+    }
+
+    .nav-item.active::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 22%;
+      bottom: 22%;
+      width: 3.5px;
+      border-radius: 0 4px 4px 0;
+      background: linear-gradient(180deg, var(--primary), var(--primary-end));
     }
 
     .sidebar-foot {
-      border-top: 1px solid var(--border);
+      border-top: 1px solid var(--border-soft);
       padding-top: 14px;
+      margin-top: 14px;
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -356,23 +742,290 @@
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
       padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .admin-avatar-mini {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--primary), var(--primary-end));
+      border: 2px solid rgba(255, 255, 255, 0.45);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .admin-avatar-mini img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
     }
 
     .admin-badge-card .name {
       font-weight: 700;
-      font-size: 13.5px;
+      font-size: 13px;
     }
 
     .admin-badge-card .email {
-      font-size: 11.5px;
+      font-size: 11px;
       color: var(--text-sub);
       word-break: break-all;
     }
 
+    .main-column {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* 顶部悬浮二次元快捷控制栏 */
+    .console-topbar {
+      background: var(--bg-topbar);
+      backdrop-filter: blur(var(--glass-blur));
+      -webkit-backdrop-filter: blur(var(--glass-blur));
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      padding: 11px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      box-shadow: var(--shadow-soft);
+      position: sticky;
+      top: 16px;
+      z-index: 40;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .topbar-crumb {
+      font-size: 14.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .live-pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+      box-shadow: 0 0 0 4px var(--success-soft);
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .theme-chip-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, var(--primary-soft), var(--accent-soft));
+      border: 1px solid var(--border-strong);
+      color: var(--text-main);
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+
+    .theme-chip-btn:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 6px 16px var(--primary-soft);
+    }
+
     .main-area {
-      padding: 28px 32px 48px;
-      max-width: 1400px;
       width: 100%;
+      min-width: 0;
+      padding: 0 2px 32px;
+    }
+
+    /* ── 布局模式 B：全景顶部横栏 (data-layout="topbar") ── */
+    body[data-layout="topbar"] .admin-layout {
+      grid-template-columns: 1fr;
+      padding: 14px 24px 36px;
+    }
+
+    body[data-layout="topbar"] .sidebar {
+      position: sticky;
+      top: 14px;
+      height: auto;
+      z-index: 50;
+      padding: 12px 16px;
+      flex-direction: row;
+      align-items: center;
+      gap: 14px;
+      overflow: visible;
+    }
+
+    body[data-layout="topbar"] .sidebar > div:first-child {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    body[data-layout="topbar"] .sidebar .brand-head {
+      margin-bottom: 0;
+      flex-shrink: 0;
+    }
+
+    body[data-layout="topbar"] .sidebar .brand-title p {
+      display: none;
+    }
+
+    body[data-layout="topbar"] .nav-group-label {
+      display: none;
+    }
+
+    body[data-layout="topbar"] .nav-list {
+      flex-direction: row;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      margin-top: 0;
+      gap: 6px;
+      padding-bottom: 2px;
+    }
+
+    body[data-layout="topbar"] .nav-item {
+      padding: 8px 12px;
+      white-space: nowrap;
+    }
+
+    body[data-layout="topbar"] .nav-item.active::before {
+      left: 20%;
+      right: 20%;
+      top: auto;
+      bottom: 0;
+      width: auto;
+      height: 3px;
+      border-radius: 3px 3px 0 0;
+    }
+
+    body[data-layout="topbar"] .sidebar-foot {
+      border-top: none;
+      border-left: 1px solid var(--border-soft);
+      padding-top: 0;
+      margin-top: 0;
+      padding-left: 12px;
+      flex-direction: row;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
+    body[data-layout="topbar"] .admin-badge-card {
+      display: none;
+    }
+
+    body[data-layout="topbar"] .console-topbar {
+      position: static;
+    }
+
+    /* ── 布局模式 C：极简收起侧栏 (data-layout="compact") ── */
+    body[data-layout="compact"] .admin-layout {
+      grid-template-columns: 84px 1fr;
+    }
+
+    body[data-layout="compact"] .sidebar {
+      padding: 16px 10px;
+      align-items: center;
+    }
+
+    body[data-layout="compact"] .sidebar .brand-title,
+    body[data-layout="compact"] .nav-group-label,
+    body[data-layout="compact"] .nav-item .nav-text,
+    body[data-layout="compact"] .admin-badge-card {
+      display: none;
+    }
+
+    body[data-layout="compact"] .sidebar .brand-head {
+      justify-content: center;
+      margin-bottom: 10px;
+    }
+
+    body[data-layout="compact"] .nav-item {
+      justify-content: center;
+      padding: 11px;
+    }
+
+    body[data-layout="compact"] .sidebar-foot > div:last-child {
+      flex-direction: column;
+    }
+
+    /* ───────── 二次元馆长欢迎英雄横幅 ───────── */
+    .anime-hero-banner {
+      position: relative;
+      border-radius: var(--radius-xl);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      padding: 26px 28px;
+      margin-bottom: 20px;
+      box-shadow: var(--shadow-soft);
+      background-size: cover;
+      background-position: center 28%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    .anime-hero-banner::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: var(--hero-gradient);
+      backdrop-filter: blur(2px);
+    }
+
+    .anime-hero-banner > * {
+      position: relative;
+      z-index: 1;
+    }
+
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      border: 1px solid var(--border-strong);
+      color: var(--text-main);
+      font-size: 11.5px;
+      font-weight: 700;
+      margin-bottom: 10px;
+    }
+
+    .anime-hero-banner h2 {
+      font-size: 23px;
+      font-weight: 800;
+      letter-spacing: 0.2px;
+    }
+
+    .anime-hero-banner p {
+      font-size: 13px;
+      color: var(--text-sub);
+      margin-top: 4px;
+      max-width: 560px;
     }
 
     .page-header {
@@ -381,39 +1034,72 @@
       justify-content: space-between;
       gap: 16px;
       flex-wrap: wrap;
-      margin-bottom: 22px;
+      margin-bottom: 18px;
+      padding: 16px 20px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-panel);
+      backdrop-filter: blur(var(--glass-blur));
+      -webkit-backdrop-filter: blur(var(--glass-blur));
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-soft);
     }
 
     .page-header h2 {
-      font-size: 22px;
-      font-weight: 700;
+      font-size: 20px;
+      font-weight: 800;
     }
 
     .page-header p {
-      font-size: 13px;
+      font-size: 12.8px;
       color: var(--text-sub);
       margin-top: 2px;
     }
 
-    /* ───────── 统计卡片 ───────── */
+    /* ───────── 统计卡片（二次元玻璃质感 + 顶边微光） ───────── */
     .stats-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
       gap: 16px;
-      margin-bottom: 24px;
+      margin-bottom: 20px;
     }
 
     .stat-card {
+      position: relative;
       background: var(--bg-panel);
+      backdrop-filter: blur(var(--glass-blur));
+      -webkit-backdrop-filter: blur(var(--glass-blur));
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
-      padding: 20px;
+      padding: 20px 20px 18px;
+      box-shadow: var(--shadow-soft);
+      overflow: hidden;
+      transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .stat-card::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 3px;
+      background: linear-gradient(90deg, var(--primary), var(--primary-end));
+      opacity: 0.85;
+    }
+
+    .stat-card:hover {
+      transform: translateY(-3px);
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow);
     }
 
     .stat-card .label {
       font-size: 12.5px;
       color: var(--text-sub);
-      font-weight: 600;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
     }
 
     .stat-card .value {
@@ -434,6 +1120,8 @@
     /* ───────── 工具栏 & 筛选条 ───────── */
     .toolbar {
       background: var(--bg-panel);
+      backdrop-filter: blur(var(--glass-blur));
+      -webkit-backdrop-filter: blur(var(--glass-blur));
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
       padding: 14px 16px;
@@ -443,6 +1131,7 @@
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
+      box-shadow: var(--shadow-soft);
     }
 
     .toolbar-left, .toolbar-right {
@@ -468,23 +1157,27 @@
 
     .pill-btn {
       padding: 6px 12px;
-      border-radius: 6px;
+      border-radius: 7px;
       font-size: 12.5px;
       color: var(--text-sub);
       font-weight: 600;
     }
 
     .pill-btn.active {
-      background: var(--primary-soft);
-      color: var(--primary);
+      background: linear-gradient(135deg, var(--primary), var(--primary-end));
+      color: #fff;
+      box-shadow: 0 3px 10px var(--primary-soft);
     }
 
-    /* ───────── 数据表格 ───────── */
+    /* ───────── 数据表格与毛玻璃容器 ───────── */
     .table-card {
       background: var(--bg-panel);
+      backdrop-filter: blur(var(--glass-blur));
+      -webkit-backdrop-filter: blur(var(--glass-blur));
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
       overflow-x: auto;
+      box-shadow: var(--shadow-soft);
     }
 
     table {
@@ -499,7 +1192,7 @@
       font-size: 12px;
       font-weight: 700;
       color: var(--text-sub);
-      background: rgba(255, 255, 255, 0.02);
+      background: var(--bg-table-head);
       border-bottom: 1px solid var(--border);
       text-transform: uppercase;
       letter-spacing: 0.4px;
@@ -507,7 +1200,7 @@
 
     td {
       padding: 14px 16px;
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1px solid var(--border-soft);
       vertical-align: middle;
       font-size: 13.5px;
     }
@@ -517,7 +1210,7 @@
     }
 
     tr:hover td {
-      background: rgba(255, 255, 255, 0.018);
+      background: var(--bg-table-hover);
     }
 
     .wb-cell {
@@ -529,7 +1222,7 @@
     .wb-cover {
       width: 48px;
       height: 62px;
-      border-radius: 8px;
+      border-radius: 10px;
       object-fit: cover;
       background: var(--bg-card);
       border: 1px solid var(--border);
@@ -540,6 +1233,7 @@
       font-weight: 800;
       font-size: 18px;
       color: #fff;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
     }
 
     .tag {
@@ -547,7 +1241,7 @@
       align-items: center;
       gap: 4px;
       white-space: nowrap;
-      padding: 3px 8px;
+      padding: 3px 9px;
       border-radius: 999px;
       font-size: 11.5px;
       font-weight: 600;
@@ -555,12 +1249,12 @@
 
     .tag-pub {
       background: var(--success-soft);
-      color: #58e694;
-      border: 1px solid rgba(46, 204, 113, 0.3);
+      color: var(--success-text);
+      border: 1px solid rgba(46, 204, 113, 0.34);
     }
 
     .tag-unpub {
-      background: rgba(255, 255, 255, 0.06);
+      background: var(--btn-ghost-bg);
       color: var(--text-sub);
       border: 1px solid var(--border);
     }
@@ -573,13 +1267,13 @@
 
     .tag-blocked {
       background: var(--danger-soft);
-      color: #ff828e;
-      border: 1px solid rgba(255, 92, 108, 0.3);
+      color: var(--danger-text);
+      border: 1px solid rgba(255, 92, 108, 0.34);
     }
 
     .tag-char {
       background: var(--accent-soft);
-      color: #bdb5ff;
+      color: var(--accent-text);
     }
 
     .row-actions {
@@ -596,12 +1290,122 @@
       font-size: 14px;
     }
 
+    /* ───────── 主题与布局工坊卡片网格 ───────── */
+    .theme-gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .theme-preset-card {
+      position: relative;
+      border-radius: 15px;
+      overflow: hidden;
+      border: 2px solid var(--border);
+      background: var(--bg-card);
+      cursor: pointer;
+      text-align: left;
+      transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .theme-preset-card:hover {
+      transform: translateY(-3px);
+      border-color: var(--border-strong);
+    }
+
+    .theme-preset-card.active {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-soft), var(--shadow-soft);
+    }
+
+    .theme-preset-thumb {
+      height: 112px;
+      background-size: cover;
+      background-position: center;
+      position: relative;
+    }
+
+    .theme-preset-thumb .mode-pill {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: rgba(12, 14, 24, 0.68);
+      color: #fff;
+      backdrop-filter: blur(8px);
+    }
+
+    .theme-preset-thumb .active-check {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: linear-gradient(135deg, var(--primary), var(--primary-end));
+      color: #fff;
+    }
+
+    .theme-preset-meta {
+      padding: 10px 12px;
+    }
+
+    .theme-preset-meta .t-name {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+
+    .theme-preset-meta .t-desc {
+      font-size: 11.5px;
+      color: var(--text-sub);
+      margin-top: 2px;
+    }
+
+    .layout-picker-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+
+    .layout-card {
+      padding: 12px;
+      border-radius: 13px;
+      border: 2px solid var(--border);
+      background: var(--bg-card);
+      text-align: left;
+      transition: all 0.18s ease;
+    }
+
+    .layout-card.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+
+    .layout-card .l-title {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 3px;
+    }
+
+    .layout-card .l-desc {
+      font-size: 11.5px;
+      color: var(--text-sub);
+    }
+
     /* ───────── 弹窗 Modal ───────── */
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(5, 7, 12, 0.76);
-      backdrop-filter: blur(6px);
+      background: var(--modal-backdrop);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
       z-index: 1000;
       display: flex;
       align-items: center;
@@ -611,11 +1415,11 @@
 
     .modal {
       width: 100%;
-      max-width: 780px;
+      max-width: 800px;
       max-height: 90vh;
-      background: var(--bg-panel);
+      background: var(--bg-panel-solid);
       border: 1px solid var(--border);
-      border-radius: 18px;
+      border-radius: 20px;
       box-shadow: var(--shadow);
       display: flex;
       flex-direction: column;
@@ -636,7 +1440,7 @@
 
     .modal-header h3 {
       font-size: 17px;
-      font-weight: 700;
+      font-weight: 800;
     }
 
     .modal-body {
@@ -651,7 +1455,7 @@
       display: flex;
       justify-content: flex-end;
       gap: 10px;
-      background: rgba(0, 0, 0, 0.15);
+      background: var(--modal-footer-bg);
     }
 
     .grid-2 {
@@ -706,23 +1510,75 @@
       accent-color: var(--primary);
     }
 
-    @media (max-width: 880px) {
-      .admin-layout {
+    .range-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .range-row input[type="range"] {
+      flex: 1;
+      accent-color: var(--primary);
+    }
+
+    @media (max-width: 960px) {
+      .auth-shell {
         grid-template-columns: 1fr;
+        max-width: 460px;
       }
-      .sidebar {
+      .auth-showcase {
+        min-height: 190px;
+        padding: 18px;
+      }
+      .admin-layout,
+      body[data-layout="compact"] .admin-layout {
+        grid-template-columns: 1fr;
+        padding: 12px 12px 32px;
+        gap: 12px;
+      }
+      .sidebar,
+      body[data-layout="compact"] .sidebar {
         position: static;
         height: auto;
-        border-right: none;
-        border-bottom: 1px solid var(--border);
+        padding: 14px;
+        align-items: stretch;
+      }
+      body[data-layout="compact"] .sidebar .brand-title,
+      body[data-layout="compact"] .nav-item .nav-text {
+        display: block;
+      }
+      body[data-layout="topbar"] .sidebar {
+        position: static;
+        flex-direction: column;
+        align-items: stretch;
+      }
+      body[data-layout="topbar"] .sidebar > div:first-child {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      body[data-layout="topbar"] .sidebar-foot {
+        border-left: none;
+        border-top: 1px solid var(--border-soft);
+        padding-left: 0;
+        padding-top: 10px;
+      }
+      .nav-group-label {
+        display: none;
       }
       .nav-list {
         flex-direction: row;
         overflow-x: auto;
-        margin-top: 14px;
+        margin-top: 12px;
       }
-      .main-area {
-        padding: 20px 16px 40px;
+      .nav-item {
+        white-space: nowrap;
+        padding: 8px 12px;
+      }
+      .console-topbar {
+        position: static;
+      }
+      .layout-picker-grid {
+        grid-template-columns: 1fr;
       }
       .grid-2 {
         grid-template-columns: 1fr;
@@ -730,47 +1586,63 @@
     }
   </style>
 </head>
-<body>
+<body data-layout="floating">
+  <div id="bg-wallpaper-stage"></div>
+  <div id="bg-wallpaper-veil"></div>
+  <canvas id="anime-ambient-canvas"></canvas>
   <div id="toast-box"></div>
 
   <!-- ════════════════════ 1. 管理员登录 / 首次初始化门禁 ════════════════════ -->
   <div id="auth-screen" class="auth-wrap">
-    <div class="auth-card">
-      <div class="brand-head">
-        <div class="brand-logo">墨</div>
-        <div class="brand-title">
-          <h1>墨屿酒馆 管理后台</h1>
-          <p>世界书上下架与全站用户管理中心</p>
+    <div class="auth-shell">
+      <div id="auth-showcase" class="auth-showcase">
+        <div>
+          <div class="anime-badge-pill">✨ MOYU TAVERN · 馆长指挥中心</div>
+        </div>
+        <div>
+          <div id="auth-theme-title" style="font-size:21px; font-weight:800; text-shadow:0 4px 16px rgba(0,0,0,0.45);">🌙 月夜酒馆 · 墨紫星穹</div>
+          <p id="auth-theme-desc" style="font-size:12.5px; color:rgba(255,255,255,0.86); margin-top:4px;">支持 6 套二次元高清主题壁纸与 3 种自由布局，登录后可在右上角随时定制</p>
+          <div id="auth-theme-dots" class="auth-theme-dots"></div>
         </div>
       </div>
 
-      <div class="auth-tabs">
-        <button id="tab-btn-login" class="auth-tab active" onclick="switchAuthMode('login')">管理员登录</button>
-        <button id="tab-btn-init" class="auth-tab" onclick="switchAuthMode('register')">首次馆长初始化</button>
-      </div>
+      <div class="auth-card">
+        <div class="brand-head">
+          <div class="brand-logo"><img src="/admin/favicon.png" alt="墨屿酒馆" onerror="this.remove();this.parentNode.textContent='墨';" /></div>
+          <div class="brand-title">
+            <h1>墨屿酒馆 管理后台</h1>
+            <p>世界书上下架、财务模型与全站运营中枢</p>
+          </div>
+        </div>
 
-      <form id="auth-form" onsubmit="handleAuthSubmit(event)">
-        <div id="field-nickname" class="form-group hidden">
-          <label>馆长昵称</label>
-          <input id="auth-nickname" class="input" type="text" placeholder="例如：墨屿馆长" />
+        <div class="auth-tabs">
+          <button id="tab-btn-login" class="auth-tab active" onclick="switchAuthMode('login')">管理员登录</button>
+          <button id="tab-btn-init" class="auth-tab" onclick="switchAuthMode('register')">首次馆长初始化</button>
         </div>
-        <div class="form-group">
-          <label>管理员邮箱</label>
-          <input id="auth-email" class="input" type="email" required placeholder="admin@moyubooks.icu" />
-        </div>
-        <div class="form-group">
-          <label>登录密码</label>
-          <input id="auth-password" class="input" type="password" required minlength="6" placeholder="请输入至少 6 位密码" />
-        </div>
-        <div id="field-2fa" class="form-group hidden">
-          <label>双重验证动态码 (2FA)</label>
-          <input id="auth-2fa-code" class="input" type="text" placeholder="请输入 6 位动态验证码或 XXXX-XXXX 备用码" />
-        </div>
-        <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-block">登录管理后台</button>
-      </form>
 
-      <div id="auth-hint" class="hint-box">
-        提示：若服务器刚刚部署尚未注册过任何用户，可切换至「首次馆长初始化」，全站第 1 个注册的账号会自动获得最高管理员权限。
+        <form id="auth-form" onsubmit="handleAuthSubmit(event)">
+          <div id="field-nickname" class="form-group hidden">
+            <label>馆长昵称</label>
+            <input id="auth-nickname" class="input" type="text" placeholder="例如：墨屿馆长" />
+          </div>
+          <div class="form-group">
+            <label>管理员邮箱</label>
+            <input id="auth-email" class="input" type="email" required placeholder="admin@moyubooks.icu" />
+          </div>
+          <div class="form-group">
+            <label>登录密码</label>
+            <input id="auth-password" class="input" type="password" required minlength="6" placeholder="请输入至少 6 位密码" />
+          </div>
+          <div id="field-2fa" class="form-group hidden">
+            <label>双重验证动态码 (2FA)</label>
+            <input id="auth-2fa-code" class="input" type="text" placeholder="请输入 6 位动态验证码或 XXXX-XXXX 备用码" />
+          </div>
+          <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-block">登录管理后台</button>
+        </form>
+
+        <div id="auth-hint" class="hint-box">
+          提示：若服务器刚刚部署尚未注册过任何用户，可切换至「首次馆长初始化」，全站第 1 个注册的账号会自动获得最高管理员权限。
+        </div>
       </div>
     </div>
   </div>
@@ -780,105 +1652,136 @@
     <aside class="sidebar">
       <div>
         <div class="brand-head" style="margin-bottom: 8px;">
-          <div class="brand-logo">墨</div>
+          <div class="brand-logo"><img src="/admin/favicon.png" alt="墨屿酒馆" onerror="this.remove();this.parentNode.textContent='墨';" /></div>
           <div class="brand-title">
             <h1 style="font-size: 16px;">墨屿馆长控制台</h1>
-            <p>Web Admin Console</p>
+            <p>Anime Admin Studio</p>
           </div>
         </div>
 
         <nav class="nav-list">
-          <button class="nav-item active" data-tab="dashboard" onclick="switchTab('dashboard')">
-            <span>📊</span><span>数据概览</span>
+          <div class="nav-group-label">运营中枢</div>
+          <button class="nav-item active" data-tab="dashboard" title="数据概览" onclick="switchTab('dashboard')">
+            <span class="nav-ico">📊</span><span class="nav-text">数据概览</span>
           </button>
-          <button class="nav-item" data-tab="worldbooks" onclick="switchTab('worldbooks')">
-            <span>📚</span><span>世界书上下架</span>
+          <button class="nav-item" data-tab="worldbooks" title="世界书上下架" onclick="switchTab('worldbooks')">
+            <span class="nav-ico">📚</span><span class="nav-text">世界书上下架</span>
           </button>
-          <button class="nav-item" data-tab="users" onclick="switchTab('users')">
-            <span>👥</span><span>用户管理</span>
+          <button class="nav-item" data-tab="users" title="用户管理" onclick="switchTab('users')">
+            <span class="nav-ico">👥</span><span class="nav-text">用户管理</span>
           </button>
-          <button class="nav-item" data-tab="finance" onclick="switchTab('finance')">
-            <span>💰</span><span>钱包与财务记账</span>
+
+          <div class="nav-group-label">财务与模型</div>
+          <button class="nav-item" data-tab="finance" title="钱包与财务记账" onclick="switchTab('finance')">
+            <span class="nav-ico">💰</span><span class="nav-text">钱包与财务记账</span>
           </button>
-          <button class="nav-item" data-tab="vouchers" onclick="switchTab('vouchers')">
-            <span>🎟️</span><span>兑换券管理</span>
+          <button class="nav-item" data-tab="vouchers" title="兑换券管理" onclick="switchTab('vouchers')">
+            <span class="nav-ico">🎟️</span><span class="nav-text">兑换券管理</span>
           </button>
-          <button class="nav-item" data-tab="official-models" onclick="switchTab('official-models')">
-            <span>🤖</span><span>官方模型配置</span>
+          <button class="nav-item" data-tab="official-models" title="官方模型配置" onclick="switchTab('official-models')">
+            <span class="nav-ico">🤖</span><span class="nav-text">官方模型配置</span>
           </button>
-          <button class="nav-item" data-tab="llm" onclick="switchTab('llm')">
-            <span>⚙️</span><span>全局模型网关</span>
+          <button class="nav-item" data-tab="llm" title="全局模型网关" onclick="switchTab('llm')">
+            <span class="nav-ico">⚙️</span><span class="nav-text">全局模型网关</span>
           </button>
-          <button class="nav-item" data-tab="community" onclick="switchTab('community')">
-            <span>💬</span><span>站长与QQ群</span>
+
+          <div class="nav-group-label">站点与外观</div>
+          <button class="nav-item" data-tab="community" title="站长与QQ群" onclick="switchTab('community')">
+            <span class="nav-ico">💬</span><span class="nav-text">站长与QQ群</span>
           </button>
         </nav>
       </div>
 
       <div class="sidebar-foot">
         <div class="admin-badge-card">
-          <div class="name" id="cur-admin-name">馆长</div>
-          <div class="email" id="cur-admin-email">-</div>
+          <div class="admin-avatar-mini"><img src="/admin/favicon.png" alt="馆长" /></div>
+          <div style="min-width:0;">
+            <div class="name" id="cur-admin-name">馆长</div>
+            <div class="email" id="cur-admin-email">-</div>
+          </div>
         </div>
         <div style="display: flex; gap: 8px;">
-          <a href="/" target="_blank" class="btn btn-ghost btn-sm" style="flex:1; text-decoration:none;">前台预览</a>
-          <button class="btn btn-danger btn-sm" style="flex:1;" onclick="logoutAdmin()">退出登录</button>
+          <a href="/" target="_blank" class="btn btn-ghost btn-sm" style="flex:1; text-decoration:none;" title="打开酒馆前台">前台</a>
+          <button class="btn btn-danger btn-sm" style="flex:1;" title="退出登录" onclick="logoutAdmin()">退出</button>
         </div>
       </div>
     </aside>
 
-    <main class="main-area">
-      <!-- ────── Tab: 数据概览 ────── -->
-      <section id="view-dashboard">
-        <div class="page-header">
-          <div>
-            <h2>全站运行概览</h2>
-            <p>实时掌握墨屿酒馆用户增长、世界书库上下架状态与对话活跃度</p>
-          </div>
-          <div style="display:flex; gap:10px; flex-wrap:wrap;">
-            <button class="btn btn-ghost" onclick="loadDashboard()">刷新数据</button>
-            <button class="btn btn-primary" onclick="switchTab('worldbooks'); openWorldbookModal()">+ 新建上架世界书</button>
+    <div class="main-column">
+      <header class="console-topbar">
+        <div class="topbar-left">
+          <span class="live-pulse-dot"></span>
+          <div class="topbar-crumb">
+            <span id="topbar-tab-title">数据概览 · 馆长指挥中心</span>
           </div>
         </div>
-
-        <div class="stats-grid">
-          <div class="stat-card">
-            <div class="label">注册旅人总数</div>
-            <div class="value" id="st-users-total">-</div>
-            <div class="sub">
-              <span>正常: <b id="st-users-active">-</b></span>
-              <span>已停用: <b id="st-users-disabled">-</b></span>
-              <span>管理员: <b id="st-users-admin">-</b></span>
-            </div>
-          </div>
-
-          <div class="stat-card">
-            <div class="label">世界书库馆藏</div>
-            <div class="value" id="st-wb-total">-</div>
-            <div class="sub">
-              <span style="color:#58e694;">上架中: <b id="st-wb-pub">-</b></span>
-              <span>已下架: <b id="st-wb-unpub">-</b></span>
-              <span>累计被领: <b id="st-wb-dl">-</b> 次</span>
-            </div>
-          </div>
-
-          <div class="stat-card">
-            <div class="label">酒馆角色与对话</div>
-            <div class="value" id="st-char-total">-</div>
-            <div class="sub">
-              <span>会话数: <b id="st-chat-total">-</b></span>
-              <span>累计消息: <b id="st-msg-total">-</b> 条</span>
-            </div>
-          </div>
-
-          <div class="stat-card">
-            <div class="label">默认大模型网关</div>
-            <div class="value" id="st-llm-status" style="font-size:20px; margin-top:14px;">检测中</div>
-            <div class="sub">
-              <span id="st-llm-model">-</span>
-            </div>
-          </div>
+        <div class="topbar-right">
+          <button class="btn btn-ghost btn-sm" onclick="cycleAdminLayout()" title="切换后台布局模式（悬浮侧栏 / 顶部横栏 / 极简收起）">
+            🧩 <span id="topbar-layout-label">悬浮侧栏</span>
+          </button>
+          <button class="btn btn-ghost btn-sm" onclick="quickCycleAdminTheme()" title="快速切换下一套二次元壁纸主题">
+            ✨ 换壁纸
+          </button>
+          <button class="theme-chip-btn" onclick="openThemeStudio()">
+            🎨 <span id="topbar-theme-label">月夜酒馆</span>
+          </button>
         </div>
+      </header>
+
+      <main class="main-area">
+        <!-- ────── Tab: 数据概览 ────── -->
+        <section id="view-dashboard">
+          <div id="dashboard-hero" class="anime-hero-banner">
+            <div>
+              <div class="hero-eyebrow" id="hero-theme-badge">🌙 当前装扮：月夜酒馆 · 墨紫星穹</div>
+              <h2 id="hero-greeting">欢迎回到墨屿酒馆，馆长</h2>
+              <p>实时掌握旅人增长、世界书库馆藏、模型网关与服务器存储健康状态，随时一键切换二次元壁纸主题与布局风格。</p>
+            </div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              <button class="btn btn-ghost" onclick="loadDashboard()">刷新数据</button>
+              <button class="btn btn-accent" onclick="openThemeStudio()">🎨 主题与布局工坊</button>
+              <button class="btn btn-primary" onclick="switchTab('worldbooks'); openWorldbookModal()">+ 新建上架世界书</button>
+            </div>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="label"><span>注册旅人总数</span><span>👥</span></div>
+              <div class="value" id="st-users-total">-</div>
+              <div class="sub">
+                <span>正常: <b id="st-users-active">-</b></span>
+                <span>已停用: <b id="st-users-disabled">-</b></span>
+                <span>管理员: <b id="st-users-admin">-</b></span>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="label"><span>世界书库馆藏</span><span>📚</span></div>
+              <div class="value" id="st-wb-total">-</div>
+              <div class="sub">
+                <span style="color:var(--success-text);">上架中: <b id="st-wb-pub">-</b></span>
+                <span>已下架: <b id="st-wb-unpub">-</b></span>
+                <span>累计被领: <b id="st-wb-dl">-</b> 次</span>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="label"><span>酒馆角色与对话</span><span>✨</span></div>
+              <div class="value" id="st-char-total">-</div>
+              <div class="sub">
+                <span>会话数: <b id="st-chat-total">-</b></span>
+                <span>累计消息: <b id="st-msg-total">-</b> 条</span>
+              </div>
+            </div>
+
+            <div class="stat-card">
+              <div class="label"><span>默认大模型网关</span><span>⚡</span></div>
+              <div class="value" id="st-llm-status" style="font-size:20px; margin-top:14px;">检测中</div>
+              <div class="sub">
+                <span id="st-llm-model">-</span>
+              </div>
+            </div>
+          </div>
 
         <div class="table-card" style="padding: 22px; margin-bottom: 18px;">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px;">
@@ -892,7 +1795,7 @@
             </div>
           </div>
 
-          <div style="height:8px; border-radius:999px; background:rgba(255,255,255,0.08); overflow:hidden; margin-bottom:14px;">
+          <div style="height:8px; border-radius:999px; background:var(--border-soft); overflow:hidden; margin-bottom:14px;">
             <div id="storage-disk-bar" style="height:100%; width:0%; background:linear-gradient(90deg, var(--primary), var(--accent)); transition:width 0.35s ease;"></div>
           </div>
 
@@ -932,7 +1835,7 @@
             <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
               <input type="checkbox" id="opt-compact-db" checked /> 截断 WAL &amp; 压缩数据库
             </label>
-            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; color:#f39c12;" title="仅在确认不需要保留玩家仅存于本地浏览器的自定义背景时勾选">
+            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; color:var(--warning-text);" title="仅在确认不需要保留玩家仅存于本地浏览器的自定义背景时勾选">
               <input type="checkbox" id="opt-clean-portraits" /> 深度清理未入库立绘/Live2D（谨慎）
             </label>
           </div>
@@ -1074,12 +1977,12 @@
         <div class="stats-grid">
           <div class="stat-card">
             <div class="label">总充值收入 (RMB)</div>
-            <div class="value" id="fin-recharge" style="color:#58e694;">¥0.00</div>
+            <div class="value" id="fin-recharge" style="color:var(--success-text);">¥0.00</div>
             <div class="sub"><span>累计净收入: <b id="fin-net">¥0.00</b></span></div>
           </div>
           <div class="stat-card">
             <div class="label">累计退款支出</div>
-            <div class="value" id="fin-refund" style="color:#ff828e;">¥0.00</div>
+            <div class="value" id="fin-refund" style="color:var(--danger-text);">¥0.00</div>
             <div class="sub"><span>赠送与兑换券发放: <b id="fin-gift">¥0.00</b></span></div>
           </div>
           <div class="stat-card">
@@ -1089,7 +1992,7 @@
           </div>
           <div class="stat-card">
             <div class="label">KV 缓存命中率</div>
-            <div class="value" id="fin-cache-rate" style="color:#60a5fa;">0%</div>
+            <div class="value" id="fin-cache-rate" style="color:var(--accent-text);">0%</div>
             <div class="sub"><span>命中 <b id="fin-cache-calls">0</b> 次 / 省费 Token <b id="fin-cached-tok">0</b></span></div>
           </div>
         </div>
@@ -1275,6 +2178,79 @@
         </div>
       </section>
     </main>
+    </div>
+  </div>
+
+  <!-- ════════════════════ 弹窗 0：二次元主题与布局工坊 ════════════════════ -->
+  <div id="theme-studio-modal" class="modal-backdrop hidden" onclick="if(event.target===this) closeModal('theme-studio-modal')">
+    <div class="modal" style="max-width:860px;">
+      <div class="modal-header">
+        <h3>🎨 二次元主题与布局工坊</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('theme-studio-modal')">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size:13px; font-weight:700; margin-bottom:10px; color:var(--text-sub);">1. 精选二次元高清壁纸主题（均已本地优化托管，极速秒开）</div>
+        <div id="theme-gallery-grid" class="theme-gallery-grid"></div>
+
+        <div style="font-size:13px; font-weight:700; margin:16px 0 10px; color:var(--text-sub);">2. 控制台界面布局</div>
+        <div id="layout-picker-grid" class="layout-picker-grid">
+          <button type="button" class="layout-card" data-layout-opt="floating" onclick="setAdminLayout('floating')">
+            <div class="l-title">🪟 悬浮玻璃侧栏</div>
+            <div class="l-desc">左侧圆角悬浮岛 + 顶部快捷栏，壁纸透出层次感最强</div>
+          </button>
+          <button type="button" class="layout-card" data-layout-opt="topbar" onclick="setAdminLayout('topbar')">
+            <div class="l-title">🌄 全景顶部横栏</div>
+            <div class="l-desc">顶部一体化导航，下方全宽视野看表格与整幅壁纸</div>
+          </button>
+          <button type="button" class="layout-card" data-layout-opt="compact" onclick="setAdminLayout('compact')">
+            <div class="l-title">⚡ 极简图标侧栏</div>
+            <div class="l-desc">左侧 84px 紧凑图标栏，为宽表格与小屏释放最大空间</div>
+          </button>
+        </div>
+
+        <div class="grid-2" style="margin-bottom:14px;">
+          <div class="entry-card" style="margin:0;">
+            <label style="display:flex; justify-content:space-between; font-size:12.5px; font-weight:600; margin-bottom:8px;">
+              <span>壁纸遮罩浓度（越低壁纸越透）</span>
+              <b id="pref-veil-val">56%</b>
+            </label>
+            <div class="range-row">
+              <input id="pref-veil-range" type="range" min="18" max="86" value="56" oninput="updateAdminUiPref('veil', Number(this.value))" />
+            </div>
+          </div>
+          <div class="entry-card" style="margin:0;">
+            <label style="display:flex; justify-content:space-between; font-size:12.5px; font-weight:600; margin-bottom:8px;">
+              <span>卡片毛玻璃模糊度</span>
+              <b id="pref-blur-val">16px</b>
+            </label>
+            <div class="range-row">
+              <input id="pref-blur-range" type="range" min="0" max="26" value="16" oninput="updateAdminUiPref('blur', Number(this.value))" />
+            </div>
+          </div>
+        </div>
+
+        <div class="entry-card" style="margin:0;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <span style="font-size:13px; font-weight:700;">🖼️ 自定义二次元壁纸 &amp; 氛围特效</span>
+            <label class="switch-row">
+              <input id="pref-particles-toggle" type="checkbox" checked onchange="updateAdminUiPref('particles', this.checked)" />
+              <span>开启花瓣 / 星光漂浮粒子</span>
+            </label>
+          </div>
+          <div class="upload-inline" style="flex-wrap:wrap;">
+            <input id="pref-custom-wall-url" class="input" style="flex:1; min-width:220px;" type="text" placeholder="可粘贴任意高清二次元壁纸 URL，或点击右侧直接上传本地美图" />
+            <input id="pref-custom-wall-file" type="file" accept="image/*" class="hidden" onchange="uploadCustomAdminWallpaper(event)" />
+            <button type="button" class="btn btn-accent btn-sm" onclick="document.getElementById('pref-custom-wall-file').click()">上传本地壁纸</button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="applyCustomAdminWallpaperUrl()">应用链接</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="clearCustomAdminWallpaper()">恢复主题默认</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="resetAdminUiPrefs()">恢复默认外观</button>
+        <button class="btn btn-primary" onclick="closeModal('theme-studio-modal')">完成并保存</button>
+      </div>
+    </div>
   </div>
 
   <!-- ════════════════════ 弹窗 A：新建 / 编辑世界书 ════════════════════ -->
@@ -1513,7 +2489,7 @@
           <button type="button" id="om-query-btn" class="btn btn-accent btn-sm" onclick="queryUpstreamOfficialModels()">查询上游可用模型</button>
           <select id="om-fetched-select" class="select hidden" style="flex:1; min-width:200px;" onchange="pickQueriedOfficialModel()"></select>
         </div>
-        <div id="om-query-error" class="hidden" style="margin-bottom:12px; padding:9px 12px; border-radius:10px; font-size:12px; line-height:1.45; color:#ffd4dc; background:rgba(244,63,94,0.16); border:1px solid rgba(244,63,94,0.38); word-break:break-word;"></div>
+        <div id="om-query-error" class="hidden" style="margin-bottom:12px; padding:9px 12px; border-radius:10px; font-size:12px; line-height:1.45; color:var(--danger-text); background:var(--danger-soft); border:1px solid var(--danger); word-break:break-word;"></div>
         <div class="grid-2">
           <div class="form-group">
             <label>上游模型 ID (Model Name) *</label>
@@ -1765,6 +2741,7 @@
       document.getElementById('console-screen').classList.remove('hidden');
       document.getElementById('cur-admin-name').textContent = `${currentAdmin.nickname} (管理员)`;
       document.getElementById('cur-admin-email').textContent = currentAdmin.email;
+      updateHeroGreeting();
       loadDashboard();
     }
 
@@ -1776,6 +2753,17 @@
     }
 
     /* ─────────────── 导航切换 ─────────────── */
+    const TAB_TITLES = {
+      dashboard: '数据概览 · 馆长指挥中心',
+      worldbooks: '世界书上下架 · 馆藏内容管理',
+      users: '用户管理 · 全站旅人名册',
+      finance: '钱包与财务记账 · 收入与 Token 缓存',
+      vouchers: '兑换券管理 · 余额卡密发放',
+      'official-models': '官方模型配置 · 渠道与定价',
+      llm: '全局模型网关 · 兜底接口设置',
+      community: '站长与 QQ 群 · 前台社群入口',
+    };
+
     function switchTab(tab) {
       document.querySelectorAll('.nav-item').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.tab === tab);
@@ -1783,6 +2771,8 @@
       ['dashboard', 'worldbooks', 'users', 'finance', 'vouchers', 'official-models', 'llm', 'community'].forEach((t) => {
         document.getElementById(`view-${t}`).classList.toggle('hidden', t !== tab);
       });
+      const crumb = document.getElementById('topbar-tab-title');
+      if (crumb) crumb.textContent = TAB_TITLES[tab] || '墨屿馆长控制台';
       if (tab === 'dashboard') loadDashboard();
       if (tab === 'worldbooks') loadWorldbooks();
       if (tab === 'users') loadUsers();
@@ -1982,10 +2972,10 @@
           : '<span class="tag tag-unpub">已下架</span>';
 
         const genderBadge = wb.targetGender === 'female'
-          ? '<span class="tag" style="background:rgba(251,114,153,0.18); color:#ff85a7; margin-right:4px;">♀ 女生板块</span>'
+          ? '<span class="tag" style="background:var(--pink-soft); color:var(--pink-text); margin-right:4px;">♀ 女生板块</span>'
           : wb.targetGender === 'all'
-            ? '<span class="tag" style="background:rgba(124,108,255,0.18); color:#b4abff; margin-right:4px;">✨ 男女通用</span>'
-            : '<span class="tag" style="background:rgba(59,130,246,0.18); color:#60a5fa; margin-right:4px;">♂ 男生板块</span>';
+            ? '<span class="tag" style="background:var(--accent-soft); color:var(--accent-text); margin-right:4px;">✨ 男女通用</span>'
+            : '<span class="tag" style="background:var(--info-soft); color:var(--info-text); margin-right:4px;">♂ 男生板块</span>';
 
         const toggleBtn = wb.isPublished
           ? `<button class="btn btn-warning btn-sm" onclick="toggleWbPublish('${esc(wb.id)}', false)">下架隐藏</button>`
@@ -2828,7 +3818,7 @@
           : '<span class="tag tag-blocked">已停用封禁</span>';
 
         const twoFaTag = u.twoFactorEnabled
-          ? '<div style="margin-top:4px;"><span class="tag tag-pub" style="background:rgba(16,185,129,0.16); color:#34d399;">2FA 已开启</span></div>'
+          ? '<div style="margin-top:4px;"><span class="tag tag-pub">2FA 已开启</span></div>'
           : '';
 
         const reset2faBtn = u.twoFactorEnabled
@@ -2860,7 +3850,7 @@
             <td>${roleTag}</td>
             <td>${activeTag}${twoFaTag}</td>
             <td style="font-size:12.5px; color:var(--text-sub);">
-              <div style="color:#58e694; font-weight:700; margin-bottom:2px;">余额 ¥${Number(u.walletBalance || 0).toFixed(2)}</div>
+              <div style="color:var(--success-text); font-weight:700; margin-bottom:2px;">余额 ¥${Number(u.walletBalance || 0).toFixed(2)}</div>
               世界书 <b>${u.downloadedBooksCount}</b> 本 / 自建角色 <b>${u.customCharactersCount}</b> 位
             </td>
             <td style="font-size:12px; color:var(--text-muted);">${fmtTime(u.createdAt)}</td>
@@ -3080,7 +4070,7 @@
         };
         tbody.innerHTML = list.map((t) => {
           const [label, cls] = typeMeta[t.txType] || [t.txType, 'tag-unpub'];
-          const amtColor = t.amount >= 0 ? '#58e694' : '#ff828e';
+          const amtColor = t.amount >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
           const amtStr = `${t.amount >= 0 ? '+' : ''}¥${Number(t.amount).toFixed(t.txType === 'usage' ? 6 : 2)}`;
           let detailHtml = '<span style="color:var(--text-muted);">-</span>';
           if (t.txType === 'usage') {
@@ -3167,7 +4157,7 @@
             <td>
               <code style="cursor:pointer; font-weight:700; color:var(--primary); font-size:13.5px;" title="点击复制" onclick="navigator.clipboard.writeText('${esc(v.code)}'); toast('已复制券码 ${esc(v.code)}')">${esc(v.code)}</code>
             </td>
-            <td style="font-weight:700; color:#58e694;">¥${Number(v.amount).toFixed(2)}</td>
+            <td style="font-weight:700; color:var(--success-text);">¥${Number(v.amount).toFixed(2)}</td>
             <td>${v.usedCount} / ${v.maxUses}</td>
             <td style="font-size:12.5px; color:var(--text-sub);">${esc(v.note || '-')}</td>
             <td>${v.isActive ? '<span class="tag tag-pub">生效中</span>' : '<span class="tag tag-unpub">已停用</span>'}</td>
@@ -3260,7 +4250,7 @@
               <div style="font-size:11.5px; color:var(--text-muted);">窗口 ${Math.round(m.contextLimitTokens / 1024)}K | Key: ${esc(m.maskedApiKey || '未填')}</div>
             </td>
             <td style="font-size:12.5px;">
-              输入 <b>¥${m.inputPricePerM}</b> / <span style="color:#58e694;">缓存命中 <b>¥${m.cachedInputPricePerM}</b></span> / 输出 <b>¥${m.outputPricePerM}</b> <span style="color:var(--text-muted);">/1M</span>
+              输入 <b>¥${m.inputPricePerM}</b> / <span style="color:var(--success-text);">缓存命中 <b>¥${m.cachedInputPricePerM}</b></span> / 输出 <b>¥${m.outputPricePerM}</b> <span style="color:var(--text-muted);">/1M</span>
             </td>
             <td>${m.isEnabled ? '<span class="tag tag-pub">已启用</span>' : '<span class="tag tag-unpub">已停用</span>'}</td>
             <td>
@@ -3445,6 +4435,374 @@
       document.getElementById(id).classList.add('hidden');
     }
 
+    /* ─────────────── 二次元多主题壁纸、布局与粒子氛围引擎 ─────────────── */
+    const ADMIN_UI_PREFS_KEY = 'moyu_admin_ui_prefs_v2';
+
+    const ADMIN_ANIME_THEMES = [
+      {
+        id: 'moonlit_tavern',
+        shortName: '月夜酒馆',
+        title: '🌙 月夜酒馆 · 墨紫星穹',
+        desc: '彩绘花窗与月下独酌，墨紫微醺旗舰暗色主题',
+        mode: '暗色',
+        wall: '/admin/themes/moonlit_tavern.jpg',
+        defaultVeil: 54,
+        particleColor: 'rgba(202, 174, 255, 0.72)',
+        particleShape: 'star',
+      },
+      {
+        id: 'sakura_window',
+        shortName: '樱落花窗',
+        title: '🌸 樱落花窗 · 浅粉璃光',
+        desc: '国风花窗与落樱光影，纯净通透亮色二次元玻璃',
+        mode: '亮色',
+        wall: '/admin/themes/sakura_window.jpg',
+        defaultVeil: 42,
+        particleColor: 'rgba(244, 114, 158, 0.65)',
+        particleShape: 'petal',
+      },
+      {
+        id: 'cyber_neon',
+        shortName: '霓虹幻夜',
+        title: '⚡ 霓虹幻夜 · 赛博电光',
+        desc: '雨夜赛博街区与粉青霓虹，极客指挥中心质感',
+        mode: '暗色',
+        wall: '/admin/themes/cyber_neon.jpg',
+        defaultVeil: 56,
+        particleColor: 'rgba(0, 229, 255, 0.68)',
+        particleShape: 'spark',
+      },
+      {
+        id: 'azure_crossing',
+        shortName: '晴空海道',
+        title: '☁️ 晴空海道 · 夏日清蓝',
+        desc: '夏日海边道口与白夏积云，新海诚风清爽亮色主题',
+        mode: '亮色',
+        wall: '/admin/themes/azure_crossing.jpg',
+        defaultVeil: 40,
+        particleColor: 'rgba(72, 168, 255, 0.58)',
+        particleShape: 'petal',
+      },
+      {
+        id: 'sunset_shore',
+        shortName: '暮色余晖',
+        title: '🌇 暮色余晖 · 落霞鎏金',
+        desc: '油画落霞海岸与琥珀暖光，极具沉浸感的黄昏调',
+        mode: '暗色',
+        wall: '/admin/themes/sunset_shore.jpg',
+        defaultVeil: 52,
+        particleColor: 'rgba(255, 186, 108, 0.70)',
+        particleShape: 'spark',
+      },
+      {
+        id: 'starry_tower',
+        shortName: '星尘铁塔',
+        title: '✨ 星尘铁塔 · 仲夏微夜',
+        desc: '星空剪影与静谧夜空，极致高对比护眼深蓝主题',
+        mode: '暗色',
+        wall: '/admin/themes/starry_tower.jpg',
+        defaultVeil: 50,
+        particleColor: 'rgba(182, 214, 255, 0.72)',
+        particleShape: 'star',
+      },
+    ];
+
+    const LAYOUT_LABELS = {
+      floating: '悬浮侧栏',
+      topbar: '顶部横栏',
+      compact: '极简侧栏',
+    };
+
+    const DEFAULT_ADMIN_PREFS = {
+      themeId: 'moonlit_tavern',
+      layout: 'floating',
+      veil: 54,
+      blur: 16,
+      particles: true,
+      customWall: '',
+    };
+
+    let adminUiPrefs = loadAdminUiPrefs();
+
+    function loadAdminUiPrefs() {
+      try {
+        const raw = localStorage.getItem(ADMIN_UI_PREFS_KEY);
+        if (!raw) return { ...DEFAULT_ADMIN_PREFS };
+        const parsed = JSON.parse(raw);
+        return Object.assign({}, DEFAULT_ADMIN_PREFS, parsed || {});
+      } catch (_) {
+        return { ...DEFAULT_ADMIN_PREFS };
+      }
+    }
+
+    function saveAdminUiPrefs() {
+      try {
+        localStorage.setItem(ADMIN_UI_PREFS_KEY, JSON.stringify(adminUiPrefs));
+      } catch (_) {}
+    }
+
+    function getActiveAnimeTheme() {
+      return ADMIN_ANIME_THEMES.find((t) => t.id === adminUiPrefs.themeId) || ADMIN_ANIME_THEMES[0];
+    }
+
+    function updateHeroGreeting() {
+      const el = document.getElementById('hero-greeting');
+      if (!el) return;
+      const h = new Date().getHours();
+      const greet = h < 6 ? '夜深了' : h < 11 ? '早安' : h < 14 ? '午安' : h < 18 ? '下午好' : '晚上好';
+      const nick = (currentAdmin && currentAdmin.nickname) ? currentAdmin.nickname : '馆长';
+      el.textContent = `${greet}，${nick} · 墨屿酒馆运行中`;
+    }
+
+    function applyAdminUiPrefs() {
+      const theme = getActiveAnimeTheme();
+      const root = document.documentElement;
+      root.setAttribute('data-theme', theme.id);
+      document.body.setAttribute('data-layout', adminUiPrefs.layout || 'floating');
+
+      const veilAlpha = Math.max(0.15, Math.min(0.90, Number(adminUiPrefs.veil ?? theme.defaultVeil) / 100));
+      const blurPx = Math.max(0, Math.min(28, Number(adminUiPrefs.blur ?? 16)));
+      root.style.setProperty('--wall-veil-alpha', veilAlpha.toFixed(2));
+      root.style.setProperty('--glass-blur', `${blurPx}px`);
+
+      const effectiveWall = (adminUiPrefs.customWall || '').trim() || theme.wall;
+      const stage = document.getElementById('bg-wallpaper-stage');
+      if (stage) stage.style.backgroundImage = `url("${effectiveWall.replace(/"/g, '%22')}")`;
+
+      const authShowcase = document.getElementById('auth-showcase');
+      if (authShowcase) authShowcase.style.backgroundImage = `url("${effectiveWall.replace(/"/g, '%22')}")`;
+      const authTitle = document.getElementById('auth-theme-title');
+      if (authTitle) authTitle.textContent = theme.title;
+      const authDesc = document.getElementById('auth-theme-desc');
+      if (authDesc) authDesc.textContent = theme.desc;
+
+      const dashHero = document.getElementById('dashboard-hero');
+      if (dashHero) dashHero.style.backgroundImage = `url("${effectiveWall.replace(/"/g, '%22')}")`;
+      const heroBadge = document.getElementById('hero-theme-badge');
+      if (heroBadge) heroBadge.textContent = `当前装扮：${theme.title}`;
+
+      const topThemeLabel = document.getElementById('topbar-theme-label');
+      if (topThemeLabel) topThemeLabel.textContent = theme.shortName;
+      const topLayoutLabel = document.getElementById('topbar-layout-label');
+      if (topLayoutLabel) topLayoutLabel.textContent = LAYOUT_LABELS[adminUiPrefs.layout] || '悬浮侧栏';
+
+      // 更新登录页快速切肤圆点
+      const dotsBox = document.getElementById('auth-theme-dots');
+      if (dotsBox) {
+        dotsBox.innerHTML = ADMIN_ANIME_THEMES.map((t) => (
+          `<button type="button" class="auth-theme-dot ${t.id === theme.id ? 'active' : ''}" ` +
+          `style="background-image:url('${t.wall}')" title="${esc(t.title)}" onclick="selectAdminTheme('${t.id}')"></button>`
+        )).join('');
+      }
+
+      syncThemeStudioControls();
+      configureAmbientParticles(Boolean(adminUiPrefs.particles), theme);
+    }
+
+    function syncThemeStudioControls() {
+      const theme = getActiveAnimeTheme();
+      const grid = document.getElementById('theme-gallery-grid');
+      if (grid) {
+        grid.innerHTML = ADMIN_ANIME_THEMES.map((t) => {
+          const isAct = t.id === theme.id;
+          return `
+            <button type="button" class="theme-preset-card ${isAct ? 'active' : ''}" onclick="selectAdminTheme('${t.id}')">
+              <div class="theme-preset-thumb" style="background-image:url('${t.wall}')">
+                <span class="mode-pill">${t.mode}</span>
+                ${isAct ? '<span class="active-check">当前使用</span>' : ''}
+              </div>
+              <div class="theme-preset-meta">
+                <div class="t-name">${esc(t.title)}</div>
+                <div class="t-desc">${esc(t.desc)}</div>
+              </div>
+            </button>
+          `;
+        }).join('');
+      }
+      document.querySelectorAll('#layout-picker-grid .layout-card').forEach((card) => {
+        card.classList.toggle('active', card.dataset.layoutOpt === adminUiPrefs.layout);
+      });
+      const veilRange = document.getElementById('pref-veil-range');
+      const veilVal = document.getElementById('pref-veil-val');
+      if (veilRange) veilRange.value = String(adminUiPrefs.veil);
+      if (veilVal) veilVal.textContent = `${adminUiPrefs.veil}%`;
+
+      const blurRange = document.getElementById('pref-blur-range');
+      const blurVal = document.getElementById('pref-blur-val');
+      if (blurRange) blurRange.value = String(adminUiPrefs.blur);
+      if (blurVal) blurVal.textContent = `${adminUiPrefs.blur}px`;
+
+      const pToggle = document.getElementById('pref-particles-toggle');
+      if (pToggle) pToggle.checked = Boolean(adminUiPrefs.particles);
+
+      const urlInput = document.getElementById('pref-custom-wall-url');
+      if (urlInput) urlInput.value = adminUiPrefs.customWall || '';
+    }
+
+    function openThemeStudio() {
+      syncThemeStudioControls();
+      document.getElementById('theme-studio-modal').classList.remove('hidden');
+    }
+
+    function selectAdminTheme(themeId) {
+      const target = ADMIN_ANIME_THEMES.find((t) => t.id === themeId);
+      if (!target) return;
+      adminUiPrefs.themeId = target.id;
+      adminUiPrefs.veil = target.defaultVeil;
+      saveAdminUiPrefs();
+      applyAdminUiPrefs();
+      toast(`已切换二次元主题：${target.title}`);
+    }
+
+    function quickCycleAdminTheme() {
+      const idx = ADMIN_ANIME_THEMES.findIndex((t) => t.id === adminUiPrefs.themeId);
+      const next = ADMIN_ANIME_THEMES[(idx + 1) % ADMIN_ANIME_THEMES.length];
+      selectAdminTheme(next.id);
+    }
+
+    function setAdminLayout(layout) {
+      if (!LAYOUT_LABELS[layout]) return;
+      adminUiPrefs.layout = layout;
+      saveAdminUiPrefs();
+      applyAdminUiPrefs();
+      toast(`已切换后台布局：${LAYOUT_LABELS[layout]}`);
+    }
+
+    function cycleAdminLayout() {
+      const order = ['floating', 'topbar', 'compact'];
+      const next = order[(order.indexOf(adminUiPrefs.layout) + 1) % order.length];
+      setAdminLayout(next);
+    }
+
+    function updateAdminUiPref(key, value) {
+      adminUiPrefs[key] = value;
+      saveAdminUiPrefs();
+      applyAdminUiPrefs();
+    }
+
+    function applyCustomAdminWallpaperUrl() {
+      const raw = (document.getElementById('pref-custom-wall-url')?.value || '').trim();
+      if (!raw) {
+        clearCustomAdminWallpaper();
+        return;
+      }
+      if (!raw.startsWith('http://') && !raw.startsWith('https://') && !raw.startsWith('/')) {
+        toast('请输入有效的图片地址（https:// 或 /uploads/...）', 'err');
+        return;
+      }
+      adminUiPrefs.customWall = raw;
+      saveAdminUiPrefs();
+      applyAdminUiPrefs();
+      toast('自定义二次元壁纸已生效');
+    }
+
+    function clearCustomAdminWallpaper() {
+      adminUiPrefs.customWall = '';
+      saveAdminUiPrefs();
+      applyAdminUiPrefs();
+      toast('已恢复当前主题默认高清壁纸');
+    }
+
+    async function uploadCustomAdminWallpaper(event) {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const res = await api('/api/admin/upload-image', { method: 'POST', body: fd });
+        if (res.url) {
+          adminUiPrefs.customWall = res.url;
+          saveAdminUiPrefs();
+          applyAdminUiPrefs();
+          toast('本地二次元壁纸上传并应用成功！');
+        }
+      } catch (err) {
+        toast(`壁纸上传失败：${err.message}`, 'err');
+      }
+    }
+
+    function resetAdminUiPrefs() {
+      adminUiPrefs = { ...DEFAULT_ADMIN_PREFS };
+      saveAdminUiPrefs();
+      applyAdminUiPrefs();
+      toast('已恢复默认二次元主题与布局');
+    }
+
+    // 轻量 Canvas 氛围粒子（樱瓣 / 星光 / 霓虹微粒，低功耗 ~30fps）
+    let ambientRaf = 0;
+    let ambientItems = [];
+    let ambientThemeRef = null;
+
+    function configureAmbientParticles(enabled, theme) {
+      const canvas = document.getElementById('anime-ambient-canvas');
+      if (!canvas) return;
+      ambientThemeRef = theme;
+      if (ambientRaf) {
+        cancelAnimationFrame(ambientRaf);
+        ambientRaf = 0;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!enabled || !ctx) {
+        ctx && ctx.clearRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
+      const resize = () => {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+      };
+      resize();
+      if (!window.__moyuAmbientResizeBound) {
+        window.__moyuAmbientResizeBound = true;
+        window.addEventListener('resize', resize);
+      }
+      const count = window.innerWidth < 768 ? 14 : 26;
+      ambientItems = Array.from({ length: count }, () => ({
+        x: Math.random() * canvas.width,
+        y: Math.random() * canvas.height,
+        r: 2 + Math.random() * 3.6,
+        vx: -0.25 + Math.random() * 0.65,
+        vy: 0.25 + Math.random() * 0.55,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 0.025,
+        alpha: 0.35 + Math.random() * 0.55,
+      }));
+      let lastTs = 0;
+      const tick = (ts) => {
+        ambientRaf = requestAnimationFrame(tick);
+        if (ts - lastTs < 32) return;
+        lastTs = ts;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const shape = (ambientThemeRef && ambientThemeRef.particleShape) || 'star';
+        ctx.fillStyle = (ambientThemeRef && ambientThemeRef.particleColor) || 'rgba(255,255,255,0.6)';
+        for (const p of ambientItems) {
+          p.x += p.vx;
+          p.y += p.vy;
+          p.rot += p.vrot;
+          if (p.y > canvas.height + 12) { p.y = -10; p.x = Math.random() * canvas.width; }
+          if (p.x > canvas.width + 12) p.x = -10;
+          if (p.x < -12) p.x = canvas.width + 10;
+          ctx.save();
+          ctx.globalAlpha = p.alpha;
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.beginPath();
+          if (shape === 'petal') {
+            ctx.ellipse(0, 0, p.r * 1.4, p.r * 0.72, 0, 0, Math.PI * 2);
+          } else if (shape === 'spark') {
+            ctx.rect(-p.r * 0.6, -p.r * 0.6, p.r * 1.2, p.r * 1.2);
+          } else {
+            ctx.arc(0, 0, p.r * 0.75, 0, Math.PI * 2);
+          }
+          ctx.fill();
+          ctx.restore();
+        }
+      };
+      ambientRaf = requestAnimationFrame(tick);
+    }
+
+    applyAdminUiPrefs();
+    updateHeroGreeting();
     tryRestoreSession();
   </script>
 </body>
