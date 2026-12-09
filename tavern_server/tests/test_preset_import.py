@@ -391,3 +391,53 @@ def test_import_default_max_tokens_and_native_finish_reason():
     g_usage = {}
     native_chunk("gemini", {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": []}}]}, g_usage)
     assert g_usage["finish_reason"] == "MAX_TOKENS"
+
+
+def test_stthink_textarea_source_and_duplicate_details_summary_never_leak_or_nest():
+    from app.engine.macro_and_status import apply_regex_scripts
+
+    scripts = [
+        # 1. 真实 stthink 模板：$1 放在 </details> 外的 <textarea class="stthink-source" aria-hidden="true">
+        {
+            "scriptName": "思维链",
+            "findRegex": "/<draft>([\\s\\S]*?)<\\/draft>/g",
+            "replaceString": (
+                '<div class="stthink-root"><style>.stthink{}</style>'
+                '<details class="stthink"><summary>思维链 / THOUGHT PROCESS</summary>'
+                '<div class="stthink-body"></div></details>'
+                '<textarea class="stthink-source" aria-hidden="true">$1</textarea>'
+                '<script>/* hydrate */</script></div>'
+            ),
+            "placement": [2],
+        },
+        # 2. 泛匹配 <details> 的摘要美化正则（即使重复 2 条也不能嵌套或误伤前面的思维链）
+        {
+            "scriptName": "摘要",
+            "findRegex": "/<details>([\\s\\S]*?)<\\/details>/g",
+            "replaceString": '<details><summary>摘要</summary><div class="sum">$1</div></details>',
+            "placement": [2],
+        },
+        {
+            "scriptName": "摘要副本",
+            "findRegex": "/<details>([\\s\\S]*?)<\\/details>/g",
+            "replaceString": '<details><summary>摘要</summary>$1</details>',
+            "placement": [2],
+        },
+    ]
+
+    raw = (
+        "<draft>特图大人今天也是状态满分！Step.1 合理性审查...</draft>\n"
+        "<now_plot>{陆星辞}「别光看，挑一套，然后帮我看看这个搭扣是不是又松了。」</now_plot>\n"
+        "<details><summary>摘要</summary>【2026-09-17T21:07】雨势变大，陆星辞捏着细银项链……</details>"
+    )
+    out = apply_regex_scripts(raw, scripts)
+
+    # 绝不能出现 <textarea>、嵌套 <details> 或裸露在折叠块外的思维链
+    assert "<textarea" not in out
+    assert out.count("<details>") == 2
+    assert out.count("</details>") == 2
+    assert "<details><summary>思维链 / THOUGHT PROCESS</summary>\n特图大人今天也是状态满分！Step.1 合理性审查...\n</details>" in out
+    assert "{陆星辞}「别光看，挑一套，然后帮我看看这个搭扣是不是又松了。」" in out
+    assert "<details><summary>摘要</summary>\n【2026-09-17T21:07】雨势变大，陆星辞捏着细银项链……\n</details>" in out
+    # 确认思维链文本只出现 1 次（仅在折叠块内，未泄漏到外面）
+    assert out.count("特图大人今天也是状态满分") == 1

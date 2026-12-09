@@ -194,9 +194,10 @@ _JS_REPL_RE = re.compile(r"\$(\d{1,2}|&|<[A-Za-z_]\w*>)")
 _PATTERN_TAG_RE = re.compile(r"<([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)>")
 _CLOSING_TAG_RE = re.compile(r"<\\?/([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)>")
 _HTML_NOISE_BLOCK_RE = re.compile(r"<(style|script|svg)\b[^>]*>[\s\S]*?</\1\s*>", re.IGNORECASE)
+_TEXTAREA_BLOCK_RE = re.compile(r"<textarea\b[^>]*>([\s\S]*?)</textarea\s*>", re.IGNORECASE)
 _HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 _HTML_WRAPPER_TAG_RE = re.compile(
-    r"</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|i|b|u|em|strong|small|label|hr|img|p|now_plot|plot|content|story|body_text|main_text|正文)\b[^>]*>",
+    r"</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|textarea|i|b|u|em|strong|small|label|hr|img|p|now_plot|plot|content|story|body_text|main_text|正文)\b[^>]*>",
     re.IGNORECASE,
 )
 _ANY_HTML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*\b[^>]*>")
@@ -324,7 +325,7 @@ def _extract_plain_from_match(match, trim_strings=(), template: str = "") -> str
 
 
 def _render_details_replacement(replacement: str, match, trim_strings, fallback_title: str) -> str:
-    """将含 <details> 的 ST 折叠美化正则（无论是否携带 CSS/JS/SVG）归一化为干净的原生折叠块。"""
+    """将含 <details> 的 ST 折叠美化正则（含 <textarea aria-hidden> 隐藏源、CSS/JS/SVG）归一化为严格单层原生折叠块。"""
     cleaned_tpl = _clean_template_noise(replacement)
     open_m = _DETAILS_OPEN_RE.search(cleaned_tpl)
     if not open_m:
@@ -337,6 +338,14 @@ def _render_details_replacement(replacement: str, match, trim_strings, fallback_
     inner_tpl = rest[:close_m.start()] if close_m else rest
     suffix_tpl = rest[close_m.end():] if close_m else ""
 
+    # 关键：ST 模板（如 stthink）常把 $1 藏在 </details> 外的 <textarea aria-hidden="true">$1</textarea> 给 JS 读取；
+    # 必须从 prefix/suffix 中提取其内容模板并剥离外部 <textarea>，避免把思考全文裸露到折叠块外面！
+    hidden_source_tpls = [
+        m.group(1) for m in _TEXTAREA_BLOCK_RE.finditer(prefix_tpl + "\n" + suffix_tpl) if m.group(1).strip()
+    ]
+    prefix_tpl = _TEXTAREA_BLOCK_RE.sub("", prefix_tpl)
+    suffix_tpl = _TEXTAREA_BLOCK_RE.sub("", suffix_tpl)
+
     title = fallback_title
     sum_m = _SUMMARY_BLOCK_RE.search(inner_tpl)
     if sum_m:
@@ -346,17 +355,35 @@ def _render_details_replacement(replacement: str, match, trim_strings, fallback_
             title = plain_title[:32]
         inner_tpl = inner_tpl[:sum_m.start()] + inner_tpl[sum_m.end():]
 
+    inner_tpl = _TEXTAREA_BLOCK_RE.sub(lambda m: m.group(1), inner_tpl)
     if _PLACEHOLDER_REF_RE.search(inner_tpl):
         body_raw = _expand_replacement(inner_tpl, match, trim_strings)
+    elif hidden_source_tpls and any(_PLACEHOLDER_REF_RE.search(t) for t in hidden_source_tpls):
+        body_raw = "\n".join(_expand_replacement(t, match, trim_strings) for t in hidden_source_tpls)
     else:
         body_raw = _extract_plain_from_match(match, trim_strings, replacement)
-    body_clean = _BR_TAG_RE.sub("\n", body_raw)
+
+    # 若原文捕获本身自带外层 <details>/<summary>，剥掉内层标签避免产生嵌套 <details><details>
+    body_clean = _SUMMARY_BLOCK_RE.sub("", body_raw)
+    body_clean = _DETAILS_OPEN_RE.sub("", body_clean)
+    body_clean = _DETAILS_CLOSE_RE.sub("", body_clean)
+    body_clean = _BR_TAG_RE.sub("\n", body_clean)
     body_clean = _HTML_WRAPPER_TAG_RE.sub("", body_clean).strip()
     if not body_clean:
         body_clean = _extract_plain_from_match(match, trim_strings, replacement)
 
-    prefix_out = _HTML_WRAPPER_TAG_RE.sub("", _BR_TAG_RE.sub("\n", _expand_replacement(prefix_tpl, match, trim_strings))).strip() if prefix_tpl.strip() else ""
-    suffix_out = _HTML_WRAPPER_TAG_RE.sub("", _BR_TAG_RE.sub("\n", _expand_replacement(suffix_tpl, match, trim_strings))).strip() if suffix_tpl.strip() else ""
+    def _clean_side(side_tpl: str) -> str:
+        # 仅保留不含大段原文占位符的轻量旁白，若 side_tpl 含 $1/{{match}} 说明原本是隐藏数据副本，直接丢弃防泄漏
+        if not side_tpl.strip() or _PLACEHOLDER_REF_RE.search(side_tpl):
+            return ""
+        out = _BR_TAG_RE.sub("\n", _expand_replacement(side_tpl, match, trim_strings))
+        out = _DETAILS_OPEN_RE.sub("", out)
+        out = _DETAILS_CLOSE_RE.sub("", out)
+        out = _HTML_WRAPPER_TAG_RE.sub("", out)
+        return out.strip()
+
+    prefix_out = _clean_side(prefix_tpl)
+    suffix_out = _clean_side(suffix_tpl)
 
     parts = []
     if prefix_out:
@@ -368,15 +395,76 @@ def _render_details_replacement(replacement: str, match, trim_strings, fallback_
     return "\n" + "\n".join(parts) + "\n" if parts else ""
 
 
+def _flatten_nested_details(text: str) -> str:
+    """将意外产生的嵌套 <details> 拍平为严格单层 <details><summary>...</summary>...</details>，防止前端非贪婪正则错位配对。"""
+    if not text or "<details" not in text.lower():
+        return text
+    token_re = re.compile(r"(<details\b[^>]*>|</details\s*>)", re.IGNORECASE)
+    out: list[str] = []
+    depth = 0
+    cursor = 0
+    block_start = -1
+    for m in token_re.finditer(text):
+        is_open = m.group(1).lower().startswith("<details")
+        if is_open:
+            if depth == 0:
+                out.append(text[cursor:m.start()])
+                block_start = m.end()
+            depth += 1
+        else:
+            if depth > 0:
+                depth -= 1
+                if depth == 0:
+                    raw_inner = text[block_start:m.start()]
+                    # 从最外层/内层 summary 中提取最后一个有效标题（优先非空具体标题）
+                    titles = [
+                        re.sub(r"\s+", " ", _ANY_HTML_TAG_RE.sub(" ", sm.group(1))).strip()
+                        for sm in _SUMMARY_BLOCK_RE.finditer(raw_inner)
+                    ]
+                    titles = [t for t in titles if t]
+                    title = titles[-1][:32] if titles else "折叠内容"
+                    body = _SUMMARY_BLOCK_RE.sub("", raw_inner)
+                    body = _DETAILS_OPEN_RE.sub("", body)
+                    body = _DETAILS_CLOSE_RE.sub("", body).strip()
+                    if body:
+                        out.append(f"<details><summary>{title}</summary>\n{body}\n</details>")
+                    cursor = m.end()
+    if depth > 0 and block_start != -1:
+        # 存在未闭合的 <details>，将其内层标签拍平并自动补闭合
+        raw_inner = text[block_start:]
+        titles = [
+            re.sub(r"\s+", " ", _ANY_HTML_TAG_RE.sub(" ", sm.group(1))).strip()
+            for sm in _SUMMARY_BLOCK_RE.finditer(raw_inner)
+        ]
+        titles = [t for t in titles if t]
+        title = titles[-1][:32] if titles else "折叠内容"
+        body = _SUMMARY_BLOCK_RE.sub("", raw_inner)
+        body = _DETAILS_OPEN_RE.sub("", body)
+        body = _DETAILS_CLOSE_RE.sub("", body).strip()
+        if body:
+            out.append(f"<details><summary>{title}</summary>\n{body}\n</details>")
+    else:
+        out.append(text[cursor:])
+    return "".join(out)
+
+
 def strip_web_markup_for_display(text: str) -> str:
-    """清理已闭合的网页样式/脚本块、注释与外壳 HTML 标签，保留 <details>/<summary> 折叠块，绝不跨界吞正文。"""
+    """清理已闭合的网页样式/脚本块、隐藏 textarea、注释与外壳 HTML 标签，保持单层 <details> 折叠块，绝不跨界吞正文。"""
     if not text or ("<" not in text and "```" not in text):
         return text
     cleaned = _HTML_COMMENT_RE.sub("", text)
     cleaned = _HTML_NOISE_BLOCK_RE.sub("", cleaned)
+    # 移除带有 aria-hidden / stthink-source 等网页脚本数据源的隐藏 textarea
+    cleaned = re.sub(
+        r'<textarea\b[^>]*(?:aria-hidden\s*=\s*["\']true["\']|stthink-source|display\s*:\s*none)[^>]*>[\s\S]*?</textarea\s*>',
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
     cleaned = _BR_TAG_RE.sub("\n", cleaned)
     cleaned = _HTML_WRAPPER_TAG_RE.sub("", cleaned)
     cleaned = _EMPTY_FENCE_RE.sub("\n", cleaned)
+    cleaned = _flatten_nested_details(cleaned)
     # 清理未配对的孤立 </details> 标签，避免页面尾部露出闭合标签
     open_cnt = len(_DETAILS_OPEN_RE.findall(cleaned))
     close_cnt = len(_DETAILS_CLOSE_RE.findall(cleaned))
@@ -452,6 +540,16 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
     """
     if not text or not isinstance(scripts, list):
         return text
+    protected_blocks: Dict[str, str] = {}
+
+    def _protect_block(rendered: str) -> str:
+        """将已渲染好的标准折叠块隔离进占位符，防止后续正则脚本二次误匹配造成 <details> 嵌套。"""
+        if not rendered or "<details" not in rendered.lower():
+            return rendered
+        token = f"\x00MOYU_DETAILS_{len(protected_blocks)}\x00"
+        protected_blocks[token] = rendered
+        return token
+
     for script in scripts:
         if not isinstance(script, dict) or script.get("disabled"):
             continue
@@ -493,11 +591,13 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                 should_hide_unclosed = True
                 text = pattern.sub("", text, count=sub_count, timeout=1.5)
             elif _DETAILS_OPEN_RE.search(replacement):
-                # 类型 2：折叠卡片规则（优先于网页模板判定，绝不被内部 <script> 或注释误杀成裸文本）
+                # 类型 2：折叠卡片规则（优先于网页模板判定，生成后立刻隔离保护防后续正则二次嵌套）
                 should_hide_unclosed = True
                 fallback_title = _default_fold_title(script_name, source)
                 text = pattern.sub(
-                    lambda m: _render_details_replacement(replacement, m, trim_strings, fallback_title),
+                    lambda m: _protect_block(
+                        _render_details_replacement(replacement, m, trim_strings, fallback_title)
+                    ),
                     text, count=sub_count, timeout=1.5,
                 )
             elif _is_web_frontend_template(replacement):
@@ -506,7 +606,7 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                     should_hide_unclosed = True
                     fallback_title = _default_fold_title(script_name, source)
                     text = pattern.sub(
-                        lambda m: (
+                        lambda m: _protect_block(
                             f"\n<details><summary>{fallback_title}</summary>\n"
                             f"{_extract_plain_from_match(m, trim_strings, replacement)}\n</details>\n"
                             if _extract_plain_from_match(m, trim_strings, replacement) else ""
@@ -518,7 +618,7 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                         lambda m: _extract_plain_from_match(m, trim_strings, replacement),
                         text, count=sub_count, timeout=1.5,
                     )
-            elif re.search(r"<(?:style|script|svg|div|span|section|table)\b|<!--", replacement, re.IGNORECASE):
+            elif re.search(r"<(?:style|script|svg|div|span|section|table|textarea)\b|<!--", replacement, re.IGNORECASE):
                 # 类型 4：纯 HTML + CSS 小组件（先在模板内部剥离样式，绝不跨界吞正文）
                 clean_tpl = _BR_TAG_RE.sub("\n", _clean_template_noise(replacement))
                 clean_tpl = _HTML_WRAPPER_TAG_RE.sub("", clean_tpl).strip()
@@ -528,7 +628,7 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                         should_hide_unclosed = True
                         fallback_title = _default_fold_title(script_name, source)
                         text = pattern.sub(
-                            lambda m: (
+                            lambda m: _protect_block(
                                 f"\n<details><summary>{fallback_title}</summary>\n"
                                 f"{_extract_plain_from_match(m, trim_strings, replacement)}\n</details>\n"
                                 if _extract_plain_from_match(m, trim_strings, replacement) else ""
@@ -572,6 +672,9 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                     re.search(rf"</{re.escape(t)}\s*>", text, re.IGNORECASE) for t in close_tags
                 ):
                     text = ""
+
+    for token, block in protected_blocks.items():
+        text = text.replace(token, block)
     if not for_prompt:
         text = strip_web_markup_for_display(text)
     return text.strip()
