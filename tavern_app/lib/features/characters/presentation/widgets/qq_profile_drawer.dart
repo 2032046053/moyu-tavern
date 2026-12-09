@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
+import '../../../../shared/widgets/theme_ambient_effects.dart';
 import '../../../auth/presentation/auth_controller.dart';
 import '../../../auth/presentation/change_password_sheet.dart';
 import '../../../auth/presentation/two_factor_sheet.dart';
@@ -72,23 +73,41 @@ class QqProfileSideDrawer extends ConsumerWidget {
                 fit: StackFit.expand,
                 children: [
                   if (prefs.customDrawerBannerUrl?.trim().isNotEmpty ?? false)
-                    TavernPortraitImage(
-                      source: prefs.customDrawerBannerUrl,
-                      portraitMeta: PortraitMediaMeta.fromJson(
-                        prefs.backgroundMetaByKey['drawer'],
+                    LivingPortraitMotion(
+                      enabled: prefs.portraitBreathing &&
+                          !PortraitMediaTypeExt.inferFromUrl(
+                                  prefs.customDrawerBannerUrl!)
+                              .isDynamic,
+                      maxScale: 1.03,
+                      maxOffsetY: 2.5,
+                      child: TavernPortraitImage(
+                        source: prefs.customDrawerBannerUrl,
+                        portraitMeta: PortraitMediaMeta.fromJson(
+                          prefs.backgroundMetaByKey['drawer'],
+                        ),
+                        enableVideo: true,
+                        enableLive2d: true,
+                        interactive: false,
+                        maxDecodeWidth: 1280,
+                        alignment: const Alignment(0, -0.45),
                       ),
-                      enableVideo: true,
-                      enableLive2d: true,
-                      interactive: false,
-                      alignment: const Alignment(0, -0.45),
                     )
                   else if (tokens.hasHomeHeroBanner)
-                    TavernPortraitImage(
-                      source: prefs.preset.bannerAsset,
-                      enableVideo: true,
-                      enableLive2d: true,
-                      interactive: false,
-                      alignment: const Alignment(0, -0.52),
+                    LivingPortraitMotion(
+                      enabled: prefs.portraitBreathing &&
+                          !PortraitMediaTypeExt.inferFromUrl(
+                                  prefs.preset.bannerAsset)
+                              .isDynamic,
+                      maxScale: 1.03,
+                      maxOffsetY: 2.5,
+                      child: TavernPortraitImage(
+                        source: prefs.preset.bannerAsset,
+                        enableVideo: true,
+                        enableLive2d: true,
+                        interactive: false,
+                        maxDecodeWidth: 1280,
+                        alignment: const Alignment(0, -0.52),
+                      ),
                     )
                   else
                     DecoratedBox(
@@ -97,6 +116,19 @@ class QqProfileSideDrawer extends ConsumerWidget {
                           colors: tokens.homePatternColors,
                         ),
                       ),
+                    ),
+                  // 侧边头图专属氛围粒子微芒
+                  if (prefs.preset.ambientEffect !=
+                          ThemeAmbientEffectType.none &&
+                      prefs.effectLevel != AmbientEffectLevel.minimal)
+                    ThemeAmbientOverlay(
+                      effectType: prefs.preset.ambientEffect,
+                      primaryColor: tokens.accent,
+                      secondaryColor: tokens.secondaryAccent,
+                      particleCount: 10,
+                      isDark: true,
+                      level: prefs.effectLevel,
+                      enableAtmosphericGlow: false,
                     ),
                   // 仅在最底部做轻柔羽化，让立绘主体充分展示并无缝融入抽屉底色
                   IgnorePointer(

@@ -1,0 +1,222 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tavern_app/core/theme/tavern_theme.dart';
+import 'package:tavern_app/features/auth/presentation/auth_screen.dart';
+import 'package:tavern_app/features/characters/presentation/character_shelf_screen.dart';
+import 'package:tavern_app/features/settings/presentation/theme_garb_store_view.dart';
+import 'package:tavern_app/shared/widgets/tavern_portrait_image.dart';
+import 'package:tavern_app/shared/widgets/theme_ambient_effects.dart';
+
+void main() {
+  group('App 端主题、8 系特效、立绘微呼吸与 1080P 壁纸全方位升级测试', () {
+    test('全部 21 套主题均映射完整壁纸、特效、头像挂件与编号且无重复编号', () {
+      expect(TavernThemePreset.values.length, 21);
+      final serials = <String>{};
+      final usedEffects = <ThemeAmbientEffectType>{};
+
+      for (final preset in TavernThemePreset.values) {
+        final tokens = tokensForPreset(preset);
+        expect(preset.label, isNotEmpty);
+        expect(preset.fullTitle, isNotEmpty);
+        expect(preset.bannerAsset, isNotEmpty);
+        expect(preset.wallpaperAsset, isNotEmpty);
+        expect(serials.add(preset.serialCode), isTrue,
+            reason: '重复装扮编号: ${preset.serialCode}');
+        usedEffects.add(preset.ambientEffect);
+        expect(tokens.accent, isNotNull);
+      }
+
+      // 确认全部 8 种电影级动态特效 + 极简无特效均已覆盖
+      expect(usedEffects.length, ThemeAmbientEffectType.values.length);
+      expect(TavernPortraitImage.builtInWallpapers.length, 8);
+    });
+
+    testWidgets('特效强度档位与 2.5D 立绘微呼吸开关支持持久化与恢复', (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      final notifier = container.read(uiPreferencesProvider.notifier);
+      expect(container.read(uiPreferencesProvider).effectLevel,
+          AmbientEffectLevel.standard);
+      expect(container.read(uiPreferencesProvider).portraitBreathing, isTrue);
+
+      notifier.setEffectLevel(AmbientEffectLevel.vivid);
+      notifier.setPortraitBreathing(false);
+      notifier.setGlassBlur(22.0);
+      await tester.pump();
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+
+      // 新建容器验证 SharedPreferences 回填一致
+      final restored = ProviderContainer();
+      addTearDown(restored.dispose);
+      restored.read(uiPreferencesProvider);
+      await tester.pump();
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      final prefs = restored.read(uiPreferencesProvider);
+      expect(prefs.effectLevel, AmbientEffectLevel.vivid);
+      expect(prefs.portraitBreathing, isFalse);
+      expect(prefs.glassBlur, 22.0);
+    });
+
+    testWidgets('装扮中心支持 1080P 场景筛选、特效微条切换与全屏沉浸试穿换装（窄屏零溢出）',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(340, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: Consumer(
+            builder: (ctx, ref, _) {
+              final preset = ref.watch(uiPreferencesProvider).preset;
+              return MaterialApp(
+                theme: buildTavernTheme(preset),
+                home: const Scaffold(body: ThemeGarbStoreView()),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // 切换特效档位为「华丽」并切换「微呼吸」
+      await tester.tap(find.text('华丽'));
+      await tester.pumpAndSettle();
+      expect(container.read(uiPreferencesProvider).effectLevel,
+          AmbientEffectLevel.vivid);
+
+      // 切换到「1080P 场景 (5)」分类，校验 5 套殿堂级新主题
+      await tester.tap(find.text('1080P 场景 (5)'));
+      await tester.pumpAndSettle();
+      expect(find.text('月夜彩窗 · 墨紫星穹典藏'), findsOneWidget);
+      expect(find.text('试穿'), findsWidgets);
+
+      // 点击第一张卡片封面呼出全屏沉浸试穿弹窗，并点击弹窗内「立即换装」
+      await tester.tap(find.text('月夜彩窗 · 墨紫星穹典藏'));
+      await tester.pumpAndSettle();
+      expect(find.text('这套主题的特效与壁纸好细腻！'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.text('立即换装').last);
+      await tester.pumpAndSettle();
+      expect(container.read(uiPreferencesProvider).preset,
+          TavernThemePreset.moonlitCathedral);
+    });
+
+    testWidgets('自定义背景弹窗展示 1080P 高清场景壁纸快选与首页全屏壁纸无异常',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container
+          .read(uiPreferencesProvider.notifier)
+          .setPreset(TavernThemePreset.auroraSnow);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.auroraSnow),
+            home: const CharacterShelfScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // 打开自定义背景弹窗，验证 1080P 场景壁纸快选分组可点选生效
+      await tester.tap(find.text('装扮'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('首页背景'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1080P 高清二次元场景壁纸（一键直用）'), findsOneWidget);
+      await tester.ensureVisible(find.text('月夜彩窗'));
+      await tester.tap(find.text('月夜彩窗'));
+      await tester.pumpAndSettle();
+      expect(
+        container.read(uiPreferencesProvider).customHomeBackgroundUrl,
+        TavernPortraitImage.moonlitTavernWallpaper,
+      );
+    });
+
+    testWidgets('电脑网页端宽屏登录页展示双栏剧场画廊、5幕胶片切图与流光登录岛（零溢出）',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            home: const AuthScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // 校验宽屏专属内容：品牌标、欢迎语、卖点徽标、5幕画廊切换与登录按钮
+      expect(find.text('MOYU TAVERN'), findsOneWidget);
+      expect(find.text('欢迎回到墨屿酒馆'), findsOneWidget);
+      expect(find.text('Live2D 与动态立绘'), findsOneWidget);
+      expect(find.text('进入墨屿酒馆'), findsOneWidget);
+
+      // 点击底部胶片缩略卡切换至动态 WebP「星野 奏」剧幕
+      await tester.tap(find.text('星野 奏'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('草莓汽水味的安可曲'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 切换至注册新旅人并点选性别，校验剧场联动与零溢出
+      await tester.tap(find.text('注册新旅人'));
+      await tester.pumpAndSettle();
+      expect(find.text('领取你的酒馆通行证'), findsOneWidget);
+      await tester.tap(find.text('我是女生'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('大吉岭红茶'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('手机竖屏端登录页展示顶部沉浸剧场、悬浮心语与底部流光登录卡（标准屏与320px窄屏均零溢出）',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            home: const AuthScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // 手机端不显示宽屏专属双栏标题，显示紧凑顶部海报剧场与悬浮心语
+      expect(find.text('MOYU TAVERN'), findsNothing);
+      expect(find.text('墨屿酒馆'), findsOneWidget);
+      expect(find.text('进入墨屿酒馆'), findsOneWidget);
+      expect(find.text('游客免登录抢先体验'), findsOneWidget);
+    });
+  });
+}

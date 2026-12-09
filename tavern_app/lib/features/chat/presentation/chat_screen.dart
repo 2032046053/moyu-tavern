@@ -93,6 +93,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         customBackgroundUrl: prefs.resolveChatBackground(activeChar.id),
         customBackgroundMeta: prefs.resolveChatBackgroundMeta(activeChar.id),
         ambientEffect: prefs.preset.ambientEffect,
+        effectLevel: prefs.effectLevel,
+        enableBreathing: prefs.portraitBreathing,
         live2dController: _live2dController,
         child: Column(
           children: [

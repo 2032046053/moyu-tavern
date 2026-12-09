@@ -675,9 +675,105 @@ class _CustomBackgroundSheetState
 
                 const SizedBox(height: 4),
 
-                // 内置高清壁纸快选
+                // 内置 1080P 高清二次元场景壁纸快选
                 Text(
-                  '或快速选用内置高清壁纸',
+                  '1080P 高清二次元场景壁纸（一键直用）',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 86,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: TavernPortraitImage.builtInWallpapers.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 10),
+                    itemBuilder: (context, index) {
+                      final item = TavernPortraitImage.builtInWallpapers[index];
+                      final selected = currentUrl == item.assetPath;
+                      return GestureDetector(
+                        onTap: () => _applyUrl(item.assetPath),
+                        child: Container(
+                          width: 124,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: selected
+                                  ? tokens.accent
+                                  : tokens.glassBorder,
+                              width: selected ? 2 : 1,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              TavernPortraitImage(
+                                source: item.assetPath,
+                                maxDecodeWidth: 512,
+                                alignment: Alignment.center,
+                              ),
+                              Positioned(
+                                top: 5,
+                                right: 5,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5.5,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: tokens.accent.withOpacityCompat(0.88),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: const Text(
+                                    '1080P',
+                                    style: TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 3,
+                                  ),
+                                  color: Colors.black.withOpacityCompat(0.55),
+                                  child: Text(
+                                    item.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+
+                const SizedBox(height: 12),
+
+                // 内置动态与角色立绘快选
+                Text(
+                  '或快速选用内置动态 / 角色立绘',
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
@@ -713,6 +809,7 @@ class _CustomBackgroundSheetState
                             children: [
                               TavernPortraitImage(
                                 source: item.assetPath,
+                                maxDecodeWidth: 420,
                                 alignment: const Alignment(0, -0.35),
                               ),
                               if (PortraitMediaTypeExt.inferFromUrl(

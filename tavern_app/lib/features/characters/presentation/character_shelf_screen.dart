@@ -244,12 +244,14 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // 1. 首页背景层（支持用户自定义静态/动态/Live2D全屏背景，或默认二次元装扮特化横幅与底纹）
+          // 1. 首页背景层（支持用户自定义静态/动态/Live2D全屏背景，或默认 1080P 全屏高清二次元主题壁纸与8系特效）
           _HomeSpecializedBackdrop(
             preset: prefs.preset,
             customBackgroundUrl: prefs.customHomeBackgroundUrl,
             customBackgroundMeta: prefs.backgroundMetaByKey['home'],
             dimOpacity: prefs.backdropDim,
+            effectLevel: prefs.effectLevel,
+            enableBreathing: prefs.portraitBreathing,
           ),
 
           // 2. 主内容区（固定 QQ+B站融合顶栏 + 当前选中 Tab 视图）
@@ -537,49 +539,71 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
 }
 
 /// 首页全方位二次元背景特化组件
-/// 顶部展示当前装扮的高清二次元主题头图，向下平滑过渡到定制渐变底纹与柔光氛围球
+/// 全屏展示当前装扮的 1080P 高清二次元壁纸 / 动态头图（静态图支持 2.5D 微呼吸），
+/// 叠加柔和三段可读性琉璃羽化、主题色微光晕染与 8 系电影级动态氛围特效。
 class _HomeSpecializedBackdrop extends StatelessWidget {
   const _HomeSpecializedBackdrop({
     required this.preset,
     this.customBackgroundUrl,
     this.customBackgroundMeta,
     this.dimOpacity = 0.48,
+    this.effectLevel = AmbientEffectLevel.standard,
+    this.enableBreathing = true,
   });
 
   final TavernThemePreset preset;
   final String? customBackgroundUrl;
   final Map<String, dynamic>? customBackgroundMeta;
   final double dimOpacity;
+  final AmbientEffectLevel effectLevel;
+  final bool enableBreathing;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final mq = MediaQuery.maybeOf(context);
+    final decodeW = mq == null
+        ? 1440
+        : (mq.size.width * mq.devicePixelRatio).round().clamp(1080, 1920);
+
     final cleanCustom = customBackgroundUrl?.trim();
     if (cleanCustom != null && cleanCustom.isNotEmpty) {
       final meta = (customBackgroundMeta != null &&
               customBackgroundMeta!.isNotEmpty)
           ? PortraitMediaMeta.fromJson(customBackgroundMeta)
           : PortraitMediaMeta(mediaUrl: cleanCustom);
+      final customType = PortraitMediaTypeExt.inferFromUrl(cleanCustom);
+      final shouldBreathe = enableBreathing && !customType.isDynamic;
       final veilBase = tokens.isDark ? Colors.black : tokens.scaffoldBg;
       final topAlpha = tokens.isDark
-          ? (dimOpacity + 0.08).clamp(0.15, 0.88)
-          : (dimOpacity * 0.85).clamp(0.18, 0.84);
+          ? (dimOpacity + 0.06).clamp(0.14, 0.86)
+          : (dimOpacity * 0.78).clamp(0.16, 0.82);
       final bottomAlpha = tokens.isDark
-          ? (dimOpacity + 0.22).clamp(0.25, 0.94)
+          ? (dimOpacity + 0.22).clamp(0.24, 0.94)
           : (dimOpacity + 0.14).clamp(0.28, 0.90);
+
+      Widget customImg = TavernPortraitImage(
+        source: cleanCustom,
+        portraitMeta: meta,
+        enableVideo: true,
+        enableLive2d: true,
+        interactive: false,
+        maxDecodeWidth: decodeW,
+        alignment: Alignment.center,
+        fit: BoxFit.cover,
+      );
+      if (shouldBreathe) {
+        customImg = LivingPortraitMotion(
+          enabled: true,
+          maxScale: 1.028,
+          maxOffsetY: 3.0,
+          child: customImg,
+        );
+      }
       return Stack(
         fit: StackFit.expand,
         children: [
-          TavernPortraitImage(
-            source: cleanCustom,
-            portraitMeta: meta,
-            enableVideo: true,
-            enableLive2d: true,
-            interactive: false,
-            maxDecodeWidth: 1280,
-            alignment: Alignment.center,
-            fit: BoxFit.cover,
-          ),
+          RepaintBoundary(child: customImg),
           IgnorePointer(
             child: DecoratedBox(
               decoration: BoxDecoration(
@@ -594,6 +618,16 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
               ),
             ),
           ),
+          if (preset.ambientEffect != ThemeAmbientEffectType.none &&
+              effectLevel != AmbientEffectLevel.minimal)
+            ThemeAmbientOverlay(
+              effectType: preset.ambientEffect,
+              primaryColor: tokens.accent,
+              secondaryColor: tokens.secondaryAccent,
+              particleCount: 16,
+              isDark: tokens.isDark,
+              level: effectLevel,
+            ),
         ],
       );
     }
@@ -602,10 +636,39 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
       return ColoredBox(color: tokens.scaffoldBg);
     }
 
+    final wallpaperPath = preset.wallpaperAsset;
+    final isDynamicWall =
+        PortraitMediaTypeExt.inferFromUrl(wallpaperPath).isDynamic;
+    final shouldBreathe = enableBreathing && !isDynamicWall;
+
+    Widget wallWidget = TavernPortraitImage(
+      source: wallpaperPath,
+      enableVideo: true,
+      enableLive2d: true,
+      interactive: false,
+      maxDecodeWidth: decodeW,
+      alignment: preset.wallpaperAlignment,
+      fit: BoxFit.cover,
+    );
+    if (shouldBreathe) {
+      wallWidget = LivingPortraitMotion(
+        enabled: true,
+        maxScale: 1.028,
+        maxOffsetY: 3.2,
+        child: wallWidget,
+      );
+    }
+
+    // 精心调校的全屏壁纸可见度：顶部清透展现高清壁纸细节，中下部柔和护眼并确保卡片高对比
+    final topVeil = tokens.isDark ? 0.34 : 0.42;
+    final midVeil = tokens.isDark ? 0.60 : 0.72;
+    final lowVeil = tokens.isDark ? 0.80 : 0.86;
+    final endVeil = tokens.isDark ? 0.90 : 0.92;
+
     return Stack(
       fit: StackFit.expand,
       children: [
-        // 1. 全屏定制特化渐变底纹
+        // 1. 全屏底色防闪白
         DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
@@ -616,58 +679,61 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
           ),
         ),
 
-        // 2. 顶部 265px 二次元装扮主题插画横幅（原生 opacity 避免 Opacity 离屏 saveLayer 开销）
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 265,
-          child: RepaintBoundary(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                TavernPortraitImage(
-                  source: preset.bannerAsset,
-                  opacity: tokens.isDark ? 0.42 : 0.34,
-                  enableVideo: true,
-                  enableLive2d: true,
-                  interactive: false,
-                  alignment: const Alignment(0, -0.45),
-                ),
-                IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        stops: const [0.0, 0.45, 1.0],
-                        colors: [
-                          tokens.scaffoldBg.withOpacityCompat(0.10),
-                          tokens.scaffoldBg.withOpacityCompat(0.58),
-                          tokens.scaffoldBg,
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+        // 2. 全屏 1080P 高清二次元壁纸 / 动态头图（带 2.5D 微呼吸）
+        RepaintBoundary(child: wallWidget),
+
+        // 3. 细腻四段琉璃可读性渐隐遮罩（既看清整张高清壁纸意境，又不干扰书架与列表阅读）
+        IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: const [0.0, 0.34, 0.72, 1.0],
+                colors: [
+                  tokens.scaffoldBg.withOpacityCompat(topVeil),
+                  tokens.scaffoldBg.withOpacityCompat(midVeil),
+                  tokens.scaffoldBg.withOpacityCompat(lowVeil),
+                  tokens.scaffoldBg.withOpacityCompat(endVeil),
+                ],
+              ),
             ),
           ),
         ),
 
-        // 3. 右下角微弱二次元主题色柔光氛围晕染
+        // 4. 对角二次元主题柔光光晕（赋予页面轻盈层次感）
         Positioned(
           right: -60,
-          bottom: 80,
+          bottom: 70,
           child: IgnorePointer(
             child: Container(
-              width: 240,
-              height: 240,
+              width: 260,
+              height: 260,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 gradient: RadialGradient(
                   colors: [
-                    tokens.accent.withOpacityCompat(tokens.isDark ? 0.16 : 0.12),
+                    tokens.accent.withOpacityCompat(tokens.isDark ? 0.20 : 0.14),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          left: -70,
+          top: 90,
+          child: IgnorePointer(
+            child: Container(
+              width: 220,
+              height: 220,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: RadialGradient(
+                  colors: [
+                    tokens.secondaryAccent
+                        .withOpacityCompat(tokens.isDark ? 0.14 : 0.11),
                     Colors.transparent,
                   ],
                 ),
@@ -676,14 +742,17 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
           ),
         ),
 
-        // 4. 主题专属动态氛围特效层（花瓣飘落 / 星尘鎏金 / 霜雪细雨 / 霓虹流光）
-        ThemeAmbientOverlay(
-          effectType: preset.ambientEffect,
-          primaryColor: tokens.accent,
-          secondaryColor: tokens.secondaryAccent,
-          particleCount: 20,
-          isDark: tokens.isDark,
-        ),
+        // 5. 8 系主题专属电影级动态氛围特效层
+        if (preset.ambientEffect != ThemeAmbientEffectType.none &&
+            effectLevel != AmbientEffectLevel.minimal)
+          ThemeAmbientOverlay(
+            effectType: preset.ambientEffect,
+            primaryColor: tokens.accent,
+            secondaryColor: tokens.secondaryAccent,
+            particleCount: 22,
+            isDark: tokens.isDark,
+            level: effectLevel,
+          ),
       ],
     );
   }
@@ -841,19 +910,26 @@ class _CharacterPortraitCard extends StatelessWidget {
           onTap: onTap,
           onLongPress: onLongPress,
           child: Container(
-            height: 248,
+            height: 258,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(24),
           border: Border.all(
-            color: character.accentColor.withOpacityCompat(0.45),
-            width: 1.15,
+            color: character.accentColor.withOpacityCompat(0.52),
+            width: 1.25,
           ),
           boxShadow: [
             BoxShadow(
               color: (tokens.isDark ? Colors.black : character.accentColor)
-                  .withOpacityCompat(tokens.isDark ? 0.36 : 0.16),
-              blurRadius: 20,
-              offset: const Offset(0, 10),
+                  .withOpacityCompat(tokens.isDark ? 0.42 : 0.20),
+              blurRadius: 24,
+              spreadRadius: -2,
+              offset: const Offset(0, 11),
+            ),
+            BoxShadow(
+              color: character.accentColor
+                  .withOpacityCompat(tokens.isDark ? 0.14 : 0.10),
+              blurRadius: 12,
+              offset: const Offset(0, 2),
             ),
           ],
         ),
@@ -868,22 +944,37 @@ class _CharacterPortraitCard extends StatelessWidget {
               portraitMeta: character.portraitMeta,
               enableVideo: true,
               enableLive2d: false,
-              maxDecodeWidth: 760,
+              maxDecodeWidth: 1080,
               alignment: const Alignment(0, -0.45),
               fallbackColors: character.themeColors,
             ),
+            // 电影级顶部星光轮廓柔光 + 底部渐隐遮罩（突出角色面部与发丝锐度）
             IgnorePointer(
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    stops: const [0.0, 0.42, 0.75, 1.0],
+                    stops: const [0.0, 0.36, 0.72, 1.0],
                     colors: [
-                      Colors.black.withOpacityCompat(0.16),
+                      Colors.black.withOpacityCompat(0.14),
                       Colors.transparent,
-                      Colors.black.withOpacityCompat(0.45),
-                      Colors.black.withOpacityCompat(0.78),
+                      Colors.black.withOpacityCompat(0.42),
+                      Colors.black.withOpacityCompat(0.82),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    center: const Alignment(0.85, -0.9),
+                    radius: 1.0,
+                    colors: [
+                      character.accentColor.withOpacityCompat(0.16),
+                      Colors.transparent,
                     ],
                   ),
                 ),

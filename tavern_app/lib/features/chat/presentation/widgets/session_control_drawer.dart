@@ -6,6 +6,7 @@ import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/portrait_cache.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
+import '../../../../shared/widgets/theme_ambient_effects.dart';
 import '../../../auth/presentation/auth_controller.dart';
 import '../../../characters/data/mock_character_repository.dart';
 import '../../../characters/domain/character.dart';
@@ -806,6 +807,59 @@ class SessionControlDrawer extends ConsumerWidget {
                   max: 28.0,
                   accentColor: character.accentColor,
                   onChanged: prefsNotifier.setGlassBlur,
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Text(
+                      '氛围特效',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.end,
+                        children: AmbientEffectLevel.values.map((lv) {
+                          final sel = prefs.effectLevel == lv;
+                          return ChoiceChip(
+                            label: Text(
+                              lv.label,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
+                                color: sel ? Colors.white : tokens.primaryText,
+                              ),
+                            ),
+                            selected: sel,
+                            showCheckmark: false,
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            selectedColor: character.accentColor,
+                            onSelected: (_) => prefsNotifier.setEffectLevel(lv),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ],
+                ),
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  activeThumbColor: character.accentColor,
+                  title: Text(
+                    '静态立绘 2.5D 微呼吸',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                  value: prefs.portraitBreathing,
+                  onChanged: prefsNotifier.setPortraitBreathing,
                 ),
               ],
 

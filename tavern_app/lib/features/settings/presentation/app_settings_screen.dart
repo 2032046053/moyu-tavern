@@ -7,6 +7,7 @@ import '../../../core/portrait_cache.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/ios_pwa_install_guide.dart';
+import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../auth/presentation/change_password_sheet.dart';
 import '../../auth/presentation/two_factor_sheet.dart';
@@ -389,7 +390,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                       ? '已切换为「女生 · 心动男神主题与金发帅哥图标」'
                       : nextGender == 'male'
                           ? '已切换为「男生 · 少女与经典主题」'
-                          : '已切换为「显示全部 16 套主题」';
+                          : '已切换为「显示全部 ${TavernThemePreset.values.length} 套主题」';
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(content: Text(err ?? label)),
                   );
@@ -412,14 +413,31 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                     color: selected ? tokens.accent : tokens.secondaryText,
                     size: 20,
                   ),
-                  title: Text(
-                    preset.label,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight:
-                          selected ? FontWeight.w600 : FontWeight.w400,
-                      color: tokens.primaryText,
-                    ),
+                  title: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          preset.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight:
+                                selected ? FontWeight.w600 : FontWeight.w400,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        preset.effectBadgeLabel,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: tokens.accent,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
                   subtitle: Text(
                     preset.subtitle,
@@ -655,6 +673,80 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                 max: 28.0,
                 accent: tokens.accent,
                 onChanged: prefsNotifier.setGlassBlur,
+              ),
+              const Divider(height: 20),
+              Text(
+                '主题氛围特效强度（8 系电影级粒子与光影）',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.primaryText,
+                ),
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<AmbientEffectLevel>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  padding: WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                ),
+                segments: const [
+                  ButtonSegment(
+                    value: AmbientEffectLevel.minimal,
+                    label: Text(
+                      '极简',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  ButtonSegment(
+                    value: AmbientEffectLevel.standard,
+                    label: Text(
+                      '精致',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  ButtonSegment(
+                    value: AmbientEffectLevel.vivid,
+                    label: Text(
+                      '华丽',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ],
+                selected: {prefs.effectLevel},
+                onSelectionChanged: (s) =>
+                    prefsNotifier.setEffectLevel(s.first),
+              ),
+              const SizedBox(height: 6),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                activeThumbColor: tokens.accent,
+                title: Text(
+                  '静态立绘 / 壁纸 2.5D 微呼吸律动',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                subtitle: Text(
+                  '赋予静态立绘与 1080P 壁纸柔和呼吸感（动态 WebP/MP4/Live2D 自动跳过）',
+                  style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+                ),
+                value: prefs.portraitBreathing,
+                onChanged: prefsNotifier.setPortraitBreathing,
               ),
             ],
           ),

@@ -59,6 +59,11 @@ enum AvatarFrameStyle {
   cyberNeon, // 赛博电音霓虹框
   crimsonSeal, // 绯月古卷朱印框
   minimalist, // 极简无挂件
+  moonlitWindow, // 月夜彩窗墨紫星月框
+  sakuraLattice, // 樱落花窗国风玉樱框
+  azureHorizon, // 晴空海道盛夏碧海框
+  sunsetGlow, // 暮色余晖落霞鎏金框
+  auroraCrystal, // 极光雪夜冰晶极光框
 }
 
 /// 全方位二次元特化主题与阅读风格枚举
@@ -79,6 +84,11 @@ enum TavernThemePreset {
   cyberNeon, // 霓虹电音 · 赛博夜城（暗黑霓虹二次元特化）
   crimsonScroll, // 绯月古卷 · 浮世茶烟（国风二次元暖白特化）
   midnight, // 深空暗夜（纯享极简暗黑）
+  moonlitCathedral, // 月夜彩窗 · 墨紫星穹（1080P 全景暗色旗舰）
+  sakuraLattice, // 樱落花窗 · 国风璃光（1080P 全景清新亮色）
+  azureCrossing, // 晴空海道 · 盛夏蓝湾（1080P 新海诚风亮色）
+  sunsetShore, // 暮色余晖 · 落霞海岸（1080P 油画黄昏暖暗）
+  auroraSnow, // 极光雪夜 · 冰原营火（1080P 极光冰晶暗色）
 }
 
 extension TavernThemePresetMeta on TavernThemePreset {
@@ -95,35 +105,57 @@ extension TavernThemePresetMeta on TavernThemePreset {
         _ => false,
       };
 
-  /// 每套主题专属的高定动态氛围特效
+  /// 是否属于 1080P 电影级二次元全景场景系列
+  bool get isScenicWallpaperTheme => switch (this) {
+        TavernThemePreset.moonlitCathedral ||
+        TavernThemePreset.sakuraLattice ||
+        TavernThemePreset.azureCrossing ||
+        TavernThemePreset.sunsetShore ||
+        TavernThemePreset.auroraSnow =>
+          true,
+        _ => false,
+      };
+
+  /// 每套主题专属的高定 8 系电影级动态氛围特效
   ThemeAmbientEffectType get ambientEffect => switch (this) {
         TavernThemePreset.bilibiliSakura ||
         TavernThemePreset.sweetMaid ||
-        TavernThemePreset.peachSprite ||
+        TavernThemePreset.sakuraLattice =>
+          ThemeAmbientEffectType.petals,
         TavernThemePreset.crimsonDuke ||
         TavernThemePreset.crimsonScroll =>
-          ThemeAmbientEffectType.petals,
+          ThemeAmbientEffectType.crimsonPetals,
         TavernThemePreset.silverButler ||
         TavernThemePreset.goldenPrince ||
-        TavernThemePreset.velvetGambler ||
-        TavernThemePreset.animeGlass =>
+        TavernThemePreset.animeGlass ||
+        TavernThemePreset.moonlitCathedral =>
           ThemeAmbientEffectType.stardust,
         TavernThemePreset.snowFox ||
         TavernThemePreset.immortalSage ||
-        TavernThemePreset.rainRonin =>
+        TavernThemePreset.auroraSnow =>
           ThemeAmbientEffectType.snowfall,
+        TavernThemePreset.rainRonin => ThemeAmbientEffectType.nightRain,
+        TavernThemePreset.cyberNeon => ThemeAmbientEffectType.cyberGlow,
+        TavernThemePreset.fallenSeraph ||
+        TavernThemePreset.velvetGambler =>
+          ThemeAmbientEffectType.sacredFeathers,
+        TavernThemePreset.peachSprite ||
         TavernThemePreset.azureArchive ||
-        TavernThemePreset.cyberNeon ||
-        TavernThemePreset.fallenSeraph =>
-          ThemeAmbientEffectType.cyberGlow,
+        TavernThemePreset.azureCrossing ||
+        TavernThemePreset.sunsetShore =>
+          ThemeAmbientEffectType.sunsetFireflies,
         TavernThemePreset.midnight => ThemeAmbientEffectType.none,
       };
 
   String get effectBadgeLabel => switch (ambientEffect) {
-        ThemeAmbientEffectType.petals => '🌸 花瓣飘落',
-        ThemeAmbientEffectType.stardust => '✨ 星尘鎏金',
-        ThemeAmbientEffectType.snowfall => '❄️ 霜雪微雨',
-        ThemeAmbientEffectType.cyberGlow => '💫 霓虹流光',
+        ThemeAmbientEffectType.petals => '🌸 樱吹雪',
+        ThemeAmbientEffectType.crimsonPetals => '🌹 绯夜玫瑰',
+        ThemeAmbientEffectType.stardust => '✨ 星轨极光',
+        ThemeAmbientEffectType.snowfall => '❄️ 冰晶雪境',
+        ThemeAmbientEffectType.nightRain => '🌧️ 雨夜微岚',
+        ThemeAmbientEffectType.cyberGlow => '⚡ 赛博霓虹',
+        ThemeAmbientEffectType.sacredFeathers => '🪶 光羽圣辉',
+        ThemeAmbientEffectType.sunsetFireflies => '🌇 余晖流萤',
         ThemeAmbientEffectType.none => '🌙 纯净护眼',
       };
 
@@ -144,6 +176,11 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.cyberNeon => '赛博电音',
         TavernThemePreset.crimsonScroll => '绯月古卷',
         TavernThemePreset.midnight => '极简暗夜',
+        TavernThemePreset.moonlitCathedral => '月夜彩窗',
+        TavernThemePreset.sakuraLattice => '樱落花窗',
+        TavernThemePreset.azureCrossing => '晴空海道',
+        TavernThemePreset.sunsetShore => '暮色余晖',
+        TavernThemePreset.auroraSnow => '极光雪夜',
       };
 
   String get fullTitle => switch (this) {
@@ -163,40 +200,55 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.cyberNeon => '霓虹电音 · 赛博夜城装扮',
         TavernThemePreset.crimsonScroll => '绯月古卷 · 浮世茶烟装扮',
         TavernThemePreset.midnight => '深空暗夜 · 纯享极简阅读',
+        TavernThemePreset.moonlitCathedral => '月夜彩窗 · 墨紫星穹典藏',
+        TavernThemePreset.sakuraLattice => '樱落花窗 · 国风璃光典藏',
+        TavernThemePreset.azureCrossing => '晴空海道 · 盛夏蓝湾典藏',
+        TavernThemePreset.sunsetShore => '暮色余晖 · 落霞海岸典藏',
+        TavernThemePreset.auroraSnow => '极光雪夜 · 冰原营火典藏',
       };
 
   String get subtitle => switch (this) {
         TavernThemePreset.bilibiliSakura =>
-          'B站同款元气樱粉配色 · 专属头图横幅 · 音律头像挂件',
+          'B站同款元气樱粉配色 · 动态 WebP 专属头图 · 樱吹雪特效',
         TavernThemePreset.sweetMaid =>
           '元气双马尾甜莓女仆立绘 · 草莓奶油粉底 · 爱心丝带头像框',
         TavernThemePreset.snowFox =>
-          '银发软萌狐耳娘雪境立绘 · 梦幻冰紫浅底 · 霜雪灵狐挂件',
+          '银发软萌狐耳娘雪境立绘 · 1080P 极光雪境底衬 · 六角冰晶特效',
         TavernThemePreset.peachSprite =>
-          '日光温室软萌蜜桃妹子 · 暖桃元气渐变 · 盛夏繁花挂件',
+          '日光温室软萌蜜桃妹子 · 暖桃元气渐变 · 暖金流萤特效',
         TavernThemePreset.immortalSage =>
-          '古风谪仙男子云海雅韵 · 天青玉白水墨底 · 青莲玉佩头像框',
+          '古风谪仙男子云海雅韵 · 天青玉白水墨底 · 冰晶霜雪特效',
         TavernThemePreset.silverButler =>
-          '金发翠瞳皇室温柔男神 · 象牙香槟微金浅底 · 皇室鎏金挂件',
+          '金发翠瞳皇室温柔男神 · 象牙香槟微金浅底 · 星轨鎏金特效',
         TavernThemePreset.crimsonDuke =>
-          '雨夜白发黑伞贵公子 · 暗夜绯红丝绒鎏金 · 玫瑰月夜头像框',
+          '雨夜白发黑伞贵公子 · 暗夜绯红丝绒鎏金 · 绯红玫瑰花瓣特效',
         TavernThemePreset.goldenPrince =>
-          '金发碧眼治愈系王子 · 暖阳微蓝珍珠浅底 · 曜金彩窗挂件',
+          '金发碧眼治愈系王子 · 暖阳微蓝珍珠浅底 · 曜金星芒特效',
         TavernThemePreset.velvetGambler =>
-          '金发黑金扑克坏笑赌徒 · 冰雾珍珠翡翠微金 · 黑桃翡翠挂件',
+          '金发黑金扑克坏笑赌徒 · 冰雾珍珠翡翠微金 · 光羽星辉特效',
         TavernThemePreset.fallenSeraph =>
-          '金环羽翼暗黑病娇神明 · 玄夜曜蓝霓虹玫红 · 圣环霓虹挂件',
+          '金环羽翼暗黑病娇神明 · 玄夜曜蓝霓虹玫红 · 飘落光羽特效',
         TavernThemePreset.rainRonin =>
-          '雨夜斗笠银发红瞳浪客 · 冷月玄墨暗红破碎 · 霜刃红瞳挂件',
+          '雨夜斗笠银发红瞳浪客 · 冷月玄墨暗红破碎 · 雨夜斜飞银丝特效',
         TavernThemePreset.animeGlass =>
-          '全屏星渊立绘底衬 · 半透明深紫毛玻璃 · 星轨头像框',
+          '全屏星渊立绘 + 1080P 星空铁塔底衬 · 深紫毛玻璃 · 星轨极光',
         TavernThemePreset.azureArchive =>
-          '清爽天青浅蓝底 · 学园蔚蓝几何背景特化 · 光环头像框',
+          '清爽天青浅蓝底 · 1080P 海上樱花车站底衬 · 盛夏光斑特效',
         TavernThemePreset.cyberNeon =>
-          '雨夜霓虹背景特化 · 电光青粉双色描边 · 赛博铭牌',
+          '1080P 雨夜霓虹赛博少女壁纸 · 青粉电光描边 · 数据流光特效',
         TavernThemePreset.crimsonScroll =>
-          '宣纸暖玉特化底纹 · 夜雪纸伞意境头图 · 朱印挂件',
+          '宣纸暖玉特化底纹 · 1080P 樱落花窗底衬 · 绯红花瓣特效',
         TavernThemePreset.midnight => '无背景插画干扰 · 纯粹护眼暗黑模式',
+        TavernThemePreset.moonlitCathedral =>
+          '1080P 月夜彩绘花窗与独酌少女 · 墨紫星穹琉璃 · 极光四芒星芒',
+        TavernThemePreset.sakuraLattice =>
+          '1080P 国风樱落花窗少女壁纸 · 浅粉琉璃高对比 · 立体樱吹雪',
+        TavernThemePreset.azureCrossing =>
+          '1080P 新海诚风夏日海边道口壁纸 · 清透海盐蓝白 · 盛夏微光流萤',
+        TavernThemePreset.sunsetShore =>
+          '1080P 油画感落霞海岸少女壁纸 · 琥珀鎏金暖暗 · 丁达尔余晖流萤',
+        TavernThemePreset.auroraSnow =>
+          '1080P 极光雪夜营火银发少女 · 深海冰蓝暗调 · 六瓣冰晶极光',
       };
 
   /// 对标 B站装扮编号铭牌
@@ -217,6 +269,11 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.cyberNeon => 'CB.077209',
         TavernThemePreset.crimsonScroll => 'FY.008812',
         TavernThemePreset.midnight => 'MN.000001',
+        TavernThemePreset.moonlitCathedral => 'ML.108001',
+        TavernThemePreset.sakuraLattice => 'SL.108002',
+        TavernThemePreset.azureCrossing => 'AC.108003',
+        TavernThemePreset.sunsetShore => 'SS.108004',
+        TavernThemePreset.auroraSnow => 'AS.108005',
       };
 
   String get badgeSeriesName => switch (this) {
@@ -236,8 +293,14 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.cyberNeon => '霓虹夜城特辑',
         TavernThemePreset.crimsonScroll => '浮世茶烟绘卷',
         TavernThemePreset.midnight => '静谧阅读基础',
+        TavernThemePreset.moonlitCathedral => '月夜星穹臻藏',
+        TavernThemePreset.sakuraLattice => '花窗璃光臻藏',
+        TavernThemePreset.azureCrossing => '晴空海道臻藏',
+        TavernThemePreset.sunsetShore => '落霞海岸臻藏',
+        TavernThemePreset.auroraSnow => '极光冰原臻藏',
       };
 
+  /// 装扮卡片/侧边栏主视觉头图（优先展现主题专属角色或高清场景）
   String get bannerAsset => switch (this) {
         TavernThemePreset.bilibiliSakura => 'assets/portraits/sakura_banner.webp',
         TavernThemePreset.sweetMaid => 'assets/portraits/sweet_maid.jpg',
@@ -252,9 +315,47 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.rainRonin => 'assets/portraits/rain_ronin.png',
         TavernThemePreset.animeGlass => 'assets/portraits/seraphina.jpg',
         TavernThemePreset.azureArchive => 'assets/portraits/azure_banner.jpg',
-        TavernThemePreset.cyberNeon => 'assets/portraits/kuroha.jpg',
+        TavernThemePreset.cyberNeon => 'assets/wallpapers/cyber_neon.jpg',
         TavernThemePreset.crimsonScroll => 'assets/portraits/linwan.jpg',
         TavernThemePreset.midnight => 'assets/portraits/seraphina.jpg',
+        TavernThemePreset.moonlitCathedral => 'assets/wallpapers/moonlit_tavern.jpg',
+        TavernThemePreset.sakuraLattice => 'assets/wallpapers/sakura_window.jpg',
+        TavernThemePreset.azureCrossing => 'assets/wallpapers/azure_crossing.jpg',
+        TavernThemePreset.sunsetShore => 'assets/wallpapers/sunset_shore.jpg',
+        TavernThemePreset.auroraSnow => 'assets/wallpapers/aurora_snow.jpg',
+      };
+
+  /// 全屏首页与登录页精细壁纸资产（为老低分辨率主题无缝升级为 1920×1080 大师级二次元底图）
+  String get wallpaperAsset => switch (this) {
+        TavernThemePreset.moonlitCathedral => 'assets/wallpapers/moonlit_tavern.jpg',
+        TavernThemePreset.sakuraLattice => 'assets/wallpapers/sakura_window.jpg',
+        TavernThemePreset.azureCrossing => 'assets/wallpapers/azure_crossing.jpg',
+        TavernThemePreset.sunsetShore => 'assets/wallpapers/sunset_shore.jpg',
+        TavernThemePreset.auroraSnow => 'assets/wallpapers/aurora_snow.jpg',
+        TavernThemePreset.cyberNeon => 'assets/wallpapers/cyber_neon.jpg',
+        TavernThemePreset.animeGlass => 'assets/wallpapers/starry_tower.jpg',
+        TavernThemePreset.azureArchive => 'assets/wallpapers/sakura_station.jpg',
+        TavernThemePreset.snowFox => 'assets/wallpapers/aurora_snow.jpg',
+        TavernThemePreset.crimsonScroll => 'assets/wallpapers/sakura_window.jpg',
+        TavernThemePreset.peachSprite => 'assets/wallpapers/sunset_shore.jpg',
+        _ => bannerAsset,
+      };
+
+  /// 首页整屏壁纸对齐焦点（横版场景居中、人物立绘偏上防止切头）
+  Alignment get wallpaperAlignment => switch (this) {
+        TavernThemePreset.moonlitCathedral ||
+        TavernThemePreset.sakuraLattice ||
+        TavernThemePreset.azureCrossing ||
+        TavernThemePreset.sunsetShore ||
+        TavernThemePreset.auroraSnow ||
+        TavernThemePreset.cyberNeon ||
+        TavernThemePreset.animeGlass ||
+        TavernThemePreset.azureArchive ||
+        TavernThemePreset.snowFox ||
+        TavernThemePreset.crimsonScroll ||
+        TavernThemePreset.peachSprite =>
+          const Alignment(0, -0.12),
+        _ => const Alignment(0, -0.45),
       };
 
   AvatarFrameStyle get frameStyle => switch (this) {
@@ -274,6 +375,11 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.cyberNeon => AvatarFrameStyle.cyberNeon,
         TavernThemePreset.crimsonScroll => AvatarFrameStyle.crimsonSeal,
         TavernThemePreset.midnight => AvatarFrameStyle.minimalist,
+        TavernThemePreset.moonlitCathedral => AvatarFrameStyle.moonlitWindow,
+        TavernThemePreset.sakuraLattice => AvatarFrameStyle.sakuraLattice,
+        TavernThemePreset.azureCrossing => AvatarFrameStyle.azureHorizon,
+        TavernThemePreset.sunsetShore => AvatarFrameStyle.sunsetGlow,
+        TavernThemePreset.auroraSnow => AvatarFrameStyle.auroraCrystal,
       };
 }
 
@@ -301,6 +407,8 @@ class UiPreferences {
     this.chatBackgroundByCharacter = const {},
     this.backgroundMetaByKey = const {},
     this.appIconStyle = AppIconStyle.girl,
+    this.effectLevel = AmbientEffectLevel.standard,
+    this.portraitBreathing = true,
   });
 
   final TavernThemePreset preset;
@@ -315,6 +423,8 @@ class UiPreferences {
   final Map<String, String> chatBackgroundByCharacter;
   final Map<String, Map<String, dynamic>> backgroundMetaByKey;
   final AppIconStyle appIconStyle;
+  final AmbientEffectLevel effectLevel;
+  final bool portraitBreathing;
 
   /// 解析某角色聊天室实际生效的自定义背景（角色专属 > 全局聊天背景 > null 回退立绘）
   String? resolveChatBackground(String characterId) {
@@ -360,6 +470,8 @@ class UiPreferences {
     Map<String, String>? chatBackgroundByCharacter,
     Map<String, Map<String, dynamic>>? backgroundMetaByKey,
     AppIconStyle? appIconStyle,
+    AmbientEffectLevel? effectLevel,
+    bool? portraitBreathing,
   }) {
     return UiPreferences(
       preset: preset ?? this.preset,
@@ -381,6 +493,8 @@ class UiPreferences {
           chatBackgroundByCharacter ?? this.chatBackgroundByCharacter,
       backgroundMetaByKey: backgroundMetaByKey ?? this.backgroundMetaByKey,
       appIconStyle: appIconStyle ?? this.appIconStyle,
+      effectLevel: effectLevel ?? this.effectLevel,
+      portraitBreathing: portraitBreathing ?? this.portraitBreathing,
     );
   }
 }
@@ -393,6 +507,9 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   static const _kChatBgMapKey = 'moyu_custom_chat_bg_map';
   static const _kBgMetaMapKey = 'moyu_custom_bg_meta_map';
   static const _kBackdropDimKey = 'moyu_ui_backdrop_dim';
+  static const _kGlassBlurKey = 'moyu_ui_glass_blur';
+  static const _kEffectLevelKey = 'moyu_ui_effect_level';
+  static const _kPortraitBreathingKey = 'moyu_ui_portrait_breathing';
   static const _kAppIconKey = 'moyu_app_icon_style';
 
   bool _hydrated = false;
@@ -436,6 +553,18 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
           migrateBg(sp.getString(_kDrawerBannerKey), _kDrawerBannerKey);
       final chatBg = migrateBg(sp.getString(_kChatBgKey), _kChatBgKey);
       final savedDim = sp.getDouble(_kBackdropDimKey);
+      final savedBlur = sp.getDouble(_kGlassBlurKey);
+      final savedEffectName = sp.getString(_kEffectLevelKey);
+      AmbientEffectLevel? savedEffect;
+      if (savedEffectName != null && savedEffectName.isNotEmpty) {
+        for (final lv in AmbientEffectLevel.values) {
+          if (lv.name == savedEffectName) {
+            savedEffect = lv;
+            break;
+          }
+        }
+      }
+      final savedBreathing = sp.getBool(_kPortraitBreathingKey);
       final savedIconName = sp.getString(_kAppIconKey);
       AppIconStyle? savedIcon;
       if (savedIconName != null && savedIconName.isNotEmpty) {
@@ -487,6 +616,9 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
       state = state.copyWith(
         preset: savedPreset ?? state.preset,
         backdropDim: savedDim?.clamp(0.15, 0.85) ?? state.backdropDim,
+        glassBlur: savedBlur?.clamp(4.0, 28.0) ?? state.glassBlur,
+        effectLevel: savedEffect ?? state.effectLevel,
+        portraitBreathing: savedBreathing ?? state.portraitBreathing,
         customHomeBackgroundUrl: (homeBg != null && homeBg.isNotEmpty)
             ? homeBg
             : null,
@@ -592,8 +724,23 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
     _persistDouble(_kBackdropDimKey, clamped);
   }
 
-  void setGlassBlur(double blur) =>
-      state = state.copyWith(glassBlur: blur.clamp(4.0, 28.0));
+  void setGlassBlur(double blur) {
+    final clamped = blur.clamp(4.0, 28.0);
+    state = state.copyWith(glassBlur: clamped);
+    _persistDouble(_kGlassBlurKey, clamped);
+  }
+
+  void setEffectLevel(AmbientEffectLevel level) {
+    state = state.copyWith(effectLevel: level);
+    _persistString(_kEffectLevelKey, level.name);
+  }
+
+  void setPortraitBreathing(bool enabled) {
+    state = state.copyWith(portraitBreathing: enabled);
+    SharedPreferences.getInstance()
+        .then((sp) => sp.setBool(_kPortraitBreathingKey, enabled))
+        .catchError((_) => false);
+  }
 
   Map<String, Map<String, dynamic>> _nextMetaMap(
     String key,
@@ -1067,6 +1214,106 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
     isDark: true,
   );
 
+  /// 7. 月夜彩窗 · 墨紫星穹（1080P 全景暗色旗舰）
+  static const moonlitCathedral = TavernThemeTokens(
+    scaffoldBg: Color(0xFF0D0E1B),
+    surfaceGlass: Color(0x8A171930),
+    surfaceElevated: Color(0xF01C1F38),
+    glassBorder: Color(0x52B48CFF),
+    primaryText: Color(0xFFF6F5FF),
+    secondaryText: Color(0xFFB7B9D9),
+    narrationText: Color(0xFFD0D2EC),
+    dialogueAccent: Color(0xFFA5E6FF),
+    userBubbleBg: Color(0xCC8A63F2),
+    aiBubbleBg: Color(0xA6161930),
+    accent: Color(0xFFB48CFF),
+    secondaryAccent: Color(0xFFFB7299),
+    homePatternColors: [Color(0xFF1B153A), Color(0xFF11142B), Color(0xFF0D0E1B)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: true,
+  );
+
+  /// 8. 樱落花窗 · 国风璃光（1080P 清新樱粉亮色）
+  static const sakuraLattice = TavernThemeTokens(
+    scaffoldBg: Color(0xFFFFF5F8),
+    surfaceGlass: Color(0xEBFFFBFD),
+    surfaceElevated: Color(0xFFFFF9FB),
+    glassBorder: Color(0x52E88BA8),
+    primaryText: Color(0xFF2B1C28),
+    secondaryText: Color(0xFF73596B),
+    narrationText: Color(0xFF523D4C),
+    dialogueAccent: Color(0xFFD64576),
+    userBubbleBg: Color(0xFFE85583),
+    aiBubbleBg: Color(0xF5FFF9FC),
+    accent: Color(0xFFE85583),
+    secondaryAccent: Color(0xFFFFA5BE),
+    homePatternColors: [Color(0xFFFFEBF1), Color(0xFFFFF5F8), Color(0xFFF9F1F6)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 9. 晴空海道 · 盛夏蓝湾（1080P 新海诚风通透亮色）
+  static const azureCrossing = TavernThemeTokens(
+    scaffoldBg: Color(0xFFF0F8FF),
+    surfaceGlass: Color(0xEBF8FCFF),
+    surfaceElevated: Color(0xFFF7FBFF),
+    glassBorder: Color(0x5269B6EB),
+    primaryText: Color(0xFF13283E),
+    secondaryText: Color(0xFF4D6A85),
+    narrationText: Color(0xFF35506B),
+    dialogueAccent: Color(0xFF1272CB),
+    userBubbleBg: Color(0xFF1E87E6),
+    aiBubbleBg: Color(0xF5F7FBFF),
+    accent: Color(0xFF1E87E6),
+    secondaryAccent: Color(0xFF5AD2F4),
+    homePatternColors: [Color(0xFFE3F2FF), Color(0xFFF0F8FF), Color(0xFFF3FAFF)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: false,
+  );
+
+  /// 10. 暮色余晖 · 落霞海岸（1080P 油画黄昏暖暗）
+  static const sunsetShore = TavernThemeTokens(
+    scaffoldBg: Color(0xFF141120),
+    surfaceGlass: Color(0x8C211B33),
+    surfaceElevated: Color(0xF0251E38),
+    glassBorder: Color(0x52FF9A66),
+    primaryText: Color(0xFFFFF6F0),
+    secondaryText: Color(0xFFCBB9CA),
+    narrationText: Color(0xFFE2D2DF),
+    dialogueAccent: Color(0xFFFFD885),
+    userBubbleBg: Color(0xCCEA6C4D),
+    aiBubbleBg: Color(0xA6201A32),
+    accent: Color(0xFFFF8A5B),
+    secondaryAccent: Color(0xFFF7C968),
+    homePatternColors: [Color(0xFF351D36), Color(0xFF1F1630), Color(0xFF141120)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: true,
+  );
+
+  /// 11. 极光雪夜 · 冰原营火（1080P 深海极光暗色）
+  static const auroraSnow = TavernThemeTokens(
+    scaffoldBg: Color(0xFF0A1220),
+    surfaceGlass: Color(0x8A122036),
+    surfaceElevated: Color(0xF015243C),
+    glassBorder: Color(0x524CE8C8),
+    primaryText: Color(0xFFF1FAFF),
+    secondaryText: Color(0xFFA2BDD4),
+    narrationText: Color(0xFFC5DBEC),
+    dialogueAccent: Color(0xFF7CF5DC),
+    userBubbleBg: Color(0xCC2193B0),
+    aiBubbleBg: Color(0xA6111F35),
+    accent: Color(0xFF47E3C2),
+    secondaryAccent: Color(0xFF60B2FF),
+    homePatternColors: [Color(0xFF0F2940), Color(0xFF0E1D34), Color(0xFF0A1220)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: true,
+  );
+
   @override
   TavernThemeTokens copyWith({
     Color? scaffoldBg,
@@ -1161,6 +1408,11 @@ TavernThemeTokens tokensForPreset(TavernThemePreset preset) {
     TavernThemePreset.cyberNeon => TavernThemeTokens.cyberNeon,
     TavernThemePreset.crimsonScroll => TavernThemeTokens.crimsonScroll,
     TavernThemePreset.midnight => TavernThemeTokens.midnight,
+    TavernThemePreset.moonlitCathedral => TavernThemeTokens.moonlitCathedral,
+    TavernThemePreset.sakuraLattice => TavernThemeTokens.sakuraLattice,
+    TavernThemePreset.azureCrossing => TavernThemeTokens.azureCrossing,
+    TavernThemePreset.sunsetShore => TavernThemeTokens.sunsetShore,
+    TavernThemePreset.auroraSnow => TavernThemeTokens.auroraSnow,
   };
 }
 
@@ -1267,10 +1519,24 @@ class GlassSurface extends StatelessWidget {
       padding: padding,
       decoration: BoxDecoration(
         color: effectiveColor,
+        gradient: color == null
+            ? LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color.lerp(
+                    effectiveColor,
+                    Colors.white,
+                    tokens.isDark ? 0.06 : 0.22,
+                  )!,
+                  effectiveColor,
+                ],
+              )
+            : null,
         borderRadius: borderRadius,
         border: Border.all(
           color: borderColor ?? tokens.glassBorder,
-          width: 0.9,
+          width: 0.95,
         ),
         boxShadow: boxShadow,
       ),

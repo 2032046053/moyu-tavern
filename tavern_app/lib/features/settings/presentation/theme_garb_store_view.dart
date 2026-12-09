@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
@@ -8,7 +9,7 @@ import '../../characters/domain/portrait_media.dart';
 import 'custom_background_sheet.dart';
 
 /// B站个性装扮风：全方位二次元主题装扮屋
-/// 每套主题同步特化：首页插画横幅、背景色纹、头像框挂件、粉丝编号铭牌与全局气泡配色
+/// 每套主题同步特化：1080P 高清全屏壁纸、8 系电影级动态特效、2.5D 微呼吸、头像挂件、编号铭牌与全局气泡配色
 class ThemeGarbStoreView extends ConsumerStatefulWidget {
   const ThemeGarbStoreView({super.key});
 
@@ -19,10 +20,347 @@ class ThemeGarbStoreView extends ConsumerStatefulWidget {
 class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
   String? _manualCategory; // 用户手动切换的分类覆盖；null 表示自动跟随账号性别隔开展示
 
+  void _equipPreset(TavernThemePreset preset) {
+    HapticFeedback.selectionClick();
+    ref.read(uiPreferencesProvider.notifier).setPreset(preset);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已换上「${preset.fullTitle}」(${preset.serialCode})'),
+        duration: const Duration(seconds: 1),
+      ),
+    );
+  }
+
+  /// 点击装扮头图：呼出全屏沉浸试穿预览弹窗（实时预览 1080P 壁纸、8 系特效、微呼吸与聊天气泡）
+  void _showThemeImmersivePreview(
+    TavernThemePreset preset, {
+    required String? userAvatar,
+    required String userNickname,
+  }) {
+    final previewTokens = tokensForPreset(preset);
+    final prefs = ref.read(uiPreferencesProvider);
+    final isEquipped = prefs.preset == preset;
+
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: '关闭主题预览',
+      barrierColor: Colors.black.withOpacityCompat(0.76),
+      transitionDuration: const Duration(milliseconds: 240),
+      pageBuilder: (dialogCtx, _, __) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 28),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420, maxHeight: 680),
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: previewTokens.scaffoldBg,
+                    borderRadius: BorderRadius.circular(28),
+                    border: Border.all(
+                      color: previewTokens.accent.withOpacityCompat(0.62),
+                      width: 1.4,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: previewTokens.accent.withOpacityCompat(0.28),
+                        blurRadius: 34,
+                        spreadRadius: 2,
+                      ),
+                    ],
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // 1. 1080P 高清壁纸 + 2.5D 微呼吸预览
+                      if (previewTokens.hasHomeHeroBanner)
+                        LivingPortraitMotion(
+                          enabled: prefs.portraitBreathing &&
+                              !PortraitMediaTypeExt.inferFromUrl(
+                                      preset.wallpaperAsset)
+                                  .isDynamic,
+                          maxScale: 1.036,
+                          maxOffsetY: 3.5,
+                          child: TavernPortraitImage(
+                            source: preset.wallpaperAsset,
+                            maxDecodeWidth: 1600,
+                            alignment: preset.wallpaperAlignment,
+                            fit: BoxFit.cover,
+                          ),
+                        )
+                      else
+                        ColoredBox(color: previewTokens.scaffoldBg),
+
+                      // 2. 通透柔雾可读性渐隐遮罩
+                      IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              stops: const [0.0, 0.42, 0.78, 1.0],
+                              colors: [
+                                Colors.black.withOpacityCompat(0.26),
+                                previewTokens.scaffoldBg.withOpacityCompat(
+                                  previewTokens.isDark ? 0.34 : 0.42,
+                                ),
+                                previewTokens.scaffoldBg.withOpacityCompat(
+                                  previewTokens.isDark ? 0.84 : 0.88,
+                                ),
+                                previewTokens.scaffoldBg,
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+
+                      // 3. 主题专属 8 系电影级动态氛围特效预览
+                      if (preset.ambientEffect != ThemeAmbientEffectType.none)
+                        ThemeAmbientOverlay(
+                          effectType: preset.ambientEffect,
+                          primaryColor: previewTokens.accent,
+                          secondaryColor: previewTokens.secondaryAccent,
+                          particleCount: 22,
+                          isDark: previewTokens.isDark,
+                          level: prefs.effectLevel == AmbientEffectLevel.minimal
+                              ? AmbientEffectLevel.standard
+                              : prefs.effectLevel,
+                        ),
+
+                      // 4. 顶部控制栏与底部沉浸试穿信息
+                      SafeArea(
+                        top: false,
+                        bottom: false,
+                        child: Column(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(14, 14, 10, 0),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
+                                        GarbSerialBadge(
+                                          preset: preset,
+                                          mini: true,
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.black
+                                                .withOpacityCompat(0.48),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                            border: Border.all(
+                                              color: Colors.white
+                                                  .withOpacityCompat(0.26),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            preset.effectBadgeLabel,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 10,
+                                              fontWeight: FontWeight.w600,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    style: IconButton.styleFrom(
+                                      backgroundColor:
+                                          Colors.black.withOpacityCompat(0.45),
+                                    ),
+                                    onPressed: () => Navigator.pop(dialogCtx),
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Spacer(),
+                            // 模拟实景气泡配色预览
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: Container(
+                                      constraints:
+                                          const BoxConstraints(maxWidth: 270),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 13,
+                                        vertical: 9,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: previewTokens.aiBubbleBg,
+                                        borderRadius: BorderRadius.circular(16),
+                                        border: Border.all(
+                                          color: previewTokens.glassBorder,
+                                        ),
+                                      ),
+                                      child: RichText(
+                                        text: TextSpan(
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            height: 1.45,
+                                            color: previewTokens.narrationText,
+                                          ),
+                                          children: [
+                                            const TextSpan(text: '星光落进檐角，她抬眸浅笑：'),
+                                            TextSpan(
+                                              text: '「今晚的氛围真温柔呢。」',
+                                              style: TextStyle(
+                                                color: previewTokens.dialogueAccent,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 13,
+                                        vertical: 8,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: previewTokens.userBubbleBg,
+                                        borderRadius: BorderRadius.circular(16),
+                                      ),
+                                      child: const Text(
+                                        '这套主题的特效与壁纸好细腻！',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            // 底部信息与一键换装
+                            Container(
+                              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                              decoration: BoxDecoration(
+                                color: previewTokens.surfaceElevated
+                                    .withOpacityCompat(0.92),
+                                border: Border(
+                                  top: BorderSide(color: previewTokens.glassBorder),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  TavernUserAvatar(
+                                    source: userAvatar,
+                                    fallbackText: userNickname,
+                                    accentColor: previewTokens.accent,
+                                    radius: 21,
+                                    frameStyle: preset.frameStyle,
+                                  ),
+                                  const SizedBox(width: 11),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          preset.fullTitle,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w800,
+                                            color: previewTokens.primaryText,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          preset.subtitle,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: previewTokens.secondaryText,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  FilledButton(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: previewTokens.accent,
+                                      foregroundColor: Colors.white,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                    ),
+                                    onPressed: isEquipped
+                                        ? null
+                                        : () {
+                                            Navigator.pop(dialogCtx);
+                                            _equipPreset(preset);
+                                          },
+                                    child: Text(
+                                      isEquipped ? '使用中' : '立即换装',
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final activeTokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
+    final prefsNotifier = ref.read(uiPreferencesProvider.notifier);
     final user = ref.watch(authControllerProvider).user;
     final gender = user?.gender ?? '';
 
@@ -33,6 +371,7 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
     final activeCategory = _manualCategory ?? defaultCategory;
 
     final filteredPresets = TavernThemePreset.values.where((preset) {
+      if (activeCategory == 'scenic') return preset.isScenicWallpaperTheme;
       if (activeCategory == 'husband') return preset.isHusbandTheme;
       if (activeCategory == 'girl') return !preset.isHusbandTheme;
       return true;
@@ -40,20 +379,25 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
 
     final husbandCount =
         TavernThemePreset.values.where((p) => p.isHusbandTheme).length;
+    final scenicCount =
+        TavernThemePreset.values.where((p) => p.isScenicWallpaperTheme).length;
     final girlCount = TavernThemePreset.values.length - husbandCount;
     final totalCount = TavernThemePreset.values.length;
     final categoryItems = gender == 'female'
         ? [
             (key: 'husband', label: '心动男神 ($husbandCount)'),
+            (key: 'scenic', label: '1080P 场景 ($scenicCount)'),
             (key: 'all', label: '全部装扮 ($totalCount)'),
           ]
         : gender == 'male'
             ? [
                 (key: 'girl', label: '少女/经典 ($girlCount)'),
+                (key: 'scenic', label: '1080P 场景 ($scenicCount)'),
                 (key: 'all', label: '全部装扮 ($totalCount)'),
               ]
             : [
                 (key: 'all', label: '全部 ($totalCount)'),
+                (key: 'scenic', label: '1080P 场景 ($scenicCount)'),
                 (key: 'husband', label: '心动男神 ($husbandCount)'),
                 (key: 'girl', label: '少女/经典 ($girlCount)'),
               ];
@@ -70,7 +414,7 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
           child: Row(
             children: [
               Icon(
-                Icons.style_rounded,
+                Icons.auto_awesome_rounded,
                 size: 16,
                 color: activeTokens.accent,
               ),
@@ -78,10 +422,10 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
               Expanded(
                 child: Text(
                   gender == 'female'
-                      ? '已为你专属甄选「心动男神」装扮系列'
+                      ? '已为你甄选「心动男神」· 点封面可沉浸试穿 1080P 实景'
                       : gender == 'male'
-                          ? '已为你专属甄选「少女 / 经典」装扮系列'
-                          : '二次元特化装扮 · 全站背景与气泡联动换肤',
+                          ? '已为你甄选「少女 / 经典」· 点封面可沉浸试穿 1080P 实景'
+                          : '二次元高定装扮 · 8 系特效 + 1080P 壁纸 · 点封面全屏试穿',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -94,7 +438,7 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
             ],
           ),
         ),
-        // 自定义背景快捷入口卡片（单行三列：首页背景、侧边头图、聊天背景，全格式动态支持）
+        // 自定义背景 + 特效画质精调一体化卡片
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: _CustomBackgroundBannerCard(
@@ -111,6 +455,14 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
               context,
               initialScope: CustomBackgroundScope.globalChat,
             ),
+            onSelectEffectLevel: (lv) {
+              HapticFeedback.selectionClick();
+              prefsNotifier.setEffectLevel(lv);
+            },
+            onToggleBreathing: () {
+              HapticFeedback.selectionClick();
+              prefsNotifier.setPortraitBreathing(!prefs.portraitBreathing);
+            },
           ),
         ),
         // 单行紧凑分类筛选胶囊（与酒馆书架筛选栏风格统一，避免换行占用过多纵向空间）
@@ -148,16 +500,14 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
               userAvatar: user?.avatarUrl,
               userNickname: user?.nickname ?? '旅人',
               isEquipped: isEquipped,
+              effectLevel: prefs.effectLevel,
               blur: prefs.glassBlur,
-              onEquip: () {
-                ref.read(uiPreferencesProvider.notifier).setPreset(preset);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('已换上「${preset.fullTitle}」(${preset.serialCode})'),
-                    duration: const Duration(seconds: 1),
-                  ),
-                );
-              },
+              onPreview: () => _showThemeImmersivePreview(
+                preset,
+                userAvatar: user?.avatarUrl,
+                userNickname: user?.nickname ?? '旅人',
+              ),
+              onEquip: () => _equipPreset(preset),
             ),
           );
         }),
@@ -173,7 +523,9 @@ class _GarbSkinCard extends StatelessWidget {
     required this.userAvatar,
     required this.userNickname,
     required this.isEquipped,
+    required this.effectLevel,
     required this.blur,
+    required this.onPreview,
     required this.onEquip,
   });
 
@@ -182,12 +534,17 @@ class _GarbSkinCard extends StatelessWidget {
   final String? userAvatar;
   final String userNickname;
   final bool isEquipped;
+  final AmbientEffectLevel effectLevel;
   final double blur;
+  final VoidCallback onPreview;
   final VoidCallback onEquip;
 
   @override
   Widget build(BuildContext context) {
     final currentTokens = context.tavernTokens;
+    final isDynamicBanner =
+        PortraitMediaTypeExt.inferFromUrl(preset.bannerAsset).isDynamic;
+    final has1080pWall = preset.wallpaperAsset.startsWith('assets/wallpapers/');
 
     return RepaintBoundary(
       child: TavernPressScale(
@@ -196,184 +553,259 @@ class _GarbSkinCard extends StatelessWidget {
           decoration: BoxDecoration(
             color: currentTokens.surfaceElevated,
             borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: isEquipped ? previewTokens.accent : currentTokens.glassBorder,
-          width: isEquipped ? 1.5 : 0.85,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: (isEquipped ? previewTokens.accent : Colors.black)
-                .withOpacityCompat(isEquipped ? 0.16 : 0.06),
-            blurRadius: 20,
-            spreadRadius: -2,
-            offset: const Offset(0, 8),
+            border: Border.all(
+              color: isEquipped ? previewTokens.accent : currentTokens.glassBorder,
+              width: isEquipped ? 1.6 : 0.85,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: (isEquipped ? previewTokens.accent : Colors.black)
+                    .withOpacityCompat(isEquipped ? 0.22 : 0.08),
+                blurRadius: 22,
+                spreadRadius: -2,
+                offset: const Offset(0, 9),
+              ),
+            ],
           ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // 1. 顶部装扮头图预览（加高至 162px 完整展示上半身立绘 + 底部标题与右下角铭牌）
-          SizedBox(
-            height: 162,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                if (previewTokens.hasHomeHeroBanner)
-                  TavernPortraitImage(
-                    source: preset.bannerAsset,
-                    alignment: const Alignment(0, -0.58),
-                  )
-                else
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          previewTokens.scaffoldBg,
-                          previewTokens.surfaceElevated,
-                        ],
-                      ),
-                    ),
-                  ),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      stops: const [0.0, 0.48, 0.78, 1.0],
-                      colors: [
-                        Colors.transparent,
-                        Colors.transparent,
-                        Colors.black.withOpacityCompat(0.54),
-                        Colors.black.withOpacityCompat(0.82),
-                      ],
-                    ),
-                  ),
-                ),
-                // 皮肤专属动态粒子氛围特效预览
-                ThemeAmbientOverlay(
-                  effectType: preset.ambientEffect,
-                  primaryColor: previewTokens.accent,
-                  secondaryColor: previewTokens.secondaryAccent,
-                  particleCount: 10,
-                  isDark: true,
-                ),
-                // 右上角动态立绘标记 + 专属特效徽标胶囊
-                Positioned(
-                  top: 10,
-                  right: 10,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 1. 顶部装扮高清头图预览（点击可呼出全屏沉浸试穿弹窗）
+              GestureDetector(
+                onTap: onPreview,
+                child: SizedBox(
+                  height: 170,
+                  child: Stack(
+                    fit: StackFit.expand,
                     children: [
-                      if (PortraitMediaTypeExt.inferFromUrl(preset.bannerAsset)
-                          .isDynamic) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7.5,
-                            vertical: 3.5,
-                          ),
+                      if (previewTokens.hasHomeHeroBanner)
+                        TavernPortraitImage(
+                          source: preset.bannerAsset,
+                          maxDecodeWidth: 1080,
+                          alignment: preset.isScenicWallpaperTheme
+                              ? const Alignment(0, -0.15)
+                              : const Alignment(0, -0.56),
+                        )
+                      else
+                        DecoratedBox(
                           decoration: BoxDecoration(
-                            color: previewTokens.accent.withOpacityCompat(0.88),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: const Text(
-                            '动态 WebP',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                            gradient: LinearGradient(
+                              colors: [
+                                previewTokens.scaffoldBg,
+                                previewTokens.surfaceElevated,
+                              ],
                             ),
                           ),
                         ),
-                        const SizedBox(width: 6),
-                      ],
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3.5,
-                        ),
+                      DecoratedBox(
                         decoration: BoxDecoration(
-                          color: Colors.black.withOpacityCompat(0.46),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: Colors.white.withOpacityCompat(0.24),
-                            width: 0.7,
-                          ),
-                        ),
-                        child: Text(
-                          preset.effectBadgeLabel,
-                          style: const TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: const [0.0, 0.46, 0.78, 1.0],
+                            colors: [
+                              Colors.black.withOpacityCompat(0.10),
+                              Colors.transparent,
+                              Colors.black.withOpacityCompat(0.52),
+                              Colors.black.withOpacityCompat(0.84),
+                            ],
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                ),
-                // 底部区域：左侧头像 + 右侧「上行小号白字标题 / 下行色板圆点与右下角编号胶囊」，完全不挡上方立绘人脸
-                Positioned(
-                  left: 14,
-                  right: 12,
-                  bottom: 9,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      TavernUserAvatar(
-                        source: userAvatar,
-                        fallbackText: userNickname,
-                        accentColor: previewTokens.accent,
-                        radius: 20,
-                        frameStyle: preset.frameStyle,
+                      // 皮肤专属 8 系电影级动态粒子氛围特效预览
+                      if (preset.ambientEffect != ThemeAmbientEffectType.none &&
+                          effectLevel != AmbientEffectLevel.minimal)
+                        ThemeAmbientOverlay(
+                          effectType: preset.ambientEffect,
+                          primaryColor: previewTokens.accent,
+                          secondaryColor: previewTokens.secondaryAccent,
+                          particleCount: 11,
+                          isDark: true,
+                          level: effectLevel,
+                          enableAtmosphericGlow: false,
+                        ),
+                      // 左上角全屏预览轻提示徽章
+                      Positioned(
+                        top: 10,
+                        left: 10,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7.5,
+                            vertical: 3.2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withOpacityCompat(0.42),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: Colors.white.withOpacityCompat(0.22),
+                              width: 0.7,
+                            ),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.fullscreen_rounded,
+                                size: 11.5,
+                                color: Colors.white,
+                              ),
+                              SizedBox(width: 2.5),
+                              Text(
+                                '试穿',
+                                style: TextStyle(
+                                  fontSize: 9.8,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                      // 右上角画质标记（动态 WebP / 1080P 高清）+ 专属特效徽标胶囊
+                      Positioned(
+                        top: 10,
+                        right: 10,
+                        child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              preset.fullTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
-                                shadows: [
-                                  Shadow(
-                                    blurRadius: 6,
-                                    color: Color(0xCC000000),
-                                    offset: Offset(0, 1),
+                            if (isDynamicBanner) ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7.5,
+                                  vertical: 3.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    colors: [
+                                      previewTokens.accent,
+                                      previewTokens.secondaryAccent,
+                                    ],
+                                  ),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: const Text(
+                                  '动态 WebP',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                            ] else if (has1080pWall) ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: previewTokens.accent.withOpacityCompat(0.88),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: const Text(
+                                  '1080P',
+                                  style: TextStyle(
+                                    fontSize: 9.8,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                    letterSpacing: 0.2,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                            ],
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withOpacityCompat(0.46),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: Colors.white.withOpacityCompat(0.24),
+                                  width: 0.7,
+                                ),
+                              ),
+                              child: Text(
+                                preset.effectBadgeLabel,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      // 底部区域：左侧头像挂件 + 右侧「标题 / 色板圆点与编号胶囊」
+                      Positioned(
+                        left: 14,
+                        right: 12,
+                        bottom: 9,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            TavernUserAvatar(
+                              source: userAvatar,
+                              fallbackText: userNickname,
+                              accentColor: previewTokens.accent,
+                              radius: 20,
+                              frameStyle: preset.frameStyle,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    preset.fullTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                      shadows: [
+                                        Shadow(
+                                          blurRadius: 6,
+                                          color: Color(0xCC000000),
+                                          offset: Offset(0, 1),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Row(
+                                    children: [
+                                      _ColorDot(color: previewTokens.scaffoldBg),
+                                      const SizedBox(width: 5),
+                                      _ColorDot(color: previewTokens.accent),
+                                      const SizedBox(width: 5),
+                                      _ColorDot(color: previewTokens.secondaryAccent),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Align(
+                                          alignment: Alignment.centerRight,
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            alignment: Alignment.centerRight,
+                                            child: GarbSerialBadge(
+                                              preset: preset,
+                                              mini: true,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
-                            ),
-                            const SizedBox(height: 5),
-                            Row(
-                              children: [
-                                _ColorDot(color: previewTokens.scaffoldBg),
-                                const SizedBox(width: 5),
-                                _ColorDot(color: previewTokens.accent),
-                                const SizedBox(width: 5),
-                                _ColorDot(color: previewTokens.secondaryAccent),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Align(
-                                    alignment: Alignment.centerRight,
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      alignment: Alignment.centerRight,
-                                      child: GarbSerialBadge(
-                                        preset: preset,
-                                        mini: true,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
                             ),
                           ],
                         ),
@@ -381,59 +813,57 @@ class _GarbSkinCard extends StatelessWidget {
                     ],
                   ),
                 ),
-              ],
-            ),
-          ),
+              ),
 
-          // 2. 底部介绍与立即换装按钮
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    preset.subtitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      height: 1.35,
-                      color: currentTokens.secondaryText,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                SizedBox(
-                  height: 34,
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: previewTokens.accent,
-                      foregroundColor: Colors.white,
-                      disabledBackgroundColor:
-                          previewTokens.accent.withOpacityCompat(0.18),
-                      disabledForegroundColor: previewTokens.accent,
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(999),
+              // 2. 底部介绍与立即换装按钮
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        preset.subtitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 1.35,
+                          color: currentTokens.secondaryText,
+                        ),
                       ),
                     ),
-                    onPressed: isEquipped ? null : onEquip,
-                    child: Text(
-                      isEquipped ? '装扮中 ✓' : '立即换装',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      height: 34,
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: previewTokens.accent,
+                          foregroundColor: Colors.white,
+                          disabledBackgroundColor:
+                              previewTokens.accent.withOpacityCompat(0.18),
+                          disabledForegroundColor: previewTokens.accent,
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                        onPressed: isEquipped ? null : onEquip,
+                        child: Text(
+                          isEquipped ? '装扮中 ✓' : '立即换装',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
-    ),
-    ),
     );
   }
 }
@@ -463,12 +893,16 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
     required this.onTapHome,
     required this.onTapDrawer,
     required this.onTapChat,
+    required this.onSelectEffectLevel,
+    required this.onToggleBreathing,
   });
 
   final UiPreferences prefs;
   final VoidCallback onTapHome;
   final VoidCallback onTapDrawer;
   final VoidCallback onTapChat;
+  final ValueChanged<AmbientEffectLevel> onSelectEffectLevel;
+  final VoidCallback onToggleBreathing;
 
   static String _describeUrl(String? rawUrl, String emptyFallback) {
     final clean = rawUrl?.trim() ?? '';
@@ -484,7 +918,7 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
     final tokens = context.tavernTokens;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 9),
       decoration: BoxDecoration(
         color: tokens.surfaceElevated,
         borderRadius: BorderRadius.circular(18),
@@ -526,7 +960,7 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '自定义专属背景',
+                      '自定义背景与光影特效',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -536,11 +970,11 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      '支持 WebP / GIF / MP4 / Live2D 与静态插画',
+                      '支持 1080P 壁纸、WebP / GIF / MP4 / Live2D 与实时粒子档位',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 10.8,
+                        fontSize: 10.6,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -586,7 +1020,90 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          // 单行紧凑特效强度与 2.5D 立绘微呼吸精调微条（窄屏可横滑，零溢出）
+          SingleChildScrollView(
+            key: const Key('theme_effect_quick_bar'),
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            child: Row(
+              children: [
+                Text(
+                  '特效：',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+                for (final lv in AmbientEffectLevel.values) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(right: 5),
+                    child: _MiniControlChip(
+                      label: lv.label,
+                      selected: prefs.effectLevel == lv,
+                      accent: tokens.accent,
+                      onTap: () => onSelectEffectLevel(lv),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 4),
+                _MiniControlChip(
+                  label: prefs.portraitBreathing ? '✨ 微呼吸开' : '微呼吸关',
+                  selected: prefs.portraitBreathing,
+                  accent: tokens.accent,
+                  onTap: onToggleBreathing,
+                ),
+              ],
+            ),
+          ),
         ],
+      ),
+    );
+  }
+}
+
+class _MiniControlChip extends StatelessWidget {
+  const _MiniControlChip({
+    required this.label,
+    required this.selected,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+        decoration: BoxDecoration(
+          color: selected
+              ? accent.withOpacityCompat(0.18)
+              : tokens.surfaceGlass,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected ? accent : tokens.glassBorder,
+            width: 0.85,
+          ),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          softWrap: false,
+          style: TextStyle(
+            fontSize: 10.8,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? accent : tokens.secondaryText,
+          ),
+        ),
       ),
     );
   }

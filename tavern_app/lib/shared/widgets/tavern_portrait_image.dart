@@ -78,6 +78,7 @@ Widget _buildFlexibleImage({
         fit: fit,
         alignment: alignment,
         opacity: opacity,
+        filterQuality: FilterQuality.medium,
         gaplessPlayback: true,
         errorBuilder: (_, __, ___) => fallback,
       );
@@ -98,6 +99,7 @@ Widget _buildFlexibleImage({
       fit: fit,
       alignment: alignment,
       opacity: opacity,
+      filterQuality: FilterQuality.medium,
       gaplessPlayback: true,
       errorBuilder: (_, __, ___) => fallback,
     );
@@ -115,6 +117,7 @@ Widget _buildFlexibleImage({
       fit: fit,
       alignment: alignment,
       opacity: opacity,
+      filterQuality: FilterQuality.medium,
       gaplessPlayback: true,
       errorBuilder: (_, __, ___) => fallback,
     );
@@ -213,6 +216,27 @@ class TavernPortraitImage extends StatelessWidget {
   static const String velvetGamblerPortrait = 'assets/portraits/velvet_gambler.jpg';
   static const String fallenSeraphPortrait = 'assets/portraits/fallen_seraph.jpg';
   static const String rainRoninPortrait = 'assets/portraits/rain_ronin.png';
+
+  // 8 张 1920×1080 大师级高清二次元场景壁纸
+  static const String moonlitTavernWallpaper = 'assets/wallpapers/moonlit_tavern.jpg';
+  static const String sakuraWindowWallpaper = 'assets/wallpapers/sakura_window.jpg';
+  static const String cyberNeonWallpaper = 'assets/wallpapers/cyber_neon.jpg';
+  static const String azureCrossingWallpaper = 'assets/wallpapers/azure_crossing.jpg';
+  static const String sunsetShoreWallpaper = 'assets/wallpapers/sunset_shore.jpg';
+  static const String starryTowerWallpaper = 'assets/wallpapers/starry_tower.jpg';
+  static const String auroraSnowWallpaper = 'assets/wallpapers/aurora_snow.jpg';
+  static const String sakuraStationWallpaper = 'assets/wallpapers/sakura_station.jpg';
+
+  static const List<({String label, String assetPath})> builtInWallpapers = [
+    (label: '月夜彩窗', assetPath: moonlitTavernWallpaper),
+    (label: '樱落花窗', assetPath: sakuraWindowWallpaper),
+    (label: '晴空海道', assetPath: azureCrossingWallpaper),
+    (label: '暮色余晖', assetPath: sunsetShoreWallpaper),
+    (label: '极光雪夜', assetPath: auroraSnowWallpaper),
+    (label: '赛博幻夜', assetPath: cyberNeonWallpaper),
+    (label: '海上樱站', assetPath: sakuraStationWallpaper),
+    (label: '星尘铁塔', assetPath: starryTowerWallpaper),
+  ];
 
   static const List<({String label, String assetPath})> builtInPortraits = [
     (label: '银曜执事', assetPath: silverButlerPortrait),
@@ -628,14 +652,34 @@ class TavernUserAvatar extends StatelessWidget {
           const [Color(0xFFD94E4E), Color(0xFFF59E0B), Color(0xFFFCA5A5)],
           Icons.local_florist_rounded,
         ),
+      AvatarFrameStyle.moonlitWindow => (
+          const [Color(0xFFB48CFF), Color(0xFFFB7299), Color(0xFF72D6FF)],
+          Icons.nights_stay_rounded,
+        ),
+      AvatarFrameStyle.sakuraLattice => (
+          const [Color(0xFFE85583), Color(0xFFFFB8CC), Color(0xFFFDE68A)],
+          Icons.local_florist_rounded,
+        ),
+      AvatarFrameStyle.azureHorizon => (
+          const [Color(0xFF1E87E6), Color(0xFF5AD2F4), Color(0xFFB8ECFF)],
+          Icons.water_drop_rounded,
+        ),
+      AvatarFrameStyle.sunsetGlow => (
+          const [Color(0xFFFF8A5B), Color(0xFFF7C968), Color(0xFFFF5E8E)],
+          Icons.wb_twilight_rounded,
+        ),
+      AvatarFrameStyle.auroraCrystal => (
+          const [Color(0xFF47E3C2), Color(0xFF60B2FF), Color(0xFFC4B5FD)],
+          Icons.ac_unit_rounded,
+        ),
       AvatarFrameStyle.minimalist => (
           [accentColor, accentColor],
           Icons.circle,
         ),
     };
 
-    final outerSize = size + 7;
-    final badgeSize = (radius * 0.68).clamp(13.0, 20.0);
+    final outerSize = size + 8;
+    final badgeSize = (radius * 0.70).clamp(13.5, 20.5);
 
     return SizedBox(
       width: outerSize,
@@ -644,37 +688,53 @@ class TavernUserAvatar extends StatelessWidget {
         clipBehavior: Clip.none,
         alignment: Alignment.center,
         children: [
-          // 炫彩渐变外环挂件
+          // 炫彩晶石双层外环挂件（带金属高光柔和扩散）
           Container(
             width: outerSize,
             height: outerSize,
-            padding: const EdgeInsets.all(2.4),
+            padding: const EdgeInsets.all(2.5),
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               gradient: SweepGradient(
-                colors: [...ringColors, ringColors.first],
+                colors: [
+                  ...ringColors,
+                  Color.lerp(ringColors[1], Colors.white, 0.45)!,
+                  ringColors.first,
+                ],
               ),
               boxShadow: [
                 BoxShadow(
-                  color: ringColors.first.withAlpha(88),
-                  blurRadius: 8,
-                  spreadRadius: 0.5,
+                  color: ringColors.first.withAlpha(110),
+                  blurRadius: 11,
+                  spreadRadius: 0.6,
+                ),
+                BoxShadow(
+                  color: ringColors[1].withAlpha(65),
+                  blurRadius: 4,
+                  offset: const Offset(0, 1.5),
                 ),
               ],
             ),
             child: Container(
-              padding: const EdgeInsets.all(1.3),
-              decoration: const BoxDecoration(
+              padding: const EdgeInsets.all(1.5),
+              decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: Colors.white,
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Colors.white,
+                    Color.lerp(Colors.white, ringColors[1], 0.25)!,
+                  ],
+                ),
               ),
               child: ClipOval(child: avatarMedia),
             ),
           ),
-          // 右下角挂件徽标（对标 B站大会员/装扮小角标）
+          // 右下角立体挂件徽标
           Positioned(
-            right: -1,
-            bottom: -1,
+            right: -1.5,
+            bottom: -1.5,
             child: Container(
               width: badgeSize,
               height: badgeSize,
@@ -685,12 +745,19 @@ class TavernUserAvatar extends StatelessWidget {
                   end: Alignment.bottomRight,
                   colors: [ringColors.first, ringColors[1]],
                 ),
-                border: Border.all(color: Colors.white, width: 1.3),
+                border: Border.all(color: Colors.white, width: 1.4),
+                boxShadow: [
+                  BoxShadow(
+                    color: ringColors.first.withAlpha(120),
+                    blurRadius: 5,
+                    offset: const Offset(0, 1.5),
+                  ),
+                ],
               ),
               alignment: Alignment.center,
               child: Icon(
                 badgeIcon,
-                size: badgeSize * 0.62,
+                size: badgeSize * 0.60,
                 color: Colors.white,
               ),
             ),
