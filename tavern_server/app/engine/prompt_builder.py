@@ -11,7 +11,7 @@ CHUNK_EVICTION_STRIDE = 8
 
 STATIC_STATUS_BAR_PROTOCOL = (
     "【原生状态栏输出协议】\n"
-    "在每轮角色回复正文的最末尾，另起一行附加一段单行 JSON 状态块（使用 <status> 标签包裹，正文中不要提及此标签）：\n"
+    "在每轮角色回复所有内容（包括正文与折叠摘要）的最末尾，另起一行附加一段单行 JSON 状态块（使用 <status> 标签包裹，正文中不要提及此标签）：\n"
     '<status>{"timeText":"当前时刻与天气","location":"当前所处地点","mood":"角色当前心境","affinity":0到100之间的整数,"innerThought":"角色此刻未说出口的一句真实内心独白"}</status>'
 )
 
@@ -135,7 +135,11 @@ def _resolve_slot_text(
     if identifier == "dynamic_status":
         if not enable_status_bar:
             return ""
-        return f"【动态状态参考】当前场景：{initial_location} | 当前好感度：{current_affinity}"
+        return (
+            f"【动态状态参考】当前场景：{initial_location} | 当前好感度：{current_affinity}\n"
+            "【状态栏结尾提醒】请务必在整条回复所有内容（含正文、折叠块与摘要）的最末尾另起一行附上单行 "
+            '<status>{"timeText":"时刻与天气","location":"地点","mood":"心境","affinity":0到100整数,"innerThought":"一句真实内心独白"}</status>，正文中不要提及此标签。'
+        )
 
     return ""
 

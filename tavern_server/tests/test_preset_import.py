@@ -441,3 +441,27 @@ def test_stthink_textarea_source_and_duplicate_details_summary_never_leak_or_nes
     assert "<details><summary>摘要</summary>\n【2026-09-17T21:07】雨势变大，陆星辞捏着细银项链……\n</details>" in out
     # 确认思维链文本只出现 1 次（仅在折叠块内，未泄漏到外面）
     assert out.count("特图大人今天也是状态满分") == 1
+
+
+def test_status_extraction_prefers_last_valid_and_tolerates_quirks():
+    from app.engine.macro_and_status import extract_clean_reply_and_status
+
+    # 1. 草稿中含不合法示例 <status>，末尾为合法带尾逗号与代码块包裹的 <status>
+    raw = (
+        "<draft>待会输出 <status>{affinity: 76->79}</status></draft>\n"
+        "她微笑着把袜子递给你。\n"
+        "<details><summary>摘要</summary>选袜子。</details>\n"
+        '<status>```json\n{"timeText":"21:05 小雨","location":"陆星辞的卧室","mood":"安心","affinity":80,"innerThought":"好暖和",}\n```</status>'
+    )
+    prose, status = extract_clean_reply_and_status(raw)
+    assert status is not None
+    assert status["timeText"] == "21:05 小雨"
+    assert status["affinity"] == 80
+    assert status["innerThought"] == "好暖和"
+    assert "<status" not in prose
+
+    # 2. 末尾漏写闭合 </status> 时也能容错提取并剥除
+    raw_unclosed = '她点了点头。\n<status>{"timeText":"21:10 小雨","location":"卧室","mood":"开心","affinity":81,"innerThought":"明天一起出门"}'
+    prose2, status2 = extract_clean_reply_and_status(raw_unclosed)
+    assert status2 is not None and status2["affinity"] == 81
+    assert prose2 == "她点了点头。"

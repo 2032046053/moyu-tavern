@@ -7,8 +7,9 @@ import re
 from typing import Any, Dict, Optional, Tuple
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
-_STATUS_TAG_RE = re.compile(r"<status>\s*(\{.*?\})\s*</status>", re.DOTALL | re.IGNORECASE)
-_STATUS_FENCE_RE = re.compile(r"```status\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+_STATUS_TAG_RE = re.compile(r"<status\b[^>]*>\s*(?:```(?:json)?\s*)?(\{[\s\S]*?\})\s*(?:```\s*)?</status\s*>", re.IGNORECASE)
+_STATUS_FENCE_RE = re.compile(r"```status\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
+_STATUS_UNCLOSED_TAIL_RE = re.compile(r"<status\b[^>]*>\s*(?:```(?:json)?\s*)?(\{[\s\S]*?\})\s*(?:```\s*)?$", re.IGNORECASE)
 
 
 _MACRO_RE = re.compile(
@@ -696,36 +697,86 @@ def strip_partial_blocks_for_display(streaming_text: str) -> str:
     return cleaned.strip()
 
 
+def _parse_status_json_tolerant(
+    raw_json: str,
+    default_location: str,
+    fallback_affinity: int,
+) -> Optional[Dict[str, Any]]:
+    """容错解析 <status> 内部 JSON：支持标准 JSON、尾逗号清理与字段级正则兜底。"""
+    parsed: Optional[Dict[str, Any]] = None
+    cleaned = re.sub(r",\s*}", "}", (raw_json or "").strip())
+    for candidate in (raw_json, cleaned):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, dict):
+                parsed = obj
+                break
+        except Exception:
+            continue
+
+    if parsed is None:
+        # 字段级容错提取（防止 innerThought 内出现未转义引号导致整块解析失败）
+        def _field(name: str) -> str:
+            m = re.search(rf'"{name}"\s*:\s*"((?:[^"\\]|\\.)*)"', cleaned)
+            return m.group(1).replace('\\"', '"').replace("\\n", "\n") if m else ""
+
+        aff_m = re.search(r'"affinity"\s*:\s*(-?\d+)', cleaned)
+        t_val, l_val, m_val, i_val = (
+            _field("timeText"),
+            _field("location"),
+            _field("mood"),
+            _field("innerThought"),
+        )
+        if not any((t_val, l_val, m_val, i_val, aff_m)):
+            return None
+        parsed = {
+            "timeText": t_val,
+            "location": l_val,
+            "mood": m_val,
+            "affinity": int(aff_m.group(1)) if aff_m else fallback_affinity,
+            "innerThought": i_val,
+        }
+
+    affinity_val = parsed.get("affinity", fallback_affinity)
+    try:
+        affinity_int = max(0, min(100, int(affinity_val)))
+    except Exception:
+        affinity_int = fallback_affinity
+    return {
+        "timeText": str(parsed.get("timeText") or "深夜 · 灯火微明"),
+        "location": str(parsed.get("location") or default_location),
+        "mood": str(parsed.get("mood") or "专注倾听"),
+        "affinity": affinity_int,
+        "innerThought": str(parsed.get("innerThought") or ""),
+    }
+
+
 def extract_clean_reply_and_status(
     raw_output: str,
     default_location: str = "酒馆内室",
     fallback_affinity: int = 65,
 ) -> Tuple[str, Optional[Dict[str, Any]]]:
-    """剥离 <think> 与 <status> 块，返回 (纯净角色回复正文, 原生状态栏字典)。"""
+    """剥离 <think> 与 <status> 块，倒序优先提取最后一个合法原生状态栏字典（避免被草稿内的示例标签干扰）。"""
     without_think = _THINK_RE.sub("", raw_output)
     status_dict: Optional[Dict[str, Any]] = None
 
-    match = _STATUS_TAG_RE.search(without_think) or _STATUS_FENCE_RE.search(without_think)
-    if match:
-        raw_json = match.group(1)
-        try:
-            parsed = json.loads(raw_json)
-            if isinstance(parsed, dict):
-                affinity_val = parsed.get("affinity", fallback_affinity)
-                try:
-                    affinity_int = max(0, min(100, int(affinity_val)))
-                except Exception:
-                    affinity_int = fallback_affinity
-                status_dict = {
-                    "timeText": str(parsed.get("timeText") or "深夜 · 灯火微明"),
-                    "location": str(parsed.get("location") or default_location),
-                    "mood": str(parsed.get("mood") or "专注倾听"),
-                    "affinity": affinity_int,
-                    "innerThought": str(parsed.get("innerThought") or ""),
-                }
-        except Exception:
-            status_dict = None
+    candidates = (
+        list(_STATUS_TAG_RE.finditer(without_think))
+        + list(_STATUS_FENCE_RE.finditer(without_think))
+        + list(_STATUS_UNCLOSED_TAIL_RE.finditer(without_think))
+    )
+    candidates.sort(key=lambda m: m.start(), reverse=True)
+    for match in candidates:
+        parsed = _parse_status_json_tolerant(
+            match.group(1),
+            default_location=default_location,
+            fallback_affinity=fallback_affinity,
+        )
+        if parsed is not None:
+            status_dict = parsed
+            break
 
     clean_prose = _STATUS_TAG_RE.sub("", without_think)
-    clean_prose = _STATUS_FENCE_RE.sub("", clean_prose).strip()
+    clean_prose = _STATUS_FENCE_RE.sub("", clean_prose)
+    clean_prose = _STATUS_UNCLOSED_TAIL_RE.sub("", clean_prose).strip()
     return clean_prose, status_dict
