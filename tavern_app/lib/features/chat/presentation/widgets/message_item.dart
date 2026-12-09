@@ -127,9 +127,14 @@ class ChatMessageItem extends StatelessWidget {
       );
     }
 
+    // 滚动消息列表中的气泡跳过昂贵的逐条 BackdropFilter 离屏高斯模糊（避免 Web/手机端多气泡叠加动态立绘时掉帧发烫）
+    final bubbleColor = tokens.aiBubbleBg.a < 0.80
+        ? tokens.aiBubbleBg.withOpacityCompat(0.84)
+        : tokens.aiBubbleBg;
     return GlassSurface(
+      enableBlur: false,
       blur: prefs.glassBlur,
-      color: tokens.aiBubbleBg,
+      color: bubbleColor,
       borderRadius: BorderRadius.circular(20),
       padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
       child: Column(
@@ -258,8 +263,13 @@ class ChatMessageItem extends StatelessWidget {
                     ),
                   ),
                 GlassSurface(
+                  enableBlur: false,
                   blur: isUser ? 6 : prefs.glassBlur,
-                  color: isUser ? tokens.userBubbleBg : tokens.aiBubbleBg,
+                  color: isUser
+                      ? tokens.userBubbleBg
+                      : (tokens.aiBubbleBg.a < 0.80
+                          ? tokens.aiBubbleBg.withOpacityCompat(0.84)
+                          : tokens.aiBubbleBg),
                   borderRadius: BorderRadius.only(
                     topLeft: Radius.circular(isUser ? 18 : 6),
                     topRight: Radius.circular(isUser ? 6 : 18),

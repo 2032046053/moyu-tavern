@@ -42,6 +42,10 @@ class ChatSessionState {
     this.contextTokensLimit = 131072,
     this.autoContextLimit = true,
     this.isGenerating = false,
+    this.hasMoreHistory = false,
+    this.isLoadingMore = false,
+    this.oldestSeq = 0,
+    this.totalMessages = 0,
   });
 
   final String characterId;
@@ -63,6 +67,10 @@ class ChatSessionState {
   final int contextTokensLimit;
   final bool autoContextLimit;
   final bool isGenerating;
+  final bool hasMoreHistory;
+  final bool isLoadingMore;
+  final int oldestSeq;
+  final int totalMessages;
 
   /// 当前会话静态区（常驻前缀）总词条数
   int get totalStaticEntries =>
@@ -94,6 +102,10 @@ class ChatSessionState {
     int? contextTokensLimit,
     bool? autoContextLimit,
     bool? isGenerating,
+    bool? hasMoreHistory,
+    bool? isLoadingMore,
+    int? oldestSeq,
+    int? totalMessages,
   }) {
     return ChatSessionState(
       characterId: characterId,
@@ -118,6 +130,10 @@ class ChatSessionState {
       contextTokensLimit: contextTokensLimit ?? this.contextTokensLimit,
       autoContextLimit: autoContextLimit ?? this.autoContextLimit,
       isGenerating: isGenerating ?? this.isGenerating,
+      hasMoreHistory: hasMoreHistory ?? this.hasMoreHistory,
+      isLoadingMore: isLoadingMore ?? this.isLoadingMore,
+      oldestSeq: oldestSeq ?? this.oldestSeq,
+      totalMessages: totalMessages ?? this.totalMessages,
     );
   }
 }
@@ -170,7 +186,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
                 (b) => LorebookToggleItem(
                   id: b.id,
                   title: '【书库】${b.title}',
-                  keywords: '含 ${b.entries.length} 词条 · 账号已入库',
+                  keywords: '含 ${b.effectiveEntriesCount} 词条 · 账号已入库',
                   enabled: true,
                 ),
               ),
@@ -189,7 +205,16 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   final ChatRepository chatRepository;
 
   StreamSubscription<dynamic>? _streamSub;
+  Timer? _streamFlushTimer;
+  String? _pendingStreamContent;
+  String? _pendingStreamMessageId;
+  int _pendingStreamBranchIndex = 0;
+  DateTime _lastStreamFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _variantCounter = 0;
+
+  static const int _initialHistoryPageSize = 60;
+  static const int _olderHistoryPageSize = 50;
+  static const Duration _streamUiThrottle = Duration(milliseconds: 45);
 
   static CharacterStatusData? _parseStatus(dynamic raw) {
     if (raw is! Map<String, dynamic>) return null;
@@ -246,7 +271,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   Future<void> _loadRemoteSession() async {
     try {
       final res = await TavernApiClient.instance.getJson(
-        '/api/chats/by-character/$characterId',
+        '/api/chats/by-character/$characterId?limit=$_initialHistoryPageSize',
       );
       if (!mounted) return;
       final chatObj = res['chat'] as Map<String, dynamic>?;
@@ -254,6 +279,9 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       final rawLbs = res['lorebooks'];
       final rawBound = res['boundWorldbooks'];
       final rawEmb = res['embeddedLorebook'] as Map<String, dynamic>?;
+      final hasMore = res['hasMore'] == true;
+      final oldestSeq = (res['oldestSeq'] as num?)?.toInt() ?? 0;
+      final totalMessages = (res['totalMessages'] as num?)?.toInt() ?? 0;
 
       final parsedMsgs = rawMsgs is List
           ? rawMsgs
@@ -312,8 +340,54 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         embeddedSelectiveCount:
             (rawEmb?['selectiveCount'] as num?)?.toInt() ??
                 state.embeddedSelectiveCount,
+        hasMoreHistory: hasMore,
+        isLoadingMore: false,
+        oldestSeq: oldestSeq,
+        totalMessages:
+            totalMessages > 0 ? totalMessages : parsedMsgs.length,
       );
     } catch (_) {}
+  }
+
+  /// 向上分页拉取更早的历史对话记录，避免超长会话首次进入内存暴涨
+  Future<void> loadOlderMessages() async {
+    final chatId = state.remoteChatId;
+    if (chatId == null ||
+        !TavernApiClient.instance.hasToken ||
+        !state.hasMoreHistory ||
+        state.isLoadingMore ||
+        state.oldestSeq <= 1) {
+      return;
+    }
+    state = state.copyWith(isLoadingMore: true);
+    try {
+      final res = await TavernApiClient.instance.getJson(
+        '/api/chats/$chatId/messages?beforeSeq=${state.oldestSeq}&limit=$_olderHistoryPageSize',
+      );
+      if (!mounted) return;
+      final rawMsgs = res['messages'];
+      final older = rawMsgs is List
+          ? rawMsgs
+              .whereType<Map<String, dynamic>>()
+              .map(_parseServerMessage)
+              .toList()
+          : const <ChatMessage>[];
+      final existingIds = state.messages.map((m) => m.id).toSet();
+      final uniqueOlder =
+          older.where((m) => !existingIds.contains(m.id)).toList();
+      final nextOldestSeq =
+          (res['oldestSeq'] as num?)?.toInt() ?? state.oldestSeq;
+      state = state.copyWith(
+        messages: [...uniqueOlder, ...state.messages],
+        hasMoreHistory: res['hasMore'] == true && uniqueOlder.isNotEmpty,
+        oldestSeq: nextOldestSeq > 0 ? nextOldestSeq : state.oldestSeq,
+        isLoadingMore: false,
+      );
+    } catch (_) {
+      if (mounted) {
+        state = state.copyWith(isLoadingMore: false);
+      }
+    }
   }
 
   Future<void> sendUserMessage(String rawText) async {
@@ -424,12 +498,47 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     }
   }
 
+  void _cancelPendingStreamFlush() {
+    _streamFlushTimer?.cancel();
+    _streamFlushTimer = null;
+    _pendingStreamContent = null;
+    _pendingStreamMessageId = null;
+  }
+
+  void _applyPendingStreamFlush() {
+    _streamFlushTimer?.cancel();
+    _streamFlushTimer = null;
+    if (!mounted) return;
+    final content = _pendingStreamContent;
+    final msgId = _pendingStreamMessageId;
+    final branchIdx = _pendingStreamBranchIndex;
+    _pendingStreamContent = null;
+    _pendingStreamMessageId = null;
+    if (content == null || msgId == null) return;
+
+    final idx = state.messages.indexWhere((m) => m.id == msgId);
+    if (idx == -1) return;
+    final msg = state.messages[idx];
+    final branches = [...msg.branches];
+    while (branches.length <= branchIdx) {
+      branches.add('');
+    }
+    if (branches[branchIdx] == content && msg.isStreaming) return;
+    branches[branchIdx] = content;
+    final updated = [...state.messages]
+      ..[idx] = msg.copyWith(branches: branches, isStreaming: true);
+    _lastStreamFlushAt = DateTime.now();
+    state = state.copyWith(messages: updated);
+  }
+
   void _subscribeRemoteSse({
     required String taskId,
     required String messageId,
     required int branchIndex,
   }) {
     _streamSub?.cancel();
+    _cancelPendingStreamFlush();
+    _lastStreamFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
     _streamSub = TavernApiClient.instance.subscribeTaskSse(taskId).listen(
       (frame) {
         if (!mounted) return;
@@ -444,11 +553,21 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
 
         if (frame.event == 'chunk' || frame.event == 'snapshot') {
           final fullContent = (frame.data['content'] ?? '').toString();
-          branches[branchIndex] = fullContent;
-          final updated = [...state.messages]
-            ..[idx] = msg.copyWith(branches: branches, isStreaming: true);
-          state = state.copyWith(messages: updated);
+          _pendingStreamContent = fullContent;
+          _pendingStreamMessageId = messageId;
+          _pendingStreamBranchIndex = branchIndex;
+
+          final elapsed = DateTime.now().difference(_lastStreamFlushAt);
+          if (elapsed >= _streamUiThrottle) {
+            _applyPendingStreamFlush();
+          } else if (_streamFlushTimer == null) {
+            _streamFlushTimer = Timer(
+              _streamUiThrottle - elapsed,
+              _applyPendingStreamFlush,
+            );
+          }
         } else if (frame.event == 'done') {
+          _cancelPendingStreamFlush();
           final finalContent =
               (frame.data['content'] ?? branches[branchIndex]).toString();
           branches[branchIndex] = finalContent;
@@ -475,6 +594,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
             contextTokensUsed: state.contextTokensUsed + 220,
           );
         } else if (frame.event == 'error') {
+          _cancelPendingStreamFlush();
           final errText = (frame.data['message'] ?? '生成异常').toString();
           branches[branchIndex] =
               branches[branchIndex].isEmpty ? '*$errText*' : branches[branchIndex];
@@ -573,6 +693,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   void stopGeneration() {
     _streamSub?.cancel();
     _streamSub = null;
+    _cancelPendingStreamFlush();
 
     final taskId = state.activeTaskId;
     if (taskId != null && TavernApiClient.instance.hasToken) {
@@ -663,7 +784,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           author: book.author,
           enabled: true,
           loadMode: defaultMode,
-          totalEntries: book.entries.length,
+          totalEntries: book.effectiveEntriesCount,
           constantCount: book.constantCount,
           selectiveCount: book.selectiveCount,
           isPrivate: book.isPrivate,
@@ -896,6 +1017,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   @override
   void dispose() {
     _streamSub?.cancel();
+    _cancelPendingStreamFlush();
     super.dispose();
   }
 }
@@ -914,8 +1036,9 @@ final chatSessionProvider = StateNotifierProvider.family<
   final user = ref.watch(authControllerProvider).user;
   final userId = user?.id ?? 'u_guest';
   final userName = user?.nickname ?? '旅人';
+  // 使用 ref.read 避免世界书详情懒加载或书库刷新时重建当前聊天会话并重复拉取服务器
   final downloadedBooks =
-      ref.watch(worldbookLibraryProvider).booksForUser(userId);
+      ref.read(worldbookLibraryProvider).booksForUser(userId);
 
   return ChatSessionController(
     characterId: characterId,

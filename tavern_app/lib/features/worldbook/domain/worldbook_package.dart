@@ -93,6 +93,10 @@ class WorldbookPackageModel {
     required this.tags,
     required this.entries,
     required this.downloadsCount,
+    this.entriesCountOverride,
+    this.constantCountOverride,
+    this.selectiveCountOverride,
+    this.entriesLoaded = true,
     this.bundledCharacter,
     this.isOfficial = true,
     this.isPrivate = false,
@@ -108,18 +112,33 @@ class WorldbookPackageModel {
   final List<String> tags;
   final List<WorldbookEntryModel> entries;
   final int downloadsCount;
+  final int? entriesCountOverride;
+  final int? constantCountOverride;
+  final int? selectiveCountOverride;
+  /// false 表示列表接口按 lite 模式加载，点击查看详情时再按需拉取完整词条
+  final bool entriesLoaded;
   final CharacterCardModel? bundledCharacter; // 可选配套新角色（下载世界书时可同步领入书架）
   final bool isOfficial;
   final bool isPrivate; // true 表示用户个人导入的私有世界书
   final String targetGender; // "male" | "female" | "all"
 
-  int get constantCount =>
-      entries.where((e) => e.enabled && e.isConstant).length;
+  int get effectiveEntriesCount =>
+      entries.isNotEmpty ? entries.length : (entriesCountOverride ?? 0);
 
-  int get selectiveCount =>
-      entries.where((e) => e.enabled && !e.isConstant).length;
+  int get constantCount => entries.isNotEmpty
+      ? entries.where((e) => e.enabled && e.isConstant).length
+      : (constantCountOverride ?? 0);
+
+  int get selectiveCount => entries.isNotEmpty
+      ? entries.where((e) => e.enabled && !e.isConstant).length
+      : (selectiveCountOverride ?? 0);
 
   WorldbookPackageModel copyWith({
+    List<WorldbookEntryModel>? entries,
+    int? entriesCountOverride,
+    int? constantCountOverride,
+    int? selectiveCountOverride,
+    bool? entriesLoaded,
     int? downloadsCount,
     bool? isPrivate,
     String? targetGender,
@@ -132,8 +151,14 @@ class WorldbookPackageModel {
       coverAsset: coverAsset,
       accentColor: accentColor,
       tags: tags,
-      entries: entries,
+      entries: entries ?? this.entries,
       downloadsCount: downloadsCount ?? this.downloadsCount,
+      entriesCountOverride: entriesCountOverride ?? this.entriesCountOverride,
+      constantCountOverride:
+          constantCountOverride ?? this.constantCountOverride,
+      selectiveCountOverride:
+          selectiveCountOverride ?? this.selectiveCountOverride,
+      entriesLoaded: entriesLoaded ?? this.entriesLoaded,
       bundledCharacter: bundledCharacter,
       isOfficial: isOfficial,
       isPrivate: isPrivate ?? this.isPrivate,

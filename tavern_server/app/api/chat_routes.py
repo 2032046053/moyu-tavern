@@ -3,6 +3,7 @@ import uuid
 import hashlib
 from datetime import datetime, timezone
 import asyncio
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
@@ -199,6 +200,7 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
 
     return {
         "id": m.id,
+        "seq": m.seq,
         "role": m.role,
         "branches": branches,
         "activeBranchIndex": max(0, min(len(branches) - 1, m.active_branch_index)),
@@ -294,19 +296,28 @@ def _build_session_worldbooks_payload(
     ).all()
     wb_map = {wb.id: wb for wb in owned_wbs}
 
-    # 3. 当前角色会话已绑定的多本世界书
+    # 3. 当前角色会话已绑定的多本世界书（缓存反序列化结果，避免同一本书重复 json.loads）
+    entries_cache: Dict[str, List[Any]] = {}
+
+    def _get_wb_entries(wb_obj: WorldbookPackage) -> List[Any]:
+        cached = entries_cache.get(wb_obj.id)
+        if cached is not None:
+            return cached
+        try:
+            parsed = json.loads(wb_obj.entries_json)
+            result = parsed if isinstance(parsed, list) else []
+        except Exception:
+            result = []
+        entries_cache[wb_obj.id] = result
+        return result
+
     raw_bindings = _parse_bound_worldbooks(session.bound_worldbooks_json)
     bound_list: List[Dict[str, Any]] = []
     for b in raw_bindings:
         wb = wb_map.get(b["worldbookId"]) or db.get(WorldbookPackage, b["worldbookId"])
         if not wb:
             continue
-        try:
-            entries = json.loads(wb.entries_json)
-            if not isinstance(entries, list):
-                entries = []
-        except Exception:
-            entries = []
+        entries = _get_wb_entries(wb)
         const_cnt, sel_cnt = _count_entry_zones(entries, b["loadMode"])
         bound_list.append(
             {
@@ -326,12 +337,7 @@ def _build_session_worldbooks_payload(
 
     available_list: List[Dict[str, Any]] = []
     for wb in owned_wbs:
-        try:
-            entries = json.loads(wb.entries_json)
-            if not isinstance(entries, list):
-                entries = []
-        except Exception:
-            entries = []
+        entries = _get_wb_entries(wb)
         const_cnt, sel_cnt = _count_entry_zones(entries, "hybrid")
         available_list.append(
             {
@@ -612,30 +618,57 @@ async def _generate_summary(db, current_user, model, messages):
     usage = {}
     request_id = uuid.uuid4().hex
     held = False
-    if model:
+    user_id = current_user.id
+    model_id = model.id if model is not None else None
+    user_snapshot = SimpleNamespace(
+        id=user_id,
+        custom_llm_base_url=getattr(current_user, "custom_llm_base_url", "") or "",
+        custom_llm_api_key=getattr(current_user, "custom_llm_api_key", "") or "",
+        custom_llm_model=getattr(current_user, "custom_llm_model", "") or "",
+    )
+    model_snapshot = (
+        SimpleNamespace(
+            id=model.id,
+            display_name=getattr(model, "display_name", "") or "",
+            model_name=getattr(model, "model_name", "") or "",
+            base_url=getattr(model, "base_url", "") or "",
+            api_key=getattr(model, "api_key", "") or "",
+            input_price_per_m=getattr(model, "input_price_per_m", 0.0),
+            cached_input_price_per_m=getattr(model, "cached_input_price_per_m", 0.0),
+            output_price_per_m=getattr(model, "output_price_per_m", 0.0),
+        )
+        if model is not None
+        else None
+    )
+    if model is not None:
         try:
-            held = reserve(db, current_user.id, request_id, model, messages, 512)
+            held = reserve(db, user_id, request_id, model, messages, 512)
         except ValueError as exc:
             raise HTTPException(status_code=402, detail=str(exc)) from exc
+    # 上游网络流式等待期间立即归还数据库连接，避免高并发摘要生成拖垮连接池
+    db.close()
     try:
         try:
             async with asyncio.timeout(120):
                 raw = "".join([part async for part in stream_llm_completion(messages, temperature=0.2,
-                              sampling={"max_tokens": 512}, user=current_user, official_model=model, usage_out=usage)])
+                              sampling={"max_tokens": 512}, user=user_snapshot, official_model=model_snapshot, usage_out=usage)])
         except Exception:
             raise HTTPException(status_code=502, detail="模型生成摘要失败，原记忆已保留")
         draft, _ = extract_clean_reply_and_status(raw)
         if not draft.strip():
             raise HTTPException(status_code=502, detail="模型未返回可用摘要")
         billing = None
-        if model:
-            billing = generation_hub.charge_official_usage(request_id=request_id, held=held, db=db,
-                      user=current_user, official_model=model, prompt_messages=messages,
-                      raw_completion=raw, usage_out=usage)
+        if model_id is not None:
+            fresh_user = db.get(User, user_id)
+            fresh_model = db.get(OfficialModel, model_id)
+            if fresh_user is not None and fresh_model is not None:
+                billing = generation_hub.charge_official_usage(request_id=request_id, held=held, db=db,
+                          user=fresh_user, official_model=fresh_model, prompt_messages=messages,
+                          raw_completion=raw, usage_out=usage)
     finally:
         if held:
             db.rollback()
-            release_hold(db, current_user.id, request_id)
+            release_hold(db, user_id, request_id)
             db.commit()
     return draft.strip(), billing
 
@@ -709,6 +742,7 @@ def save_memory_note(chat_id: str, req: MemoryNoteRequest,
 def get_or_create_chat_session(
     character_id: str,
     preview: bool = False,
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -764,11 +798,32 @@ def get_or_create_chat_session(
         db.commit()
         db.refresh(session)
 
-    msgs = db.scalars(
-        select(ChatMessageEntity)
-        .where(ChatMessageEntity.chat_id == session.id)
-        .order_by(ChatMessageEntity.seq.asc())
-    ).all()
+    opts = _options(session)
+    total_messages = int(
+        db.scalar(
+            select(func.count(ChatMessageEntity.id)).where(
+                ChatMessageEntity.chat_id == session.id
+            )
+        )
+        or 0
+    )
+    # 针对长历史会话，非预览模式下仅拉取末尾窗口消息，大幅降低单次进房读盘与内存开销
+    window_fetch = max(limit or 0, opts.activeWindow + 20)
+    use_tail_slice = (not preview) and (limit is not None) and (total_messages > max(limit, 120))
+    if use_tail_slice:
+        recent_desc = db.scalars(
+            select(ChatMessageEntity)
+            .where(ChatMessageEntity.chat_id == session.id)
+            .order_by(ChatMessageEntity.seq.desc())
+            .limit(window_fetch)
+        ).all()
+        msgs = list(reversed(recent_desc))
+    else:
+        msgs = db.scalars(
+            select(ChatMessageEntity)
+            .where(ChatMessageEntity.chat_id == session.id)
+            .order_by(ChatMessageEntity.seq.asc())
+        ).all()
 
     wb_payload = _build_session_worldbooks_payload(
         db=db,
@@ -777,9 +832,11 @@ def get_or_create_chat_session(
         user_id=current_user.id,
     )
     budget = _resolve_context_budget(db, current_user, session)
-    history_pairs = []
+    serialized_msgs: List[Dict[str, Any]] = []
+    history_pairs: List[Dict[str, str]] = []
     for m in msgs:
         ser = _serialize_message(m)
+        serialized_msgs.append(ser)
         history_pairs.append(
             {"role": m.role, "content": ser["branches"][ser["activeBranchIndex"]]}
         )
@@ -793,7 +850,16 @@ def get_or_create_chat_session(
     )
     player_name, player_description, persona_depth = _player_identity(db, current_user, session)
     zone_usage = {}
-    opts, archived_count, summary = _archive(db, session, history_pairs, True)
+    if use_tail_slice:
+        archived_count = 0
+        summary = session.merged_summary or ""
+        active_hist = history_pairs[-opts.activeWindow:]
+        archived_hist = []
+    else:
+        opts, archived_count, summary = _archive(db, session, history_pairs, True)
+        active_hist = history_pairs[archived_count:]
+        archived_hist = history_pairs[:archived_count]
+
     preview_prompt = _bounded_messages(budget, preset_dict, zone_usage=zone_usage,
         **_macro_times(msgs),
         char_name=character.name,
@@ -806,8 +872,8 @@ def get_or_create_chat_session(
         initial_location=character.initial_location,
         current_affinity=_latest_affinity(msgs, character.initial_affinity),
         candidate_lore_entries=candidate_lore,
-        history=history_pairs[archived_count:],
-        archived_history=history_pairs[:archived_count],
+        history=active_hist,
+        archived_history=archived_hist,
         keep_status=opts.keepStatus, regex_rules=opts.regexRules,
         memory_note=session.memory_note,
         archived_summary=summary,
@@ -818,7 +884,11 @@ def get_or_create_chat_session(
     if preview:
         return {"messages": preview_prompt, "estimatedTokens": used_tokens, "zoneTokens": zone_usage,
                 "note": session.memory_note, "version": session.memory_version,
-                "memoryOptions": _options(session).model_dump(), "archivedCount": archived_count}
+                "memoryOptions": opts.model_dump(), "archivedCount": archived_count}
+
+    returned_msgs = serialized_msgs[-limit:] if (limit is not None and len(serialized_msgs) > limit) else serialized_msgs
+    has_more = total_messages > len(returned_msgs)
+    oldest_seq = int(returned_msgs[0]["seq"]) if returned_msgs else 0
 
     return {
         "chat": {
@@ -833,8 +903,41 @@ def get_or_create_chat_session(
             "autoContextLimit": budget["autoContextLimit"],
             "contextTokensUsed": used_tokens,
         },
-        "messages": [_serialize_message(m) for m in msgs],
+        "messages": returned_msgs,
+        "hasMore": has_more,
+        "totalMessages": total_messages,
+        "oldestSeq": oldest_seq,
         **wb_payload,
+    }
+
+
+@router.get("/chats/{chat_id}/messages")
+def list_chat_messages_page(
+    chat_id: str,
+    beforeSeq: Optional[int] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """按 seq 向上分页拉取历史消息（配合 (chat_id, seq) 组合索引，长会话秒级翻页）。"""
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    stmt = select(ChatMessageEntity).where(ChatMessageEntity.chat_id == chat_id)
+    if beforeSeq is not None:
+        stmt = stmt.where(ChatMessageEntity.seq < beforeSeq)
+    rows_desc = db.scalars(
+        stmt.order_by(ChatMessageEntity.seq.desc()).limit(limit + 1)
+    ).all()
+    has_more = len(rows_desc) > limit
+    page_rows = list(reversed(rows_desc[:limit]))
+    serialized = [_serialize_message(m) for m in page_rows]
+    oldest_seq = int(serialized[0]["seq"]) if serialized else 0
+    return {
+        "messages": serialized,
+        "hasMore": has_more,
+        "oldestSeq": oldest_seq,
     }
 
 

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import get_current_user
@@ -132,6 +132,8 @@ def list_characters(
 ):
     stmt = (
         select(Character)
+        # 列表页不返回 raw_card_json，延迟加载该大字段以避免大批量角色卡全表读盘
+        .options(defer(Character.raw_card_json))
         .where(
             or_(
                 Character.is_official.is_(True),

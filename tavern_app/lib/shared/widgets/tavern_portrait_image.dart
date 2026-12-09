@@ -1,4 +1,6 @@
+import 'dart:collection';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../../core/network/tavern_api_client.dart';
 import '../../core/portrait_cache.dart';
@@ -6,12 +8,50 @@ import '../../core/theme/tavern_theme.dart';
 import '../../features/characters/domain/portrait_media.dart';
 import 'dynamic_portrait_platform.dart';
 
+// 轻量 Base64 Data-URI 字节缓存，避免同一张离线/自定义立绘在重建时反复 base64Decode
+final LinkedHashMap<String, Uint8List> _decodedDataUriCache =
+    LinkedHashMap<String, Uint8List>();
+
+Uint8List? _decodeDataUriCached(String dataUri) {
+  final cached = _decodedDataUriCache.remove(dataUri);
+  if (cached != null) {
+    _decodedDataUriCache[dataUri] = cached;
+    return cached;
+  }
+  final commaIdx = dataUri.indexOf(',');
+  if (commaIdx == -1) return null;
+  try {
+    final bytes = base64Decode(dataUri.substring(commaIdx + 1));
+    _decodedDataUriCache[dataUri] = bytes;
+    while (_decodedDataUriCache.length > 24) {
+      _decodedDataUriCache.remove(_decodedDataUriCache.keys.first);
+    }
+    return bytes;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 判断图片路径是否可能包含多帧动画（动态 WebP / GIF / APNG 绝不做 ResizeImage 降采样，防止丢失动画帧）
+bool _mayBeAnimatedImage(String path) {
+  final lower = path.toLowerCase();
+  if (lower.startsWith('data:image/gif') ||
+      lower.startsWith('data:image/webp')) {
+    return true;
+  }
+  final clean = lower.split('?').first.split('#').first;
+  return clean.endsWith('.gif') ||
+      clean.endsWith('.webp') ||
+      clean.endsWith('.apng');
+}
+
 Widget _buildFlexibleImage({
   required String path,
   required BoxFit fit,
   Alignment alignment = Alignment.center,
   double? width,
   double? height,
+  int? cacheWidth,
   Animation<double>? opacity,
   required Widget fallback,
 }) {
@@ -19,31 +59,40 @@ Widget _buildFlexibleImage({
     return fallback;
   }
 
+  final safeCacheWidth =
+      (cacheWidth != null && cacheWidth > 0 && !_mayBeAnimatedImage(path))
+          ? cacheWidth
+          : null;
+
   if (path.startsWith('data:image/')) {
-    final commaIdx = path.indexOf(',');
-    if (commaIdx != -1) {
-      try {
-        final bytes = base64Decode(path.substring(commaIdx + 1));
-        return Image.memory(
-          bytes,
-          width: width,
-          height: height,
-          fit: fit,
-          alignment: alignment,
-          opacity: opacity,
-          gaplessPlayback: true,
-          errorBuilder: (_, __, ___) => fallback,
-        );
-      } catch (_) {
-        return fallback;
-      }
+    final bytes = _decodeDataUriCached(path);
+    if (bytes != null) {
+      return Image(
+        image: ResizeImage.resizeIfNeeded(
+          safeCacheWidth,
+          null,
+          MemoryImage(bytes),
+        ),
+        width: width,
+        height: height,
+        fit: fit,
+        alignment: alignment,
+        opacity: opacity,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => fallback,
+      );
     }
+    return fallback;
   }
 
   if (path.startsWith('/uploads/')) {
     final fullUrl = '${TavernApiClient.instance.baseUrl}$path';
     return Image(
-      image: portraitNetworkImage(fullUrl),
+      image: ResizeImage.resizeIfNeeded(
+        safeCacheWidth,
+        null,
+        portraitNetworkImage(fullUrl),
+      ),
       width: width,
       height: height,
       fit: fit,
@@ -56,7 +105,11 @@ Widget _buildFlexibleImage({
 
   if (path.startsWith('http://') || path.startsWith('https://')) {
     return Image(
-      image: portraitNetworkImage(path),
+      image: ResizeImage.resizeIfNeeded(
+        safeCacheWidth,
+        null,
+        portraitNetworkImage(path),
+      ),
       width: width,
       height: height,
       fit: fit,
@@ -67,8 +120,12 @@ Widget _buildFlexibleImage({
     );
   }
 
-  return Image.asset(
-    path,
+  return Image(
+    image: ResizeImage.resizeIfNeeded(
+      safeCacheWidth,
+      null,
+      AssetImage(path),
+    ),
     width: width,
     height: height,
     fit: fit,
@@ -95,6 +152,7 @@ class TavernPortraitImage extends StatelessWidget {
     this.enableLive2d = false,
     this.interactive = false,
     this.allowWhenAnimationsDisabled = true,
+    this.maxDecodeWidth,
     this.live2dController,
     this.fallbackColors = const [
       Color(0xFF1F163D),
@@ -114,6 +172,8 @@ class TavernPortraitImage extends StatelessWidget {
   final bool enableLive2d;
   final bool interactive;
   final bool allowWhenAnimationsDisabled;
+  /// 静态图片解码像素宽度上限（用于书架卡片、缩略图按需降采样，大幅降低显存与内存占用；动图自动忽略）
+  final int? maxDecodeWidth;
   final TavernLive2dController? live2dController;
   final List<Color> fallbackColors;
 
@@ -215,6 +275,7 @@ class TavernPortraitImage extends StatelessWidget {
             path: posterPath,
             fit: fit,
             alignment: alignment,
+            cacheWidth: maxDecodeWidth,
             opacity: opacityAnim,
             fallback: gradientFallback,
           )
@@ -292,6 +353,9 @@ class TavernPortraitImage extends StatelessWidget {
       path: imagePath,
       fit: fit,
       alignment: alignment,
+      cacheWidth: resolvedType == PortraitMediaType.animatedImage
+          ? null
+          : maxDecodeWidth,
       opacity: opacityAnim,
       fallback: gradientFallback,
     );
@@ -382,6 +446,9 @@ class TavernUserAvatar extends StatelessWidget {
       ),
     );
 
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+    final avatarCacheWidth = (size * dpr).clamp(96.0, 256.0).round();
+
     final posterPath = meta.posterUrl.trim();
     final Widget posterOrFallback = posterPath.isNotEmpty &&
             isRenderableImageUrl(posterPath)
@@ -389,6 +456,7 @@ class TavernUserAvatar extends StatelessWidget {
             path: posterPath,
             width: size,
             height: size,
+            cacheWidth: avatarCacheWidth,
             fit: BoxFit.cover,
             alignment: alignment,
             fallback: letterFallback,
@@ -455,18 +523,20 @@ class TavernUserAvatar extends StatelessWidget {
       if (imageCandidate.isEmpty) {
         avatarMedia = letterFallback;
       } else {
+        final imgType = PortraitMediaTypeExt.inferFromUrl(imageCandidate);
+        final isAnim = (resolvedType == PortraitMediaType.animatedImage ||
+                imgType == PortraitMediaType.animatedImage) &&
+            enableDynamicMedia;
         Widget img = _buildFlexibleImage(
           path: imageCandidate,
           width: size,
           height: size,
+          cacheWidth: isAnim ? null : avatarCacheWidth,
           fit: BoxFit.cover,
           alignment: alignment,
           fallback: letterFallback,
         );
-        final imgType = PortraitMediaTypeExt.inferFromUrl(imageCandidate);
-        if ((resolvedType == PortraitMediaType.animatedImage ||
-                imgType == PortraitMediaType.animatedImage) &&
-            enableDynamicMedia) {
+        if (isAnim) {
           final mq = MediaQuery.maybeOf(context);
           if (mq != null && mq.disableAnimations) {
             img = MediaQuery(

@@ -20,6 +20,11 @@ class TavernApiClient {
 
   static const String defaultBaseUrl = 'https://tavern.moyubooks.icu';
 
+  // 复用持久化 HTTP 客户端（启用 TCP/TLS Keep-Alive 连接复用，减少频繁握手）
+  final http.Client _client = http.Client();
+  // 在途 GET 请求并发去重表：避免首屏或切页同时重复拉取相同列表
+  final Map<String, Future<Map<String, dynamic>>> _inFlightGets = {};
+
   String _baseUrl = defaultBaseUrl;
   String? _accessToken;
 
@@ -67,11 +72,24 @@ class TavernApiClient {
     throw ApiException(detail, statusCode: resp.statusCode);
   }
 
-  Future<Map<String, dynamic>> getJson(String path) async {
-    final resp = await http
-        .get(_uri(path), headers: _headers(jsonBody: false))
-        .timeout(const Duration(seconds: 20));
-    return _decodeResponse(resp);
+  Future<Map<String, dynamic>> getJson(String path) {
+    final dedupKey = '$_baseUrl|$path|${_accessToken ?? ''}';
+    final existing = _inFlightGets[dedupKey];
+    if (existing != null) {
+      return existing;
+    }
+    final future = () async {
+      final resp = await _client
+          .get(_uri(path), headers: _headers(jsonBody: false))
+          .timeout(const Duration(seconds: 20));
+      return _decodeResponse(resp);
+    }();
+    _inFlightGets[dedupKey] = future;
+    return future.whenComplete(() {
+      if (identical(_inFlightGets[dedupKey], future)) {
+        _inFlightGets.remove(dedupKey);
+      }
+    });
   }
 
   Future<Map<String, dynamic>> postChatRequest(
@@ -82,7 +100,8 @@ class TavernApiClient {
     final headers = {..._headers(), 'Idempotency-Key': key};
     final body = jsonEncode(payload);
     Future<Map<String, dynamic>> send() async {
-      final response = await http.post(_uri(path), headers: headers, body: body)
+      final response = await _client
+          .post(_uri(path), headers: headers, body: body)
           .timeout(const Duration(seconds: 25));
       return _decodeResponse(response);
     }
@@ -100,7 +119,7 @@ class TavernApiClient {
     Map<String, dynamic> payload, {
     Duration timeout = const Duration(seconds: 25),
   }) async {
-    final resp = await http
+    final resp = await _client
         .post(
           _uri(path),
           headers: _headers(),
@@ -114,7 +133,7 @@ class TavernApiClient {
     String path,
     Map<String, dynamic> payload,
   ) async {
-    final resp = await http
+    final resp = await _client
         .put(
           _uri(path),
           headers: _headers(),
@@ -128,7 +147,7 @@ class TavernApiClient {
     String path,
     Map<String, dynamic> payload,
   ) async {
-    final resp = await http
+    final resp = await _client
         .patch(
           _uri(path),
           headers: _headers(),
@@ -139,7 +158,7 @@ class TavernApiClient {
   }
 
   Future<Map<String, dynamic>> deleteJson(String path) async {
-    final resp = await http
+    final resp = await _client
         .delete(_uri(path), headers: _headers(jsonBody: false))
         .timeout(const Duration(seconds: 20));
     return _decodeResponse(resp);
@@ -151,7 +170,8 @@ class TavernApiClient {
       request.headers['Authorization'] = 'Bearer $_accessToken';
     }
     request.files.add(await http.MultipartFile.fromPath('file', filePath));
-    final streamed = await request.send().timeout(const Duration(seconds: 40));
+    final streamed =
+        await _client.send(request).timeout(const Duration(seconds: 40));
     final resp = await http.Response.fromStream(streamed);
     final data = _decodeResponse(resp);
     return (data['text'] ?? '').toString().trim();
@@ -218,7 +238,8 @@ class TavernApiClient {
         ),
       );
     }
-    final streamed = await request.send().timeout(const Duration(seconds: 90));
+    final streamed =
+        await _client.send(request).timeout(const Duration(seconds: 90));
     final resp = await http.Response.fromStream(streamed);
     return _decodeResponse(resp);
   }
@@ -259,7 +280,8 @@ class TavernApiClient {
         ),
       );
     }
-    final streamed = await request.send().timeout(const Duration(seconds: 120));
+    final streamed =
+        await _client.send(request).timeout(const Duration(seconds: 120));
     final resp = await http.Response.fromStream(streamed);
     return _decodeResponse(resp);
   }
@@ -320,7 +342,8 @@ class TavernApiClient {
     request.files.add(
       http.MultipartFile.fromBytes('file', bytes, filename: filename),
     );
-    final streamed = await request.send().timeout(const Duration(seconds: 45));
+    final streamed =
+        await _client.send(request).timeout(const Duration(seconds: 45));
     final resp = await http.Response.fromStream(streamed);
     final data = _decodeResponse(resp);
     final rawUrl = (data['url'] ?? '').toString().trim();
@@ -334,7 +357,7 @@ class TavernApiClient {
   }
 
   Future<Uint8List> exportCharacterCard(String id, String format) async {
-    final response = await http.get(
+    final response = await _client.get(
       _uri('/api/characters/${Uri.encodeComponent(id)}/export?format=$format'),
       headers: _headers(jsonBody: false),
     ).timeout(const Duration(seconds: 30));
@@ -356,7 +379,8 @@ class TavernApiClient {
     request.files.add(
       http.MultipartFile.fromBytes('file', bytes, filename: filename),
     );
-    final streamed = await request.send().timeout(const Duration(seconds: 45));
+    final streamed =
+        await _client.send(request).timeout(const Duration(seconds: 45));
     final resp = await http.Response.fromStream(streamed);
     return _decodeResponse(resp);
   }

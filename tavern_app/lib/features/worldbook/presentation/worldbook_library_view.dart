@@ -35,285 +35,327 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
   ) {
     final tokens = context.tavernTokens;
     final prefs = ref.read(uiPreferencesProvider);
+    final needsLazyLoad = !book.entriesLoaded &&
+        book.entries.isEmpty &&
+        book.effectiveEntriesCount > 0;
+    Future<WorldbookPackageModel?>? detailFuture;
+    if (needsLazyLoad) {
+      detailFuture =
+          ref.read(worldbookLibraryProvider.notifier).loadBookDetail(book.id);
+    }
 
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
-        return DraggableScrollableSheet(
-          initialChildSize: 0.76,
-          minChildSize: 0.5,
-          maxChildSize: 0.92,
-          expand: false,
-          builder: (_, scrollCtrl) {
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-              child: GlassSurface(
-                blur: prefs.glassBlur + 6,
-                color: tokens.surfaceElevated,
-                borderRadius: BorderRadius.circular(26),
-                padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 38,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: tokens.secondaryText.withOpacityCompat(0.35),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Expanded(
-                      child: ListView(
-                        controller: scrollCtrl,
-                        children: [
-                          // 顶部封面与标题概要
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(14),
-                                child: SizedBox(
-                                  width: 82,
-                                  height: 108,
-                                  child: TavernPortraitImage(
-                                    source: book.coverAsset,
-                                    alignment: const Alignment(0, -0.35),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 14),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      book.title,
-                                      style: TextStyle(
-                                        fontSize: 17,
-                                        fontWeight: FontWeight.w700,
-                                        color: tokens.primaryText,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 5),
-                                    Text(
-                                      '发布者：${book.author} · ${book.downloadsCount} 次获取',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: tokens.secondaryText,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Wrap(
-                                      spacing: 6,
-                                      runSpacing: 6,
-                                      children: book.tags.map((t) {
-                                        return Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 2.5,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: book.accentColor
-                                                .withOpacityCompat(0.16),
-                                            borderRadius:
-                                                BorderRadius.circular(999),
-                                          ),
-                                          child: Text(
-                                            t,
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w600,
-                                              color: book.accentColor,
-                                            ),
-                                          ),
-                                        );
-                                      }).toList(),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 14),
-                          Text(
-                            book.summary,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              height: 1.5,
-                              color: tokens.primaryText,
+        return FutureBuilder<WorldbookPackageModel?>(
+          future: detailFuture,
+          builder: (_, snap) {
+            final activeBook = snap.data ?? book;
+            final loadingEntries =
+                needsLazyLoad && snap.connectionState == ConnectionState.waiting;
+            return DraggableScrollableSheet(
+              initialChildSize: 0.76,
+              minChildSize: 0.5,
+              maxChildSize: 0.92,
+              expand: false,
+              builder: (_, scrollCtrl) {
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  child: GlassSurface(
+                    blur: prefs.glassBlur + 6,
+                    color: tokens.surfaceElevated,
+                    borderRadius: BorderRadius.circular(26),
+                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 38,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color:
+                                  tokens.secondaryText.withOpacityCompat(0.35),
+                              borderRadius: BorderRadius.circular(999),
                             ),
                           ),
-                          if (book.bundledCharacter != null) ...[
-                            const SizedBox(height: 12),
-                            Container(
-                              padding: const EdgeInsets.all(11),
-                              decoration: BoxDecoration(
-                                color: book.accentColor.withOpacityCompat(0.12),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color:
-                                      book.accentColor.withOpacityCompat(0.35),
-                                ),
-                              ),
-                              child: Row(
+                        ),
+                        const SizedBox(height: 14),
+                        Expanded(
+                          child: ListView(
+                            controller: scrollCtrl,
+                            children: [
+                              // 顶部封面与标题概要
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Icon(
-                                    Icons.card_giftcard_rounded,
-                                    size: 18,
-                                    color: book.accentColor,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      '附赠配套角色酒馆：「${book.bundledCharacter!.name}」（下载新书时自动同步至首页书架）',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: tokens.primaryText,
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: SizedBox(
+                                      width: 82,
+                                      height: 108,
+                                      child: TavernPortraitImage(
+                                        source: activeBook.coverAsset,
+                                        maxDecodeWidth: 260,
+                                        alignment: const Alignment(0, -0.35),
                                       ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          activeBook.title,
+                                          style: TextStyle(
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w700,
+                                            color: tokens.primaryText,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 5),
+                                        Text(
+                                          '发布者：${activeBook.author} · ${activeBook.downloadsCount} 次获取',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: tokens.secondaryText,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 6,
+                                          children: activeBook.tags.map((t) {
+                                            return Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 2.5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: activeBook.accentColor
+                                                    .withOpacityCompat(0.16),
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                t,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: activeBook.accentColor,
+                                                ),
+                                              ),
+                                            );
+                                          }).toList(),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                 ],
                               ),
-                            ),
-                          ],
-                          const SizedBox(height: 18),
-                          Text(
-                            '收录世界书词条 (${book.entries.length})',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                              color: tokens.secondaryText,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          ...book.entries.map((entry) {
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 10),
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: tokens.primaryText
-                                    .withOpacityCompat(0.05),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(color: tokens.glassBorder),
+                              const SizedBox(height: 14),
+                              Text(
+                                activeBook.summary,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  height: 1.5,
+                                  color: tokens.primaryText,
+                                ),
                               ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
+                              if (activeBook.bundledCharacter != null) ...[
+                                const SizedBox(height: 12),
+                                Container(
+                                  padding: const EdgeInsets.all(11),
+                                  decoration: BoxDecoration(
+                                    color: activeBook.accentColor
+                                        .withOpacityCompat(0.12),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
+                                      color: activeBook.accentColor
+                                          .withOpacityCompat(0.35),
+                                    ),
+                                  ),
+                                  child: Row(
                                     children: [
+                                      Icon(
+                                        Icons.card_giftcard_rounded,
+                                        size: 18,
+                                        color: activeBook.accentColor,
+                                      ),
+                                      const SizedBox(width: 8),
                                       Expanded(
                                         child: Text(
-                                          entry.title,
+                                          '附赠配套角色酒馆：「${activeBook.bundledCharacter!.name}」（下载新书时自动同步至首页书架）',
                                           style: TextStyle(
-                                            fontSize: 13.5,
+                                            fontSize: 12,
                                             fontWeight: FontWeight.w600,
                                             color: tokens.primaryText,
                                           ),
                                         ),
                                       ),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: tokens.accent
-                                              .withOpacityCompat(0.15),
-                                          borderRadius:
-                                              BorderRadius.circular(999),
-                                        ),
-                                        child: Text(
-                                          entry.isConstant ? '常驻设定' : '关键词触发',
-                                          style: TextStyle(
-                                            fontSize: 10.5,
-                                            color: tokens.accent,
-                                          ),
-                                        ),
-                                      ),
                                     ],
                                   ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    '关键词：${entry.keywords}',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: tokens.secondaryText,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    entry.content,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      height: 1.45,
-                                      color: tokens.narrationText,
-                                    ),
-                                  ),
-                                ],
+                                ),
+                              ],
+                              const SizedBox(height: 18),
+                              Text(
+                                '收录世界书词条 (${activeBook.effectiveEntriesCount})',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: tokens.secondaryText,
+                                ),
                               ),
-                            );
-                          }),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      height: 46,
-                      child: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: isOwned
-                              ? tokens.secondaryText.withOpacityCompat(0.35)
-                              : book.accentColor,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
+                              const SizedBox(height: 8),
+                              if (loadingEntries)
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 28),
+                                  child: Center(
+                                    child: SizedBox(
+                                      width: 24,
+                                      height: 24,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              else
+                                ...activeBook.entries.map((entry) {
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: tokens.primaryText
+                                          .withOpacityCompat(0.05),
+                                      borderRadius: BorderRadius.circular(14),
+                                      border:
+                                          Border.all(color: tokens.glassBorder),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                entry.title,
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: tokens.primaryText,
+                                                ),
+                                              ),
+                                            ),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 7,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: tokens.accent
+                                                    .withOpacityCompat(0.15),
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                entry.isConstant
+                                                    ? '常驻设定'
+                                                    : '关键词触发',
+                                                style: TextStyle(
+                                                  fontSize: 10.5,
+                                                  color: tokens.accent,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          '关键词：${entry.keywords}',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: tokens.secondaryText,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          entry.content,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            height: 1.45,
+                                            color: tokens.narrationText,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }),
+                            ],
                           ),
                         ),
-                        onPressed: isOwned
-                            ? () => Navigator.pop(sheetCtx)
-                            : () async {
-                                final messenger = ScaffoldMessenger.of(context);
-                                final res = await ref
-                                    .read(worldbookLibraryProvider.notifier)
-                                    .downloadToAccount(
-                                      userId: userId,
-                                      bookId: book.id,
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          height: 46,
+                          child: FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: isOwned
+                                  ? tokens.secondaryText.withOpacityCompat(0.35)
+                                  : activeBook.accentColor,
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                            onPressed: isOwned
+                                ? () => Navigator.pop(sheetCtx)
+                                : () async {
+                                    final messenger =
+                                        ScaffoldMessenger.of(context);
+                                    final res = await ref
+                                        .read(worldbookLibraryProvider.notifier)
+                                        .downloadToAccount(
+                                          userId: userId,
+                                          bookId: activeBook.id,
+                                        );
+                                    if (sheetCtx.mounted) {
+                                      Navigator.pop(sheetCtx);
+                                    }
+                                    messenger.showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          res.addedCharacter
+                                              ? '已免费下载《${activeBook.title}》，配套角色「${res.characterName}」已加入你的书架！'
+                                              : '已免费下载《${activeBook.title}》到你的账号，可在任意聊天右侧抽屉开启！',
+                                        ),
+                                      ),
                                     );
-                                if (sheetCtx.mounted) {
-                                  Navigator.pop(sheetCtx);
-                                }
-                                messenger.showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      res.addedCharacter
-                                          ? '已免费下载《${book.title}》，配套角色「${res.characterName}」已加入你的书架！'
-                                          : '已免费下载《${book.title}》到你的账号，可在任意聊天右侧抽屉开启！',
-                                    ),
-                                  ),
-                                );
-                              },
-                        icon: Icon(
-                          isOwned
-                              ? Icons.check_circle_outline_rounded
-                              : Icons.download_rounded,
-                          size: 18,
+                                  },
+                            icon: Icon(
+                              isOwned
+                                  ? Icons.check_circle_outline_rounded
+                                  : Icons.download_rounded,
+                              size: 18,
+                            ),
+                            label: Text(
+                              isOwned ? '已收入当前账号' : '免费下载到我的账号',
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
                         ),
-                        label: Text(
-                          isOwned ? '已收入当前账号' : '免费下载到我的账号',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                      ),
+                      ],
                     ),
-                  ],
-                ),
-              ),
+                  ),
+                );
+              },
             );
           },
         );
@@ -488,6 +530,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 28),
             sliver: SliverList.separated(
+              addAutomaticKeepAlives: false,
               itemCount: books.length,
               separatorBuilder: (_, __) => const SizedBox(height: 14),
               itemBuilder: (context, index) {
@@ -591,6 +634,7 @@ class _WorldbookCardItem extends StatelessWidget {
                           children: [
                             TavernPortraitImage(
                               source: book.coverAsset,
+                              maxDecodeWidth: 260,
                               alignment: const Alignment(0, -0.35),
                             ),
                             if (isDynamicCover)
@@ -630,7 +674,7 @@ class _WorldbookCardItem extends StatelessWidget {
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Text(
-                                  '${book.entries.length} 词条',
+                                  '${book.effectiveEntriesCount} 词条',
                                   style: const TextStyle(
                                     fontSize: 10,
                                     color: Colors.white,

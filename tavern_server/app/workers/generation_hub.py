@@ -2,6 +2,7 @@ import asyncio
 from collections import OrderedDict
 from time import monotonic
 import hashlib
+from types import SimpleNamespace
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from dataclasses import dataclass, field
@@ -18,6 +19,10 @@ from ..engine.model_context import estimate_messages_tokens, estimate_text_token
 from ..models.entities import ChatMessageEntity, OfficialModel, User, WalletHold, WalletTransaction
 from ..services.wallet_holds import reserve, release_hold
 from ..services.llm_client import stream_llm_completion
+
+# 流式吐字正则重算与 SSE 广播节流窗口（秒）：兼顾 ~18fps 顺滑打字机与高并发低 CPU/带宽
+_STREAM_EMIT_INTERVAL_SEC = 0.055
+_STREAM_EMIT_FAST_SEC = 0.025
 
 
 @dataclass
@@ -202,56 +207,114 @@ class GenerationHub:
         extra_regex_scripts: Optional[List[Dict[str, Any]]] = None,
         user_name: str = "",
     ) -> None:
-        db = SessionLocal()
         held = False
+        has_official_model = False
+        user_snapshot: Optional[Any] = None
+        model_snapshot: Optional[Any] = None
         try:
             task_state.started = True
             if task_state.aborted:
                 raise asyncio.CancelledError
-            user = db.get(User, user_id)
-            official_model = (
-                db.get(OfficialModel, official_model_id)
-                if official_model_id
-                else None
-            )
+
+            # 阶段 1（毫秒级短连接）：读取模型/密钥快照并预留费用，随后立即关闭 DB 连接。
+            # 这样哪怕数百人同时流式对话，流式等待期间数据库连接占用也为 0，彻底避免连接池耗尽。
+            init_db = SessionLocal()
+            try:
+                user = init_db.get(User, user_id)
+                official_model = (
+                    init_db.get(OfficialModel, official_model_id)
+                    if official_model_id
+                    else None
+                )
+                if user is not None:
+                    user_snapshot = SimpleNamespace(
+                        id=user.id,
+                        custom_llm_base_url=user.custom_llm_base_url or "",
+                        custom_llm_api_key=user.custom_llm_api_key or "",
+                        custom_llm_model=user.custom_llm_model or "",
+                    )
+                if official_model is not None:
+                    has_official_model = True
+                    model_snapshot = SimpleNamespace(
+                        id=official_model.id,
+                        display_name=official_model.display_name or "",
+                        model_name=official_model.model_name or "",
+                        base_url=official_model.base_url or "",
+                        api_key=official_model.api_key or "",
+                    )
+                    held = reserve(
+                        init_db,
+                        user_id,
+                        task_state.task_id,
+                        official_model,
+                        prompt_messages,
+                        int((sampling or {}).get("max_tokens") or 2048),
+                    )
+            finally:
+                init_db.close()
+
             usage_out: Dict[str, Any] = {}
             prev_len = 0
             regex_scripts = [
                 *((sampling or {}).get("regex_scripts") or ()),
                 *(extra_regex_scripts or ()),
             ]
+            last_emit_ts = 0.0
+            emitted_any = False
 
-            if official_model:
-                held = reserve(db, user_id, task_state.task_id, official_model, prompt_messages,
-                               int((sampling or {}).get("max_tokens") or 2048))
+            async def _flush_stream_visible() -> None:
+                nonlocal prev_len, last_emit_ts, emitted_any
+                visible = strip_partial_blocks_for_display(task_state.raw_buffer)
+                if regex_scripts:
+                    visible = apply_regex_scripts(
+                        visible,
+                        regex_scripts,
+                        streaming=True,
+                        char_name=char_name,
+                        user_name=user_name,
+                    )
+                if visible != task_state.display_text:
+                    delta_visible = (
+                        visible[prev_len:]
+                        if visible.startswith(task_state.display_text)
+                        else ""
+                    )
+                    prev_len = len(visible)
+                    task_state.display_text = visible
+                    await self._broadcast(
+                        task_state,
+                        "chunk",
+                        {"delta": delta_visible, "content": visible},
+                    )
+                    emitted_any = True
+                last_emit_ts = monotonic()
+
+            # 阶段 2（流式生成期间：0 数据库连接占用 + 55ms 正则/SSE 合并节流）
             async with asyncio.timeout(300 if held else None):
                 async for raw_delta in stream_llm_completion(
                     messages=prompt_messages,
                     temperature=temperature,
                     sampling=sampling,
-                    user=user,
-                    official_model=official_model,
+                    user=user_snapshot,
+                    official_model=model_snapshot,
                     usage_out=usage_out,
                     on_payload=lambda payload: self._remember_payload(chat_id, payload),
                     char_name=char_name,
                     default_location=default_location,
                 ):
                     task_state.raw_buffer += raw_delta
-                    visible = strip_partial_blocks_for_display(task_state.raw_buffer)
-                    if regex_scripts:
-                        visible = apply_regex_scripts(
-                            visible, regex_scripts, streaming=True,
-                            char_name=char_name, user_name=user_name,
+                    now = monotonic()
+                    elapsed = now - last_emit_ts
+                    should_emit = (
+                        not emitted_any
+                        or elapsed >= _STREAM_EMIT_INTERVAL_SEC
+                        or (
+                            elapsed >= _STREAM_EMIT_FAST_SEC
+                            and ("\n" in raw_delta or ">" in raw_delta)
                         )
-                    if visible != task_state.display_text:
-                        delta_visible = visible[prev_len:] if visible.startswith(task_state.display_text) else ""
-                        prev_len = len(visible)
-                        task_state.display_text = visible
-                        await self._broadcast(
-                            task_state,
-                            "chunk",
-                            {"delta": delta_visible, "content": visible},
-                        )
+                    )
+                    if should_emit:
+                        await _flush_stream_visible()
 
             clean_prose, parsed_status = extract_clean_reply_and_status(
                 task_state.raw_buffer,
@@ -262,8 +325,10 @@ class GenerationHub:
                 parsed_status = None
             if regex_scripts:
                 cleaned = apply_regex_scripts(
-                    clean_prose, regex_scripts,
-                    char_name=char_name, user_name=user_name,
+                    clean_prose,
+                    regex_scripts,
+                    char_name=char_name,
+                    user_name=user_name,
                 )
                 clean_prose = cleaned or clean_prose
 
@@ -292,27 +357,36 @@ class GenerationHub:
             task_state.status_data = parsed_status
             task_state.finished = True
 
-            self._persist_message(
-                db=db,
-                message_id=task_state.message_id,
-                branch_index=task_state.branch_index,
-                content=clean_prose,
-                msg_status="done",
-                status_data=parsed_status,
-            )
-
+            # 阶段 3（毫秒级短连接）：持久化最终回复与结算官方模型扣费
             billing_info: Optional[Dict[str, Any]] = None
-            if user is not None and official_model is not None:
-                billing_info = self.charge_official_usage(
-                    request_id=task_state.task_id,
-                    held=held,
-                    db=db,
-                    user=user,
-                    official_model=official_model,
-                    prompt_messages=prompt_messages,
-                    raw_completion=task_state.raw_buffer,
-                    usage_out=usage_out,
+            finish_db = SessionLocal()
+            try:
+                self._persist_message(
+                    db=finish_db,
+                    message_id=task_state.message_id,
+                    branch_index=task_state.branch_index,
+                    content=clean_prose,
+                    msg_status="done",
+                    status_data=parsed_status,
                 )
+
+                if has_official_model and official_model_id:
+                    fresh_user = finish_db.get(User, user_id)
+                    fresh_model = finish_db.get(OfficialModel, official_model_id)
+                    if fresh_user is not None and fresh_model is not None:
+                        billing_info = self.charge_official_usage(
+                            request_id=task_state.task_id,
+                            held=held,
+                            db=finish_db,
+                            user=fresh_user,
+                            official_model=fresh_model,
+                            prompt_messages=prompt_messages,
+                            raw_completion=task_state.raw_buffer,
+                            usage_out=usage_out,
+                        )
+                        held = False
+            finally:
+                finish_db.close()
 
             done_payload: Dict[str, Any] = {
                 "content": clean_prose,
@@ -326,41 +400,50 @@ class GenerationHub:
             await self._broadcast(task_state, "done", done_payload)
         except asyncio.CancelledError:
             task_state.finished = True
-            self._persist_message(
-                db=db,
-                message_id=task_state.message_id,
-                branch_index=task_state.branch_index,
-                content=task_state.display_text or "（已中断生成）",
-                msg_status="aborted",
-                status_data=None,
-            )
+            cancel_db = SessionLocal()
+            try:
+                self._persist_message(
+                    db=cancel_db,
+                    message_id=task_state.message_id,
+                    branch_index=task_state.branch_index,
+                    content=task_state.display_text or "（已中断生成）",
+                    msg_status="aborted",
+                    status_data=None,
+                )
+            finally:
+                cancel_db.close()
             await self._broadcast(
                 task_state,
                 "done",
                 {"content": task_state.display_text, "statusData": None},
             )
         except Exception as exc:
-            db.rollback()
             err_msg = f"生成异常：{exc}"
             task_state.error = err_msg
             task_state.finished = True
-            self._persist_message(
-                db=db,
-                message_id=task_state.message_id,
-                branch_index=task_state.branch_index,
-                content=task_state.display_text or f"*{err_msg}*",
-                msg_status="error",
-                status_data=None,
-            )
+            err_db = SessionLocal()
+            try:
+                self._persist_message(
+                    db=err_db,
+                    message_id=task_state.message_id,
+                    branch_index=task_state.branch_index,
+                    content=task_state.display_text or f"*{err_msg}*",
+                    msg_status="error",
+                    status_data=None,
+                )
+            finally:
+                err_db.close()
             await self._broadcast(task_state, "error", {"message": err_msg})
         finally:
             try:
                 if held:
-                    db.rollback()
-                    release_hold(db, user_id, task_state.task_id)
-                    db.commit()
+                    release_db = SessionLocal()
+                    try:
+                        release_hold(release_db, user_id, task_state.task_id)
+                        release_db.commit()
+                    finally:
+                        release_db.close()
             finally:
-                db.close()
                 task_state.raw_buffer = ""
                 task_state.bg_task = None
                 self._completed[task_state.task_id] = monotonic()

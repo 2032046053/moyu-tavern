@@ -82,6 +82,7 @@ class PortraitBackdrop extends StatelessWidget {
             enableVideo: true,
             enableLive2d: true,
             interactive: activeMeta.interactive,
+            maxDecodeWidth: 1280,
             live2dController: live2dController,
             alignment: hasCustomBg
                 ? Alignment.center

@@ -516,6 +516,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 28),
             sliver: SliverList.separated(
+              addAutomaticKeepAlives: false,
               itemCount: filtered.length,
               separatorBuilder: (_, __) => const SizedBox(height: 18),
               itemBuilder: (context, index) {
@@ -575,6 +576,7 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
             enableVideo: true,
             enableLive2d: true,
             interactive: false,
+            maxDecodeWidth: 1280,
             alignment: Alignment.center,
             fit: BoxFit.cover,
           ),
@@ -866,6 +868,7 @@ class _CharacterPortraitCard extends StatelessWidget {
               portraitMeta: character.portraitMeta,
               enableVideo: true,
               enableLive2d: false,
+              maxDecodeWidth: 760,
               alignment: const Alignment(0, -0.45),
               fallbackColors: character.themeColors,
             ),

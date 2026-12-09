@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import gzip
 import mimetypes
 from pathlib import Path
 import re
@@ -7,6 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .api.admin_routes import (
     get_community_contact_dict,
     router as admin_router,
@@ -27,7 +30,118 @@ from .core.database import (
     get_db,
     run_lightweight_migrations,
 )
+from .services.llm_client import close_shared_http_client
 from .services.seed_data import seed_defaults_if_empty
+
+_COMPRESSIBLE_MIME_PREFIXES = (
+    "application/json",
+    "application/javascript",
+    "application/manifest+json",
+    "text/html",
+    "text/plain",
+    "text/css",
+    "text/javascript",
+    "image/svg+xml",
+)
+
+
+class _SafeGZipMiddleware:
+    """纯 ASGI 轻量 GZip 压缩中间件：
+    - 仅压缩 >= 1KB 的 JSON / HTML / JS / CSS 文本响应，降低 70%~85% 传输体积；
+    - 严格跳过 text/event-stream (SSE)、图片/视频二进制流与已压缩响应，绝不阻塞流式吐字。
+    """
+
+    def __init__(self, app: ASGIApp, minimum_size: int = 1024, compresslevel: int = 5) -> None:
+        self.app = app
+        self.minimum_size = minimum_size
+        self.compresslevel = compresslevel
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("method") == "HEAD":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path") or ""
+        # SSE 流式订阅与二进制上传目录直通，零额外内存缓冲
+        if path.startswith("/api/tasks/") or path.startswith("/uploads/"):
+            await self.app(scope, receive, send)
+            return
+
+        accept_encoding = ""
+        for k, v in scope.get("headers") or ():
+            if k.lower() == b"accept-encoding":
+                accept_encoding = v.decode("latin1").lower()
+                break
+        if "gzip" not in accept_encoding:
+            await self.app(scope, receive, send)
+            return
+
+        passthrough = False
+        start_message: Message | None = None
+        chunks: list[bytes] = []
+
+        async def _send_wrapper(message: Message) -> None:
+            nonlocal passthrough, start_message
+            msg_type = message["type"]
+            if msg_type == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                content_type = (headers.get("content-type") or "").split(";")[0].strip().lower()
+                already_encoded = bool(headers.get("content-encoding"))
+                status_code = int(message.get("status", 200))
+                should_buffer = (
+                    not already_encoded
+                    and 200 <= status_code < 300
+                    and status_code != 204
+                    and content_type != "text/event-stream"
+                    and any(content_type.startswith(p) for p in _COMPRESSIBLE_MIME_PREFIXES)
+                )
+                if not should_buffer:
+                    passthrough = True
+                    await send(message)
+                    return
+                start_message = message
+                return
+
+            if msg_type == "http.response.body":
+                if passthrough or start_message is None:
+                    await send(message)
+                    return
+                body = message.get("body", b"")
+                if body:
+                    chunks.append(body)
+                if message.get("more_body", False):
+                    return
+
+                full_body = b"".join(chunks)
+                headers = MutableHeaders(scope=start_message)
+                if len(full_body) >= self.minimum_size:
+                    compressed = gzip.compress(full_body, compresslevel=self.compresslevel)
+                    if len(compressed) < len(full_body):
+                        full_body = compressed
+                        headers["Content-Encoding"] = "gzip"
+                        headers.add_vary_header("Accept-Encoding")
+                headers["Content-Length"] = str(len(full_body))
+                await send(start_message)
+                await send({"type": "http.response.body", "body": full_body, "more_body": False})
+                return
+
+            await send(message)
+
+        await self.app(scope, receive, _send_wrapper)
+
+
+class _CachedStaticFiles(StaticFiles):
+    """附带强 Cache-Control 响应头的静态资源挂载器，减少重复媒体拉取与服务端磁盘 IO。"""
+
+    def __init__(self, *args, cache_control: str, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._cache_control = cache_control
+
+    async def get_response(self, path: str, scope: Scope):
+        response = await super().get_response(path, scope)
+        if response.status_code == 200 and "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = self._cache_control
+        return response
 
 
 def _enhance_ios_pwa_html(html: str, icon_ver: str) -> str:
@@ -131,6 +245,7 @@ async def lifespan(_: FastAPI):
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+        await close_shared_http_client()
 
 
 def create_app() -> FastAPI:
@@ -159,10 +274,19 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(_SafeGZipMiddleware, minimum_size=1024, compresslevel=5)
 
     upload_path = Path(settings.upload_dir)
     upload_path.mkdir(parents=True, exist_ok=True)
-    app.mount("/uploads", StaticFiles(directory=str(upload_path)), name="uploads")
+    # 上传资源均带随机 UUID 文件名，开启 30 天 immutable 强缓存大幅降低并发带宽和磁盘读压力
+    app.mount(
+        "/uploads",
+        _CachedStaticFiles(
+            directory=str(upload_path),
+            cache_control="public, max-age=2592000, immutable",
+        ),
+        name="uploads",
+    )
 
     app.include_router(auth_router)
     app.include_router(android_update_router)
@@ -288,13 +412,19 @@ def create_app() -> FastAPI:
     if (web_dist / "index.html").is_file():
         app.mount(
             "/assets",
-            StaticFiles(directory=str(web_dist / "assets")),
+            _CachedStaticFiles(
+                directory=str(web_dist / "assets"),
+                cache_control="public, max-age=604800",
+            ),
             name="web_assets",
         )
         if (web_dist / "canvaskit").is_dir():
             app.mount(
                 "/canvaskit",
-                StaticFiles(directory=str(web_dist / "canvaskit")),
+                _CachedStaticFiles(
+                    directory=str(web_dist / "canvaskit"),
+                    cache_control="public, max-age=604800",
+                ),
                 name="web_canvaskit",
             )
 
@@ -309,13 +439,22 @@ def create_app() -> FastAPI:
             "Pragma": "no-cache",
             "Expires": "0",
         }
+        _spa_cache: dict[str, tuple[tuple[str, str], str]] = {}
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str):
             ver = _web_build_version()
             if full_path == "flutter_bootstrap.js" and (web_dist / "flutter_bootstrap.js").is_file():
-                js_text = (web_dist / "flutter_bootstrap.js").read_text(encoding="utf-8")
-                js_text = js_text.replace("main.dart.js", f"main.dart.js?v={ver}")
+                boot_file = web_dist / "flutter_bootstrap.js"
+                boot_key = (ver, str(int(boot_file.stat().st_mtime)))
+                cached_boot = _spa_cache.get("bootstrap")
+                if cached_boot and cached_boot[0] == boot_key:
+                    js_text = cached_boot[1]
+                else:
+                    js_text = boot_file.read_text(encoding="utf-8").replace(
+                        "main.dart.js", f"main.dart.js?v={ver}"
+                    )
+                    _spa_cache["bootstrap"] = (boot_key, js_text)
                 return Response(
                     content=js_text,
                     media_type="application/javascript; charset=utf-8",
@@ -330,19 +469,28 @@ def create_app() -> FastAPI:
             ):
                 if full_path in ("main.dart.js", "flutter_service_worker.js", "version.json"):
                     return FileResponse(str(candidate), headers=_no_cache_headers)
-                return FileResponse(str(candidate))
+                return FileResponse(
+                    str(candidate),
+                    headers={"Cache-Control": "public, max-age=604800"},
+                )
 
-            html = (web_dist / "index.html").read_text(encoding="utf-8")
-            html = html.replace(
-                "flutter_bootstrap.js",
-                f"flutter_bootstrap.js?v={ver}",
-            )
+            index_file = web_dist / "index.html"
             icon_ver = (
                 str(int(app_favicon.stat().st_mtime))
                 if app_favicon.is_file()
                 else ver
             )
-            html = _enhance_ios_pwa_html(html, icon_ver)
+            index_key = (f"{ver}:{icon_ver}", str(int(index_file.stat().st_mtime)))
+            cached_index = _spa_cache.get("index")
+            if cached_index and cached_index[0] == index_key:
+                html = cached_index[1]
+            else:
+                html = index_file.read_text(encoding="utf-8").replace(
+                    "flutter_bootstrap.js",
+                    f"flutter_bootstrap.js?v={ver}",
+                )
+                html = _enhance_ios_pwa_html(html, icon_ver)
+                _spa_cache["index"] = (index_key, html)
             return HTMLResponse(content=html, headers=_no_cache_headers)
 
     return app

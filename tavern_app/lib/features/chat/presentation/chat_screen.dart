@@ -286,10 +286,79 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 onTap: () => FocusScope.of(context).unfocus(),
                 child: ListView.builder(
                   reverse: true,
+                  addAutomaticKeepAlives: false,
                   physics: const BouncingScrollPhysics(),
                   padding: const EdgeInsets.only(top: 10, bottom: 14),
-                  itemCount: messages.length,
+                  itemCount:
+                      messages.length + (session.hasMoreHistory ? 1 : 0),
                   itemBuilder: (context, reversedIndex) {
+                    if (session.hasMoreHistory &&
+                        reversedIndex == messages.length) {
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                        child: Center(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: session.isLoadingMore
+                                ? null
+                                : controller.loadOlderMessages,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.surfaceElevated
+                                    .withOpacityCompat(0.88),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: tokens.glassBorder,
+                                  width: 0.9,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (session.isLoadingMore) ...[
+                                    SizedBox(
+                                      width: 12,
+                                      height: 12,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 1.8,
+                                        color: activeChar.accentColor,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 7),
+                                    Text(
+                                      '正在加载更早记录…',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: tokens.secondaryText,
+                                      ),
+                                    ),
+                                  ] else ...[
+                                    Icon(
+                                      Icons.history_rounded,
+                                      size: 14,
+                                      color: activeChar.accentColor,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      '加载更早的对话记录',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }
                     final msgIndex = messages.length - 1 - reversedIndex;
                     final msg = messages[msgIndex];
                     final activePortraitType = activeChar.effectivePortraitType;

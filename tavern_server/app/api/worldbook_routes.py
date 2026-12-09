@@ -167,6 +167,8 @@ def parse_sillytavern_worldbook_json(raw_json: str) -> tuple[str, str, List[Dict
 def _serialize_worldbook(
     wb: WorldbookPackage,
     owned_ids: set[str],
+    *,
+    include_entries: bool = True,
 ) -> Dict[str, Any]:
     try:
         tags = json.loads(wb.tags_json)
@@ -200,7 +202,8 @@ def _serialize_worldbook(
         "coverUrl": wb.cover_url,
         "accentHex": wb.accent_hex,
         "tags": tags,
-        "entries": entries,
+        "entries": entries if include_entries else [],
+        "entriesLoaded": include_entries,
         "entriesCount": len(entries),
         "constantCount": constant_count,
         "selectiveCount": selective_count,
@@ -216,6 +219,7 @@ def _serialize_worldbook(
 @router.get("")
 def list_worldbooks(
     section: str = Query(default=""),  # "" 自动按账号性别 | male | female | all
+    lite: bool = Query(default=False),  # True 时不返回词条全文，大幅减轻书库列表带宽与解析负载
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -244,12 +248,16 @@ def list_worldbooks(
 
     books = db.scalars(stmt.order_by(WorldbookPackage.created_at.desc())).all()
     return {
-        "worldbooks": [_serialize_worldbook(b, owned_ids) for b in books]
+        "worldbooks": [
+            _serialize_worldbook(b, owned_ids, include_entries=not lite)
+            for b in books
+        ]
     }
 
 
 @router.get("/mine")
 def list_my_worldbooks(
+    lite: bool = Query(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -265,8 +273,44 @@ def list_my_worldbooks(
     ).all()
     owned_ids = {b.id for b in rows}
     return {
-        "worldbooks": [_serialize_worldbook(b, owned_ids) for b in rows]
+        "worldbooks": [
+            _serialize_worldbook(b, owned_ids, include_entries=not lite)
+            for b in rows
+        ]
     }
+
+
+@router.get("/{book_id}")
+def get_worldbook_detail(
+    book_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """按需拉取单本世界书的完整词条详情（配合 lite=true 列表接口实现懒加载）。"""
+    wb = db.get(WorldbookPackage, book_id)
+    if not wb:
+        raise HTTPException(status_code=404, detail="世界书不存在")
+    if wb.is_private and wb.creator_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=404, detail="世界书不存在")
+    if not wb.is_published and not wb.is_private and not current_user.is_admin:
+        downloaded = db.scalar(
+            select(UserWorldbookDownload.id).where(
+                UserWorldbookDownload.user_id == current_user.id,
+                UserWorldbookDownload.worldbook_id == book_id,
+            )
+        )
+        if not downloaded:
+            raise HTTPException(status_code=404, detail="世界书不存在")
+    is_owned = bool(
+        db.scalar(
+            select(UserWorldbookDownload.id).where(
+                UserWorldbookDownload.user_id == current_user.id,
+                UserWorldbookDownload.worldbook_id == book_id,
+            )
+        )
+    )
+    owned_ids = {book_id} if is_owned else set()
+    return {"worldbook": _serialize_worldbook(wb, owned_ids, include_entries=True)}
 
 
 @router.post("/import")

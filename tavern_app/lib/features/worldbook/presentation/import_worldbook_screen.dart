@@ -607,7 +607,7 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
                         subtitle: Padding(
                           padding: const EdgeInsets.only(top: 5),
                           child: Text(
-                            '共 ${book.entries.length} 条 | 静态常驻 ${book.constantCount} 条 | 动态触发 ${book.selectiveCount} 条',
+                            '共 ${book.effectiveEntriesCount} 条 | 静态常驻 ${book.constantCount} 条 | 动态触发 ${book.selectiveCount} 条',
                             style: TextStyle(
                               fontSize: 12,
                               color: tokens.secondaryText,

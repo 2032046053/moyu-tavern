@@ -1,7 +1,8 @@
 from pathlib import Path
 from typing import Generator
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.pool import QueuePool
 from .config import get_settings
 
 
@@ -9,16 +10,61 @@ class Base(DeclarativeBase):
     pass
 
 
+def _configure_sqlite_connection(dbapi_conn, *, is_memory: bool) -> None:
+    """开启 SQLite WAL 并发读写、锁等待超时与内存页缓存，显著提升多并发抗压能力。"""
+    cursor = dbapi_conn.cursor()
+    try:
+        cursor.execute("PRAGMA busy_timeout=15000")
+        cursor.execute("PRAGMA temp_store=MEMORY")
+        cursor.execute("PRAGMA cache_size=-32000")  # 约 32MB 页缓存
+        if not is_memory:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA wal_autocheckpoint=1000")
+            cursor.execute("PRAGMA mmap_size=268435456")  # 256MB 只读内存映射加速
+    finally:
+        cursor.close()
+
+
 def _build_engine():
     settings = get_settings()
     url = settings.database_url
     connect_args = {}
+    engine_kwargs = {"pool_pre_ping": True}
+    is_sqlite = url.startswith("sqlite:")
+    is_memory = False
     if url.startswith("sqlite:///"):
         raw_path = url.replace("sqlite:///", "", 1)
-        if raw_path != ":memory:":
+        is_memory = raw_path == ":memory:" or raw_path.startswith(":memory:")
+        if not is_memory:
             Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
-        connect_args = {"check_same_thread": False}
-    return create_engine(url, connect_args=connect_args, pool_pre_ping=True)
+            # 磁盘 SQLite 启用复用连接池（扩大上限防并发耗尽，同时保留连接级页缓存热度）
+            engine_kwargs.update(
+                poolclass=QueuePool,
+                pool_size=20,
+                max_overflow=30,
+                pool_timeout=30,
+                pool_recycle=1800,
+            )
+        connect_args = {"check_same_thread": False, "timeout": 15.0}
+    elif is_sqlite:
+        is_memory = True
+        connect_args = {"check_same_thread": False, "timeout": 15.0}
+    else:
+        # PostgreSQL / MySQL 等外部高并发数据库增大连接池
+        engine_kwargs.update(
+            pool_size=20,
+            max_overflow=40,
+            pool_timeout=30,
+            pool_recycle=1800,
+        )
+
+    eng = create_engine(url, connect_args=connect_args, **engine_kwargs)
+    if is_sqlite:
+        @event.listens_for(eng, "connect")
+        def _on_sqlite_connect(dbapi_connection, _connection_record):
+            _configure_sqlite_connection(dbapi_connection, is_memory=is_memory)
+    return eng
 
 
 engine = _build_engine()
@@ -128,6 +174,24 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE chat_sessions ADD COLUMN preset_id VARCHAR(48) NOT NULL DEFAULT ''")
                 )
+
+        # 幂等补齐高频查询组合索引（防止随数据量增长退化为全表扫描）
+        composite_indexes = [
+            ("chat_messages", "idx_chat_messages_chat_seq", "chat_messages (chat_id, seq)"),
+            ("chat_messages", "idx_chat_messages_chat_status_seq", "chat_messages (chat_id, status, seq)"),
+            ("wallet_transactions", "idx_wallet_tx_user_created", "wallet_transactions (user_id, created_at)"),
+            ("worldbook_packages", "idx_worldbooks_store_filter", "worldbook_packages (is_published, is_private, target_gender, created_at)"),
+            ("user_worldbook_downloads", "idx_user_wb_dl_user_time", "user_worldbook_downloads (user_id, downloaded_at)"),
+            ("characters", "idx_characters_official_owner_time", "characters (is_official, owner_id, created_at)"),
+            ("prompt_presets", "idx_presets_official_owner_time", "prompt_presets (is_official, owner_id, updated_at)"),
+            ("chat_sessions", "idx_chat_sessions_user_updated", "chat_sessions (user_id, updated_at)"),
+        ]
+        for table_name, idx_name, idx_def in composite_indexes:
+            if table_name in tables:
+                conn.execute(text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {idx_def}"))
+
+        if engine.dialect.name == "sqlite":
+            conn.execute(text("PRAGMA optimize"))
 
 
 def get_db() -> Generator[Session, None, None]:

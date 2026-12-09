@@ -250,7 +250,8 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
           Color(0xFF12182D),
         ],
         accentColor: parseHexColor((bc['accent_hex'] ?? '#FB7299').toString()),
-        lorebookCount: entries.length,
+        lorebookCount:
+            (j['entriesCount'] as num?)?.toInt() ?? entries.length,
         lastMessagePreview: (bc['tagline'] ?? '').toString(),
         lastActiveLabel: '世界书解锁',
         portraitAssetOrUrl: resolvedBundledPortrait,
@@ -272,6 +273,14 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     final resolvedCover = cover.isEmpty
         ? TavernPortraitImage.sakuraBannerAnimated
         : TavernPortraitImage.normalizeBuiltInAsset(cover);
+    final entriesCount =
+        (j['entriesCount'] as num?)?.toInt() ?? entries.length;
+    final constantCount = (j['constantCount'] as num?)?.toInt();
+    final selectiveCount = (j['selectiveCount'] as num?)?.toInt();
+    final entriesLoaded = j['entriesLoaded'] is bool
+        ? j['entriesLoaded'] == true
+        : (entries.isNotEmpty || entriesCount == 0);
+
     return WorldbookPackageModel(
       id: (j['id'] ?? '').toString(),
       title: (j['title'] ?? '未命名世界书').toString(),
@@ -282,6 +291,10 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
       tags: tags,
       entries: entries,
       downloadsCount: (j['downloadsCount'] as num?)?.toInt() ?? 0,
+      entriesCountOverride: entriesCount,
+      constantCountOverride: constantCount,
+      selectiveCountOverride: selectiveCount,
+      entriesLoaded: entriesLoaded,
       bundledCharacter: bundled,
       isOfficial: j['isOfficial'] == true,
       isPrivate: j['isPrivate'] == true,
@@ -295,13 +308,49 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     if (userId == null) return;
 
     try {
-      final res = await TavernApiClient.instance.getJson('/api/worldbooks');
+      // 并行按 lite 摘要模式拉取书库与个人书架，大幅缩减带宽与主线程 JSON 解析耗时
+      final results = await Future.wait<Map<String, dynamic>?>([
+        TavernApiClient.instance
+            .getJson('/api/worldbooks?lite=true')
+            .then<Map<String, dynamic>?>((v) => v)
+            .catchError((_) => null),
+        TavernApiClient.instance
+            .getJson('/api/worldbooks/mine?lite=true')
+            .then<Map<String, dynamic>?>((v) => v)
+            .catchError((_) => null),
+      ]);
+      final res = results[0];
+      if (res == null) return;
+
+      // 保留内存中已按需加载过的词条详情，避免刷新列表后丢失已展开缓存
+      final prevLoadedEntries = <String, List<WorldbookEntryModel>>{};
+      for (final b in state.catalog) {
+        if (b.entriesLoaded && b.entries.isNotEmpty) {
+          prevLoadedEntries[b.id] = b.entries;
+        }
+      }
+      for (final b in state.personalBooksByUser[userId] ?? const <WorldbookPackageModel>[]) {
+        if (b.entriesLoaded && b.entries.isNotEmpty) {
+          prevLoadedEntries[b.id] = b.entries;
+        }
+      }
+
+      WorldbookPackageModel mergeCachedEntries(WorldbookPackageModel model) {
+        if (!model.entriesLoaded && prevLoadedEntries.containsKey(model.id)) {
+          return model.copyWith(
+            entries: prevLoadedEntries[model.id],
+            entriesLoaded: true,
+          );
+        }
+        return model;
+      }
+
       final list = res['worldbooks'];
       final ownedSet = <String>{};
       final books = <WorldbookPackageModel>[];
       if (list is List) {
         for (final item in list.whereType<Map<String, dynamic>>()) {
-          final model = _fromServerJson(item);
+          final model = mergeCachedEntries(_fromServerJson(item));
           books.add(model);
           if (item['isDownloaded'] == true) {
             ownedSet.add(model.id);
@@ -310,18 +359,15 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
       }
 
       final personalBooks = <WorldbookPackageModel>[];
-      try {
-        final mineRes =
-            await TavernApiClient.instance.getJson('/api/worldbooks/mine');
-        final mineList = mineRes['worldbooks'];
-        if (mineList is List) {
-          for (final item in mineList.whereType<Map<String, dynamic>>()) {
-            final model = _fromServerJson(item);
-            personalBooks.add(model);
-            ownedSet.add(model.id);
-          }
+      final mineRes = results[1];
+      final mineList = mineRes?['worldbooks'];
+      if (mineList is List) {
+        for (final item in mineList.whereType<Map<String, dynamic>>()) {
+          final model = mergeCachedEntries(_fromServerJson(item));
+          personalBooks.add(model);
+          ownedSet.add(model.id);
         }
-      } catch (_) {}
+      }
 
       state = state.copyWith(
         catalog: books,
@@ -335,6 +381,36 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
         },
       );
     } catch (_) {}
+  }
+
+  /// 按需加载单本世界书的完整词条详情并缓存到状态中
+  Future<WorldbookPackageModel?> loadBookDetail(String bookId) async {
+    if (!TavernApiClient.instance.hasToken) return null;
+    try {
+      final res = await TavernApiClient.instance.getJson(
+        '/api/worldbooks/${Uri.encodeComponent(bookId)}',
+      );
+      final raw = res['worldbook'];
+      if (raw is! Map<String, dynamic>) return null;
+      final full = _fromServerJson(raw).copyWith(entriesLoaded: true);
+
+      final nextCatalog = state.catalog
+          .map((b) => b.id == bookId ? full : b)
+          .toList();
+      final nextPersonal = <String, List<WorldbookPackageModel>>{};
+      state.personalBooksByUser.forEach((uid, list) {
+        nextPersonal[uid] =
+            list.map((b) => b.id == bookId ? full : b).toList();
+      });
+
+      state = state.copyWith(
+        catalog: nextCatalog,
+        personalBooksByUser: nextPersonal,
+      );
+      return full;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 独立导入个人世界书（支持 SillyTavern JSON 解析后的词条，可选直接绑定到指定角色）

@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'package:flutter/material.dart';
 import '../../../../core/theme/tavern_theme.dart';
 
@@ -67,6 +68,25 @@ class RichRpText extends StatelessWidget {
     r'</?(?:div|p|br|span|b|i|strong|em|hr|ul|ol|li|pre|code|blockquote)\b[^>]*>',
     caseSensitive: false,
   );
+  static final RegExp _brTagRe = RegExp(r'<br\s*/?>', caseSensitive: false);
+  static final RegExp _styleScriptOpenRe =
+      RegExp(r'<(?:style|script)\b', caseSensitive: false);
+  static final RegExp _openDetailsTagRe =
+      RegExp(r'<details\b[^>]*>', caseSensitive: false);
+  static final RegExp _closeDetailsTagRe =
+      RegExp(r'</details\s*>', caseSensitive: false);
+  static final RegExp _unclosedTailRe = RegExp(
+    r'<(?:details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|scratchpad|memory|update|stat|状态栏|小剧场|思考|草稿|审查|记忆)\b[^>]*$',
+    caseSensitive: false,
+  );
+
+  // 非流式历史消息结构与正文分词 LRU 缓存：防止列表滚动或新消息流式刷屏时反复重跑大型正则
+  static final LinkedHashMap<String, List<_RpSegment>> _segmentCache =
+      LinkedHashMap<String, List<_RpSegment>>();
+  static final LinkedHashMap<String, List<_ProseToken>> _proseTokenCache =
+      LinkedHashMap<String, List<_ProseToken>>();
+  static const int _maxSegmentCacheSize = 160;
+  static const int _maxProseTokenCacheSize = 240;
 
   static String _friendlyTitleForTag(String tag) {
     return switch (tag.toLowerCase()) {
@@ -85,28 +105,44 @@ class RichRpText extends StatelessWidget {
 
   static String _cleanInnerBlockText(String raw) {
     return raw
-        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+        .replaceAll(_brTagRe, '\n')
         .replaceAll(_stripSimpleHtmlRe, '')
         .trim();
+  }
+
+  List<_RpSegment> _parseSegmentsCached(String rawInput) {
+    if (!isStreaming) {
+      final cached = _segmentCache.remove(rawInput);
+      if (cached != null) {
+        _segmentCache[rawInput] = cached;
+        return cached;
+      }
+    }
+    final parsed = _parseSegments(rawInput);
+    if (!isStreaming && rawInput.length <= 40000) {
+      _segmentCache[rawInput] = parsed;
+      while (_segmentCache.length > _maxSegmentCacheSize) {
+        _segmentCache.remove(_segmentCache.keys.first);
+      }
+    }
+    return parsed;
   }
 
   List<_RpSegment> _parseSegments(String rawInput) {
     var cleaned = rawInput
         .replaceAll(_htmlCommentRe, '')
         .replaceAll(_htmlNoiseBlockRe, '');
-    if (RegExp(r'<(?:style|script)\b', caseSensitive: false).hasMatch(cleaned)) {
+    if (_styleScriptOpenRe.hasMatch(cleaned)) {
       cleaned = cleaned.replaceAll(_unclosedStyleBlockRe, '');
     }
     cleaned = cleaned
-        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+        .replaceAll(_brTagRe, '\n')
         .replaceAll(_htmlWrapperTagRe, '')
         .replaceAll(_emptyFenceRe, '\n')
         .replaceAll(_multiBlankLineRe, '\n\n');
     // 清理未配对的孤立 </details> 标签
-    final openDetails =
-        RegExp(r'<details\b[^>]*>', caseSensitive: false).allMatches(cleaned).length;
-    final closeDetails =
-        RegExp(r'</details\s*>', caseSensitive: false).allMatches(cleaned).length;
+    final openDetails = _openDetailsTagRe.allMatches(cleaned).length;
+    final closeDetails = _closeDetailsTagRe.allMatches(cleaned).length;
     if (closeDetails > openDetails) {
       for (var k = 0; k < closeDetails - openDetails; k++) {
         final pos = cleaned.toLowerCase().lastIndexOf('</details>');
@@ -162,10 +198,7 @@ class RichRpText extends StatelessWidget {
       var tail = cleaned.substring(cursor);
       // 流式输出时隐藏尾部尚未闭合的 <details / <thinking / <cot 等标签，避免闪烁
       if (isStreaming) {
-        final unclosed = RegExp(
-          r'<(?:details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|scratchpad|memory|update|stat|状态栏|小剧场|思考|草稿|审查|记忆)\b[^>]*$',
-          caseSensitive: false,
-        ).firstMatch(tail);
+        final unclosed = _unclosedTailRe.firstMatch(tail);
         if (unclosed != null) {
           tail = tail.substring(0, unclosed.start);
         }
@@ -177,6 +210,42 @@ class RichRpText extends StatelessWidget {
     }
 
     return segments;
+  }
+
+  List<_ProseToken> _tokenizeProseCached(String prose) {
+    if (!isStreaming) {
+      final cached = _proseTokenCache.remove(prose);
+      if (cached != null) {
+        _proseTokenCache[prose] = cached;
+        return cached;
+      }
+    }
+    final tokens = <_ProseToken>[];
+    var cursor = 0;
+    for (final match in _tokenPattern.allMatches(prose)) {
+      if (match.start > cursor) {
+        tokens.add(_ProseToken(prose.substring(cursor, match.start), 0));
+      }
+      final segment = match.group(0)!;
+      if (segment.startsWith('*') &&
+          segment.endsWith('*') &&
+          segment.length > 2) {
+        tokens.add(_ProseToken(segment.substring(1, segment.length - 1), 1));
+      } else {
+        tokens.add(_ProseToken(segment, 2));
+      }
+      cursor = match.end;
+    }
+    if (cursor < prose.length) {
+      tokens.add(_ProseToken(prose.substring(cursor), 0));
+    }
+    if (!isStreaming && prose.length <= 24000) {
+      _proseTokenCache[prose] = tokens;
+      while (_proseTokenCache.length > _maxProseTokenCacheSize) {
+        _proseTokenCache.remove(_proseTokenCache.keys.first);
+      }
+    }
+    return tokens;
   }
 
   Widget _buildProseRichText(
@@ -191,46 +260,27 @@ class RichRpText extends StatelessWidget {
       color: isUserMessage ? Colors.white : tokens.primaryText,
       letterSpacing: 0.25,
     );
+    final narrationStyle = TextStyle(
+      fontStyle: FontStyle.italic,
+      color: isUserMessage
+          ? Colors.white.withOpacityCompat(0.84)
+          : tokens.narrationText,
+    );
+    final dialogueStyle = TextStyle(
+      fontWeight: FontWeight.w500,
+      color: isUserMessage ? Colors.white : tokens.dialogueAccent,
+    );
 
-    final spans = <InlineSpan>[];
-    var cursor = 0;
-
-    for (final match in _tokenPattern.allMatches(prose)) {
-      if (match.start > cursor) {
-        spans.add(TextSpan(text: prose.substring(cursor, match.start)));
-      }
-      final segment = match.group(0)!;
-      if (segment.startsWith('*') &&
-          segment.endsWith('*') &&
-          segment.length > 2) {
-        spans.add(
-          TextSpan(
-            text: segment.substring(1, segment.length - 1),
-            style: TextStyle(
-              fontStyle: FontStyle.italic,
-              color: isUserMessage
-                  ? Colors.white.withOpacityCompat(0.84)
-                  : tokens.narrationText,
-            ),
-          ),
-        );
-      } else {
-        spans.add(
-          TextSpan(
-            text: segment,
-            style: TextStyle(
-              fontWeight: FontWeight.w500,
-              color: isUserMessage ? Colors.white : tokens.dialogueAccent,
-            ),
-          ),
-        );
-      }
-      cursor = match.end;
-    }
-
-    if (cursor < prose.length) {
-      spans.add(TextSpan(text: prose.substring(cursor)));
-    }
+    final parsedTokens = _tokenizeProseCached(prose);
+    final spans = <InlineSpan>[
+      for (final tok in parsedTokens)
+        if (tok.kind == 1)
+          TextSpan(text: tok.text, style: narrationStyle)
+        else if (tok.kind == 2)
+          TextSpan(text: tok.text, style: dialogueStyle)
+        else
+          TextSpan(text: tok.text),
+    ];
 
     if (showStreamingCursor) {
       spans.add(
@@ -287,7 +337,7 @@ class RichRpText extends StatelessWidget {
       );
     }
 
-    final segments = _parseSegments(text);
+    final segments = _parseSegmentsCached(text);
     if (segments.isEmpty) {
       if (isStreaming) {
         return Text(
@@ -327,6 +377,13 @@ class RichRpText extends StatelessWidget {
       ],
     );
   }
+}
+
+class _ProseToken {
+  const _ProseToken(this.text, this.kind);
+  final String text;
+  /// 0 = 普通正文, 1 = *旁白动作*, 2 = 「对话」/“对话”
+  final int kind;
 }
 
 class _RpSegment {

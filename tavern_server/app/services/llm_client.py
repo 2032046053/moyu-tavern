@@ -7,6 +7,44 @@ from ..core.config import get_settings
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
 from ..models.entities import OfficialModel, User
 
+# 模块级上游大模型长连接池（按事件循环隔离，避免高并发反复 TCP/TLS 握手）
+_shared_http_client: Optional[httpx.AsyncClient] = None
+_shared_http_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def get_shared_http_client() -> httpx.AsyncClient:
+    """获取当前事件循环绑定的复用 AsyncClient 连接池。"""
+    global _shared_http_client, _shared_http_loop
+    loop = asyncio.get_running_loop()
+    if (
+        _shared_http_client is None
+        or _shared_http_client.is_closed
+        or _shared_http_loop is not loop
+    ):
+        _shared_http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(120.0, connect=15.0),
+            limits=httpx.Limits(
+                max_connections=200,
+                max_keepalive_connections=60,
+                keepalive_expiry=45.0,
+            ),
+        )
+        _shared_http_loop = loop
+    return _shared_http_client
+
+
+async def close_shared_http_client() -> None:
+    """应用关闭时优雅释放上游长连接池。"""
+    global _shared_http_client, _shared_http_loop
+    client = _shared_http_client
+    _shared_http_client = None
+    _shared_http_loop = None
+    if client is not None and not client.is_closed:
+        try:
+            await client.aclose()
+        except Exception:
+            pass
+
 
 def _wrap_ephemeral_cache_block(text: str) -> List[Dict[str, Any]]:
     return [
@@ -213,42 +251,42 @@ async def stream_llm_completion(
         on_payload(payload)
     counters = usage_out if usage_out is not None else {}
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
-        async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
-            resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if not line or not line.startswith("data:"):
+    client = get_shared_http_client()
+    async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
+        resp.raise_for_status()
+        async for line in resp.aiter_lines():
+            if not line or not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                break
+            if native:
+                content = native_chunk(protocol, json.loads(data_str), counters)
+                if content:
+                    yield content
+                continue
+            try:
+                chunk_obj = json.loads(data_str)
+                parsed_usage = _extract_usage_from_chunk(chunk_obj)
+                if parsed_usage and usage_out is not None:
+                    usage_out.update(parsed_usage)
+                choices = chunk_obj.get("choices") or []
+                if not choices:
                     continue
-                data_str = line[5:].strip()
-                if data_str == "[DONE]":
-                    break
-                if native:
-                    content = native_chunk(protocol, json.loads(data_str), counters)
-                    if content:
-                        yield content
-                    continue
-                try:
-                    chunk_obj = json.loads(data_str)
-                    parsed_usage = _extract_usage_from_chunk(chunk_obj)
-                    if parsed_usage and usage_out is not None:
-                        usage_out.update(parsed_usage)
-                    choices = chunk_obj.get("choices") or []
-                    if not choices:
-                        continue
-                    choice0 = choices[0]
-                    finish_reason = choice0.get("finish_reason")
-                    if finish_reason and usage_out is not None:
-                        usage_out["finish_reason"] = str(finish_reason)
-                    delta = choice0.get("delta") or {}
-                    # 兼容 DeepSeek R1 reasoning_content 包裹进 <think>
-                    reasoning = delta.get("reasoning_content")
-                    if reasoning:
-                        yield f"<think>{reasoning}</think>"
-                    content = delta.get("content")
-                    if content:
-                        yield str(content)
-                except Exception:
-                    continue
+                choice0 = choices[0]
+                finish_reason = choice0.get("finish_reason")
+                if finish_reason and usage_out is not None:
+                    usage_out["finish_reason"] = str(finish_reason)
+                delta = choice0.get("delta") or {}
+                # 兼容 DeepSeek R1 reasoning_content 包裹进 <think>
+                reasoning = delta.get("reasoning_content")
+                if reasoning:
+                    yield f"<think>{reasoning}</think>"
+                content = delta.get("content")
+                if content:
+                    yield str(content)
+            except Exception:
+                continue
 
 
 async def transcribe_voice_bytes(
@@ -276,8 +314,8 @@ async def transcribe_voice_bytes(
     files = {"file": (filename, audio_bytes, "audio/mp4")}
     data = {"model": settings.asr_model}
 
-    async with httpx.AsyncClient(timeout=45.0) as client:
-        resp = await client.post(endpoint, headers=headers, data=data, files=files)
-        resp.raise_for_status()
-        body = resp.json()
-        return str(body.get("text") or "").strip() or "（未识别出清晰语音内容）"
+    client = get_shared_http_client()
+    resp = await client.post(endpoint, headers=headers, data=data, files=files, timeout=45.0)
+    resp.raise_for_status()
+    body = resp.json()
+    return str(body.get("text") or "").strip() or "（未识别出清晰语音内容）"
