@@ -10,6 +10,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 import uuid
 from ..core.database import SessionLocal
 from ..engine.macro_and_status import (
+    apply_regex_scripts,
     extract_clean_reply_and_status,
     strip_partial_blocks_for_display,
 )
@@ -92,6 +93,8 @@ class GenerationHub:
         official_model_id: Optional[str] = None,
         chat_id: Optional[str] = None,
         task_id: Optional[str] = None,
+        extra_regex_scripts: Optional[List[Dict[str, Any]]] = None,
+        user_name: str = "",
     ) -> GenerationTaskState:
         task_id = task_id or f"tsk_{uuid.uuid4().hex[:16]}"
         task_state = GenerationTaskState(
@@ -113,6 +116,8 @@ class GenerationHub:
                 enable_status_bar=enable_status_bar,
                 fallback_affinity=fallback_affinity,
                 official_model_id=official_model_id,
+                extra_regex_scripts=extra_regex_scripts,
+                user_name=user_name,
             )
         )
         return task_state
@@ -194,6 +199,8 @@ class GenerationHub:
         enable_status_bar: bool,
         fallback_affinity: int,
         official_model_id: Optional[str] = None,
+        extra_regex_scripts: Optional[List[Dict[str, Any]]] = None,
+        user_name: str = "",
     ) -> None:
         db = SessionLocal()
         held = False
@@ -209,6 +216,10 @@ class GenerationHub:
             )
             usage_out: Dict[str, int] = {}
             prev_len = 0
+            regex_scripts = [
+                *((sampling or {}).get("regex_scripts") or ()),
+                *(extra_regex_scripts or ()),
+            ]
 
             if official_model:
                 held = reserve(db, user_id, task_state.task_id, official_model, prompt_messages,
@@ -227,8 +238,13 @@ class GenerationHub:
                 ):
                     task_state.raw_buffer += raw_delta
                     visible = strip_partial_blocks_for_display(task_state.raw_buffer)
-                    if len(visible) > prev_len:
-                        delta_visible = visible[prev_len:]
+                    if regex_scripts:
+                        visible = apply_regex_scripts(
+                            visible, regex_scripts, streaming=True,
+                            char_name=char_name, user_name=user_name,
+                        )
+                    if visible != task_state.display_text:
+                        delta_visible = visible[prev_len:] if visible.startswith(task_state.display_text) else ""
                         prev_len = len(visible)
                         task_state.display_text = visible
                         await self._broadcast(
@@ -244,6 +260,12 @@ class GenerationHub:
             )
             if not enable_status_bar:
                 parsed_status = None
+            if regex_scripts:
+                cleaned = apply_regex_scripts(
+                    clean_prose, regex_scripts,
+                    char_name=char_name, user_name=user_name,
+                )
+                clean_prose = cleaned or clean_prose
 
             task_state.display_text = clean_prose
             task_state.status_data = parsed_status

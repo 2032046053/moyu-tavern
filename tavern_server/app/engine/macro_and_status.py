@@ -190,6 +190,128 @@ def clean_prompt_history(history, keep_recent=4, filters=()):
     return cleaned
 
 
+_JS_REPL_RE = re.compile(r"\$(\d{1,2}|&|<[A-Za-z_]\w*>)")
+_PATTERN_TAG_RE = re.compile(r"<([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)>")
+_CLOSING_TAG_RE = re.compile(r"<\\?/([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)>")
+
+
+def extract_card_regex_scripts(raw_card_json: str) -> list:
+    """提取角色卡 extensions.regex_scripts 中携带的正则脚本。"""
+    if not raw_card_json:
+        return []
+    try:
+        card = json.loads(raw_card_json)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(card, dict):
+        return []
+    data = card.get("data") if isinstance(card.get("data"), dict) else card
+    ext = data.get("extensions") if isinstance(data, dict) else None
+    if not isinstance(ext, dict):
+        return []
+    scripts = ext.get("regex_scripts")
+    return [s for s in scripts[:32] if isinstance(s, dict)] if isinstance(scripts, list) else []
+
+
+def _compile_script(find: str):
+    source = find.strip()
+    flags, pattern = "", source
+    if source.startswith("/"):
+        body, sep, tail = source[1:].rpartition("/")
+        if sep and body and not (set(tail) - set("gimsuyd")):
+            pattern, flags = body, tail
+    options = sum(flag for letter, flag in (("i", regex.I), ("m", regex.M), ("s", regex.S)) if letter in flags)
+    try:
+        return regex.compile(pattern, options), pattern, ("g" in flags or not source.startswith("/"))
+    except regex.error:
+        return None
+
+
+def _expand_replacement(template: str, match, trim_strings=()) -> str:
+    matched_text = match.group(0)
+    for t in trim_strings:
+        if t:
+            matched_text = matched_text.replace(t, "")
+    template = template.replace("{{match}}", matched_text)
+
+    def sub(m: re.Match) -> str:
+        key = m.group(1)
+        if key == "&":
+            return matched_text
+        try:
+            value = match.group(key[1:-1] if key.startswith("<") else int(key))
+        except (IndexError, regex.error):
+            return m.group(0)
+        return value or ""
+
+    return _JS_REPL_RE.sub(sub, template)
+
+
+def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: bool = False,
+                        streaming: bool = False, depth: Optional[int] = None,
+                        char_name: str = "", user_name: str = "") -> str:
+    """对文本应用预设或角色卡自带的 SillyTavern 正则脚本。
+
+    - for_prompt=False：用于保存/展示回复，跳过 promptOnly 脚本；
+    - for_prompt=True：用于发送给模型的历史，跳过 markdownOnly 脚本；
+    - streaming=True：流式输出时同时隐藏尚未闭合的「<标签>」块，避免推理内容闪现。
+    """
+    if not text or not isinstance(scripts, list):
+        return text
+    for script in scripts:
+        if not isinstance(script, dict) or script.get("disabled"):
+            continue
+        if placement not in (script.get("placement") or [2]):
+            continue
+        if for_prompt and script.get("markdownOnly"):
+            continue
+        if not for_prompt and script.get("promptOnly"):
+            continue
+        if depth is not None:
+            low, high = script.get("minDepth"), script.get("maxDepth")
+            if isinstance(low, int) and depth < low:
+                continue
+            if isinstance(high, int) and depth > high:
+                continue
+        find_raw = str(script.get("findRegex") or "")
+        sub_mode = script.get("substituteRegex")
+        if sub_mode in (1, 2) and (char_name or user_name):
+            c_val = regex.escape(char_name) if sub_mode == 2 else char_name
+            u_val = regex.escape(user_name) if sub_mode == 2 else user_name
+            find_raw = re.sub(r"\{\{char\}\}", lambda _: c_val, find_raw, flags=re.IGNORECASE)
+            find_raw = re.sub(r"\{\{user\}\}", lambda _: u_val, find_raw, flags=re.IGNORECASE)
+        compiled = _compile_script(find_raw)
+        if not compiled:
+            continue
+        pattern, source, is_global = compiled
+        replacement = str(script.get("replaceString") or "")
+        trim_strings = script.get("trimStrings") if isinstance(script.get("trimStrings"), list) else ()
+        try:
+            text = pattern.sub(lambda m: _expand_replacement(replacement, m, trim_strings), text,
+                               count=0 if is_global else 1, timeout=0.2)
+        except TimeoutError:
+            continue
+        if streaming and text:
+            # 1) 若正则针对 <tag>...</tag> 块，流式期间隐藏已出现但尚未闭合的 <tag> 尾部
+            tags = _PATTERN_TAG_RE.findall(source)
+            for tag in tags:
+                open_m = None
+                for m in re.finditer(rf"<{re.escape(tag)}(?:\s[^>]*)?>", text, re.IGNORECASE):
+                    open_m = m
+                if open_m is not None:
+                    close_m = re.search(rf"</{re.escape(tag)}\s*>", text[open_m.end():], re.IGNORECASE)
+                    if close_m is None:
+                        text = text[:open_m.start()]
+            # 2) 若正则用于删除开头的未带开标签思维链（如 ^[\s\S]*?<\/thinking>），在闭合标签出现前先隐藏
+            if not tags and not replacement.strip():
+                close_tags = _CLOSING_TAG_RE.findall(source)
+                if close_tags and (source.startswith("^") or source.startswith("[\\s\\S]*?") or source.startswith(".*?")) and not any(
+                    re.search(rf"</{re.escape(t)}\s*>", text, re.IGNORECASE) for t in close_tags
+                ):
+                    text = ""
+    return text.strip()
+
+
 def strip_partial_blocks_for_display(streaming_text: str) -> str:
     """在流式吐字阶段隐藏未闭合或已闭合的 <think> 与 <status> 块，让前端打字机只展示纯净正文。"""
     cleaned = _THINK_RE.sub("", streaming_text)

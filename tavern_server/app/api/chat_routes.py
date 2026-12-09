@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from ..core.config import get_settings
 from ..core.database import SessionLocal, get_db
 from ..core.security import decode_access_token, get_current_user
-from ..engine.macro_and_status import expand_macros, extract_clean_reply_and_status
+from ..engine.macro_and_status import expand_macros, extract_card_regex_scripts, extract_clean_reply_and_status
 from ..engine.model_context import (
     estimate_messages_tokens,
     infer_model_context_tokens,
@@ -1020,6 +1020,8 @@ async def send_chat_message(
         enable_status_bar=character.enable_status_bar,
         fallback_affinity=current_aff,
         official_model_id=official_model.id if official_model is not None else None,
+        extra_regex_scripts=extract_card_regex_scripts(character.raw_card_json),
+        user_name=player_name,
     )
 
     if opts.autoSummarize and archived_count > session.merged_count:
@@ -1142,6 +1144,8 @@ async def regenerate_last_reply(
         enable_status_bar=character.enable_status_bar,
         fallback_affinity=current_aff,
         official_model_id=official_model.id if official_model is not None else None,
+        extra_regex_scripts=extract_card_regex_scripts(character.raw_card_json),
+        user_name=player_name,
     )
 
     return response

@@ -116,3 +116,117 @@ def test_non_numeric_injection_fields_do_not_break_import():
     })
     _, _, _, prompts = parse_imported_preset_json(preset)
     assert {p["identifier"]: p["enabled"] for p in prompts}["x"] is True
+
+
+def test_preset_regex_scripts_imported_and_applied():
+    from app.engine.macro_and_status import apply_regex_scripts
+    scripts = [
+        {"scriptName": "去推理", "findRegex": "/<thinking>[\\s\\S]*?<\\/thinking>/g", "replaceString": "",
+         "placement": [2], "disabled": False},
+        {"scriptName": "仅显示", "findRegex": "/- 距离上次正文[\\s\\S]*?(?=\\n\\n|$)/g", "replaceString": "",
+         "placement": [2], "markdownOnly": True},
+        {"scriptName": "停用", "findRegex": "/正文/g", "replaceString": "X", "placement": [2], "disabled": True},
+        {"scriptName": "坏规则", "findRegex": "/(/g", "replaceString": "", "placement": [2]},
+    ]
+    raw = json.dumps({
+        "prompts": [{"identifier": "main", "content": "规则"}, {"identifier": "chatHistory", "marker": True}],
+        "prompt_order": [{"character_id": 100001, "order": ["main", "chatHistory"]}],
+        "extensions": {"regex_scripts": scripts},
+    })
+    _, _, sampling, _ = parse_imported_preset_json(raw)
+    stored = sampling["regex_scripts"]
+    assert len(stored) == 4
+
+    text = "<thinking>步骤1 审查</thinking>你好呀。\n\n- 距离上次正文的时空间变化"
+    assert apply_regex_scripts(text, stored) == "你好呀。"
+    # 发给模型的历史不执行 markdownOnly 脚本
+    assert "距离上次正文" in apply_regex_scripts(text, stored, for_prompt=True)
+    # 流式阶段隐藏未闭合的 <thinking>
+    assert apply_regex_scripts("开头<thinking>推理中", stored, streaming=True) == "开头"
+    # 替换串支持捕获组
+    swap = [{"findRegex": "/(旧)(词)/g", "replaceString": "$2$1", "placement": [2]}]
+    assert apply_regex_scripts("旧词", swap) == "词旧"
+
+
+def test_history_sent_to_model_is_cleaned_by_preset_regex():
+    prompts = [{"identifier": "chat_history", "is_slot": True, "enabled": True}]
+    scripts = [{"findRegex": "/<thinking>[\\s\\S]*?<\\/thinking>/g", "replaceString": "", "placement": [2]}]
+    messages = build_tavern_messages(
+        char_name="霜", char_title="", system_persona="", user_name="旅人", user_persona="",
+        enable_status_bar=False, initial_location="", current_affinity=0, candidate_lore_entries=[],
+        history=[{"role": "assistant", "content": "<thinking>审查</thinking>欢迎。"},
+                 {"role": "user", "content": "你好"}],
+        preset={"prompts": prompts, "sampling": {"regex_scripts": scripts}},
+    )
+    assert "审查" not in "\n".join(m["content"] for m in messages)
+
+
+def test_spreset_regex_binding_trim_strings_and_prefix_streaming_hide():
+    from app.engine.macro_and_status import apply_regex_scripts, extract_card_regex_scripts
+
+    raw = json.dumps({
+        "prompts": [{"identifier": "main", "content": "规则"}, {"identifier": "chatHistory", "marker": True}],
+        "prompt_order": [{"character_id": 100001, "order": ["main", "chatHistory"]}],
+        "extensions": {
+            "SPreset": {
+                "RegexBinding": {
+                    "regexes": [
+                        {
+                            "scriptName": "隐藏前置审查",
+                            "findRegex": "/^[\\s\\S]*?<\\/think_check>/g",
+                            "replaceString": "",
+                            "placement": [2],
+                            "disabled": False,
+                        },
+                        {
+                            "scriptName": "剥离正文标签",
+                            "findRegex": "/<content>[\\s\\S]*?<\\/content>/g",
+                            "replaceString": "{{match}}",
+                            "trimStrings": ["<content>", "</content>"],
+                            "placement": [2],
+                            "disabled": False,
+                        },
+                    ]
+                }
+            }
+        },
+    })
+    _, _, sampling, _ = parse_imported_preset_json(raw)
+    scripts = sampling["regex_scripts"]
+    assert len(scripts) == 2
+
+    # 流式期间尚未闭合 </think_check> 时整段隐藏，防止思考审查过程刷屏
+    assert apply_regex_scripts("Step.1 合理性审查：正在思考...", scripts, streaming=True) == ""
+    # 闭合后提取出纯净正文并按 trimStrings 剥除标签
+    full = "Step.1 合理性审查...</think_check>\n<content>她轻轻拉住你的衣角。</content>"
+    assert apply_regex_scripts(full, scripts) == "她轻轻拉住你的衣角。"
+
+    # 角色卡自带正则同样可提取生效
+    card_json = json.dumps({"data": {"extensions": {"regex_scripts": [
+        {"findRegex": "/\\[OOC:.*?\\]/g", "replaceString": "", "placement": [2]}
+    ]}}})
+    card_scripts = extract_card_regex_scripts(card_json)
+    assert apply_regex_scripts("[OOC:测试]欢迎光临。", card_scripts) == "欢迎光临。"
+
+
+def test_parse_standalone_regex_json_formats():
+    from app.engine.preset_engine import parse_imported_regex_json
+
+    # 1. SillyTavern 单条 regex-*.json 对象
+    single = json.dumps({
+        "id": "r1",
+        "scriptName": "去思维链",
+        "findRegex": "/<thinking>[\\s\\S]*?<\\/thinking>/g",
+        "replaceString": "",
+        "placement": [2],
+    })
+    parsed_single = parse_imported_regex_json(single)
+    assert len(parsed_single) == 1
+    assert parsed_single[0]["scriptName"] == "去思维链"
+
+    # 2. 批量正则数组
+    batch = json.dumps([
+        {"scriptName": "规则A", "findRegex": "/A/g", "replaceString": ""},
+        {"scriptName": "规则B", "findRegex": "/B/g", "replaceString": ""},
+    ])
+    assert len(parse_imported_regex_json(batch)) == 2

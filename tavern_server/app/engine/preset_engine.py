@@ -401,7 +401,89 @@ def normalize_sampling(raw: Any) -> Dict[str, Any]:
         base["thinkingBudget"] = _i("thinkingBudget", 0, -1, 32768)
     base["max_tokens"] = _i("max_tokens", 2048, 128, 32768)
     base["squash_mid_system"] = bool(raw.get("squash_mid_system", False))
+    scripts = normalize_regex_scripts(raw.get("regex_scripts"))
+    if scripts:
+        base["regex_scripts"] = scripts
     return base
+
+
+def normalize_regex_scripts(raw: Any) -> List[Dict[str, Any]]:
+    """清洗预设或角色卡自带的 SillyTavern 正则脚本（兼容 SPreset 与原生格式）。"""
+    if not isinstance(raw, list):
+        return []
+    result: List[Dict[str, Any]] = []
+    for item in raw[:64]:
+        if not isinstance(item, dict):
+            continue
+        find = item.get("findRegex")
+        if not isinstance(find, str) or not find.strip() or len(find) > 2000:
+            continue
+        places = item.get("placement")
+        raw_trims = item.get("trimStrings")
+        trim_strings = [str(s)[:200] for s in raw_trims[:20] if isinstance(s, str) and s] if isinstance(raw_trims, list) else []
+        entry: Dict[str, Any] = {
+            "scriptName": str(item.get("scriptName") or "")[:80],
+            "findRegex": find,
+            "replaceString": str(item.get("replaceString") or "")[:4000],
+            "trimStrings": trim_strings,
+            "placement": [int(x) for x in places if isinstance(x, (int, float))] if isinstance(places, list) else [2],
+            "disabled": _as_bool(item.get("disabled"), False),
+            "markdownOnly": _as_bool(item.get("markdownOnly"), False),
+            "promptOnly": _as_bool(item.get("promptOnly"), False),
+        }
+        if isinstance(item.get("substituteRegex"), (int, float)) and int(item["substituteRegex"]) in (1, 2):
+            entry["substituteRegex"] = int(item["substituteRegex"])
+        for depth_key in ("minDepth", "maxDepth"):
+            val = item.get(depth_key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                entry[depth_key] = int(val)
+        result.append(entry)
+    return result
+
+
+def extract_preset_regex_scripts(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """从 ST 预设 JSON 的各常见位置收集正则脚本（含 extensions.regex_scripts 与 SPreset.RegexBinding）。"""
+    found: List[Any] = []
+    ext = data.get("extensions")
+    if isinstance(ext, dict):
+        if isinstance(ext.get("regex_scripts"), list):
+            found += ext["regex_scripts"]
+        if isinstance(ext.get("regex"), list):
+            found += ext["regex"]
+        spreset = ext.get("SPreset") or ext.get("spreset")
+        if isinstance(spreset, dict):
+            binding = spreset.get("RegexBinding") or spreset.get("regexBinding")
+            if isinstance(binding, dict) and isinstance(binding.get("regexes"), list):
+                found += binding["regexes"]
+            if isinstance(spreset.get("regex_scripts"), list):
+                found += spreset["regex_scripts"]
+    if isinstance(data.get("regex_scripts"), list):
+        found += data["regex_scripts"]
+    sampling = data.get("sampling")
+    if isinstance(sampling, dict) and isinstance(sampling.get("regex_scripts"), list):
+        found += sampling["regex_scripts"]
+    return normalize_regex_scripts(found)
+
+
+def parse_imported_regex_json(raw_text: str) -> List[Dict[str, Any]]:
+    """解析独立导出的 SillyTavern 正则 JSON（支持单条对象、数组、regex_scripts 包装或预设/角色卡内嵌）。"""
+    data = json.loads(raw_text)
+    candidates: List[Any] = []
+    if isinstance(data, list):
+        candidates = data
+    elif isinstance(data, dict):
+        if isinstance(data.get("findRegex"), str):
+            candidates = [data]
+        else:
+            candidates = extract_preset_regex_scripts(data)
+            if not candidates and isinstance(data.get("regexes"), list):
+                candidates = data["regexes"]
+            if not candidates and isinstance(data.get("data"), dict):
+                candidates = extract_preset_regex_scripts(data["data"])
+    scripts = normalize_regex_scripts(candidates)
+    if not scripts:
+        raise ValueError("未在 JSON 中找到有效的 SillyTavern 正则脚本（需包含 findRegex）")
+    return scripts
 
 
 def normalize_prompts(raw: Any) -> List[Dict[str, Any]]:
@@ -551,6 +633,7 @@ def parse_imported_preset_json(
         "squash_mid_system": sampling_src.get(
             "squash_mid_system", data.get("squash_system_messages", False)
         ),
+        "regex_scripts": extract_preset_regex_scripts(data),
     }
     sampling = normalize_sampling(merged_sampling)
 

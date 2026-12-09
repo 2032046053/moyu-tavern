@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 from .model_context import enforce_prompt_budget, estimate_messages_tokens
 from .history_memory import build_history_memory
 from .lorebook_engine import resolve_lorebook_zones
-from .macro_and_status import card_prompt_filters, clean_prompt_history, expand_macros
+from .macro_and_status import apply_regex_scripts, card_prompt_filters, clean_prompt_history, expand_macros, extract_card_regex_scripts
 from .preset_engine import get_default_preset_dict, normalize_prompts
 
 # 分块截断步长（每次超限时按固定 8 条消息 = 4 轮对话整块丢弃，避免逐条挤出导致前缀平移击穿 KV Cache）
@@ -273,6 +273,18 @@ def build_tavern_messages(
 
     # 历史消息清理 + 确定性分块截断
     clean_history = clean_prompt_history(history, keep_recent=keep_status, filters=card_prompt_filters(raw_card_json, regex_rules))
+    preset_scripts = (active_preset.get("sampling") or {}).get("regex_scripts") if isinstance(active_preset.get("sampling"), dict) else None
+    all_regex_scripts = [*(preset_scripts or ()), *extract_card_regex_scripts(raw_card_json)]
+    if all_regex_scripts:
+        # 预设与角色卡自带正则：清理发送给模型的历史（旧回复里残留的推理/审查块）
+        total_hist = len(clean_history)
+        for idx, item in enumerate(clean_history):
+            place = 2 if item["role"] == "assistant" else 1
+            depth = total_hist - 1 - idx
+            item["content"] = apply_regex_scripts(
+                item["content"], all_regex_scripts, placement=place, for_prompt=True,
+                depth=depth, char_name=char_name, user_name=user_name,
+            ) or item["content"]
     if archived_history:
         query = next((m["content"] for m in reversed(clean_history) if m["role"] == "user"), "")
         archived = clean_prompt_history(archived_history, keep_recent=0, filters=card_prompt_filters(raw_card_json, regex_rules))

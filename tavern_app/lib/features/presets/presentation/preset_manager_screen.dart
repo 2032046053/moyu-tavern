@@ -342,11 +342,16 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                       Navigator.pop(sheetCtx);
                                       _selectPreset(created);
                                       if (mounted) {
+                                        final regexCount =
+                                            created.sampling.regexScripts.length;
+                                        final regexHint = regexCount > 0
+                                            ? '，含 $regexCount 条正则'
+                                            : '';
                                         ScaffoldMessenger.of(context)
                                             .showSnackBar(
                                           SnackBar(
                                             content: Text(
-                                              '成功导入预设「${created.name}」（共 ${created.prompts.length} 条目）',
+                                              '成功导入预设「${created.name}」（共 ${created.prompts.length} 条目$regexHint）',
                                             ),
                                           ),
                                         );
@@ -372,6 +377,279 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                 : const Icon(Icons.download_done_rounded,
                                     size: 18),
                             label: Text(importing ? '正在解析导入...' : '解析并导入预设'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _openImportRegexDialog() async {
+    final current = _editing;
+    if (current == null) return;
+    final jsonCtrl = TextEditingController();
+    bool importing = false;
+    bool replaceExisting = false;
+    String? pickedFileJson;
+    String? pickedFileName;
+    int pickedFileBytes = 0;
+
+    String formatSize(int bytes) {
+      if (bytes >= 1024 * 1024) {
+        return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+      }
+      if (bytes >= 1024) {
+        return '${(bytes / 1024).toStringAsFixed(1)} KB';
+      }
+      return '$bytes B';
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final tokens = ctx.tavernTokens;
+            final hasPickedFile =
+                pickedFileJson != null && pickedFileJson!.isNotEmpty;
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+              ),
+              child: Container(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+                ),
+                decoration: BoxDecoration(
+                  color: tokens.surfaceElevated,
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 22),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '导入 SillyTavern 正则脚本',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: importing
+                                  ? null
+                                  : () async {
+                                      final picked =
+                                          await FilePicker.platform.pickFiles(
+                                        type: FileType.custom,
+                                        allowedExtensions: ['json'],
+                                        withData: true,
+                                      );
+                                      if (picked == null ||
+                                          picked.files.isEmpty) {
+                                        return;
+                                      }
+                                      final f = picked.files.first;
+                                      final bytes = f.bytes;
+                                      if (bytes == null || bytes.isEmpty) {
+                                        return;
+                                      }
+                                      final decoded = utf8.decode(
+                                        bytes,
+                                        allowMalformed: true,
+                                      );
+                                      setSheetState(() {
+                                        pickedFileJson = decoded;
+                                        pickedFileName = f.name;
+                                        pickedFileBytes = bytes.length;
+                                      });
+                                    },
+                              icon: const Icon(Icons.upload_file_rounded,
+                                  size: 16),
+                              label: const Text('选择文件'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '将绑定到当前预设「${current.name}」，支持单条 regex-*.json、正则数组，或直接从预设 / 角色卡 JSON 中提取正则。',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        if (hasPickedFile)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.accent.withOpacityCompat(0.10),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: tokens.accent.withOpacityCompat(0.35),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.code_rounded,
+                                  size: 20,
+                                  color: tokens.accent,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        pickedFileName ?? '已选择正则文件.json',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: tokens.primaryText,
+                                        ),
+                                      ),
+                                      Text(
+                                        '大小 ${formatSize(pickedFileBytes)} · 已就绪，点击下方按钮导入',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: tokens.secondaryText,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '清除已选文件',
+                                  onPressed: importing
+                                      ? null
+                                      : () => setSheetState(() {
+                                            pickedFileJson = null;
+                                            pickedFileName = null;
+                                            pickedFileBytes = 0;
+                                          }),
+                                  icon: const Icon(Icons.close_rounded,
+                                      size: 18),
+                                ),
+                              ],
+                            ),
+                          )
+                        else
+                          TextField(
+                            controller: jsonCtrl,
+                            maxLines: 7,
+                            decoration: const InputDecoration(
+                              labelText: '或直接粘贴正则 JSON（大文件请点右上角「选择文件」）',
+                              hintText:
+                                  '{"scriptName": "隐藏思考", "findRegex": "/<thinking>[\\\\s\\\\S]*?<\\\\/thinking>/g", "replaceString": ""}',
+                              border: OutlineInputBorder(),
+                              alignLabelWithHint: true,
+                            ),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                        const SizedBox(height: 8),
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          value: replaceExisting,
+                          onChanged: importing
+                              ? null
+                              : (v) => setSheetState(
+                                  () => replaceExisting = v ?? false),
+                          title: Text(
+                            '覆盖当前预设已有的正则脚本（默认追加合并）',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            onPressed: importing
+                                ? null
+                                : () async {
+                                    final payload = hasPickedFile
+                                        ? pickedFileJson!.trim()
+                                        : jsonCtrl.text.trim();
+                                    if (payload.isEmpty) return;
+                                    setSheetState(() => importing = true);
+                                    try {
+                                      final res = await ref
+                                          .read(presetLibraryProvider.notifier)
+                                          .importRegexJson(
+                                            current.id,
+                                            payload,
+                                            replace: replaceExisting,
+                                          );
+                                      if (!sheetCtx.mounted) return;
+                                      Navigator.pop(sheetCtx);
+                                      _selectPreset(res.preset);
+                                      if (mounted) {
+                                        final cloneNote = res.clonedFromOfficial
+                                            ? '（官方预设已另存为个人副本）'
+                                            : '';
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              '成功导入 ${res.importedCount} 条正则脚本$cloneNote',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    } catch (e) {
+                                      setSheetState(() => importing = false);
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(content: Text('导入失败：$e')),
+                                        );
+                                      }
+                                    }
+                                  },
+                            icon: importing
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.download_done_rounded,
+                                    size: 18),
+                            label: Text(importing ? '正在解析导入...' : '解析并绑定正则'),
                           ),
                         ),
                       ],
@@ -705,6 +983,11 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
         ),
         actions: [
           IconButton(
+            tooltip: '导入 SillyTavern 正则 JSON',
+            onPressed: _openImportRegexDialog,
+            icon: const Icon(Icons.filter_alt_outlined),
+          ),
+          IconButton(
             tooltip: '导入 SillyTavern JSON',
             onPressed: _openImportDialog,
             icon: const Icon(Icons.file_upload_outlined),
@@ -727,7 +1010,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
           indicatorColor: tokens.accent,
           tabs: const [
             Tab(text: 'Prompt 编排管道'),
-            Tab(text: '采样参数与兼容'),
+            Tab(text: '采样参数与正则'),
           ],
         ),
       ),
@@ -939,6 +1222,26 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                 selected: _onlyEnabledEntries,
                 visualDensity: VisualDensity.compact,
                 onSelected: (_) => setState(() => _onlyEnabledEntries = true),
+              ),
+              const Spacer(),
+              ActionChip(
+                avatar: Icon(
+                  Icons.filter_alt_outlined,
+                  size: 14,
+                  color: tokens.accent,
+                ),
+                label: Text(
+                  '正则 (${current.sampling.regexScripts.length})',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  if (current.sampling.regexScripts.isEmpty) {
+                    _openImportRegexDialog();
+                  } else {
+                    _tabController.animateTo(1);
+                  }
+                },
               ),
             ],
           ),
@@ -1176,9 +1479,193 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
       );
     }
 
+    final regexScripts = s.regexScripts;
+    final activeRegexCount =
+        regexScripts.where((r) => r['disabled'] != true).length;
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
       children: [
+        // 预设正则脚本管理与独立导入卡片
+        Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          decoration: BoxDecoration(
+            color: tokens.surfaceElevated,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: tokens.accent.withOpacityCompat(0.28)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.filter_alt_rounded,
+                      size: 18, color: tokens.accent),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '预设正则脚本 ($activeRegexCount / ${regexScripts.length})',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                  ),
+                  FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                    ),
+                    onPressed: _openImportRegexDialog,
+                    icon: const Icon(Icons.upload_file_rounded, size: 15),
+                    label: const Text('导入正则 JSON',
+                        style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '用于自动隐藏思维链 / 合理性审查或提取纯净正文。支持单独导入 SillyTavern 的 regex-*.json 文件。',
+                style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+              ),
+              if (regexScripts.isEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '当前预设暂无正则脚本。若你的预设配套了独立正则文件，点击右上角「导入正则 JSON」即可绑定。',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontStyle: FontStyle.italic,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ] else ...[
+                const SizedBox(height: 10),
+                for (var i = 0; i < regexScripts.length; i++) ...[
+                  Builder(
+                    builder: (context) {
+                      final script = regexScripts[i];
+                      final enabled = script['disabled'] != true;
+                      final title = (script['scriptName']?.toString() ?? '')
+                              .trim()
+                              .isNotEmpty
+                          ? script['scriptName'].toString().trim()
+                          : '正则规则 #${i + 1}';
+                      final findExpr =
+                          script['findRegex']?.toString() ?? '';
+                      final scopeLabel = script['markdownOnly'] == true
+                          ? '仅显示'
+                          : (script['promptOnly'] == true ? '仅提示词' : '显示+历史');
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+                        decoration: BoxDecoration(
+                          color: tokens.scaffoldBg.withOpacityCompat(0.55),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: tokens.glassBorder),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: enabled
+                                                ? tokens.primaryText
+                                                : tokens.secondaryText,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 5, vertical: 1),
+                                        decoration: BoxDecoration(
+                                          color: tokens.accent
+                                              .withOpacityCompat(0.12),
+                                          borderRadius:
+                                              BorderRadius.circular(5),
+                                        ),
+                                        child: Text(
+                                          scopeLabel,
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            color: tokens.accent,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    findExpr,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontFamily: 'monospace',
+                                      color: tokens.secondaryText,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Switch.adaptive(
+                              value: enabled,
+                              activeThumbColor: tokens.accent,
+                              onChanged: (val) {
+                                final next = [
+                                  for (var j = 0; j < regexScripts.length; j++)
+                                    j == i
+                                        ? {
+                                            ...regexScripts[j],
+                                            'disabled': !val,
+                                          }
+                                        : regexScripts[j],
+                                ];
+                                _updateEditing(
+                                  current.copyWith(
+                                    sampling: s.copyWith(regexScripts: next),
+                                  ),
+                                );
+                              },
+                            ),
+                            IconButton(
+                              tooltip: '删除此正则',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.delete_outline_rounded,
+                                  size: 18, color: Colors.redAccent),
+                              onPressed: () {
+                                final next = [...regexScripts]..removeAt(i);
+                                _updateEditing(
+                                  current.copyWith(
+                                    sampling: s.copyWith(regexScripts: next),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
         sliderTile(
           title: '温度 (Temperature)',
           subtitle: '越高文风越发散富有创造力；越低越严谨稳定',

@@ -181,6 +181,92 @@ class PresetLibraryController extends StateNotifier<PresetLibraryState> {
     return imported;
   }
 
+  /// 为指定预设单独导入 SillyTavern 正则 JSON（支持单条 regex-*.json 或批量正则数组）
+  Future<({PromptPresetModel preset, int importedCount, bool clonedFromOfficial})>
+      importRegexJson(
+    String presetId,
+    String rawJson, {
+    bool replace = false,
+  }) async {
+    if (!TavernApiClient.instance.hasToken) {
+      final decoded = jsonDecode(rawJson);
+      final incoming = <Map<String, dynamic>>[];
+      if (decoded is List) {
+        for (final item in decoded.whereType<Map>()) {
+          if (item['findRegex'] is String) {
+            incoming.add(Map<String, dynamic>.from(item));
+          }
+        }
+      } else if (decoded is Map) {
+        if (decoded['findRegex'] is String) {
+          incoming.add(Map<String, dynamic>.from(decoded));
+        } else if (decoded['regex_scripts'] is List) {
+          for (final item in (decoded['regex_scripts'] as List).whereType<Map>()) {
+            incoming.add(Map<String, dynamic>.from(item));
+          }
+        }
+      }
+      if (incoming.isEmpty) {
+        throw Exception('未在 JSON 中找到有效的 SillyTavern 正则脚本（需包含 findRegex）');
+      }
+      final target = state.presets.firstWhere((p) => p.id == presetId);
+      final merged = [
+        if (!replace) ...target.sampling.regexScripts,
+        ...incoming,
+      ];
+      final updated = target.copyWith(
+        id: target.isOfficial
+            ? 'pst_local_${DateTime.now().millisecondsSinceEpoch}'
+            : target.id,
+        name: target.isOfficial ? '${target.name}（含自定义正则）' : target.name,
+        isOfficial: false,
+        sampling: target.sampling.copyWith(regexScripts: merged),
+      );
+      if (target.isOfficial) {
+        state = state.copyWith(presets: [...state.presets, updated]);
+      } else {
+        state = state.copyWith(
+          presets: [
+            for (final p in state.presets) p.id == updated.id ? updated : p,
+          ],
+        );
+      }
+      return (
+        preset: updated,
+        importedCount: incoming.length,
+        clonedFromOfficial: target.isOfficial,
+      );
+    }
+
+    final resp = await TavernApiClient.instance.postJson(
+      '/api/presets/$presetId/import-regex',
+      {
+        'rawJson': rawJson,
+        'replace': replace,
+      },
+      timeout: const Duration(seconds: 60),
+    );
+    final updated = PromptPresetModel.fromJson(
+      resp['preset'] as Map<String, dynamic>,
+    );
+    final cloned = resp['clonedFromOfficial'] == true;
+    final count = (resp['importedCount'] as num?)?.toInt() ?? 0;
+    if (cloned) {
+      state = state.copyWith(presets: [...state.presets, updated]);
+    } else {
+      state = state.copyWith(
+        presets: [
+          for (final p in state.presets) p.id == updated.id ? updated : p,
+        ],
+      );
+    }
+    return (
+      preset: updated,
+      importedCount: count,
+      clonedFromOfficial: cloned,
+    );
+  }
+
   Future<void> deletePreset(String presetId) async {
     if (TavernApiClient.instance.hasToken) {
       await TavernApiClient.instance.deleteJson('/api/presets/$presetId');

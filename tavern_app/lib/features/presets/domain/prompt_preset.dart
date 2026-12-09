@@ -12,6 +12,7 @@ class PresetSampling {
     this.presencePenalty = 0.0,
     this.maxTokens = 2048,
     this.squashMidSystem = false,
+    this.regexScripts = const [],
   });
 
   final double temperature;
@@ -22,6 +23,7 @@ class PresetSampling {
   final double presencePenalty;
   final int maxTokens;
   final bool squashMidSystem;
+  final List<Map<String, dynamic>> regexScripts;
 
   PresetSampling copyWith({
     double? temperature,
@@ -32,6 +34,7 @@ class PresetSampling {
     double? presencePenalty,
     int? maxTokens,
     bool? squashMidSystem,
+    List<Map<String, dynamic>>? regexScripts,
   }) {
     return PresetSampling(
       temperature: temperature ?? this.temperature,
@@ -42,6 +45,7 @@ class PresetSampling {
       presencePenalty: presencePenalty ?? this.presencePenalty,
       maxTokens: maxTokens ?? this.maxTokens,
       squashMidSystem: squashMidSystem ?? this.squashMidSystem,
+      regexScripts: regexScripts ?? this.regexScripts,
     );
   }
 
@@ -54,12 +58,20 @@ class PresetSampling {
         'presence_penalty': presencePenalty,
         'max_tokens': maxTokens,
         'squash_mid_system': squashMidSystem,
+        'regex_scripts': regexScripts,
       };
 
   factory PresetSampling.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const PresetSampling();
     double d(String k, double def) => (json[k] as num?)?.toDouble() ?? def;
     int i(String k, int def) => (json[k] as num?)?.toInt() ?? def;
+    final rawScripts = json['regex_scripts'];
+    final scripts = rawScripts is List
+        ? rawScripts
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList()
+        : const <Map<String, dynamic>>[];
     return PresetSampling(
       temperature: d('temperature', 0.85),
       topP: d('top_p', 0.92),
@@ -69,6 +81,7 @@ class PresetSampling {
       presencePenalty: d('presence_penalty', 0.0),
       maxTokens: i('max_tokens', 2048),
       squashMidSystem: json['squash_mid_system'] == true,
+      regexScripts: scripts,
     );
   }
 }
