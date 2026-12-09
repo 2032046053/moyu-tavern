@@ -194,6 +194,7 @@ _JS_REPL_RE = re.compile(r"\$(\d{1,2}|&|<[A-Za-z_]\w*>)")
 _PATTERN_TAG_RE = re.compile(r"<([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)>")
 _CLOSING_TAG_RE = re.compile(r"<\\?/([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)>")
 _HTML_NOISE_BLOCK_RE = re.compile(r"<(style|script|svg)\b[^>]*>[\s\S]*?</\1\s*>", re.IGNORECASE)
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 _UNCLOSED_STYLE_RE = re.compile(
     r"<(style|script)\b[^>]*>[\s\S]*?(?=<(?:details|summary|now_plot|content|story|text|正文)\b|$)",
     re.IGNORECASE,
@@ -203,18 +204,59 @@ _HTML_WRAPPER_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 _BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_EMPTY_FENCE_RE = re.compile(r"(?:^|\n)[ \t]*```(?:html)?[ \t]*(?=\n|$)", re.IGNORECASE)
 _MULTI_BLANK_LINE_RE = re.compile(r"\n{3,}")
+_WEB_FRONTEND_TEMPLATE_RE = re.compile(
+    r"<!doctype\s+html|<html\b|<head\b|<script\b|正文美化\.html|build-reading-external",
+    re.IGNORECASE,
+)
+
+
+def _is_web_frontend_template(replace_string: str) -> bool:
+    """判断 ST 正则替换串是否为依赖浏览器 iframe / JS 运行的整页网页美化模板。"""
+    if not replace_string:
+        return False
+    if _WEB_FRONTEND_TEMPLATE_RE.search(replace_string):
+        return True
+    # 兼容被旧上限截断的 ``` 网页美化注释块（无 <details> 折叠意图但带长注释/样式）
+    if len(replace_string) > 1500 and "```" in replace_string and "<!--" in replace_string and "<details" not in replace_string.lower():
+        return True
+    return False
+
+
+def _extract_plain_from_match(match, trim_strings=()) -> str:
+    """当跳过网页前端美化模板时，保留捕获到的纯净正文内容，避免正文被吞掉。"""
+    groups = [g for g in match.groups() if isinstance(g, str) and g.strip()]
+    if groups:
+        text = "\n".join(groups)
+    else:
+        text = match.group(0)
+    for t in trim_strings:
+        if t:
+            text = text.replace(t, "")
+    return text
 
 
 def strip_web_markup_for_display(text: str) -> str:
     """清理 ST 网页美化正则产出的 <style>/<script>/<svg> 与外壳 HTML 标签，保留 <details>/<summary> 折叠块与纯净正文。"""
-    if not text or "<" not in text:
+    if not text or ("<" not in text and "```" not in text):
         return text
-    cleaned = _HTML_NOISE_BLOCK_RE.sub("", text)
+    cleaned = _HTML_COMMENT_RE.sub("", text)
+    cleaned = _HTML_NOISE_BLOCK_RE.sub("", cleaned)
     if re.search(r"<(?:style|script)\b", cleaned, re.IGNORECASE):
         cleaned = _UNCLOSED_STYLE_RE.sub("", cleaned)
     cleaned = _BR_TAG_RE.sub("\n", cleaned)
     cleaned = _HTML_WRAPPER_TAG_RE.sub("", cleaned)
+    cleaned = _EMPTY_FENCE_RE.sub("\n", cleaned)
+    # 清理未配对的孤立 </details> 标签，避免页面尾部露出闭合标签
+    open_cnt = len(re.findall(r"<details\b[^>]*>", cleaned, re.IGNORECASE))
+    close_cnt = len(re.findall(r"</details\s*>", cleaned, re.IGNORECASE))
+    if close_cnt > open_cnt:
+        extra = close_cnt - open_cnt
+        for _ in range(extra):
+            idx = cleaned.lower().rfind("</details>")
+            if idx != -1:
+                cleaned = cleaned[:idx] + cleaned[idx + len("</details>"):]
     cleaned = _MULTI_BLANK_LINE_RE.sub("\n\n", cleaned)
     return cleaned.strip()
 
@@ -310,9 +352,15 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
         pattern, source, is_global = compiled
         replacement = str(script.get("replaceString") or "")
         trim_strings = script.get("trimStrings") if isinstance(script.get("trimStrings"), list) else ()
+        is_web_tpl = (not for_prompt) and _is_web_frontend_template(replacement)
         try:
-            text = pattern.sub(lambda m: _expand_replacement(replacement, m, trim_strings), text,
-                               count=0 if is_global else 1, timeout=0.2)
+            if is_web_tpl:
+                # 网页 iframe / JS 正文美化脚本在原生端无法执行脚本渲染，直接保留捕获到的纯净正文
+                text = pattern.sub(lambda m: _extract_plain_from_match(m, trim_strings), text,
+                                   count=0 if is_global else 1, timeout=0.2)
+            else:
+                text = pattern.sub(lambda m: _expand_replacement(replacement, m, trim_strings), text,
+                                   count=0 if is_global else 1, timeout=0.2)
         except TimeoutError:
             continue
         if streaming and text:

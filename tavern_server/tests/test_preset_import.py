@@ -258,3 +258,41 @@ def test_long_css_beautify_regex_not_truncated_and_style_stripped():
     assert "<div" not in output and "<now_plot>" not in output
     assert "<details" in output and "内部推演" in output
     assert "她轻声笑了笑。" in output
+
+
+def test_web_iframe_body_beautifier_preserves_clean_prose():
+    from app.engine.macro_and_status import apply_regex_scripts
+
+    scripts = [
+        {
+            "scriptName": "思考折叠",
+            "findRegex": "/<draft>([\\s\\S]*?)<\\/draft>/g",
+            "replaceString": '<div class="stthink-root"><style>.stthink{}</style><details><summary>思维链</summary>$1</details></div>',
+            "placement": [2],
+        },
+        {
+            "scriptName": "正文美化",
+            "findRegex": "/<now_plot>([\\s\\S]*?)<\\/now_plot>/g",
+            "replaceString": (
+                "```html\n"
+                "<!-- 本文件由 scripts/build-reading-external.mjs 从 外部部署/V20260826/正文美化.html 生成 -->\n"
+                "<!DOCTYPE html><html><head><style>body{}</style></head>"
+                "<body><div id='app'></div><script>render(`$1`);</script></body></html>\n"
+                "```"
+            ),
+            "placement": [2],
+            "markdownOnly": True,
+        },
+    ]
+    raw_reply = (
+        "<draft>内部检查步骤</draft>\n"
+        "<now_plot>*窗外雨声渐大，陆星辞抬眼看向你。*\n「今天晚上大概会一直下雨吧。」</now_plot>\n"
+        "</details>"
+    )
+    cleaned = apply_regex_scripts(raw_reply, scripts)
+    assert "<details><summary>思维链</summary>内部检查步骤</details>" in cleaned
+    assert "今天晚上大概会一直下雨吧。" in cleaned
+    assert "build-reading-external" not in cleaned
+    assert "<!DOCTYPE" not in cleaned
+    assert "```" not in cleaned
+    assert cleaned.count("<details") == cleaned.count("</details>")

@@ -424,7 +424,7 @@ def normalize_regex_scripts(raw: Any) -> List[Dict[str, Any]]:
         entry: Dict[str, Any] = {
             "scriptName": str(item.get("scriptName") or "")[:80],
             "findRegex": find,
-            "replaceString": str(item.get("replaceString") or "")[:65536],
+            "replaceString": str(item.get("replaceString") or "")[:262144],
             "trimStrings": trim_strings,
             "placement": [int(x) for x in places if isinstance(x, (int, float))] if isinstance(places, list) else [2],
             "disabled": _as_bool(item.get("disabled"), False),
