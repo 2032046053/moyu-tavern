@@ -31,6 +31,21 @@ class RichRpText extends StatelessWidget {
 
   static final RegExp _htmlCommentRe = RegExp(r'<!--[\s\S]*?-->');
 
+  /// 清理 ST 美化正则生成的 <style>/<script>/<svg> 网页代码块（含被截断未闭合的样式块）
+  static final RegExp _htmlNoiseBlockRe = RegExp(
+    r'<(style|script|svg)\b[^>]*>[\s\S]*?</\1\s*>',
+    caseSensitive: false,
+  );
+  static final RegExp _unclosedStyleBlockRe = RegExp(
+    r'<(?:style|script)\b[^>]*>[\s\S]*?(?=<(?:details|summary|now_plot|content|story|text|正文)\b|$)',
+    caseSensitive: false,
+  );
+  static final RegExp _htmlWrapperTagRe = RegExp(
+    r'</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|small|label|hr|img|now_plot|plot|content|story|body_text|正文)\b[^>]*>',
+    caseSensitive: false,
+  );
+  static final RegExp _multiBlankLineRe = RegExp(r'\n{3,}');
+
   /// 匹配 <details>...</details> 或常见预设/角色卡折叠标签块
   static final RegExp _collapsibleBlockRe = RegExp(
     r'<details\b[^>]*>([\s\S]*?)</details>|'
@@ -71,7 +86,16 @@ class RichRpText extends StatelessWidget {
   }
 
   List<_RpSegment> _parseSegments(String rawInput) {
-    final cleaned = rawInput.replaceAll(_htmlCommentRe, '');
+    var cleaned = rawInput
+        .replaceAll(_htmlCommentRe, '')
+        .replaceAll(_htmlNoiseBlockRe, '');
+    if (RegExp(r'<(?:style|script)\b', caseSensitive: false).hasMatch(cleaned)) {
+      cleaned = cleaned.replaceAll(_unclosedStyleBlockRe, '');
+    }
+    cleaned = cleaned
+        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+        .replaceAll(_htmlWrapperTagRe, '')
+        .replaceAll(_multiBlankLineRe, '\n\n');
     final segments = <_RpSegment>[];
     var cursor = 0;
 

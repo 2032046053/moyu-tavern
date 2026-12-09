@@ -230,3 +230,31 @@ def test_parse_standalone_regex_json_formats():
         {"scriptName": "规则B", "findRegex": "/B/g", "replaceString": ""},
     ])
     assert len(parse_imported_regex_json(batch)) == 2
+
+
+def test_long_css_beautify_regex_not_truncated_and_style_stripped():
+    from app.engine.macro_and_status import apply_regex_scripts
+    from app.engine.preset_engine import parse_imported_regex_json
+
+    long_css = ".stthink{color:red;}" * 300  # 6000 字符，远超旧 4000 截断上限
+    template = (
+        f'<div class="stthink-root"><style>{long_css}</style>'
+        '<details class="stthink"><summary>思维链</summary>$1</details></div>'
+    )
+    raw = json.dumps({
+        "scriptName": "思考美化",
+        "findRegex": "/<thinking>([\\s\\S]*?)<\\/thinking>/g",
+        "replaceString": template,
+        "placement": [2],
+    })
+    scripts = parse_imported_regex_json(raw)
+    assert "</details>" in scripts[0]["replaceString"]
+
+    output = apply_regex_scripts(
+        "<thinking>内部推演</thinking><now_plot>她轻声笑了笑。</now_plot>",
+        scripts,
+    )
+    assert "<style>" not in output and ".stthink{" not in output
+    assert "<div" not in output and "<now_plot>" not in output
+    assert "<details" in output and "内部推演" in output
+    assert "她轻声笑了笑。" in output

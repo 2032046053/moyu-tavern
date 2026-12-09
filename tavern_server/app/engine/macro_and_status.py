@@ -193,6 +193,30 @@ def clean_prompt_history(history, keep_recent=4, filters=()):
 _JS_REPL_RE = re.compile(r"\$(\d{1,2}|&|<[A-Za-z_]\w*>)")
 _PATTERN_TAG_RE = re.compile(r"<([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)>")
 _CLOSING_TAG_RE = re.compile(r"<\\?/([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)>")
+_HTML_NOISE_BLOCK_RE = re.compile(r"<(style|script|svg)\b[^>]*>[\s\S]*?</\1\s*>", re.IGNORECASE)
+_UNCLOSED_STYLE_RE = re.compile(
+    r"<(style|script)\b[^>]*>[\s\S]*?(?=<(?:details|summary|now_plot|content|story|text|正文)\b|$)",
+    re.IGNORECASE,
+)
+_HTML_WRAPPER_TAG_RE = re.compile(
+    r"</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|i|b|u|em|strong|small|label|hr|img|now_plot|plot|content|story|body_text|正文)\b[^>]*>",
+    re.IGNORECASE,
+)
+_BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_MULTI_BLANK_LINE_RE = re.compile(r"\n{3,}")
+
+
+def strip_web_markup_for_display(text: str) -> str:
+    """清理 ST 网页美化正则产出的 <style>/<script>/<svg> 与外壳 HTML 标签，保留 <details>/<summary> 折叠块与纯净正文。"""
+    if not text or "<" not in text:
+        return text
+    cleaned = _HTML_NOISE_BLOCK_RE.sub("", text)
+    if re.search(r"<(?:style|script)\b", cleaned, re.IGNORECASE):
+        cleaned = _UNCLOSED_STYLE_RE.sub("", cleaned)
+    cleaned = _BR_TAG_RE.sub("\n", cleaned)
+    cleaned = _HTML_WRAPPER_TAG_RE.sub("", cleaned)
+    cleaned = _MULTI_BLANK_LINE_RE.sub("\n\n", cleaned)
+    return cleaned.strip()
 
 
 def extract_card_regex_scripts(raw_card_json: str) -> list:
@@ -309,6 +333,8 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                     re.search(rf"</{re.escape(t)}\s*>", text, re.IGNORECASE) for t in close_tags
                 ):
                     text = ""
+    if not for_prompt:
+        text = strip_web_markup_for_display(text)
     return text.strip()
 
 
