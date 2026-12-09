@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -528,42 +529,101 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
           )
         else
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(18, 0, 18, 28),
-            sliver: SliverList.separated(
-              addAutomaticKeepAlives: false,
-              itemCount: books.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 14),
-              itemBuilder: (context, index) {
-                final book = books[index];
-                final isOwned = libState.isDownloaded(userId, book.id);
-                return _WorldbookCardItem(
-                  book: book,
-                  isOwned: isOwned,
-                  blur: prefs.glassBlur,
-                  onTapDetail: () =>
-                      _showBookDetailSheet(context, book, userId, isOwned),
-                  onDownload: () async {
-                    final messenger = ScaffoldMessenger.of(context);
-                    final res = await ref
-                        .read(worldbookLibraryProvider.notifier)
-                        .downloadToAccount(
-                          userId: userId,
-                          bookId: book.id,
-                        );
-                    messenger.showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          res.addedCharacter
-                              ? '免费获取成功！配套新角色「${res.characterName}」已同步加入首页书架'
-                              : '《${book.title}》已免费收入你的账号',
-                        ),
-                        duration: const Duration(seconds: 2),
-                      ),
-                    );
-                  },
-                );
-              },
+            padding: EdgeInsets.fromLTRB(
+              isDesktopTavernLayout(context) ? 4 : 18,
+              0,
+              isDesktopTavernLayout(context) ? 4 : 18,
+              28,
             ),
+            sliver: isDesktopTavernLayout(context)
+                ? SliverLayoutBuilder(
+                    builder: (ctx, sliverConstraints) {
+                      final w = sliverConstraints.crossAxisExtent;
+                      final cols = w >= 1060 ? 3 : 2;
+                      return SliverGrid(
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: cols,
+                          mainAxisSpacing: 16,
+                          crossAxisSpacing: 16,
+                          mainAxisExtent: 184,
+                        ),
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) {
+                            final book = books[index];
+                            final isOwned =
+                                libState.isDownloaded(userId, book.id);
+                            return _WorldbookCardItem(
+                              book: book,
+                              isOwned: isOwned,
+                              blur: prefs.glassBlur,
+                              onTapDetail: () => _showBookDetailSheet(
+                                context,
+                                book,
+                                userId,
+                                isOwned,
+                              ),
+                              onDownload: () async {
+                                final messenger =
+                                    ScaffoldMessenger.of(context);
+                                final res = await ref
+                                    .read(worldbookLibraryProvider.notifier)
+                                    .downloadToAccount(
+                                      userId: userId,
+                                      bookId: book.id,
+                                    );
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      res.addedCharacter
+                                          ? '免费获取成功！配套新角色「${res.characterName}」已同步加入首页书架'
+                                          : '《${book.title}》已免费收入你的账号',
+                                    ),
+                                    duration: const Duration(seconds: 2),
+                                  ),
+                                );
+                              },
+                            );
+                          },
+                          childCount: books.length,
+                        ),
+                      );
+                    },
+                  )
+                : SliverList.separated(
+                    addAutomaticKeepAlives: false,
+                    itemCount: books.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 14),
+                    itemBuilder: (context, index) {
+                      final book = books[index];
+                      final isOwned = libState.isDownloaded(userId, book.id);
+                      return _WorldbookCardItem(
+                        book: book,
+                        isOwned: isOwned,
+                        blur: prefs.glassBlur,
+                        onTapDetail: () =>
+                            _showBookDetailSheet(context, book, userId, isOwned),
+                        onDownload: () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          final res = await ref
+                              .read(worldbookLibraryProvider.notifier)
+                              .downloadToAccount(
+                                userId: userId,
+                                bookId: book.id,
+                              );
+                          messenger.showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                res.addedCharacter
+                                    ? '免费获取成功！配套新角色「${res.characterName}」已同步加入首页书架'
+                                    : '《${book.title}》已免费收入你的账号',
+                              ),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
           ),
       ],
     );

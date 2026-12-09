@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
@@ -401,6 +402,111 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
                 (key: 'husband', label: '心动男神 ($husbandCount)'),
                 (key: 'girl', label: '少女/经典 ($girlCount)'),
               ];
+
+    final isDesktop = isDesktopTavernLayout(context);
+
+    if (isDesktop) {
+      return CustomScrollView(
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _CustomBackgroundBannerCard(
+                prefs: prefs,
+                onTapHome: () => showCustomBackgroundSheet(
+                  context,
+                  initialScope: CustomBackgroundScope.home,
+                ),
+                onTapDrawer: () => showCustomBackgroundSheet(
+                  context,
+                  initialScope: CustomBackgroundScope.drawerBanner,
+                ),
+                onTapChat: () => showCustomBackgroundSheet(
+                  context,
+                  initialScope: CustomBackgroundScope.globalChat,
+                ),
+                onSelectEffectLevel: (lv) {
+                  HapticFeedback.selectionClick();
+                  prefsNotifier.setEffectLevel(lv);
+                },
+                onToggleBreathing: () {
+                  HapticFeedback.selectionClick();
+                  prefsNotifier.setPortraitBreathing(!prefs.portraitBreathing);
+                },
+              ),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: SingleChildScrollView(
+                key: const Key('theme_category_filter_bar'),
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                child: Row(
+                  children: [
+                    for (var i = 0; i < categoryItems.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      TavernFilterPill(
+                        label: categoryItems[i].label,
+                        selected: activeCategory == categoryItems[i].key,
+                        accent: activeTokens.accent,
+                        onTap: () => setState(
+                          () => _manualCategory = categoryItems[i].key,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+          SliverLayoutBuilder(
+            builder: (ctx, sliverConstraints) {
+              final w = sliverConstraints.crossAxisExtent;
+              final cols = w >= 1060 ? 3 : 2;
+              return SliverPadding(
+                padding: const EdgeInsets.only(bottom: 24),
+                sliver: SliverGrid(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: cols,
+                    mainAxisSpacing: 16,
+                    crossAxisSpacing: 16,
+                    mainAxisExtent: 248,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                    (context, index) {
+                      final preset = filteredPresets[index];
+                      final isEquipped = prefs.preset == preset;
+                      final previewTokens = tokensForPreset(preset);
+                      return _GarbSkinCard(
+                        preset: preset,
+                        previewTokens: previewTokens,
+                        userAvatar: user?.avatarUrl,
+                        userNickname: user?.nickname ?? '旅人',
+                        isEquipped: isEquipped,
+                        effectLevel: prefs.effectLevel,
+                        blur: prefs.glassBlur,
+                        onPreview: () => _showThemeImmersivePreview(
+                          preset,
+                          userAvatar: user?.avatarUrl,
+                          userNickname: user?.nickname ?? '旅人',
+                        ),
+                        onEquip: () => _equipPreset(preset),
+                      );
+                    },
+                    childCount: filteredPresets.length,
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      );
+    }
 
     return ListView(
       physics: const BouncingScrollPhysics(

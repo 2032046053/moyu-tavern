@@ -28,10 +28,12 @@ class SessionControlDrawer extends ConsumerWidget {
     super.key,
     required this.character,
     this.live2dController,
+    this.embedded = false,
   });
 
   final CharacterCardModel character;
   final TavernLive2dController? live2dController;
+  final bool embedded;
 
   Future<void> _choosePersona(BuildContext context, String chatId) async {
     final api = TavernApiClient.instance;
@@ -487,20 +489,23 @@ class SessionControlDrawer extends ConsumerWidget {
     final tokenRatio =
         (session.contextTokensUsed / session.contextTokensLimit).clamp(0.0, 1.0);
 
-    return Drawer(
-      width: MediaQuery.sizeOf(context).width * 0.84,
-      backgroundColor: Colors.transparent,
-      elevation: 0,
-      child: GlassSurface(
-        blur: prefs.glassBlur + 6,
-        color: tokens.surfaceElevated.withOpacityCompat(0.94),
-        borderRadius: const BorderRadius.only(
-          topLeft: Radius.circular(26),
-          bottomLeft: Radius.circular(26),
-        ),
-        child: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 28),
+    final panel = GlassSurface(
+      blur: prefs.glassBlur + 6,
+      color: tokens.surfaceElevated.withOpacityCompat(embedded ? 0.82 : 0.94),
+      borderColor: embedded
+          ? character.accentColor.withOpacityCompat(0.30)
+          : tokens.glassBorder,
+      borderRadius: embedded
+          ? BorderRadius.circular(24)
+          : const BorderRadius.only(
+              topLeft: Radius.circular(26),
+              bottomLeft: Radius.circular(26),
+            ),
+      child: SafeArea(
+        top: !embedded,
+        bottom: !embedded,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 28),
             children: [
               // 顶部角色概要
               Row(
@@ -547,7 +552,7 @@ class SessionControlDrawer extends ConsumerWidget {
                         color: character.accentColor,
                       ),
                       onPressed: () {
-                        Navigator.pop(context);
+                        if (!embedded) Navigator.pop(context);
                         context.push('/create-tavern?edit=${character.id}');
                       },
                     ),
@@ -612,7 +617,7 @@ class SessionControlDrawer extends ConsumerWidget {
               InkWell(
                 borderRadius: BorderRadius.circular(13),
                 onTap: () {
-                  Navigator.pop(context);
+                  if (!embedded) Navigator.pop(context);
                   showCustomBackgroundSheet(
                     context,
                     characterId: character.id,
@@ -1009,7 +1014,7 @@ class SessionControlDrawer extends ConsumerWidget {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     onPressed: () {
-                      Navigator.pop(context);
+                      if (!embedded) Navigator.pop(context);
                       context.push(
                         '/presets?characterId=${character.id}&presetId=${session.presetId}',
                       );
@@ -1113,7 +1118,7 @@ class SessionControlDrawer extends ConsumerWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 6),
                     ),
                     onPressed: () async {
-                      Navigator.pop(context);
+                      if (!embedded) Navigator.pop(context);
                       await context.push(
                         '/import-worldbook?characterId=${character.id}',
                       );
@@ -1258,7 +1263,13 @@ class SessionControlDrawer extends ConsumerWidget {
             ],
           ),
         ),
-      ),
+      );
+    if (embedded) return panel;
+    return Drawer(
+      width: MediaQuery.sizeOf(context).width * 0.84,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      child: panel,
     );
   }
 }

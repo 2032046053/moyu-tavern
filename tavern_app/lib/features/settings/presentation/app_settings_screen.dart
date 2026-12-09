@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/android_update.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/portrait_cache.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
@@ -145,9 +146,10 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           style: TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700),
         ),
       ),
-      body: ListView(
-        physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
+      body: DesktopPageStageWrapper(
+        child: ListView(
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
         children: [
           if (supportsApkUpdate || supportsPortraitCache) ...[
             _SettingsGroupCard(
@@ -858,6 +860,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
             ],
           ),
         ],
+      ),
       ),
     );
   }

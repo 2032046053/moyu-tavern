@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -148,7 +149,8 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
           ),
         ],
       ),
-      body: user == null || user.isGuest
+      body: DesktopPageStageWrapper(
+        child: user == null || user.isGuest
           ? Center(
               child: Padding(
                 padding: const EdgeInsets.all(28),
@@ -605,6 +607,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                 ],
               ),
             ),
+      ),
     );
   }
 }

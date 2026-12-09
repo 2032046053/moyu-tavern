@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/portrait_backdrop.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -11,6 +12,7 @@ import '../../characters/domain/portrait_media.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
 import 'chat_controller.dart';
+import 'desktop_chat_stage.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
@@ -68,6 +70,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
 
     final activeChar = character;
+    // 电脑桌面端（宽屏 >= 960）自动启用三栏 Galgame 剧场聊天室（左立绘舞台 + 中剧情主幕 + 右常驻控制台）
+    // 手机端（含手机打开网页端与 Android App）默认保持原生 App 移动端全屏沉浸聊天布局
+    if (isDesktopTavernLayout(context)) {
+      return DesktopChatStage(
+        character: activeChar,
+        live2dController: _live2dController,
+      );
+    }
+
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
     final currentUser = ref.watch(authControllerProvider).user;

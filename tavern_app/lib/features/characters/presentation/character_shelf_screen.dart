@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/ios_pwa_install_guide.dart';
@@ -15,6 +16,7 @@ import '../../worldbook/presentation/worldbook_library_view.dart';
 import '../data/mock_character_repository.dart';
 import '../domain/character.dart';
 import '../domain/portrait_media.dart';
+import 'desktop_tavern_shell.dart';
 import 'widgets/portrait_import_sheet.dart';
 import 'widgets/qq_profile_drawer.dart';
 
@@ -223,6 +225,15 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // 电脑桌面端（宽屏 >= 960）进入华丽剧场版控制台；手机端（含手机打开网页端与 Android App）默认加载 App 移动端布局
+    if (isDesktopTavernLayout(context)) {
+      return DesktopTavernShell(
+        activeTabIndex: _activeTabIndex,
+        onSelectTab: (idx) => setState(() => _activeTabIndex = idx),
+        onShowCharacterActions: _showCharacterActions,
+      );
+    }
+
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
     final currentUser = ref.watch(authControllerProvider).user;
