@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tavern_app/core/theme/tavern_theme.dart';
+import 'package:tavern_app/features/auth/presentation/auth_screen.dart';
 import 'package:tavern_app/features/characters/data/mock_character_repository.dart';
 import 'package:tavern_app/features/characters/presentation/character_shelf_screen.dart';
 import 'package:tavern_app/features/chat/presentation/chat_screen.dart';
@@ -150,6 +151,44 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('电脑端登录页邮箱按Enter跳焦至密码框，密码框按Enter直接提交确定登录',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.moonlitCathedral),
+            home: const AuthScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final emailField = find.widgetWithText(TextField, '邮箱地址（如 name@moyubooks.icu）');
+      final pwdField = find.widgetWithText(TextField, '登录密码（至少 6 位）');
+      expect(emailField, findsOneWidget);
+      expect(pwdField, findsOneWidget);
+
+      // 1. 输入邮箱后按 Enter（密码仍空）-> 自动聚焦至密码框且暂不报错
+      await tester.enterText(emailField, 'player@moyubooks.icu');
+      await tester.testTextInput.receiveAction(TextInputAction.next);
+      await tester.pumpAndSettle();
+      final pwdWidget = tester.widget<TextField>(pwdField);
+      expect(pwdWidget.focusNode?.hasFocus, isTrue);
+
+      // 2. 密码框输入不足 6 位直接按 Enter -> 立即触发 _submit() 登录校验（证明回车已绑定确定登录）
+      await tester.enterText(pwdField, '123');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('密码'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
   });

@@ -78,7 +78,7 @@ Widget _buildFlexibleImage({
         fit: fit,
         alignment: alignment,
         opacity: opacity,
-        filterQuality: FilterQuality.medium,
+        filterQuality: FilterQuality.high,
         gaplessPlayback: true,
         errorBuilder: (_, __, ___) => fallback,
       );
@@ -99,7 +99,7 @@ Widget _buildFlexibleImage({
       fit: fit,
       alignment: alignment,
       opacity: opacity,
-      filterQuality: FilterQuality.medium,
+      filterQuality: FilterQuality.high,
       gaplessPlayback: true,
       errorBuilder: (_, __, ___) => fallback,
     );
@@ -117,7 +117,7 @@ Widget _buildFlexibleImage({
       fit: fit,
       alignment: alignment,
       opacity: opacity,
-      filterQuality: FilterQuality.medium,
+      filterQuality: FilterQuality.high,
       gaplessPlayback: true,
       errorBuilder: (_, __, ___) => fallback,
     );
@@ -134,6 +134,7 @@ Widget _buildFlexibleImage({
     fit: fit,
     alignment: alignment,
     opacity: opacity,
+    filterQuality: FilterQuality.high,
     gaplessPlayback: true,
     errorBuilder: (_, __, ___) => fallback,
   );

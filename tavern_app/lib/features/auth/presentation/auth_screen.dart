@@ -136,6 +136,12 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   final _confirmController = TextEditingController();
   final _totpController = TextEditingController();
 
+  final _nicknameFocus = FocusNode();
+  final _emailFocus = FocusNode();
+  final _passwordFocus = FocusNode();
+  final _confirmFocus = FocusNode();
+  final _totpFocus = FocusNode();
+
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
 
@@ -179,6 +185,11 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     _passwordController.dispose();
     _confirmController.dispose();
     _totpController.dispose();
+    _nicknameFocus.dispose();
+    _emailFocus.dispose();
+    _passwordFocus.dispose();
+    _confirmFocus.dispose();
+    _totpFocus.dispose();
     super.dispose();
   }
 
@@ -202,8 +213,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   }
 
   Future<void> _submit() async {
-    FocusScope.of(context).unfocus();
     final authState = ref.read(authControllerProvider);
+    if (authState.isSubmitting) return;
+    FocusScope.of(context).unfocus();
     final notifier = ref.read(authControllerProvider.notifier);
 
     if (authState.requires2fa) {
@@ -247,8 +259,29 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     final size = MediaQuery.sizeOf(context);
     final isWideWeb = size.width >= 920;
 
-    return Scaffold(
-      backgroundColor: const Color(0xFF0A0B14),
+    void handleGlobalEnter() {
+      if (authState.isSubmitting) return;
+      final primary = FocusManager.instance.primaryFocus;
+      final isInputFocused = primary == _nicknameFocus ||
+          primary == _emailFocus ||
+          primary == _passwordFocus ||
+          primary == _confirmFocus ||
+          primary == _totpFocus;
+      // 焦点已在输入框内时由 TextField.onSubmitted 精准处理跳焦/提交；焦点在页面其他区域时由全局回车直接提交登录
+      if (!isInputFocused) {
+        _submit();
+      }
+    }
+
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.enter): handleGlobalEnter,
+        const SingleActivator(LogicalKeyboardKey.numpadEnter): handleGlobalEnter,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: const Color(0xFF0A0B14),
       body: MouseRegion(
         onHover: isWideWeb && !_isWidgetTest
             ? (event) {
@@ -423,6 +456,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
           ],
         ),
       ),
+    ),
+    ),
     );
   }
 
@@ -995,9 +1030,12 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
               const SizedBox(height: 14),
               _CinemaTextField(
                 controller: _totpController,
+                focusNode: _totpFocus,
                 hintText: '6 位动态验证码 或 XXXX-XXXX 备用码',
                 prefixIcon: Icons.pin_outlined,
                 accent: accent,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _submit(),
               ),
             ] else ...[
               // 登录 / 注册切换滑槽
@@ -1047,9 +1085,12 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                           children: [
                             _CinemaTextField(
                               controller: _nicknameController,
+                              focusNode: _nicknameFocus,
                               hintText: '酒馆昵称（对话中 {{user}} 的称呼）',
                               prefixIcon: Icons.badge_outlined,
                               accent: accent,
+                              textInputAction: TextInputAction.next,
+                              onSubmitted: (_) => _emailFocus.requestFocus(),
                             ),
                             const SizedBox(height: 10),
                             Row(
@@ -1086,20 +1127,47 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
               // 邮箱输入
               _CinemaTextField(
                 controller: _emailController,
+                focusNode: _emailFocus,
                 hintText: '邮箱地址（如 name@moyubooks.icu）',
                 prefixIcon: Icons.alternate_email_rounded,
                 keyboardType: TextInputType.emailAddress,
                 accent: accent,
+                autofillHints: const [AutofillHints.email],
+                textInputAction: TextInputAction.next,
+                onSubmitted: (_) {
+                  if (!_isRegisterMode &&
+                      _passwordController.text.isNotEmpty) {
+                    _submit();
+                  } else {
+                    _passwordFocus.requestFocus();
+                  }
+                },
               ),
               const SizedBox(height: 11),
 
               // 密码输入
               _CinemaTextField(
                 controller: _passwordController,
+                focusNode: _passwordFocus,
                 hintText: '登录密码（至少 6 位）',
                 prefixIcon: Icons.lock_outline_rounded,
                 obscureText: _obscurePassword,
                 accent: accent,
+                autofillHints: [
+                  _isRegisterMode
+                      ? AutofillHints.newPassword
+                      : AutofillHints.password,
+                ],
+                textInputAction: _isRegisterMode
+                    ? TextInputAction.next
+                    : TextInputAction.done,
+                onSubmitted: (_) {
+                  if (_isRegisterMode) {
+                    _confirmFocus.requestFocus();
+                  } else {
+                    _submit();
+                  }
+                },
                 suffixIcon: IconButton(
                   icon: Icon(
                     _obscurePassword
@@ -1123,10 +1191,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                         padding: const EdgeInsets.only(top: 11),
                         child: _CinemaTextField(
                           controller: _confirmController,
+                          focusNode: _confirmFocus,
                           hintText: '再次确认密码',
                           prefixIcon: Icons.verified_user_outlined,
                           obscureText: _obscureConfirm,
                           accent: accent,
+                          autofillHints: const [AutofillHints.newPassword],
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => _submit(),
                           suffixIcon: IconButton(
                             icon: Icon(
                               _obscureConfirm
@@ -1892,8 +1964,12 @@ class _CinemaTextField extends StatefulWidget {
     required this.hintText,
     required this.prefixIcon,
     required this.accent,
+    this.focusNode,
     this.obscureText = false,
     this.keyboardType,
+    this.textInputAction,
+    this.onSubmitted,
+    this.autofillHints,
     this.suffixIcon,
   });
 
@@ -1901,8 +1977,12 @@ class _CinemaTextField extends StatefulWidget {
   final String hintText;
   final IconData prefixIcon;
   final Color accent;
+  final FocusNode? focusNode;
   final bool obscureText;
   final TextInputType? keyboardType;
+  final TextInputAction? textInputAction;
+  final ValueChanged<String>? onSubmitted;
+  final Iterable<String>? autofillHints;
   final Widget? suffixIcon;
 
   @override
@@ -1910,21 +1990,38 @@ class _CinemaTextField extends StatefulWidget {
 }
 
 class _CinemaTextFieldState extends State<_CinemaTextField> {
-  final FocusNode _focusNode = FocusNode();
+  FocusNode? _internalFocusNode;
   bool _focused = false;
+
+  FocusNode get _effectiveFocusNode =>
+      widget.focusNode ?? (_internalFocusNode ??= FocusNode());
+
+  void _onFocusChanged() {
+    if (!mounted) return;
+    setState(() => _focused = _effectiveFocusNode.hasFocus);
+  }
 
   @override
   void initState() {
     super.initState();
-    _focusNode.addListener(() {
-      if (!mounted) return;
-      setState(() => _focused = _focusNode.hasFocus);
-    });
+    _effectiveFocusNode.addListener(_onFocusChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CinemaTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      (oldWidget.focusNode ?? _internalFocusNode)
+          ?.removeListener(_onFocusChanged);
+      _effectiveFocusNode.addListener(_onFocusChanged);
+      _focused = _effectiveFocusNode.hasFocus;
+    }
   }
 
   @override
   void dispose() {
-    _focusNode.dispose();
+    (widget.focusNode ?? _internalFocusNode)?.removeListener(_onFocusChanged);
+    _internalFocusNode?.dispose();
     super.dispose();
   }
 
@@ -1951,10 +2048,13 @@ class _CinemaTextFieldState extends State<_CinemaTextField> {
             : null,
       ),
       child: TextField(
-        focusNode: _focusNode,
+        focusNode: _effectiveFocusNode,
         controller: widget.controller,
         obscureText: widget.obscureText,
         keyboardType: widget.keyboardType,
+        textInputAction: widget.textInputAction,
+        onSubmitted: widget.onSubmitted,
+        autofillHints: widget.autofillHints,
         style: const TextStyle(fontSize: 14, color: Colors.white),
         cursorColor: widget.accent,
         decoration: InputDecoration(

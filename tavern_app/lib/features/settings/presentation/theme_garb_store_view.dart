@@ -475,7 +475,7 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
                     crossAxisCount: cols,
                     mainAxisSpacing: 16,
                     crossAxisSpacing: 16,
-                    mainAxisExtent: 248,
+                    mainAxisExtent: 262,
                   ),
                   delegate: SliverChildBuilderDelegate(
                     (context, index) {
@@ -681,17 +681,19 @@ class _GarbSkinCard extends StatelessWidget {
               GestureDetector(
                 onTap: onPreview,
                 child: SizedBox(
-                  height: 170,
+                  height: isDesktopTavernLayout(context) ? 184 : 170,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
                       if (previewTokens.hasHomeHeroBanner)
                         TavernPortraitImage(
                           source: preset.bannerAsset,
-                          maxDecodeWidth: 1080,
+                          maxDecodeWidth: 1440,
                           alignment: preset.isScenicWallpaperTheme
                               ? const Alignment(0, -0.15)
-                              : const Alignment(0, -0.56),
+                              : (isDynamicBanner
+                                  ? const Alignment(0, -0.44)
+                                  : const Alignment(0, -0.52)),
                         )
                       else
                         DecoratedBox(
