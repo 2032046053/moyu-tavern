@@ -20,6 +20,7 @@ from app.api import tts_routes  # noqa: E402
 from app.core.database import Base, SessionLocal, engine, run_lightweight_migrations  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.entities import SiteSetting, User  # noqa: E402
+from app.services.llm_client import resolve_llm_credentials  # noqa: E402
 from app.services.seed_data import seed_defaults_if_empty  # noqa: E402
 
 
@@ -163,7 +164,42 @@ async def test_saved_llm_models_batch_toggle_multi_key_and_delete():
         finally:
             db.close()
 
-        # 5. 将剩余启用的两条全部关闭 -> 清空激活模型，避免误发请求
+        # 4.5 个人 Key 失效时一键切回全局保存兜底模型 -> 保留所有个人模型且底层回退站长全局配置
+        use_global = await client.post(
+            "/api/auth/llm-models/use-global",
+            headers=headers,
+        )
+        assert use_global.status_code == 200, use_global.text
+        u_global = use_global.json()["user"]
+        assert u_global["globalDefaultLlm"]["isActive"] is True
+        assert u_global["activeSavedLlmId"] == ""
+        assert u_global["customLlmModel"] == ""
+        assert u_global["customLlmBaseUrl"] == ""
+        # 个人保存的模型一条不少，原有启用状态完整保留
+        assert len(u_global["savedLlmModels"]) == 3
+        assert u_global["availableLlmModels"] == ["deepseek-chat", "deepseek-v3-pro"]
+        db = SessionLocal()
+        try:
+            db_user = db.get(User, user_id)
+            assert db_user is not None
+            g_url, g_key, g_model = resolve_llm_credentials(db_user)
+            assert g_model == u_global["globalDefaultLlm"]["model"]
+            assert g_url != "https://api.deepseek.com/v1" or db_user.custom_llm_base_url == ""
+            assert db_user.custom_llm_api_key == ""
+        finally:
+            db.close()
+
+        # 随时可以一键切回个人模型
+        back_personal = await client.patch(
+            f"/api/auth/llm-models/{id_chat}",
+            headers=headers,
+            json={"activate": True},
+        )
+        assert back_personal.status_code == 200, back_personal.text
+        assert back_personal.json()["user"]["globalDefaultLlm"]["isActive"] is False
+        assert back_personal.json()["user"]["customLlmModel"] == "deepseek-chat"
+
+        # 5. 将剩余启用的两条全部关闭 -> 清空激活模型并自动回退全局兜底，避免误发请求
         for mid in (id_chat, id_pro):
             r = await client.patch(
                 f"/api/auth/llm-models/{mid}",
@@ -174,7 +210,9 @@ async def test_saved_llm_models_batch_toggle_multi_key_and_delete():
         me = (await client.get("/api/auth/me", headers=headers)).json()["user"]
         assert me["availableLlmModels"] == []
         assert me["customLlmModel"] == ""
+        assert me["customLlmBaseUrl"] == ""
         assert me["activeSavedLlmId"] == ""
+        assert me["globalDefaultLlm"]["isActive"] is True
 
 
 @pytest.mark.asyncio
@@ -265,6 +303,24 @@ async def test_saved_tts_models_query_batch_toggle_and_fallback(monkeypatch):
             )
             assert act.status_code == 200, act.text
             assert act.json()["activeModel"] == "tts-1-hd"
+            # 免费的微软神经语音始终在 builtinTtsModels 中永久显示
+            builtins_now = act.json()["builtinTtsModels"]
+            assert any(b["id"] == "__edge_free__" for b in builtins_now)
+
+            # 3.5 个人配音 Key 失效时，无需关闭或删除个人模型，一键切回免费微软神经语音兜底
+            use_edge = await client.post(
+                "/api/tts/user-models/use-builtin",
+                headers=headers,
+                json={"target": "edge"},
+            )
+            assert use_edge.status_code == 200, use_edge.text
+            edge_data = use_edge.json()
+            assert edge_data["activeProvider"] == "edge"
+            assert edge_data["activeTtsModelId"] == "__edge_free__"
+            assert len(edge_data["savedTtsModels"]) == 2
+            assert all(x["enabled"] is True for x in edge_data["savedTtsModels"])
+            assert all(x["isActive"] is False for x in edge_data["savedTtsModels"])
+            assert next(b for b in edge_data["builtinTtsModels"] if b["id"] == "__edge_free__")["isActive"] is True
 
             # 4. 全部关闭 -> 自动回退免费微软神经语音（edge），但两条模型记录仍保留方便重新打开
             for tid in (id_first, id_second):

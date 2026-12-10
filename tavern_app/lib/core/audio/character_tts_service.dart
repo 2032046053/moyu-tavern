@@ -432,6 +432,73 @@ class SavedTtsModelItem {
   }
 }
 
+/// 系统永久内置/站长全局兜底配音模型条目（所有人永久显示、不可删除，个人 Key 失效时可一键切回）
+@immutable
+class BuiltinTtsModelItem {
+  const BuiltinTtsModelItem({
+    required this.id,
+    required this.target,
+    required this.label,
+    required this.provider,
+    required this.model,
+    this.badge = '免费永久兜底',
+    this.description = '',
+    this.isActive = false,
+  });
+
+  static const String freeEdgeId = '__edge_free__';
+  static const String officialId = '__official_default__';
+
+  static const BuiltinTtsModelItem freeEdgeDefault = BuiltinTtsModelItem(
+    id: freeEdgeId,
+    target: 'edge',
+    label: '微软神经语音（免费永久兜底）',
+    provider: 'edge',
+    model: 'edge-neural',
+    badge: '免费永久兜底',
+    description: '免 Key 开箱即用，支持 10 套二次元男女声线，个人配音 Key 失效时可一键切回保底',
+    isActive: true,
+  );
+
+  final String id;
+  final String target; // 'edge' | 'official'
+  final String label;
+  final String provider;
+  final String model;
+  final String badge;
+  final String description;
+  final bool isActive;
+
+  factory BuiltinTtsModelItem.fromJson(Map<String, dynamic> j) {
+    final target = (j['target'] ?? 'edge').toString().trim();
+    return BuiltinTtsModelItem(
+      id: (j['id'] ?? (target == 'official' ? officialId : freeEdgeId))
+          .toString()
+          .trim(),
+      target: target.isEmpty ? 'edge' : target,
+      label: (j['label'] ?? '微软神经语音（免费永久兜底）').toString().trim(),
+      provider: (j['provider'] ?? 'edge').toString().trim(),
+      model: (j['model'] ?? 'edge-neural').toString().trim(),
+      badge: (j['badge'] ?? '免费永久兜底').toString().trim(),
+      description: (j['description'] ?? '').toString().trim(),
+      isActive: j['isActive'] == true,
+    );
+  }
+
+  BuiltinTtsModelItem copyWith({bool? isActive}) {
+    return BuiltinTtsModelItem(
+      id: id,
+      target: target,
+      label: label,
+      provider: provider,
+      model: model,
+      badge: badge,
+      description: description,
+      isActive: isActive ?? this.isActive,
+    );
+  }
+}
+
 /// 全局角色有声演绎播放与配置状态
 @immutable
 class CharacterVoicePlaybackState {
@@ -455,6 +522,7 @@ class CharacterVoicePlaybackState {
     this.officialEngineProvider = 'edge',
     this.userTtsConfig = const UserTtsConfigSummary(),
     this.savedTtsModels = const [],
+    this.builtinTtsModels = const [BuiltinTtsModelItem.freeEdgeDefault],
     this.activeTtsModelId = '',
   });
 
@@ -477,12 +545,17 @@ class CharacterVoicePlaybackState {
   final String officialEngineProvider;
   final UserTtsConfigSummary userTtsConfig;
   final List<SavedTtsModelItem> savedTtsModels;
+  final List<BuiltinTtsModelItem> builtinTtsModels;
   final String activeTtsModelId;
 
   List<SavedTtsModelItem> get enabledSavedTtsModels =>
       savedTtsModels.where((m) => m.enabled).toList(growable: false);
 
   SavedTtsModelItem? get activeSavedTtsModel {
+    if (activeTtsModelId == BuiltinTtsModelItem.freeEdgeId ||
+        activeTtsModelId == BuiltinTtsModelItem.officialId) {
+      return null;
+    }
     for (final m in savedTtsModels) {
       if (m.enabled && (m.isActive || m.id == activeTtsModelId)) {
         return m;
@@ -534,6 +607,7 @@ class CharacterVoicePlaybackState {
     String? officialEngineProvider,
     UserTtsConfigSummary? userTtsConfig,
     List<SavedTtsModelItem>? savedTtsModels,
+    List<BuiltinTtsModelItem>? builtinTtsModels,
     String? activeTtsModelId,
   }) {
     return CharacterVoicePlaybackState(
@@ -561,6 +635,7 @@ class CharacterVoicePlaybackState {
           officialEngineProvider ?? this.officialEngineProvider,
       userTtsConfig: userTtsConfig ?? this.userTtsConfig,
       savedTtsModels: savedTtsModels ?? this.savedTtsModels,
+      builtinTtsModels: builtinTtsModels ?? this.builtinTtsModels,
       activeTtsModelId: activeTtsModelId ?? this.activeTtsModelId,
     );
   }
@@ -634,10 +709,22 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
             .where((e) => e.id.isNotEmpty && e.model.isNotEmpty)
             .toList()
         : state.savedTtsModels;
+    final rawBuiltins = res['builtinTtsModels'];
+    final activeProvider =
+        (res['activeProvider'] ?? state.activeEngineProvider).toString();
+    final parsedBuiltins = rawBuiltins is List && rawBuiltins.isNotEmpty
+        ? rawBuiltins
+            .whereType<Map<String, dynamic>>()
+            .map(BuiltinTtsModelItem.fromJson)
+            .toList()
+        : [
+            BuiltinTtsModelItem.freeEdgeDefault.copyWith(
+              isActive: activeProvider == 'edge',
+            ),
+          ];
     state = state.copyWith(
       presets: parsedPresets,
-      activeEngineProvider:
-          (res['activeProvider'] ?? state.activeEngineProvider).toString(),
+      activeEngineProvider: activeProvider,
       activeEngineModel:
           (res['activeModel'] ?? state.activeEngineModel).toString(),
       configSource: (res['configSource'] ?? state.configSource).toString(),
@@ -647,6 +734,7 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
           ? UserTtsConfigSummary.fromJson(rawUserCfg)
           : state.userTtsConfig,
       savedTtsModels: parsedSaved,
+      builtinTtsModels: parsedBuiltins,
       activeTtsModelId:
           (res['activeTtsModelId'] ?? state.activeTtsModelId).toString().trim(),
     );
@@ -730,8 +818,29 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
     String? preferredActiveId,
   }) {
     final enabledList = nextList.where((m) => m.enabled).toList();
-    SavedTtsModelItem? active;
     final targetId = preferredActiveId ?? state.activeTtsModelId;
+
+    if (targetId == BuiltinTtsModelItem.freeEdgeId ||
+        targetId == BuiltinTtsModelItem.officialId) {
+      final normalized =
+          nextList.map((m) => m.copyWith(isActive: false)).toList();
+      final nextBuiltins = state.builtinTtsModels
+          .map((b) => b.copyWith(isActive: b.id == targetId))
+          .toList();
+      final isEdge = targetId == BuiltinTtsModelItem.freeEdgeId;
+      state = state.copyWith(
+        savedTtsModels: normalized,
+        builtinTtsModels: nextBuiltins,
+        activeTtsModelId: targetId,
+        activeEngineProvider: isEdge ? 'edge' : state.officialEngineProvider,
+        activeEngineModel: 'edge-neural',
+        configSource: isEdge ? 'edge_free' : 'official',
+        userTtsConfig: const UserTtsConfigSummary(),
+      );
+      return;
+    }
+
+    SavedTtsModelItem? active;
     for (final m in enabledList) {
       if (m.id == targetId) {
         active = m;
@@ -746,10 +855,21 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
           ),
         )
         .toList();
+    final nextProvider = active?.provider ?? state.officialEngineProvider;
+    final nextBuiltins = state.builtinTtsModels
+        .map(
+          (b) => b.copyWith(
+            isActive: active == null &&
+                ((b.target == 'edge' && nextProvider == 'edge') ||
+                    (b.target == 'official' && nextProvider != 'edge')),
+          ),
+        )
+        .toList();
     state = state.copyWith(
       savedTtsModels: normalized,
+      builtinTtsModels: nextBuiltins,
       activeTtsModelId: active?.id ?? '',
-      activeEngineProvider: active?.provider ?? state.officialEngineProvider,
+      activeEngineProvider: nextProvider,
       activeEngineModel: active?.model ?? 'edge-neural',
       configSource: active != null ? 'user_custom' : 'edge_free',
       userTtsConfig: active != null
@@ -765,6 +885,33 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
             )
           : const UserTtsConfigSummary(),
     );
+  }
+
+  /// 一键切回内置免费微软神经语音或站长官方全局配音引擎（完整保留玩家已保存的个人配音模型）
+  Future<String?> useBuiltinTtsModel({String target = 'edge'}) async {
+    final cleanTarget = target == 'official' ? 'official' : 'edge';
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance.postJson(
+          '/api/tts/user-models/use-builtin',
+          {'target': cleanTarget},
+        );
+        _applyServerStatusPayload(res);
+        return null;
+      } on ApiException catch (e) {
+        return e.message;
+      } catch (e) {
+        return '切换内置配音兜底失败：$e';
+      }
+    }
+
+    _reconcileLocalSavedTts(
+      state.savedTtsModels,
+      preferredActiveId: cleanTarget == 'official'
+          ? BuiltinTtsModelItem.officialId
+          : BuiltinTtsModelItem.freeEdgeId,
+    );
+    return null;
   }
 
   /// 从服务器同步 10 套声线原型列表、当前有效 TTS 引擎状态与用户已保存的配音模型库

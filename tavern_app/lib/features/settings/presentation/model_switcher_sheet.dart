@@ -172,6 +172,35 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
     });
   }
 
+  Future<void> _selectGlobalDefaultModel(GlobalDefaultLlmInfo globalLlm) async {
+    if (widget.saveImmediately) {
+      final err =
+          await ref.read(authControllerProvider.notifier).useGlobalDefaultLlm();
+      if (!mounted) return;
+      if (err != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(err)),
+        );
+        return;
+      }
+      if (widget.characterId != null && widget.characterId!.isNotEmpty) {
+        await ref
+            .read(chatSessionProvider(widget.characterId!).notifier)
+            .refreshRemoteSession();
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已切换为全局保存模型兜底：${globalLlm.model}'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+    if (mounted) {
+      Navigator.of(context).pop(globalLlm.model);
+    }
+  }
+
   Future<void> _selectSavedModelItem(SavedLlmModelItem item) async {
     if (widget.saveImmediately) {
       final err = await ref
@@ -243,10 +272,13 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
         widget.saveImmediately &&
         widget.initialModels == null &&
         (user?.savedLlmModels.isNotEmpty ?? false);
+    final globalLlm = user?.globalDefaultLlm ?? GlobalDefaultLlmInfo.fallback;
     final activeModel = widget.currentModel ??
-        (user?.customLlmModel.isNotEmpty == true
-            ? user!.customLlmModel
-            : '');
+        (user?.llmChannelMode != 'official' && globalLlm.isActive
+            ? '${globalLlm.model}（全局兜底）'
+            : (user?.customLlmModel.isNotEmpty == true
+                ? user!.customLlmModel
+                : globalLlm.model));
     final q = _searchCtrl.text.trim().toLowerCase();
     final filteredSaved = q.isEmpty
         ? enabledSaved
@@ -356,7 +388,7 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                     ),
                   ),
                 ),
-              if (widget.saveImmediately && _officialModels.isNotEmpty)
+              if (widget.saveImmediately)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                   child: Column(
@@ -365,58 +397,95 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                       Row(
                         children: [
                           Text(
-                            '官方自带模型（余额 ¥${_walletBalance.toStringAsFixed(2)}）',
+                            '全局保存模型（永久兜底）',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
                               color: tokens.accent,
                             ),
                           ),
-                          const Spacer(),
-                          TextButton(
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          if (_officialModels.isNotEmpty) ...[
+                            const Spacer(),
+                            Text(
+                              '余额 ¥${_walletBalance.toStringAsFixed(2)}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: tokens.secondaryText,
+                              ),
                             ),
-                            onPressed: () {
-                              Navigator.pop(context);
-                              context.push('/wallet');
-                            },
-                            child: const Text(
-                              '去充值 / 兑换券',
-                              style: TextStyle(fontSize: 11.5),
+                            const SizedBox(width: 6),
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () {
+                                Navigator.pop(context);
+                                context.push('/wallet');
+                              },
+                              child: const Text(
+                                '去充值 / 兑换券',
+                                style: TextStyle(fontSize: 11.5),
+                              ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 6),
                       Wrap(
                         spacing: 6,
                         runSpacing: 6,
-                        children: _officialModels.map((om) {
-                          final id = (om['id'] ?? '').toString();
-                          final dName = (om['displayName'] ?? '').toString();
-                          final inP = (om['inputPricePerM'] as num?)?.toDouble() ?? 0;
-                          final isSelected =
-                              user?.llmChannelMode == 'official' &&
-                              user?.officialModelId == id;
-                          return ChoiceChip(
+                        children: [
+                          ChoiceChip(
+                            key: const Key('switcher_global_default_llm_chip'),
+                            avatar: Icon(
+                              Icons.shield_rounded,
+                              size: 15,
+                              color: globalLlm.isActive
+                                  ? tokens.accent
+                                  : tokens.secondaryText,
+                            ),
                             label: Text(
-                              '$dName (¥$inP/M)',
+                              '${globalLlm.model} · 全局兜底',
                               style: TextStyle(
                                 fontSize: 11.5,
-                                fontWeight: isSelected
+                                fontWeight: globalLlm.isActive
                                     ? FontWeight.w700
                                     : FontWeight.w500,
                               ),
                             ),
-                            selected: isSelected,
+                            selected: globalLlm.isActive,
                             visualDensity: VisualDensity.compact,
-                            onSelected: (_) => _selectOfficialModel(id, dName),
-                          );
-                        }).toList(),
+                            onSelected: (_) =>
+                                _selectGlobalDefaultModel(globalLlm),
+                          ),
+                          ..._officialModels.map((om) {
+                            final id = (om['id'] ?? '').toString();
+                            final dName = (om['displayName'] ?? '').toString();
+                            final inP =
+                                (om['inputPricePerM'] as num?)?.toDouble() ?? 0;
+                            final isSelected =
+                                user?.llmChannelMode == 'official' &&
+                                user?.officialModelId == id;
+                            return ChoiceChip(
+                              label: Text(
+                                '$dName (¥$inP/M)',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: isSelected
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                              selected: isSelected,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) =>
+                                  _selectOfficialModel(id, dName),
+                            );
+                          }),
+                        ],
                       ),
                       const Divider(height: 16),
                     ],
@@ -461,6 +530,7 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                         final item = filteredSaved[index];
                         final isSelected =
                             user?.llmChannelMode != 'official' &&
+                            !globalLlm.isActive &&
                             (item.isActive ||
                                 item.id == user?.activeSavedLlmId);
                         return ListTile(

@@ -94,8 +94,12 @@ def _normalize_saved_tts_item(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+BUILTIN_EDGE_TTS_ID = "__edge_free__"
+BUILTIN_OFFICIAL_TTS_ID = "__official_default__"
+
+
 def _load_user_tts_store(user: User) -> Dict[str, Any]:
-    """加载用户配音配置与独立保存的多个个人配音模型（100% 向下兼容旧版单条配置）。"""
+    """加载用户配音配置与独立保存的多个个人配音模型（100% 向下兼容旧版单条配置，并支持显式切回免费微软/全局官方兜底）。"""
     raw_str = getattr(user, "custom_tts_config_json", "") or "{}"
     parsed: Dict[str, Any] = {}
     try:
@@ -119,7 +123,11 @@ def _load_user_tts_store(user: User) -> Dict[str, Any]:
     legacy_enabled = bool(parsed.get("enabled", False))
 
     # 老数据兼容：若没有 savedModels 但之前开启过私有 TTS（或填了 API Key），自动投影为 1 条记录
-    if not saved_models and (legacy_enabled or legacy_norm.get("apiKey")):
+    if (
+        not saved_models
+        and active_id not in (BUILTIN_EDGE_TTS_ID, BUILTIN_OFFICIAL_TTS_ID)
+        and (legacy_enabled or legacy_norm.get("apiKey"))
+    ):
         if legacy_norm["provider"] != "edge" or legacy_enabled:
             migrated = _normalize_saved_tts_item(
                 {
@@ -135,12 +143,16 @@ def _load_user_tts_store(user: User) -> Dict[str, Any]:
                     active_id = migrated["id"]
 
     enabled_models = [x for x in saved_models if x.get("enabled", True)]
-    active_item = next((x for x in enabled_models if x["id"] == active_id), None)
-    if active_item is None and enabled_models:
-        active_item = enabled_models[0]
-        active_id = active_item["id"]
-    elif active_item is None:
-        active_id = ""
+    if active_id in (BUILTIN_EDGE_TTS_ID, BUILTIN_OFFICIAL_TTS_ID):
+        # 尊重用户显式切换到的内置免费微软神经语音或站长官方兜底，不自动抢回个人模型
+        active_item = None
+    else:
+        active_item = next((x for x in enabled_models if x["id"] == active_id), None)
+        if active_item is None and enabled_models:
+            active_item = enabled_models[0]
+            active_id = active_item["id"]
+        elif active_item is None:
+            active_id = ""
 
     return {
         "savedModels": saved_models,
@@ -159,6 +171,37 @@ def _persist_user_tts_store(
 ) -> Dict[str, Any]:
     trimmed = saved_models[:80]
     enabled_models = [x for x in trimmed if x.get("enabled", True)]
+
+    if preferred_active_id == BUILTIN_EDGE_TTS_ID:
+        payload = {
+            "enabled": True,
+            "provider": "edge",
+            "baseUrl": "",
+            "apiKey": "",
+            "model": "edge-neural",
+            "defaultVoice": "",
+            "fallbackToEdge": True,
+            "activeModelId": BUILTIN_EDGE_TTS_ID,
+            "savedModels": trimmed,
+        }
+        user.custom_tts_config_json = json.dumps(payload, ensure_ascii=False)
+        return _load_user_tts_store(user)
+
+    if preferred_active_id == BUILTIN_OFFICIAL_TTS_ID:
+        payload = {
+            "enabled": False,
+            "provider": "edge",
+            "baseUrl": "",
+            "apiKey": "",
+            "model": "",
+            "defaultVoice": "",
+            "fallbackToEdge": True,
+            "activeModelId": BUILTIN_OFFICIAL_TTS_ID,
+            "savedModels": trimmed,
+        }
+        user.custom_tts_config_json = json.dumps(payload, ensure_ascii=False)
+        return _load_user_tts_store(user)
+
     active_item = (
         next((x for x in enabled_models if x["id"] == preferred_active_id), None)
         if preferred_active_id
@@ -198,6 +241,12 @@ def _persist_user_tts_store(
 
 def _get_user_tts_config(user: User) -> Dict[str, Any]:
     store = _load_user_tts_store(user)
+    if store["activeModelId"] == BUILTIN_EDGE_TTS_ID:
+        forced_edge = normalize_tts_provider_config(
+            {"provider": "edge", "model": "edge-neural", "fallbackToEdge": True}
+        )
+        forced_edge["enabled"] = True
+        return forced_edge
     active_item = store["activeItem"]
     if active_item is not None:
         norm = normalize_tts_provider_config(active_item)
@@ -213,6 +262,8 @@ def _serialize_tts_status_payload(db: Session, user: User) -> Dict[str, Any]:
     store = _load_user_tts_store(user)
     user_cfg = _get_user_tts_config(user)
     effective_cfg, source = resolve_effective_tts_config(official_cfg, user_cfg)
+    if store["activeModelId"] == BUILTIN_EDGE_TTS_ID and effective_cfg["provider"] == "edge":
+        source = "edge_free"
     masked_user = mask_tts_config_for_client(user_cfg)
     masked_user["enabled"] = bool(user_cfg.get("enabled", False))
     active_id = store["activeModelId"]
@@ -224,6 +275,36 @@ def _serialize_tts_status_payload(db: Session, user: User) -> Dict[str, Any]:
         m["enabled"] = bool(item.get("enabled", True))
         m["isActive"] = bool(item.get("enabled", True) and item["id"] == active_id)
         masked_saved.append(m)
+
+    builtin_models: List[Dict[str, Any]] = [
+        {
+            "id": BUILTIN_EDGE_TTS_ID,
+            "target": "edge",
+            "label": "微软神经语音（免费永久兜底）",
+            "provider": "edge",
+            "model": "edge-neural",
+            "badge": "免费永久兜底",
+            "description": "免 Key 开箱即用，支持 10 套二次元男女声线，个人配音 Key 失效时可一键切回保底",
+            "isActive": effective_cfg["provider"] == "edge",
+        }
+    ]
+    if official_cfg.get("provider") != "edge" and official_cfg.get("apiKey"):
+        builtin_models.insert(
+            0,
+            {
+                "id": BUILTIN_OFFICIAL_TTS_ID,
+                "target": "official",
+                "label": "站长全局配音引擎（官方兜底）",
+                "provider": official_cfg["provider"],
+                "model": official_cfg.get("model") or official_cfg["provider"],
+                "badge": "全局官方兜底",
+                "description": "站长后台全局配置的情感演艺配音模型，所有人永久可用",
+                "isActive": (
+                    source == "official" and effective_cfg["provider"] != "edge"
+                ),
+            },
+        )
+
     return {
         "presets": list_voice_presets(),
         "activeProvider": effective_cfg["provider"],
@@ -232,6 +313,7 @@ def _serialize_tts_status_payload(db: Session, user: User) -> Dict[str, Any]:
         "officialProvider": official_cfg["provider"],
         "userConfig": masked_user,
         "savedTtsModels": masked_saved,
+        "builtinTtsModels": builtin_models,
         "activeTtsModelId": active_id,
     }
 
@@ -541,6 +623,33 @@ def batch_save_user_tts_models(
     payload["updatedCount"] = updated_count
     payload["savedCount"] = saved_count
     return payload
+
+
+class UseBuiltinTtsModelRequest(BaseModel):
+    target: str = Field(default="edge", pattern="^(edge|official)$")
+
+
+@router.post("/user-models/use-builtin")
+def use_builtin_tts_model(
+    req: UseBuiltinTtsModelRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """一键切换回内置免费微软神经语音或站长官方全局配音引擎（完整保留玩家已保存的个人配音模型）。"""
+    store = _load_user_tts_store(current_user)
+    preferred = (
+        BUILTIN_OFFICIAL_TTS_ID
+        if req.target == "official"
+        else BUILTIN_EDGE_TTS_ID
+    )
+    _persist_user_tts_store(
+        current_user,
+        list(store["savedModels"]),
+        preferred_active_id=preferred,
+    )
+    db.commit()
+    db.refresh(current_user)
+    return _serialize_tts_status_payload(db, current_user)
 
 
 @router.patch("/user-models/{item_id}")

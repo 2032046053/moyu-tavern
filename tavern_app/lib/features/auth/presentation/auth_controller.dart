@@ -112,6 +112,67 @@ class SavedLlmModelItem {
   }
 }
 
+/// 站长全局保存的兜底对话大模型信息（所有人永久显示、不可删除，个人 Key 失效时可一键切回兜底）
+@immutable
+class GlobalDefaultLlmInfo {
+  const GlobalDefaultLlmInfo({
+    this.id = '__global_default__',
+    this.label = '全局保存模型（永久兜底）',
+    this.model = 'deepseek-chat',
+    this.contextTokens = 131072,
+    this.configured = true,
+    this.isActive = false,
+  });
+
+  static const GlobalDefaultLlmInfo fallback = GlobalDefaultLlmInfo(
+    isActive: true,
+  );
+
+  final String id;
+  final String label;
+  final String model;
+  final int contextTokens;
+  final bool configured;
+  final bool isActive;
+
+  String get contextBadge => LlmModelOption.formatContextBadge(contextTokens);
+
+  factory GlobalDefaultLlmInfo.fromJson(
+    Map<String, dynamic>? j, {
+    bool fallbackActive = false,
+  }) {
+    if (j == null || j.isEmpty) {
+      return GlobalDefaultLlmInfo(isActive: fallbackActive);
+    }
+    final model = (j['model'] ?? 'deepseek-chat').toString().trim();
+    return GlobalDefaultLlmInfo(
+      id: (j['id'] ?? '__global_default__').toString().trim(),
+      label: (j['label'] ?? '全局保存模型（永久兜底）').toString().trim(),
+      model: model.isEmpty ? 'deepseek-chat' : model,
+      contextTokens: (j['contextTokens'] as num?)?.toInt() ?? 131072,
+      configured: j['configured'] != false,
+      isActive: j['isActive'] == true,
+    );
+  }
+
+  GlobalDefaultLlmInfo copyWith({
+    String? label,
+    String? model,
+    int? contextTokens,
+    bool? configured,
+    bool? isActive,
+  }) {
+    return GlobalDefaultLlmInfo(
+      id: id,
+      label: label ?? this.label,
+      model: model ?? this.model,
+      contextTokens: contextTokens ?? this.contextTokens,
+      configured: configured ?? this.configured,
+      isActive: isActive ?? this.isActive,
+    );
+  }
+}
+
 /// 当前登录用户与玩家人设（{{user}}）信息
 @immutable
 class TavernUser {
@@ -131,6 +192,7 @@ class TavernUser {
     this.availableLlmModels = const [],
     this.savedLlmModels = const [],
     this.activeSavedLlmId = '',
+    this.globalDefaultLlm = GlobalDefaultLlmInfo.fallback,
     this.walletBalance = 0.0,
     this.llmChannelMode = 'custom',
     this.officialModelId = '',
@@ -152,6 +214,7 @@ class TavernUser {
   final List<String> availableLlmModels;
   final List<SavedLlmModelItem> savedLlmModels;
   final String activeSavedLlmId;
+  final GlobalDefaultLlmInfo globalDefaultLlm;
   final double walletBalance;
   final String llmChannelMode;
   final String officialModelId;
@@ -161,6 +224,7 @@ class TavernUser {
       savedLlmModels.where((m) => m.enabled).toList(growable: false);
 
   SavedLlmModelItem? get activeSavedLlmItem {
+    if (llmChannelMode == 'official' || globalDefaultLlm.isActive) return null;
     for (final m in savedLlmModels) {
       if (m.enabled && (m.isActive || m.id == activeSavedLlmId)) {
         return m;
@@ -186,6 +250,15 @@ class TavernUser {
             .where((e) => e.id.isNotEmpty && e.model.isNotEmpty)
             .toList()
         : const <SavedLlmModelItem>[];
+    final channelMode = (json['llmChannelMode'] ?? 'custom').toString();
+    final customModel = (json['customLlmModel'] ?? '').toString();
+    final hasCustom = json['hasCustomLlm'] == true;
+    final rawGlobal = json['globalDefaultLlm'];
+    final parsedGlobal = GlobalDefaultLlmInfo.fromJson(
+      rawGlobal is Map<String, dynamic> ? rawGlobal : null,
+      fallbackActive:
+          channelMode != 'official' && !hasCustom && customModel.trim().isEmpty,
+    );
     return TavernUser(
       id: (json['id'] ?? '').toString(),
       nickname: (json['nickname'] ?? '旅人').toString(),
@@ -197,14 +270,15 @@ class TavernUser {
       statusText: (json['statusText'] ?? '在线 · 墨屿酒馆').toString(),
       gender: (json['gender'] ?? '').toString().trim().toLowerCase(),
       isAdmin: json['isAdmin'] == true,
-      hasCustomLlm: json['hasCustomLlm'] == true,
+      hasCustomLlm: hasCustom,
       customLlmBaseUrl: (json['customLlmBaseUrl'] ?? '').toString(),
-      customLlmModel: (json['customLlmModel'] ?? '').toString(),
+      customLlmModel: customModel,
       availableLlmModels: parsedModels,
       savedLlmModels: parsedSaved,
       activeSavedLlmId: (json['activeSavedLlmId'] ?? '').toString().trim(),
+      globalDefaultLlm: parsedGlobal,
       walletBalance: (json['walletBalance'] as num?)?.toDouble() ?? 0.0,
-      llmChannelMode: (json['llmChannelMode'] ?? 'custom').toString(),
+      llmChannelMode: channelMode,
       officialModelId: (json['officialModelId'] ?? '').toString(),
       twoFactorEnabled: json['twoFactorEnabled'] == true,
     );
@@ -224,6 +298,7 @@ class TavernUser {
     List<String>? availableLlmModels,
     List<SavedLlmModelItem>? savedLlmModels,
     String? activeSavedLlmId,
+    GlobalDefaultLlmInfo? globalDefaultLlm,
     double? walletBalance,
     String? llmChannelMode,
     String? officialModelId,
@@ -245,6 +320,7 @@ class TavernUser {
       availableLlmModels: availableLlmModels ?? this.availableLlmModels,
       savedLlmModels: savedLlmModels ?? this.savedLlmModels,
       activeSavedLlmId: activeSavedLlmId ?? this.activeSavedLlmId,
+      globalDefaultLlm: globalDefaultLlm ?? this.globalDefaultLlm,
       walletBalance: walletBalance ?? this.walletBalance,
       llmChannelMode: llmChannelMode ?? this.llmChannelMode,
       officialModelId: officialModelId ?? this.officialModelId,
@@ -814,6 +890,8 @@ class AuthController extends Notifier<AuthState> {
     return k.isEmpty ? '' : '已配置';
   }
 
+  static const String globalDefaultLlmId = '__global_default__';
+
   TavernUser _reconcileLocalSavedLlm(
     TavernUser current,
     List<SavedLlmModelItem> nextList, {
@@ -821,8 +899,27 @@ class AuthController extends Notifier<AuthState> {
     bool forceCustomChannel = false,
   }) {
     final enabledList = nextList.where((m) => m.enabled).toList();
+    final targetId = preferredActiveId ??
+        (current.globalDefaultLlm.isActive
+            ? globalDefaultLlmId
+            : current.activeSavedLlmId);
+
+    if (targetId == globalDefaultLlmId) {
+      final normalized =
+          nextList.map((m) => m.copyWith(isActive: false)).toList();
+      return current.copyWith(
+        savedLlmModels: normalized,
+        activeSavedLlmId: '',
+        hasCustomLlm: false,
+        customLlmBaseUrl: '',
+        customLlmModel: '',
+        availableLlmModels: enabledList.map((e) => e.model).toSet().toList(),
+        globalDefaultLlm: current.globalDefaultLlm.copyWith(isActive: true),
+        llmChannelMode: forceCustomChannel ? 'custom' : current.llmChannelMode,
+      );
+    }
+
     SavedLlmModelItem? active;
-    final targetId = preferredActiveId ?? current.activeSavedLlmId;
     for (final m in enabledList) {
       if (m.id == targetId) {
         active = m;
@@ -837,17 +934,52 @@ class AuthController extends Notifier<AuthState> {
           ),
         )
         .toList();
+    final nextChannel = forceCustomChannel && active != null
+        ? 'custom'
+        : current.llmChannelMode;
     return current.copyWith(
       savedLlmModels: normalized,
       activeSavedLlmId: active?.id ?? '',
       hasCustomLlm: active != null && active.hasApiKey,
-      customLlmBaseUrl: active?.baseUrl ?? current.customLlmBaseUrl,
+      customLlmBaseUrl: active?.baseUrl ?? '',
       customLlmModel: active?.model ?? '',
       availableLlmModels: enabledList.map((e) => e.model).toSet().toList(),
-      llmChannelMode: forceCustomChannel && active != null
-          ? 'custom'
-          : current.llmChannelMode,
+      globalDefaultLlm: current.globalDefaultLlm.copyWith(
+        isActive: nextChannel != 'official' && active == null,
+      ),
+      llmChannelMode: nextChannel,
     );
+  }
+
+  /// 一键切换为站长全局保存的兜底对话大模型（个人保存的所有模型卡片与状态完整保留）
+  Future<String?> useGlobalDefaultLlm() async {
+    final current = state.user;
+    if (current == null) return '当前尚未登录';
+
+    if (!current.isGuest && TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance
+            .postJson('/api/auth/llm-models/use-global', {});
+        if (res['user'] is Map<String, dynamic>) {
+          state = state.copyWith(user: TavernUser.fromJson(res['user']));
+        }
+        return null;
+      } on ApiException catch (e) {
+        return e.message;
+      } catch (e) {
+        return '切换全局兜底模型失败：$e';
+      }
+    }
+
+    state = state.copyWith(
+      user: _reconcileLocalSavedLlm(
+        current,
+        current.savedLlmModels,
+        preferredActiveId: globalDefaultLlmId,
+        forceCustomChannel: true,
+      ),
+    );
+    return null;
   }
 
   /// 批量勾选保存 1~N 个喜欢的对话大模型（默认全部启用，支持多 Key 混存）

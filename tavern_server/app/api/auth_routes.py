@@ -175,6 +175,9 @@ def _load_saved_llm_models(user: User) -> List[dict]:
     return items
 
 
+GLOBAL_DEFAULT_LLM_ID = "__global_default__"
+
+
 def _sync_saved_llm_to_user(
     user: User,
     items: List[dict],
@@ -192,29 +195,39 @@ def _sync_saved_llm_to_user(
         if preferred_active_id is not None
         else (getattr(user, "active_saved_llm_id", "") or "")
     )
-    active_item = next(
-        (x for x in enabled_items if x["id"] == current_active_id),
-        None,
-    )
-    if active_item is None and enabled_items:
-        # 优先匹配当前 custom_llm_model 同名已启用项，否则顺延第一条已启用模型
-        active_item = next(
-            (x for x in enabled_items if x["model"] == (user.custom_llm_model or "").strip()),
-            enabled_items[0],
-        )
-
-    if active_item is not None:
-        user.active_saved_llm_id = active_item["id"]
-        user.custom_llm_base_url = active_item["baseUrl"]
-        user.custom_llm_api_key = active_item["apiKey"]
-        user.custom_llm_model = active_item["model"]
+    if current_active_id == GLOBAL_DEFAULT_LLM_ID:
+        # 玩家显式停留在站长全局默认兜底模型上：保留所有个人模型卡片不变，仅将当前槽位指向全局默认
+        user.active_saved_llm_id = GLOBAL_DEFAULT_LLM_ID
+        user.custom_llm_base_url = ""
+        user.custom_llm_api_key = ""
+        user.custom_llm_model = ""
         if force_custom_channel:
             user.llm_channel_mode = "custom"
     else:
-        user.active_saved_llm_id = ""
-        # 全部已保存模型都关闭或删除时，清空激活自定义模型避免误发请求
-        user.custom_llm_model = ""
-        user.custom_llm_api_key = ""
+        active_item = next(
+            (x for x in enabled_items if x["id"] == current_active_id),
+            None,
+        )
+        if active_item is None and enabled_items:
+            # 优先匹配当前 custom_llm_model 同名已启用项，否则顺延第一条已启用模型
+            active_item = next(
+                (x for x in enabled_items if x["model"] == (user.custom_llm_model or "").strip()),
+                enabled_items[0],
+            )
+
+        if active_item is not None:
+            user.active_saved_llm_id = active_item["id"]
+            user.custom_llm_base_url = active_item["baseUrl"]
+            user.custom_llm_api_key = active_item["apiKey"]
+            user.custom_llm_model = active_item["model"]
+            if force_custom_channel:
+                user.llm_channel_mode = "custom"
+        else:
+            user.active_saved_llm_id = ""
+            # 全部已保存模型都关闭或删除时，清空自定义槽位以安全回退至站长全局保存的默认兜底模型
+            user.custom_llm_base_url = ""
+            user.custom_llm_model = ""
+            user.custom_llm_api_key = ""
 
     # 同步可用模型清单为所有已启用模型（去重）
     seen = set()
@@ -229,16 +242,20 @@ def _sync_saved_llm_to_user(
 
 def _serialize_user(user: User) -> dict:
     saved_entries = _load_saved_llm_models(user)
-    active_saved_id = (getattr(user, "active_saved_llm_id", "") or "").strip()
+    raw_active_id = (getattr(user, "active_saved_llm_id", "") or "").strip()
     enabled_entries = [x for x in saved_entries if x.get("enabled", True)]
-    if active_saved_id and not any(x["id"] == active_saved_id for x in enabled_entries):
+    if raw_active_id == GLOBAL_DEFAULT_LLM_ID:
         active_saved_id = ""
-    if not active_saved_id and enabled_entries:
-        matched = next(
-            (x for x in enabled_entries if x["model"] == (user.custom_llm_model or "").strip()),
-            enabled_entries[0],
-        )
-        active_saved_id = matched["id"]
+    else:
+        active_saved_id = raw_active_id
+        if active_saved_id and not any(x["id"] == active_saved_id for x in enabled_entries):
+            active_saved_id = ""
+        if not active_saved_id and enabled_entries and (user.custom_llm_api_key or "").strip():
+            matched = next(
+                (x for x in enabled_entries if x["model"] == (user.custom_llm_model or "").strip()),
+                enabled_entries[0],
+            )
+            active_saved_id = matched["id"]
 
     has_explicit_saved_store = False
     try:
@@ -264,6 +281,7 @@ def _serialize_user(user: User) -> dict:
             raw_models = []
         available_models = [str(m) for m in raw_models if str(m).strip()]
 
+    channel_mode = user.llm_channel_mode or "custom"
     masked_saved = [
         {
             "id": x["id"],
@@ -274,10 +292,30 @@ def _serialize_user(user: User) -> dict:
             "hasApiKey": bool(x.get("apiKey", "")),
             "contextTokens": x["contextTokens"],
             "enabled": bool(x.get("enabled", True)),
-            "isActive": bool(x.get("enabled", True) and x["id"] == active_saved_id),
+            "isActive": bool(
+                channel_mode != "official"
+                and x.get("enabled", True)
+                and x["id"] == active_saved_id
+            ),
         }
         for x in saved_entries
     ]
+
+    settings = get_settings()
+    global_model_name = (settings.llm_model or "deepseek-chat").strip() or "deepseek-chat"
+    is_global_active = bool(
+        channel_mode != "official"
+        and not (user.custom_llm_api_key or "").strip()
+        and not (user.custom_llm_model or "").strip()
+    )
+    global_default_llm = {
+        "id": GLOBAL_DEFAULT_LLM_ID,
+        "label": "全局保存模型（永久兜底）",
+        "model": global_model_name,
+        "contextTokens": infer_model_context_tokens(global_model_name),
+        "configured": bool((settings.llm_api_key or "").strip()),
+        "isActive": is_global_active,
+    }
 
     return {
         "id": user.id,
@@ -295,8 +333,9 @@ def _serialize_user(user: User) -> dict:
         "availableLlmModels": available_models,
         "savedLlmModels": masked_saved,
         "activeSavedLlmId": active_saved_id,
+        "globalDefaultLlm": global_default_llm,
         "walletBalance": round(float(user.wallet_balance or 0.0), 4),
-        "llmChannelMode": user.llm_channel_mode or "custom",
+        "llmChannelMode": channel_mode,
         "officialModelId": user.official_model_id or "",
         "twoFactorEnabled": bool(user.totp_enabled),
     }
@@ -709,6 +748,24 @@ def batch_save_user_llm_models(
         "savedCount": saved_total,
         "user": _serialize_user(current_user),
     }
+
+
+@router.post("/llm-models/use-global")
+def use_global_default_llm(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """一键切换为全局保存的兜底对话大模型（个人已保存的模型卡片与开关状态均完整保留）。"""
+    saved_items = _load_saved_llm_models(current_user)
+    _sync_saved_llm_to_user(
+        current_user,
+        saved_items,
+        preferred_active_id=GLOBAL_DEFAULT_LLM_ID,
+        force_custom_channel=True,
+    )
+    db.commit()
+    db.refresh(current_user)
+    return {"user": _serialize_user(current_user)}
 
 
 @router.patch("/llm-models/{item_id}")

@@ -146,7 +146,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
     final ttsTotal = voiceState.savedTtsModels.length;
     final activeModelLabel = (user?.customLlmModel.isNotEmpty ?? false)
         ? user!.customLlmModel
-        : '暂未激活个人对话模型';
+        : '${user?.globalDefaultLlm.model ?? 'deepseek-chat'}（全局兜底）';
 
     return _SettingsGroupCard(
       title: '模型与语音接口中心（已独立为专属抽屉）',

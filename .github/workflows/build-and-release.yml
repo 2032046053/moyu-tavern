@@ -319,7 +319,8 @@ jobs:
           if [ "$BUILD_CLIENT" = "true" ]; then
             curl --fail --silent --show-error --retry 3 https://tavern.moyubooks.icu/api/app/android/latest > /tmp/android-release.json
             python -c 'import hashlib,json,pathlib; r=json.load(open("/tmp/android-release.json")); p=pathlib.Path("moyu-tavern-latest.apk"); assert r["build"] == int("${{ github.run_number }}"); assert r["size"] == p.stat().st_size; assert r["sha256"] == hashlib.file_digest(p.open("rb"), "sha256").hexdigest()'
-            curl --fail --silent --show-error --range 0-31 https://tavern.moyubooks.icu/downloads/moyu-tavern-latest.apk > /tmp/android-prefix
+            # Cloudflare 偶发忽略 Range 头返回 200 全量流，只截取前 32 字节校验 ZIP/APK 魔数与包头一致性即可避免误报
+            (curl --silent --show-error --max-time 30 --range 0-31 https://tavern.moyubooks.icu/downloads/moyu-tavern-latest.apk || true) | head -c 32 > /tmp/android-prefix
             python -c 'from pathlib import Path; assert Path("/tmp/android-prefix").read_bytes() == Path("moyu-tavern-latest.apk").read_bytes()[:32]'
           fi
           rm -f ~/.ssh/vps_key

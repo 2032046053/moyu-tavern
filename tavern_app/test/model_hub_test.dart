@@ -35,6 +35,9 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('desktop_model_hub_stage')), findsOneWidget);
       expect(find.text('模型与语音接口'), findsOneWidget);
+      // 全局保存兜底模型对所有人永久显示且不可删除
+      expect(find.byKey(const Key('global_default_llm_card')), findsOneWidget);
+      expect(find.text('全局保存的兜底模型（永久显示）'), findsOneWidget);
 
       // 输入 Key 并手动添加 3 个喜欢的对话模型（自动勾选）
       await tester.enterText(
@@ -60,7 +63,34 @@ void main() {
           container.read(authControllerProvider).user!.savedLlmModels;
       expect(savedAfterAdd.length, 3);
       expect(savedAfterAdd.every((m) => m.enabled), isTrue);
+      expect(
+        container.read(authControllerProvider).user!.globalDefaultLlm.isActive,
+        isFalse,
+      );
       expect(find.textContaining('我保存的对话大模型（3 / 3 启用）'), findsOneWidget);
+
+      // 个人 Key 失效时一键切换回永久显示的全局保存兜底模型，且不删除也不关闭个人模型
+      await tester.ensureVisible(
+        find.byKey(const Key('use_global_default_llm_btn')),
+      );
+      await tester.tap(find.byKey(const Key('use_global_default_llm_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        container.read(authControllerProvider).user!.globalDefaultLlm.isActive,
+        isTrue,
+      );
+      expect(
+        container.read(authControllerProvider).user!.savedLlmModels.length,
+        3,
+      );
+      expect(
+        container
+            .read(authControllerProvider)
+            .user!
+            .savedLlmModels
+            .every((m) => m.enabled),
+        isTrue,
+      );
 
       // 单独关闭第 2 个模型卡片
       final secondId = savedAfterAdd[1].id;
@@ -109,6 +139,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      // 免费的微软神经语音对所有人永久显示且不可删除
+      expect(find.byKey(const Key('builtin_tts_card_edge')), findsOneWidget);
+      expect(find.text('微软神经语音（免费永久兜底）'), findsOneWidget);
 
       // 在精选配音模型列表中勾选 2 个模型并批量保存
       await tester.enterText(
@@ -127,6 +160,9 @@ void main() {
       await tester.tap(find.byKey(const Key('tts_batch_save_btn')));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      // 免费的微软神经语音对所有人永久显示且不可删除
+      expect(find.byKey(const Key('builtin_tts_card_edge')), findsOneWidget);
+      expect(find.text('微软神经语音（免费永久兜底）'), findsOneWidget);
 
       final savedTts = container.read(characterVoiceProvider).savedTtsModels;
       expect(savedTts.length, 2);
@@ -136,7 +172,26 @@ void main() {
         contains('gpt-4o-mini-tts'),
       );
 
-      // 关闭全部 2 个配音模型开关 -> 自动回退内置微软神经语音
+      // 个人配音 Key 失效时，直接点击永久显示的免费微软神经语音卡片一键切回兜底（不删除不关个人模型）
+      await tester.ensureVisible(
+        find.byKey(const Key('use_builtin_tts_edge_btn')),
+      );
+      await tester.tap(find.byKey(const Key('use_builtin_tts_edge_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        container.read(characterVoiceProvider).activeEngineDisplayName,
+        contains('内置微软神经语音'),
+      );
+      expect(container.read(characterVoiceProvider).savedTtsModels.length, 2);
+      expect(
+        container
+            .read(characterVoiceProvider)
+            .savedTtsModels
+            .every((m) => m.enabled),
+        isTrue,
+      );
+
+      // 关闭全部 2 个配音模型开关 -> 仍稳定保持内置微软神经语音
       for (final item in savedTts) {
         final sw = find.byKey(Key('tts_switch_${item.id}'));
         await tester.ensureVisible(sw);

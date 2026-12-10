@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
+import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
 
@@ -68,6 +69,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
   String? _ttsQueryNotice;
   List<TtsModelQueryOption> _ttsCandidateModels = [];
   final Set<String> _ttsSelectedIds = {};
+  List<Map<String, dynamic>> _officialGlobalLlmModels = [];
 
   @override
   void initState() {
@@ -105,6 +107,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     Future.microtask(() async {
       await ref.read(authControllerProvider.notifier).refreshProfile();
       await ref.read(characterVoiceProvider.notifier).refreshEngineStatus();
+      await _loadOfficialGlobalLlmModels();
       if (!mounted) return;
       final refreshedUser = ref.read(authControllerProvider).user;
       final refreshedVoice = ref.read(characterVoiceProvider);
@@ -131,6 +134,84 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
         }
       }
     });
+  }
+
+  Future<void> _loadOfficialGlobalLlmModels() async {
+    if (!TavernApiClient.instance.hasToken) return;
+    try {
+      final res = await TavernApiClient.instance.getJson('/api/wallet/summary');
+      if (!mounted) return;
+      setState(() {
+        _officialGlobalLlmModels = (res['officialModels'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _activateGlobalDefaultLlm() async {
+    final err =
+        await ref.read(authControllerProvider.notifier).useGlobalDefaultLlm();
+    if (!mounted) return;
+    if (err != null) {
+      _showToast(err);
+      return;
+    }
+    final globalModel =
+        ref.read(authControllerProvider).user?.globalDefaultLlm.model ??
+            '全局兜底模型';
+    _showToast('已切换为全局保存模型兜底：$globalModel（你的个人模型均已保留）');
+  }
+
+  Future<void> _activateOfficialGlobalLlm(
+    String officialId,
+    String displayName,
+  ) async {
+    final err = await ref.read(authControllerProvider.notifier).selectLlmChannel(
+          channelMode: 'official',
+          officialModelId: officialId,
+        );
+    if (!mounted) return;
+    if (err != null) {
+      _showToast(err);
+      return;
+    }
+    _showToast('已切换为全局官方模型：$displayName');
+  }
+
+  Future<void> _activateBuiltinTts(BuiltinTtsModelItem item) async {
+    final err = await ref
+        .read(characterVoiceProvider.notifier)
+        .useBuiltinTtsModel(target: item.target);
+    if (!mounted) return;
+    if (err != null) {
+      _showToast(err);
+      return;
+    }
+    _showToast('已切换为${item.label}（你的个人配音模型均已保留）');
+  }
+
+  Future<void> _auditionBuiltinTts(BuiltinTtsModelItem item) async {
+    if (!item.isActive) {
+      final err = await ref
+          .read(characterVoiceProvider.notifier)
+          .useBuiltinTtsModel(target: item.target);
+      if (!mounted) return;
+      if (err != null) {
+        _showToast(err);
+        return;
+      }
+    }
+    final err = await ref.read(characterVoiceProvider.notifier).auditionVoice(
+          voiceConfig: const CharacterVoiceConfig(
+            voicePresetId: 'sakura_genki',
+          ),
+          sampleText: '「不用担心 Key 失效哦，免费的微软神经语音随时都在这里陪你继续这段故事！」',
+        );
+    if (!mounted) return;
+    if (err != null && err.isNotEmpty) {
+      _showToast(err);
+    }
   }
 
   @override
@@ -1059,72 +1140,338 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     );
   }
 
+  Widget _buildGlobalFallbackLlmCard(
+    TavernThemeTokens tokens,
+    GlobalDefaultLlmInfo globalLlm,
+  ) {
+    final active = globalLlm.isActive;
+    final cardBorder = active
+        ? tokens.accent.withOpacityCompat(0.82)
+        : tokens.accent.withOpacityCompat(0.32);
+    final cardBg = active
+        ? tokens.accent.withOpacityCompat(tokens.isDark ? 0.16 : 0.11)
+        : tokens.surfaceGlass.withOpacityCompat(tokens.isDark ? 0.56 : 0.80);
+
+    return Material(
+      key: const Key('global_default_llm_card'),
+      color: cardBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: cardBorder, width: active ? 1.35 : 1),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.shield_rounded,
+                  size: 18,
+                  color: tokens.accent,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    globalLlm.model,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _buildBadge(
+                  tokens,
+                  active ? '当前兜底使用中' : '全局永久兜底',
+                  fg: active ? tokens.accent : Colors.amber.shade400,
+                  bg: active
+                      ? tokens.accent.withOpacityCompat(0.18)
+                      : Colors.amber.withOpacityCompat(0.16),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '站长全局保存 · 所有人永久显示（不可删除）',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+                _buildBadge(
+                  tokens,
+                  globalLlm.contextBadge,
+                  fg: tokens.accent,
+                  bg: tokens.accent.withOpacityCompat(0.12),
+                ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Text(
+              '个人 API Key 失效、超额或限流时，可随时一键切回全局保存模型继续对话，不会删除你已保存的个人模型。',
+              style: TextStyle(
+                fontSize: 11.3,
+                height: 1.4,
+                color: tokens.secondaryText,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: active
+                        ? Text(
+                            '当前聊天室正由全局保存模型兜底运行',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.accent,
+                            ),
+                          )
+                        : OutlinedButton.icon(
+                            key: const Key('use_global_default_llm_btn'),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 5,
+                              ),
+                            ),
+                            onPressed: _activateGlobalDefaultLlm,
+                            icon: const Icon(Icons.shield_outlined, size: 15),
+                            label: const Text(
+                              '切换为全局兜底',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _buildBadge(
+                  tokens,
+                  '永久启用',
+                  fg: Colors.green.shade400,
+                  bg: Colors.green.withOpacityCompat(0.16),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOfficialGlobalLlmCard(
+    TavernThemeTokens tokens, {
+    required Map<String, dynamic> model,
+    required bool isCurrentActive,
+  }) {
+    final id = (model['id'] ?? '').toString();
+    final dName = (model['displayName'] ?? model['modelName'] ?? '官方模型')
+        .toString();
+    final rawModel = (model['modelName'] ?? '').toString();
+    final inP = (model['inputPricePerM'] as num?)?.toDouble() ?? 0.0;
+    final ctx = (model['contextLimitTokens'] as num?)?.toInt() ?? 131072;
+
+    return Material(
+      color: isCurrentActive
+          ? tokens.accent.withOpacityCompat(tokens.isDark ? 0.14 : 0.09)
+          : tokens.surfaceGlass.withOpacityCompat(tokens.isDark ? 0.50 : 0.74),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(15),
+        side: BorderSide(
+          color: isCurrentActive
+              ? tokens.accent.withOpacityCompat(0.75)
+              : tokens.glassBorder,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
+        child: Row(
+          children: [
+            Icon(
+              isCurrentActive
+                  ? Icons.check_circle_rounded
+                  : Icons.cloud_done_outlined,
+              size: 18,
+              color: isCurrentActive ? tokens.accent : tokens.secondaryAccent,
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    dName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '官方全局模型 · $rawModel · ¥${inP.toStringAsFixed(2)}/M · ${LlmModelOption.formatContextBadge(ctx)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (isCurrentActive)
+              _buildBadge(
+                tokens,
+                '当前使用',
+                fg: tokens.accent,
+                bg: tokens.accent.withOpacityCompat(0.18),
+              )
+            else
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                ),
+                onPressed: () => _activateOfficialGlobalLlm(id, dName),
+                child: const Text('设为当前', style: TextStyle(fontSize: 11.5)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSavedLlmListPanel(
     TavernThemeTokens tokens,
     TavernUser? user,
   ) {
     final savedModels = user?.savedLlmModels ?? const <SavedLlmModelItem>[];
     final enabledCount = savedModels.where((m) => m.enabled).length;
+    final globalLlm = user?.globalDefaultLlm ?? GlobalDefaultLlmInfo.fallback;
 
-    return _buildSectionPanel(
-      tokens,
-      title: '我保存的对话大模型（$enabledCount / ${savedModels.length} 启用）',
-      subtitle: '每条模型独立显示且默认启用，可随时切换当前使用、单独关闭或删除；关闭后自动从聊天室模型列表隐藏',
-      child: savedModels.isEmpty
-          ? Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 28),
-              decoration: BoxDecoration(
-                color: tokens.surfaceGlass.withOpacityCompat(0.42),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: tokens.glassBorder.withOpacityCompat(0.75),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildSectionPanel(
+          tokens,
+          title: '全局保存的兜底模型（永久显示）',
+          subtitle: '所有人永久可见、不可删除；当你的个人 Key 失效时可随时切换兜底',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildGlobalFallbackLlmCard(tokens, globalLlm),
+              if (_officialGlobalLlmModels.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                ..._officialGlobalLlmModels.map((om) {
+                  final omId = (om['id'] ?? '').toString();
+                  final active = user?.llmChannelMode == 'official' &&
+                      user?.officialModelId == omId;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _buildOfficialGlobalLlmCard(
+                      tokens,
+                      model: om,
+                      isCurrentActive: active,
+                    ),
+                  );
+                }),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        _buildSectionPanel(
+          tokens,
+          title: '我保存的对话大模型（$enabledCount / ${savedModels.length} 启用）',
+          subtitle: '每条个人模型独立显示且默认启用，可随时切换当前使用、单独关闭或删除；关闭后自动从聊天室模型列表隐藏',
+          child: savedModels.isEmpty
+              ? Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 24,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.surfaceGlass.withOpacityCompat(0.42),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: tokens.glassBorder.withOpacityCompat(0.75),
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      Icon(
+                        Icons.auto_awesome_outlined,
+                        size: 30,
+                        color: tokens.accent.withOpacityCompat(0.75),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '还没有保存个人对话大模型',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '当前已自动使用上方全局保存模型兜底。填入你自己的 API Key 并查询后，可勾选 1~多个喜欢的模型独立保存管理。',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 1.5,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : Column(
+                  children: savedModels.map((item) {
+                    final isCurrentActive =
+                        user?.llmChannelMode != 'official' &&
+                        !globalLlm.isActive &&
+                        item.enabled &&
+                        (item.isActive || item.id == user?.activeSavedLlmId);
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: _buildSavedLlmCard(
+                        tokens,
+                        item: item,
+                        isCurrentActive: isCurrentActive,
+                      ),
+                    );
+                  }).toList(),
                 ),
-              ),
-              child: Column(
-                children: [
-                  Icon(
-                    Icons.auto_awesome_outlined,
-                    size: 32,
-                    color: tokens.accent.withOpacityCompat(0.75),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '还没有保存的对话大模型',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: tokens.primaryText,
-                    ),
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    '填写你的 API 接口地址与 Key 后点击「查询该 Key 下的可用模型」，勾选 1~多个喜欢的模型保存即可独立管理。',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      height: 1.5,
-                      color: tokens.secondaryText,
-                    ),
-                  ),
-                ],
-              ),
-            )
-          : Column(
-              children: savedModels.map((item) {
-                final isCurrentActive =
-                    user?.llmChannelMode != 'official' &&
-                    item.enabled &&
-                    (item.isActive || item.id == user?.activeSavedLlmId);
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: _buildSavedLlmCard(
-                    tokens,
-                    item: item,
-                    isCurrentActive: isCurrentActive,
-                  ),
-                );
-              }).toList(),
-            ),
+        ),
+      ],
     );
   }
 
@@ -1694,105 +2041,267 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     );
   }
 
+  Widget _buildBuiltinTtsCard(
+    TavernThemeTokens tokens,
+    BuiltinTtsModelItem item,
+  ) {
+    final active = item.isActive;
+    final cardBorder = active
+        ? tokens.accent.withOpacityCompat(0.82)
+        : tokens.accent.withOpacityCompat(0.32);
+    final cardBg = active
+        ? tokens.accent.withOpacityCompat(tokens.isDark ? 0.16 : 0.11)
+        : tokens.surfaceGlass.withOpacityCompat(tokens.isDark ? 0.56 : 0.80);
+
+    return Material(
+      key: Key('builtin_tts_card_${item.target}'),
+      color: cardBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: cardBorder, width: active ? 1.35 : 1),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  item.target == 'edge'
+                      ? Icons.spatial_audio_off_rounded
+                      : Icons.shield_rounded,
+                  size: 18,
+                  color: tokens.accent,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    item.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _buildBadge(
+                  tokens,
+                  active ? '当前兜底使用中' : item.badge,
+                  fg: active ? tokens.accent : Colors.tealAccent.shade400,
+                  bg: active
+                      ? tokens.accent.withOpacityCompat(0.18)
+                      : Colors.teal.withOpacityCompat(0.16),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              item.description.isNotEmpty
+                  ? item.description
+                  : '永久显示、不可删除；个人配音 Key 失效时可一键切回免费保底，不删不改已保存的个人配音模型。',
+              style: TextStyle(
+                fontSize: 11.5,
+                height: 1.4,
+                color: tokens.secondaryText,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: active
+                        ? Text(
+                            '当前角色配音正由免费/全局兜底驱动',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.accent,
+                            ),
+                          )
+                        : OutlinedButton.icon(
+                            key: Key('use_builtin_tts_${item.target}_btn'),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 5,
+                              ),
+                            ),
+                            onPressed: () => _activateBuiltinTts(item),
+                            icon: const Icon(Icons.shield_outlined, size: 15),
+                            label: Text(
+                              item.target == 'edge' ? '切换免费微软兜底' : '切换全局官方兜底',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                  ),
+                ),
+                IconButton(
+                  key: Key('audition_builtin_tts_${item.target}_btn'),
+                  tooltip: '试听该兜底配音',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    Icons.play_circle_outline_rounded,
+                    size: 19,
+                    color: tokens.accent,
+                  ),
+                  onPressed: () => _auditionBuiltinTts(item),
+                ),
+                _buildBadge(
+                  tokens,
+                  '永久启用',
+                  fg: Colors.green.shade400,
+                  bg: Colors.green.withOpacityCompat(0.16),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSavedTtsListPanel(
     TavernThemeTokens tokens,
     CharacterVoicePlaybackState voice,
   ) {
     final savedModels = voice.savedTtsModels;
     final enabledCount = savedModels.where((m) => m.enabled).length;
+    final builtins = voice.builtinTtsModels.isNotEmpty
+        ? voice.builtinTtsModels
+        : const [BuiltinTtsModelItem.freeEdgeDefault];
 
-    return _buildSectionPanel(
-      tokens,
-      title: '我保存的配音大模型（$enabledCount / ${savedModels.length} 启用）',
-      subtitle: '每条配音模型独立保存且默认启用，全部关闭时自动回退站长官方或内置免费微软神经语音',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            decoration: BoxDecoration(
-              color: tokens.accent.withOpacityCompat(0.11),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: tokens.accent.withOpacityCompat(0.32),
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.graphic_eq_rounded,
-                  size: 17,
-                  color: tokens.accent,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '当前实际发声引擎：${voice.activeEngineDisplayName}',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: tokens.primaryText,
-                    ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildSectionPanel(
+          tokens,
+          title: '内置免费与全局兜底配音（永久显示）',
+          subtitle: '免费的微软神经语音对所有人永久显示且不可删除，个人配音 Key 失效时可一键切回',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: tokens.accent.withOpacityCompat(0.11),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: tokens.accent.withOpacityCompat(0.32),
                   ),
                 ),
-              ],
-            ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.graphic_eq_rounded,
+                      size: 17,
+                      color: tokens.accent,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '当前实际发声引擎：${voice.activeEngineDisplayName}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              ...builtins.map(
+                (b) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _buildBuiltinTtsCard(tokens, b),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 12),
-          if (savedModels.isEmpty)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 26),
-              decoration: BoxDecoration(
-                color: tokens.surfaceGlass.withOpacityCompat(0.42),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: tokens.glassBorder.withOpacityCompat(0.75),
-                ),
-              ),
-              child: Column(
-                children: [
-                  Icon(
-                    Icons.record_voice_over_outlined,
-                    size: 32,
-                    color: tokens.accent.withOpacityCompat(0.75),
+        ),
+        const SizedBox(height: 14),
+        _buildSectionPanel(
+          tokens,
+          title: '我保存的配音大模型（$enabledCount / ${savedModels.length} 启用）',
+          subtitle: '每条个人配音模型独立保存且默认启用，可随时开关、设为当前使用或删除',
+          child: savedModels.isEmpty
+              ? Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 22,
                   ),
-                  const SizedBox(height: 10),
-                  Text(
-                    '尚未保存个人私有配音模型',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: tokens.primaryText,
+                  decoration: BoxDecoration(
+                    color: tokens.surfaceGlass.withOpacityCompat(0.42),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: tokens.glassBorder.withOpacityCompat(0.75),
                     ),
                   ),
-                  const SizedBox(height: 5),
-                  Text(
-                    '默认已为你开启站长官方 / 内置免费微软神经语音。若想使用自己的 OpenAI TTS、Gemini 演艺配音或 Fish Audio，可在左侧查询并勾选保存。',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      height: 1.5,
-                      color: tokens.secondaryText,
-                    ),
+                  child: Column(
+                    children: [
+                      Icon(
+                        Icons.record_voice_over_outlined,
+                        size: 30,
+                        color: tokens.accent.withOpacityCompat(0.75),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '尚未保存个人私有配音模型',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '上方免费的微软神经语音已为你永久兜底开启。如需更丰富的演艺声线，可在左侧填入自己的 TTS Key 并勾选多个模型保存。',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12,
+                          height: 1.5,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            )
-          else
-            ...savedModels.map(
-              (item) => Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: _buildSavedTtsCard(
-                  tokens,
-                  item: item,
-                  isCurrentActive:
-                      item.enabled &&
-                      (item.isActive || item.id == voice.activeTtsModelId),
+                )
+              : Column(
+                  children: savedModels
+                      .map(
+                        (item) => Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: _buildSavedTtsCard(
+                            tokens,
+                            item: item,
+                            isCurrentActive:
+                                item.enabled &&
+                                voice.activeTtsModelId !=
+                                    BuiltinTtsModelItem.freeEdgeId &&
+                                voice.activeTtsModelId !=
+                                    BuiltinTtsModelItem.officialId &&
+                                (item.isActive ||
+                                    item.id == voice.activeTtsModelId),
+                          ),
+                        ),
+                      )
+                      .toList(),
                 ),
-              ),
-            ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
