@@ -1330,7 +1330,9 @@ class _DesktopThemePaletteDialogBodyState
     return TavernThemePreset.values.where((preset) {
       final t = tokensForPreset(preset);
       final isDynamic =
-          PortraitMediaTypeExt.inferFromUrl(preset.bannerAsset).isDynamic;
+          PortraitMediaTypeExt.inferFromUrl(preset.bannerAsset).isDynamic ||
+              PortraitMediaTypeExt.inferFromUrl(preset.wallpaperAsset)
+                  .isDynamic;
       return switch (_filter) {
         _WorkshopFilter.all => true,
         _WorkshopFilter.dynamicStage => isDynamic,

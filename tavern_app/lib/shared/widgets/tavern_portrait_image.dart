@@ -208,6 +208,14 @@ class TavernPortraitImage extends StatelessWidget {
       kOfficialStarlightPortraitPoster;
   static const String starlightOracleWidePoster = kOfficialStarlightWidePoster;
 
+  // 官方男生旗舰「星穹幻喵 · 异瞳星魅」原分辨率竖版 MP4 + 真 2K 16:9 横版背景
+  static const String astralNekoPortraitVideo =
+      kOfficialAstralNekoPortraitVideo;
+  static const String astralNekoPortraitPoster =
+      kOfficialAstralNekoPortraitPoster;
+  static const String astralNekoWideWallpaper =
+      kOfficialAstralNekoWideWallpaper;
+
   /// 将已升级为 2K 超清动态 WebP / 真 2K 横版 MP4 的历史内置资源路径自动迁移至新版破缓存路径
   static String normalizeBuiltInAsset(String raw) {
     final clean = raw.trim();
@@ -253,6 +261,16 @@ class TavernPortraitImage extends StatelessWidget {
         cleanPath == starlightOracleWidePoster ||
         cleanPath == kLegacyStarlightWidePoster) {
       return starlightOracleWidePoster;
+    }
+    if (cleanPath == astralNekoPortraitVideo ||
+        cleanPath.endsWith(astralNekoPortraitVideo) ||
+        cleanPath == kOfficialAstralNekoPortraitMobileVideo ||
+        cleanPath.endsWith(kOfficialAstralNekoPortraitMobileVideo) ||
+        cleanPath == astralNekoPortraitPoster) {
+      return astralNekoPortraitPoster;
+    }
+    if (cleanPath == astralNekoWideWallpaper) {
+      return astralNekoWideWallpaper;
     }
     return null;
   }
@@ -321,6 +339,7 @@ class TavernPortraitImage extends StatelessWidget {
 
   static const List<({String label, String assetPath})> builtInWallpapers = [
     (label: '星海圣殿', assetPath: starlightOracleWideVideo),
+    (label: '星穹幻喵', assetPath: astralNekoWideWallpaper),
     (label: '月夜彩窗', assetPath: moonlitTavernWallpaper),
     (label: '樱落花窗', assetPath: sakuraWindowWallpaper),
     (label: '晴空海道', assetPath: azureCrossingWallpaper),
@@ -333,6 +352,7 @@ class TavernPortraitImage extends StatelessWidget {
 
   static const List<({String label, String assetPath})> builtInPortraits = [
     (label: '星海圣咏·双版', assetPath: starlightOraclePortraitVideo),
+    (label: '星穹幻喵·双版', assetPath: astralNekoPortraitVideo),
     (label: '音律樱粉', assetPath: sakuraBannerAnimated),
     (label: '银曜执事', assetPath: silverButlerPortrait),
     (label: '绯夜公爵', assetPath: crimsonDukePortrait),
@@ -723,6 +743,10 @@ class TavernUserAvatar extends StatelessWidget {
     final (List<Color> ringColors, IconData badgeIcon) = switch (activeFrame) {
       AvatarFrameStyle.starlightOracle => (
           const [Color(0xFFF48FB1), Color(0xFFF5D08A), Color(0xFFC4B5FD)],
+          Icons.auto_awesome_rounded,
+        ),
+      AvatarFrameStyle.astralPrism => (
+          const [Color(0xFF4F75FF), Color(0xFFE048B8), Color(0xFFFFC857)],
           Icons.auto_awesome_rounded,
         ),
       AvatarFrameStyle.sakuraMusic => (

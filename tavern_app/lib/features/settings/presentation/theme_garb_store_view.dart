@@ -680,10 +680,16 @@ class _GarbSkinCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final currentTokens = context.tavernTokens;
     final bannerMediaType = PortraitMediaTypeExt.inferFromUrl(preset.bannerAsset);
-    final isDynamicBanner = bannerMediaType.isDynamic;
+    final wallMediaType =
+        PortraitMediaTypeExt.inferFromUrl(preset.wallpaperAsset);
+    final isDynamicBanner = bannerMediaType.isDynamic || wallMediaType.isDynamic;
     final dynamicBannerLabel =
-        bannerMediaType == PortraitMediaType.video ? '动态 MP4' : '动态 WebP';
-    final has1080pWall = preset.wallpaperAsset.startsWith('assets/wallpapers/');
+        (bannerMediaType == PortraitMediaType.video ||
+                wallMediaType == PortraitMediaType.video)
+            ? (preset.bannerAsset.contains('_2k') ? '动态 MP4 · 2K' : '动态 MP4')
+            : '动态 WebP';
+    final has1080pWall = preset.wallpaperAsset.startsWith('assets/wallpapers/') ||
+        preset.bannerAsset.startsWith('assets/wallpapers/');
 
     return RepaintBoundary(
       child: TavernPressScale(
@@ -730,8 +736,10 @@ class _GarbSkinCard extends StatelessWidget {
                             desktopWidth: 1080,
                           ),
                           alignment: preset.isScenicWallpaperTheme ||
+                                  preset.bannerAsset
+                                      .startsWith('assets/wallpapers/') ||
                                   bannerMediaType == PortraitMediaType.video
-                              ? const Alignment(0, -0.18)
+                              ? const Alignment(0, -0.22)
                               : (isDynamicBanner
                                   ? const Alignment(0, -0.44)
                                   : const Alignment(0, -0.52)),

@@ -58,6 +58,19 @@ void main() {
       expect(find.text('推门进入剧场'), findsOneWidget);
       expect(find.byKey(const Key('open_left_drawer_avatar')), findsNothing);
 
+      // 校验角色卡右上角「...」圆圈按钮紧贴卡片右缘（距离卡片右边 <= 12px，绝不偏移遮挡立绘头部）
+      final firstCharId = container.read(characterListProvider).first.id;
+      final moreBtnFinder = find.byKey(Key('desktop_card_more_$firstCharId'));
+      expect(moreBtnFinder, findsOneWidget);
+      final cardStackFinder = find.ancestor(
+        of: moreBtnFinder,
+        matching: find.byType(Stack),
+      ).first;
+      final cardRect = tester.getRect(cardStackFinder);
+      final btnRect = tester.getRect(moreBtnFinder);
+      expect(cardRect.right - btnRect.right, closeTo(8.0, 2.5));
+      expect(btnRect.top - cardRect.top, closeTo(8.0, 2.5));
+
       // 切换到「世界书库」多列网格，零溢出
       await tester.tap(find.text('世界书库'));
       await tester.pumpAndSettle();

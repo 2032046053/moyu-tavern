@@ -76,6 +76,22 @@ const List<_HeroScene> _kHeroScenes = [
     isDynamic: true,
   ),
   _HeroScene(
+    id: 'astral_neko',
+    tag: '2K 动态 MP4',
+    name: '星穹幻喵 · 异瞳星魅',
+    roleTitle: '星渊观测台 · 异瞳棱镜猫娘',
+    quote: '「异瞳星轨已经锁定你啦——伸出手，今夜这片星海的秘密都归你一个人哦♪」',
+    assetPath: TavernPortraitImage.astralNekoPortraitVideo,
+    wideAssetPath: TavernPortraitImage.astralNekoWideWallpaper,
+    avatarAsset: TavernPortraitImage.astralNekoPortraitPoster,
+    thumbAsset: TavernPortraitImage.astralNekoWideWallpaper,
+    accentColor: Color(0xFF8B6CFF),
+    secondaryColor: Color(0xFFFFC857),
+    effect: ThemeAmbientEffectType.stardust,
+    alignment: Alignment(0, -0.18),
+    isDynamic: true,
+  ),
+  _HeroScene(
     id: 'sakura_live',
     tag: '动态立绘',
     name: '星野 奏',
@@ -243,8 +259,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
         final idx = _kHeroScenes.indexWhere((s) => s.id == 'silver_butler');
         if (idx >= 0) _sceneIndex = idx; // 银曜执事 · 心动男神
       } else if (gender == 'male') {
-        final idx = _kHeroScenes.indexWhere((s) => s.id == 'starlight_oracle');
-        if (idx >= 0) _sceneIndex = idx; // 星海圣咏 · 动态 MP4
+        final idx = _kHeroScenes.indexWhere((s) => s.id == 'astral_neko');
+        if (idx >= 0) _sceneIndex = idx; // 星穹幻喵 · 男生旗舰动态 MP4 + 真 2K 横版
       }
     });
     _startAutoSlide();
@@ -800,7 +816,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                         ),
                         _FeaturePill(
                           icon: Icons.palette_rounded,
-                          label: '22 套二次元高定装扮',
+                          label: '23 套二次元高定装扮',
                           accent: scene.accentColor,
                         ),
                       ],

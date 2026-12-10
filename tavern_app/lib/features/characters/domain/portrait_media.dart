@@ -141,6 +141,16 @@ const String kOfficialStarlightWidePoster =
 const String kLegacyStarlightWidePoster =
     'assets/wallpapers/starlight_oracle_wide.jpg';
 
+/// 官方男生旗舰「星穹幻喵 · 异瞳星魅」双比例媒体常量（竖版无损原片 MP4 + 桌面真 2K 16:9 横版星穹大背景）
+const String kOfficialAstralNekoPortraitVideo =
+    '/official-media/astral_neko_portrait.mp4';
+const String kOfficialAstralNekoPortraitMobileVideo =
+    '/official-media/astral_neko_portrait_mobile.mp4';
+const String kOfficialAstralNekoPortraitPoster =
+    'assets/portraits/astral_neko_portrait.jpg';
+const String kOfficialAstralNekoWideWallpaper =
+    'assets/wallpapers/astral_neko_wide_2k.jpg';
+
 bool _matchesMediaSuffix(String? rawUrl, String suffix) {
   final clean = (rawUrl ?? '').trim().split('?').first.split('#').first;
   if (clean.isEmpty) return false;
@@ -158,18 +168,28 @@ String? inferPairedWideMediaUrl(String? rawUrl) {
       _matchesMediaSuffix(rawUrl, kLegacyStarlightWidePoster)) {
     return kOfficialStarlightWideVideo;
   }
+  if (_matchesMediaSuffix(rawUrl, kOfficialAstralNekoPortraitVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialAstralNekoPortraitMobileVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialAstralNekoPortraitPoster) ||
+      _matchesMediaSuffix(rawUrl, kOfficialAstralNekoWideWallpaper)) {
+    return kOfficialAstralNekoWideWallpaper;
+  }
   return null;
 }
 
 /// 若立绘属于官方双比例资源，自动推导其配对的真 2K 横版静态首帧封面
 String? inferPairedWidePosterUrl(String? rawUrl) {
-  if (inferPairedWideMediaUrl(rawUrl) == kOfficialStarlightWideVideo) {
+  final wide = inferPairedWideMediaUrl(rawUrl);
+  if (wide == kOfficialStarlightWideVideo) {
     return kOfficialStarlightWidePoster;
+  }
+  if (wide == kOfficialAstralNekoWideWallpaper) {
+    return kOfficialAstralNekoWideWallpaper;
   }
   return null;
 }
 
-/// 竖版立绘槽位防裁切纠偏：若误将官方横版视频填入竖版立绘槽位，自动映射为配对 9:16 正常竖版立绘
+/// 竖版立绘槽位防裁切纠偏：若误将官方横版背景填入竖版立绘槽位，自动映射为配对 9:16 正常竖版立绘
 String? inferPairedPortraitMediaUrl(String? rawUrl) {
   if (_matchesMediaSuffix(rawUrl, kOfficialStarlightWideVideo) ||
       _matchesMediaSuffix(rawUrl, kLegacyStarlightWideVideo) ||
@@ -177,15 +197,21 @@ String? inferPairedPortraitMediaUrl(String? rawUrl) {
       _matchesMediaSuffix(rawUrl, kLegacyStarlightWidePoster)) {
     return kOfficialStarlightPortraitVideo;
   }
+  if (_matchesMediaSuffix(rawUrl, kOfficialAstralNekoWideWallpaper)) {
+    return kOfficialAstralNekoPortraitVideo;
+  }
   return null;
 }
 
-/// 手机网页端轻流视频路由：将 9.3MB/22.5MB 的官方高清 MP4 自动切换为 2.0MB 540×960 轻流版，防止移动端解码 OOM
+/// 手机网页端轻流视频路由：将官方高清 MP4 自动切换为 ~2MB 540×960 轻流版，防止移动端解码 OOM（电脑与 App 保持原画质）
 String resolveMobileWebVideoVariant(String rawUrl) {
   if (_matchesMediaSuffix(rawUrl, kOfficialStarlightPortraitVideo) ||
       _matchesMediaSuffix(rawUrl, kOfficialStarlightWideVideo) ||
       _matchesMediaSuffix(rawUrl, kLegacyStarlightWideVideo)) {
     return kOfficialStarlightPortraitMobileVideo;
+  }
+  if (_matchesMediaSuffix(rawUrl, kOfficialAstralNekoPortraitVideo)) {
+    return kOfficialAstralNekoPortraitMobileVideo;
   }
   return rawUrl;
 }

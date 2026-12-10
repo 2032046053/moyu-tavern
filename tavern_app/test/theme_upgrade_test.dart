@@ -14,8 +14,8 @@ import 'package:tavern_app/shared/widgets/theme_ambient_effects.dart';
 
 void main() {
   group('App 端主题、8 系特效、立绘微呼吸与 1080P 壁纸全方位升级测试', () {
-    test('全部 22 套主题均映射完整壁纸、双端动态资源、特效、头像挂件与编号且无重复编号', () {
-      expect(TavernThemePreset.values.length, 22);
+    test('全部 23 套主题均映射完整壁纸、双端动态资源、特效、头像挂件与编号且无重复编号', () {
+      expect(TavernThemePreset.values.length, 23);
       final serials = <String>{};
       final usedEffects = <ThemeAmbientEffectType>{};
 
@@ -57,9 +57,38 @@ void main() {
         TavernPortraitImage.starlightOracleWidePoster,
       );
 
+      // 校验全新男生旗舰「星穹幻喵 · 异瞳星魅」原分辨率竖版 MP4 + 真 2K 16:9 横版背景双端映射
+      expect(TavernThemePreset.astralNeko.isHusbandTheme, isFalse);
+      expect(
+        TavernThemePreset.astralNeko.wallpaperAssetFor(isWide: true),
+        TavernPortraitImage.astralNekoWideWallpaper,
+      );
+      expect(
+        TavernThemePreset.astralNeko.wallpaperAssetFor(isWide: false),
+        TavernPortraitImage.astralNekoPortraitVideo,
+      );
+      expect(
+        TavernThemePreset.astralNeko.drawerBannerAsset,
+        TavernPortraitImage.astralNekoPortraitVideo,
+      );
+      expect(
+        TavernPortraitImage.staticPosterForBuiltInAsset(
+          TavernPortraitImage.astralNekoPortraitVideo,
+        ),
+        TavernPortraitImage.astralNekoPortraitPoster,
+      );
+      expect(
+        inferPairedWideMediaUrl(TavernPortraitImage.astralNekoPortraitVideo),
+        TavernPortraitImage.astralNekoWideWallpaper,
+      );
+      expect(
+        inferPairedPortraitMediaUrl(TavernPortraitImage.astralNekoWideWallpaper),
+        TavernPortraitImage.astralNekoPortraitVideo,
+      );
+
       // 确认全部 8 种电影级动态特效 + 极简无特效均已覆盖
       expect(usedEffects.length, ThemeAmbientEffectType.values.length);
-      expect(TavernPortraitImage.builtInWallpapers.length, 9);
+      expect(TavernPortraitImage.builtInWallpapers.length, 10);
     });
 
     testWidgets('特效强度档位与 2.5D 立绘微呼吸开关支持持久化与恢复', (WidgetTester tester) async {

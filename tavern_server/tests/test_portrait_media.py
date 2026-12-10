@@ -366,6 +366,8 @@ async def test_official_mp4_media_endpoints_support_range_streaming():
             "starlight_oracle_portrait_mobile.mp4",
             "starlight_oracle_wide_2k.mp4",
             "starlight_oracle_wide.mp4",
+            "astral_neko_portrait.mp4",
+            "astral_neko_portrait_mobile.mp4",
         ):
             url = f"/official-media/{fname}"
             r_head = await client.head(url)

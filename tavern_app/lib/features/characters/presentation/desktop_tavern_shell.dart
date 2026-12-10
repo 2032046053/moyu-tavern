@@ -1920,11 +1920,11 @@ class _DesktopCharacterPosterCardState
                   ),
                 ),
 
-                // 顶部来源 + 动态角标 + 更多操作按钮
+                // 顶部左侧来源 + 动态角标（为右上角更多按钮预留 40px 避让区）
                 Positioned(
-                  top: 10,
-                  left: 10,
-                  right: 10,
+                  top: 9,
+                  left: 9,
+                  right: 40,
                   child: Row(
                     children: [
                       Flexible(
@@ -1975,27 +1975,38 @@ class _DesktopCharacterPosterCardState
                           ),
                         ),
                       ],
-                      const Spacer(),
-                      GestureDetector(
-                        onTap: widget.onMoreTap,
-                        child: Container(
-                          width: 28,
-                          height: 28,
-                          decoration: BoxDecoration(
-                            color: Colors.black.withOpacityCompat(0.48),
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: Colors.white.withOpacityCompat(0.25),
-                            ),
-                          ),
-                          child: const Icon(
-                            Icons.more_horiz_rounded,
-                            size: 15.5,
-                            color: Colors.white,
+                    ],
+                  ),
+                ),
+
+                // 右上角贴边更多操作按钮（紧贴卡片右上角，不向中间偏移遮挡人物立绘）
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      key: Key('desktop_card_more_${c.id}'),
+                      onTap: widget.onMoreTap,
+                      child: Container(
+                        width: 26,
+                        height: 26,
+                        decoration: BoxDecoration(
+                          color: Colors.black
+                              .withOpacityCompat(_hovered ? 0.58 : 0.42),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.white
+                                .withOpacityCompat(_hovered ? 0.36 : 0.22),
                           ),
                         ),
+                        child: const Icon(
+                          Icons.more_horiz_rounded,
+                          size: 15,
+                          color: Colors.white,
+                        ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
 

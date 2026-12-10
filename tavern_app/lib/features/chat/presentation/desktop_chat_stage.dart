@@ -287,7 +287,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                       hasWideBackdrop: backdropLinkedFromCharacter ||
                           (resolvedBackdropUrl != null &&
                               resolvedBackdropUrl.isNotEmpty) ||
-                          prefs.preset == TavernThemePreset.starlightOracle,
+                          prefs.preset == TavernThemePreset.starlightOracle ||
+                          prefs.preset == TavernThemePreset.astralNeko,
                       live2dController: widget.live2dController,
                       onImportPortrait: () =>
                           _handleImportDynamicPortrait(activeChar),
