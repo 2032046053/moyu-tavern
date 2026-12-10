@@ -262,7 +262,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      // 1. 新建角色页官方立绘栏直接呈现「星海圣咏·双版」「星海圣殿·横」并可点选为 MP4 动态立绘
+      // 1. 新建角色页官方立绘栏直接呈现「星海圣咏·双版」（已移除冗余的旧横版项）并可点选为 MP4 动态立绘
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
@@ -273,14 +273,14 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('星海圣咏·双版'), findsOneWidget);
-      expect(find.text('星海圣殿·横'), findsOneWidget);
+      expect(find.text('星海圣殿·横'), findsNothing);
       await tester.tap(find.text('星海圣咏·双版'));
       await tester.pumpAndSettle();
       expect(find.text('循环 MP4'), findsWidgets);
       expect(tester.takeException(), isNull);
 
       // 2. 更换立绘弹窗提供「官方精选立绘图」快捷栏与「桌面端 16:9 横版大背景配对」卡片，
-      //    点选后自动将左侧主立绘归一为正常 9:16 竖版并配对绑定 16:9 横版大背景
+      //    点选「星海圣咏·双版」自动绑定正常 9:16 竖版立绘 + 真 2K 16:9 横版大背景
       PortraitImportResult? pickedResult;
       await tester.pumpWidget(
         ProviderScope(
@@ -310,8 +310,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('星海圣咏·双版'), findsOneWidget);
-      expect(find.text('星海圣殿·横'), findsOneWidget);
-      await tester.tap(find.text('星海圣殿·横'));
+      expect(find.text('星海圣殿·横'), findsNothing);
+      await tester.tap(find.text('星海圣咏·双版'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('确认应用立绘'));
       await tester.tap(find.text('确认应用立绘'));

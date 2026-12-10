@@ -574,8 +574,8 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
     final tokens = context.tavernTokens;
     final mq = MediaQuery.maybeOf(context);
     final decodeW = mq == null
-        ? 1440
-        : (mq.size.width * mq.devicePixelRatio).round().clamp(1080, 1920);
+        ? 1920
+        : (mq.size.width * mq.devicePixelRatio).round().clamp(1280, 2560);
 
     final cleanCustom = customBackgroundUrl?.trim();
     if (cleanCustom != null && cleanCustom.isNotEmpty) {

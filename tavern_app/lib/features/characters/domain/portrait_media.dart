@@ -125,14 +125,18 @@ bool isRenderableImageUrl(String? rawUrl) {
       type == PortraitMediaType.animatedImage;
 }
 
-/// 官方内置横竖双比例动态立绘常量（左侧/手机端自动竖版 9:16，桌面宽屏大背景自动联动横版 16:9）
+/// 官方内置横竖双比例动态立绘常量（左侧/手机端自动竖版 9:16，桌面宽屏大背景自动联动真 2K 横版 16:9）
 const String kOfficialStarlightPortraitVideo =
     '/official-media/starlight_oracle_portrait.mp4';
 const String kOfficialStarlightWideVideo =
+    '/official-media/starlight_oracle_wide_2k.mp4';
+const String kLegacyStarlightWideVideo =
     '/official-media/starlight_oracle_wide.mp4';
 const String kOfficialStarlightPortraitPoster =
     'assets/portraits/starlight_oracle_portrait.jpg';
 const String kOfficialStarlightWidePoster =
+    'assets/wallpapers/starlight_oracle_wide_2k.jpg';
+const String kLegacyStarlightWidePoster =
     'assets/wallpapers/starlight_oracle_wide.jpg';
 
 bool _matchesMediaSuffix(String? rawUrl, String suffix) {
@@ -141,18 +145,20 @@ bool _matchesMediaSuffix(String? rawUrl, String suffix) {
   return clean == suffix || clean.endsWith(suffix);
 }
 
-/// 若立绘属于官方双比例资源，自动推导其配对的桌面端 16:9 横版大背景地址
+/// 若立绘属于官方双比例资源，自动推导其配对的桌面端真 2K 16:9 横版大背景地址
 String? inferPairedWideMediaUrl(String? rawUrl) {
   if (_matchesMediaSuffix(rawUrl, kOfficialStarlightPortraitVideo) ||
       _matchesMediaSuffix(rawUrl, kOfficialStarlightWideVideo) ||
+      _matchesMediaSuffix(rawUrl, kLegacyStarlightWideVideo) ||
       _matchesMediaSuffix(rawUrl, kOfficialStarlightPortraitPoster) ||
-      _matchesMediaSuffix(rawUrl, kOfficialStarlightWidePoster)) {
+      _matchesMediaSuffix(rawUrl, kOfficialStarlightWidePoster) ||
+      _matchesMediaSuffix(rawUrl, kLegacyStarlightWidePoster)) {
     return kOfficialStarlightWideVideo;
   }
   return null;
 }
 
-/// 若立绘属于官方双比例资源，自动推导其配对的横版静态首帧封面
+/// 若立绘属于官方双比例资源，自动推导其配对的真 2K 横版静态首帧封面
 String? inferPairedWidePosterUrl(String? rawUrl) {
   if (inferPairedWideMediaUrl(rawUrl) == kOfficialStarlightWideVideo) {
     return kOfficialStarlightWidePoster;
@@ -163,7 +169,9 @@ String? inferPairedWidePosterUrl(String? rawUrl) {
 /// 竖版立绘槽位防裁切纠偏：若误将官方横版视频填入竖版立绘槽位，自动映射为配对 9:16 正常竖版立绘
 String? inferPairedPortraitMediaUrl(String? rawUrl) {
   if (_matchesMediaSuffix(rawUrl, kOfficialStarlightWideVideo) ||
-      _matchesMediaSuffix(rawUrl, kOfficialStarlightWidePoster)) {
+      _matchesMediaSuffix(rawUrl, kLegacyStarlightWideVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialStarlightWidePoster) ||
+      _matchesMediaSuffix(rawUrl, kLegacyStarlightWidePoster)) {
     return kOfficialStarlightPortraitVideo;
   }
   return null;

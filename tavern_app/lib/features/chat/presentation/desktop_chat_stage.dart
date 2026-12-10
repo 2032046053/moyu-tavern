@@ -747,7 +747,7 @@ class _DesktopPurePortraitShowcaseState
       enableVideo: true,
       enableLive2d: true,
       interactive: character.verticalPortraitMeta.interactive,
-      maxDecodeWidth: isDynamic ? null : 1920,
+      maxDecodeWidth: isDynamic ? null : 2560,
       live2dController: widget.live2dController,
       alignment: const Alignment(0, -0.25),
       fallbackColors: character.themeColors,
@@ -1009,7 +1009,7 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
             enableVideo: true,
             enableLive2d: false,
             interactive: false,
-            maxDecodeWidth: isDynamic ? null : 1920,
+            maxDecodeWidth: isDynamic ? null : 2560,
             alignment: hasCustom ? Alignment.center : preset.wallpaperAlignment,
             fit: BoxFit.cover,
           );
@@ -1176,7 +1176,7 @@ class _DesktopPortraitTheaterWingState
       enableVideo: true,
       enableLive2d: true,
       interactive: character.verticalPortraitMeta.interactive,
-      maxDecodeWidth: isDynamic ? null : 1600,
+      maxDecodeWidth: isDynamic ? null : 2048,
       live2dController: live2dController,
       alignment: const Alignment(0, -0.32),
       fallbackColors: character.themeColors,
@@ -1763,33 +1763,62 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           if (!showPortraitWing) ...[
             IconButton(
               tooltip: '返回酒馆大厅',
               visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              padding: EdgeInsets.zero,
               onPressed: onBackHome,
               icon: Icon(
                 Icons.arrow_back_ios_new_rounded,
-                size: 16.5,
+                size: 16,
                 color: tokens.primaryText,
               ),
             ),
-            const SizedBox(width: 2),
+            const SizedBox(width: 4),
           ],
-          IconButton(
-            tooltip: showPortraitWing ? '收起左侧立绘舞台' : '展开左侧立绘舞台',
-            visualDensity: VisualDensity.compact,
-            onPressed: onTogglePortraitWing,
-            icon: Icon(
-              showPortraitWing
-                  ? Icons.view_sidebar_rounded
-                  : Icons.portrait_rounded,
-              size: 19,
-              color: showPortraitWing ? character.accentColor : tokens.primaryText,
+          Tooltip(
+            message: showPortraitWing ? '收起左侧立绘舞台' : '展开左侧立绘舞台',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: onTogglePortraitWing,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: showPortraitWing
+                        ? character.accentColor.withOpacityCompat(
+                            tokens.isDark ? 0.18 : 0.12,
+                          )
+                        : tokens.surfaceGlass.withOpacityCompat(0.55),
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(
+                      color: showPortraitWing
+                          ? character.accentColor.withOpacityCompat(0.42)
+                          : tokens.glassBorder,
+                    ),
+                  ),
+                  alignment: Alignment.center,
+                  child: CustomPaint(
+                    size: const Size(15, 15),
+                    painter: _HeaderVectorIconPainter(
+                      kind: _HeaderGlyphKind.sidebar,
+                      color: showPortraitWing
+                          ? character.accentColor
+                          : tokens.primaryText,
+                      filled: showPortraitWing,
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 9),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1803,6 +1832,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                     fontSize: 15.5,
                     fontWeight: FontWeight.w800,
                     color: tokens.primaryText,
+                    height: 1.18,
                   ),
                 ),
                 Text(
@@ -1813,6 +1843,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11,
+                    height: 1.25,
                     color: session.isGenerating
                         ? character.accentColor
                         : tokens.secondaryText,
@@ -1822,48 +1853,56 @@ class _DesktopChatHeaderBar extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          // 模型切换胶囊
-          GestureDetector(
-            onTap: onSwitchModel,
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 180),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: character.accentColor.withOpacityCompat(0.14),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: character.accentColor.withOpacityCompat(0.36),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.bolt_rounded,
-                    size: 13.5,
-                    color: character.accentColor,
+          // 模型切换胶囊（与右侧 4 枚微光胶囊严格 30px 等高齐平）
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: onSwitchModel,
+              child: Container(
+                height: 30,
+                constraints: const BoxConstraints(maxWidth: 176),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: character.accentColor.withOpacityCompat(0.14),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: character.accentColor.withOpacityCompat(0.38),
                   ),
-                  const SizedBox(width: 3),
-                  Flexible(
-                    child: Text(
-                      session.lastBilling.isEmpty
-                          ? session.activeModelName
-                          : session.lastBilling.split('\n').first,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.2,
-                        fontWeight: FontWeight.w700,
-                        color: tokens.primaryText,
+                ),
+                alignment: Alignment.center,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.bolt_rounded,
+                      size: 13.5,
+                      color: character.accentColor,
+                    ),
+                    const SizedBox(width: 3),
+                    Flexible(
+                      child: Text(
+                        session.lastBilling.isEmpty
+                            ? session.activeModelName
+                            : session.lastBilling.split('\n').first,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.2,
+                          height: 1.0,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
                       ),
                     ),
-                  ),
-                  Icon(
-                    Icons.arrow_drop_down_rounded,
-                    size: 16,
-                    color: tokens.secondaryText,
-                  ),
-                ],
+                    const SizedBox(width: 1),
+                    Icon(
+                      Icons.arrow_drop_down_rounded,
+                      size: 16,
+                      color: tokens.secondaryText,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1873,7 +1912,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
             tooltip: crystalBackdropMode
                 ? '当前：水晶清透模式（透出背后 16:9 横版大立绘，Alt+T 切护眼）'
                 : '当前：专注护眼模式（点击 Alt+T 切水晶清透透视背景）',
-            icon: Icons.blur_on_rounded,
+            glyph: _HeaderGlyphKind.crystal,
             label: crystalBackdropMode ? '清透' : '护眼',
             active: crystalBackdropMode,
             accentColor: character.accentColor,
@@ -1885,7 +1924,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
             tooltip: cinemaFocusMode
                 ? '退出影院巨幕聚焦（Alt+F）'
                 : '影院巨幕聚焦模式：扩宽立绘大舞台（Alt+F）',
-            icon: Icons.aspect_ratio_rounded,
+            glyph: _HeaderGlyphKind.cinema,
             label: '巨幕',
             active: cinemaFocusMode,
             accentColor: character.accentColor,
@@ -1895,7 +1934,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
           _HeaderActionPill(
             key: const Key('desktop_pure_portrait_btn'),
             tooltip: '纯享立绘 / 16:9 横版大背景欣赏模式（Alt+H）',
-            icon: Icons.visibility_rounded,
+            glyph: _HeaderGlyphKind.showcase,
             label: '纯享',
             active: false,
             accentColor: character.accentColor,
@@ -1905,34 +1944,39 @@ class _DesktopChatHeaderBar extends StatelessWidget {
           _HeaderActionPill(
             key: const Key('desktop_chat_theme_workshop_btn'),
             tooltip: '高定风格工坊：星穹光波极速换肤（Alt+P）',
-            icon: Icons.palette_outlined,
+            glyph: _HeaderGlyphKind.palette,
             label: '风格',
             active: false,
             accentColor: tokens.accent,
             onTap: onOpenThemeWorkshop,
           ),
-          const SizedBox(width: 2),
+          const SizedBox(width: 5),
           IconButton(
             tooltip: prefs.readingMode == ReadingMode.immersive
                 ? '当前：沉浸小说模式（点击切气泡）'
                 : '当前：现代气泡模式（点击切沉浸小说）',
             visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+            padding: EdgeInsets.zero,
             onPressed: onToggleReadingMode,
             icon: Icon(
               prefs.readingMode == ReadingMode.immersive
                   ? Icons.auto_stories_rounded
                   : Icons.chat_bubble_outline_rounded,
-              size: 18.5,
+              size: 18,
               color: tokens.primaryText,
             ),
           ),
+          const SizedBox(width: 2),
           IconButton(
             tooltip: showInspector ? '收起右侧控制台' : '展开右侧会话与世界书控制台',
             visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+            padding: EdgeInsets.zero,
             onPressed: onToggleInspector,
             icon: Icon(
               Icons.tune_rounded,
-              size: 19,
+              size: 18.5,
               color: showInspector ? character.accentColor : tokens.primaryText,
             ),
           ),
@@ -1942,12 +1986,14 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   }
 }
 
-/// 桌面聊天室顶栏高定迷你微光胶囊（固有高频图标 + 短中文标签，永不因字体缓存隐形且一眼即懂）
+enum _HeaderGlyphKind { sidebar, crystal, cinema, showcase, palette }
+
+/// 桌面聊天室顶栏高定迷你微光胶囊（严格 30px 等高 + 零字体依赖高精度矢量图标 + 像素级居中对齐）
 class _HeaderActionPill extends StatefulWidget {
   const _HeaderActionPill({
     super.key,
     required this.tooltip,
-    required this.icon,
+    required this.glyph,
     required this.label,
     required this.active,
     required this.accentColor,
@@ -1955,7 +2001,7 @@ class _HeaderActionPill extends StatefulWidget {
   });
 
   final String tooltip;
-  final IconData icon;
+  final _HeaderGlyphKind glyph;
   final String label;
   final bool active;
   final Color accentColor;
@@ -1972,6 +2018,8 @@ class _HeaderActionPillState extends State<_HeaderActionPill> {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final highlight = widget.active || _hovered;
+    final iconColor = highlight ? widget.accentColor : tokens.primaryText;
+
     return Tooltip(
       message: widget.tooltip,
       child: MouseRegion(
@@ -1982,7 +2030,9 @@ class _HeaderActionPillState extends State<_HeaderActionPill> {
           onTap: widget.onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            height: 30,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            alignment: Alignment.center,
             decoration: BoxDecoration(
               color: widget.active
                   ? widget.accentColor.withOpacityCompat(
@@ -2002,17 +2052,29 @@ class _HeaderActionPillState extends State<_HeaderActionPill> {
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Icon(
-                  widget.icon,
-                  size: 13.5,
-                  color: highlight ? widget.accentColor : tokens.primaryText,
+                CustomPaint(
+                  size: const Size(13, 13),
+                  painter: _HeaderVectorIconPainter(
+                    kind: widget.glyph,
+                    color: iconColor,
+                    filled: widget.active,
+                  ),
                 ),
-                const SizedBox(width: 3.5),
+                const SizedBox(width: 4.5),
                 Text(
                   widget.label,
+                  maxLines: 1,
+                  softWrap: false,
+                  strutStyle: const StrutStyle(
+                    fontSize: 11.2,
+                    height: 1.0,
+                    forceStrutHeight: true,
+                  ),
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 11.2,
+                    height: 1.0,
                     fontWeight:
                         widget.active ? FontWeight.w800 : FontWeight.w700,
                     color: tokens.primaryText,
@@ -2025,4 +2087,137 @@ class _HeaderActionPillState extends State<_HeaderActionPill> {
       ),
     );
   }
+}
+
+/// 零字体依赖高精度 13px 线性矢量微图标（彻底规避浏览器旧版 MaterialIcons 字体缓存造成的图标隐形与偏位）
+class _HeaderVectorIconPainter extends CustomPainter {
+  const _HeaderVectorIconPainter({
+    required this.kind,
+    required this.color,
+    this.filled = false,
+  });
+
+  final _HeaderGlyphKind kind;
+  final Color color;
+  final bool filled;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.45
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final fill = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    switch (kind) {
+      case _HeaderGlyphKind.sidebar:
+        final outer = RRect.fromRectAndRadius(
+          Rect.fromLTWH(1, 1.5, w - 2, h - 3),
+          const Radius.circular(2.6),
+        );
+        canvas.drawRRect(outer, stroke);
+        final divX = w * 0.40;
+        canvas.drawLine(Offset(divX, 2), Offset(divX, h - 2), stroke);
+        if (filled) {
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromLTWH(2.4, 3.0, divX - 3.6, h - 6.0),
+              const Radius.circular(1.0),
+            ),
+            Paint()..color = color.withOpacityCompat(0.55),
+          );
+        }
+      case _HeaderGlyphKind.crystal:
+        // 四芒星钻 + 晶莹内光，象征水晶清透
+        final cx = w * 0.5;
+        final cy = h * 0.5;
+        final r = w * 0.45;
+        final star = Path()
+          ..moveTo(cx, cy - r)
+          ..quadraticBezierTo(cx, cy, cx + r, cy)
+          ..quadraticBezierTo(cx, cy, cx, cy + r)
+          ..quadraticBezierTo(cx, cy, cx - r, cy)
+          ..quadraticBezierTo(cx, cy, cx, cy - r)
+          ..close();
+        if (filled) {
+          canvas.drawPath(star, fill);
+        } else {
+          canvas.drawPath(star, stroke);
+        }
+      case _HeaderGlyphKind.cinema:
+        // 宽屏 16:9 双框展幕图标
+        final rect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(0.9, 2.2, w - 1.8, h - 4.4),
+          const Radius.circular(2.2),
+        );
+        canvas.drawRRect(rect, stroke);
+        canvas.drawLine(
+          Offset(w * 0.42, 2.6),
+          Offset(w * 0.42, h - 2.6),
+          stroke,
+        );
+        if (filled) {
+          canvas.drawRect(
+            Rect.fromLTWH(2.0, 3.4, w * 0.42 - 2.8, h - 6.8),
+            Paint()..color = color.withOpacityCompat(0.45),
+          );
+        }
+      case _HeaderGlyphKind.showcase:
+        // 无界纯享取景四角框 + 中心星点
+        final pad = 1.2;
+        final arm = w * 0.28;
+        // 左上
+        canvas.drawPath(
+          Path()
+            ..moveTo(pad, pad + arm)
+            ..lineTo(pad, pad)
+            ..lineTo(pad + arm, pad),
+          stroke,
+        );
+        // 右上
+        canvas.drawPath(
+          Path()
+            ..moveTo(w - pad - arm, pad)
+            ..lineTo(w - pad, pad)
+            ..lineTo(w - pad, pad + arm),
+          stroke,
+        );
+        // 右下
+        canvas.drawPath(
+          Path()
+            ..moveTo(w - pad, h - pad - arm)
+            ..lineTo(w - pad, h - pad)
+            ..lineTo(w - pad - arm, h - pad),
+          stroke,
+        );
+        // 左下
+        canvas.drawPath(
+          Path()
+            ..moveTo(pad + arm, h - pad)
+            ..lineTo(pad, h - pad)
+            ..lineTo(pad, h - pad - arm),
+          stroke,
+        );
+        canvas.drawCircle(Offset(w * 0.5, h * 0.5), 1.45, fill);
+      case _HeaderGlyphKind.palette:
+        // 精致圆环调色宝石图标
+        final center = Offset(w * 0.5, h * 0.5);
+        canvas.drawCircle(center, w * 0.42, stroke);
+        canvas.drawCircle(Offset(w * 0.36, h * 0.40), 1.05, fill);
+        canvas.drawCircle(Offset(w * 0.62, h * 0.38), 1.05, fill);
+        canvas.drawCircle(Offset(w * 0.52, h * 0.64), 1.15, fill);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _HeaderVectorIconPainter oldDelegate) =>
+      oldDelegate.kind != kind ||
+      oldDelegate.color != color ||
+      oldDelegate.filled != filled;
 }

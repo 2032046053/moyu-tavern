@@ -196,23 +196,29 @@ class TavernPortraitImage extends StatelessWidget {
   static const String sakuraBannerAnimated =
       'assets/portraits/sakura_banner_hd.webp';
 
-  // 官方双端原生循环 MP4 动态立绘与本地零延迟高清静态首帧封面
+  // 官方双端原生循环 MP4 动态立绘与本地零延迟真 2K 高清静态首帧封面
   static const String starlightOraclePortraitVideo =
-      '/official-media/starlight_oracle_portrait.mp4';
-  static const String starlightOracleWideVideo =
-      '/official-media/starlight_oracle_wide.mp4';
+      kOfficialStarlightPortraitVideo;
+  static const String starlightOracleWideVideo = kOfficialStarlightWideVideo;
   static const String starlightOraclePortraitPoster =
-      'assets/portraits/starlight_oracle_portrait.jpg';
-  static const String starlightOracleWidePoster =
-      'assets/wallpapers/starlight_oracle_wide.jpg';
+      kOfficialStarlightPortraitPoster;
+  static const String starlightOracleWidePoster = kOfficialStarlightWidePoster;
 
-  /// 将已升级为 2K 超清动态 WebP 的历史内置资源路径自动迁移至新版破缓存路径
+  /// 将已升级为 2K 超清动态 WebP / 真 2K 横版 MP4 的历史内置资源路径自动迁移至新版破缓存路径
   static String normalizeBuiltInAsset(String raw) {
     final clean = raw.trim();
     if (clean == sakuraBanner ||
         clean == _legacySakuraBanner ||
         clean == _legacySakuraBannerAnimated) {
       return sakuraBannerAnimated;
+    }
+    final cleanPath = clean.split('?').first.split('#').first;
+    if (cleanPath == kLegacyStarlightWideVideo ||
+        cleanPath.endsWith(kLegacyStarlightWideVideo)) {
+      return starlightOracleWideVideo;
+    }
+    if (cleanPath == kLegacyStarlightWidePoster) {
+      return starlightOracleWidePoster;
     }
     return clean;
   }
@@ -235,7 +241,10 @@ class TavernPortraitImage extends StatelessWidget {
     }
     if (cleanPath == starlightOracleWideVideo ||
         cleanPath.endsWith(starlightOracleWideVideo) ||
-        cleanPath == starlightOracleWidePoster) {
+        cleanPath == kLegacyStarlightWideVideo ||
+        cleanPath.endsWith(kLegacyStarlightWideVideo) ||
+        cleanPath == starlightOracleWidePoster ||
+        cleanPath == kLegacyStarlightWidePoster) {
       return starlightOracleWidePoster;
     }
     return null;
@@ -305,7 +314,6 @@ class TavernPortraitImage extends StatelessWidget {
 
   static const List<({String label, String assetPath})> builtInPortraits = [
     (label: '星海圣咏·双版', assetPath: starlightOraclePortraitVideo),
-    (label: '星海圣殿·横', assetPath: starlightOracleWideVideo),
     (label: '音律樱粉', assetPath: sakuraBannerAnimated),
     (label: '银曜执事', assetPath: silverButlerPortrait),
     (label: '绯夜公爵', assetPath: crimsonDukePortrait),
@@ -360,7 +368,7 @@ class TavernPortraitImage extends StatelessWidget {
         clampedOpacity < 0.999 ? AlwaysStoppedAnimation<double>(clampedOpacity) : null;
 
     final posterPath = meta.posterUrl.trim().isNotEmpty
-        ? meta.posterUrl.trim()
+        ? normalizeBuiltInAsset(meta.posterUrl.trim())
         : (staticPosterForBuiltInAsset(effectiveCandidate) ?? '');
     final Widget posterOrGradient = posterPath.isNotEmpty &&
             isRenderableImageUrl(posterPath)
@@ -375,7 +383,10 @@ class TavernPortraitImage extends StatelessWidget {
         : gradientFallback;
 
     if (resolvedType == PortraitMediaType.video) {
-      final videoUrl = meta.resolveMediaUrl(path);
+      final rawVideoSrc =
+          meta.mediaUrl.trim().isNotEmpty ? meta.mediaUrl.trim() : path;
+      final videoUrl =
+          resolveTavernMediaUrl(normalizeBuiltInAsset(rawVideoSrc));
       if (enableVideo && videoUrl.isNotEmpty) {
         return PlatformLoopingVideoView(
           url: videoUrl,

@@ -94,7 +94,7 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
                               child: TavernPortraitImage(
                                 source: previewSource,
                                 enableVideo: true,
-                                maxDecodeWidth: 1600,
+                                maxDecodeWidth: 2560,
                                 alignment: preset.wallpaperAlignment,
                                 fit: BoxFit.cover,
                               ),
@@ -707,7 +707,7 @@ class _GarbSkinCard extends StatelessWidget {
                         TavernPortraitImage(
                           source: preset.bannerAsset,
                           enableVideo: true,
-                          maxDecodeWidth: 1440,
+                          maxDecodeWidth: 1920,
                           alignment: preset.isScenicWallpaperTheme ||
                                   bannerMediaType == PortraitMediaType.video
                               ? const Alignment(0, -0.18)

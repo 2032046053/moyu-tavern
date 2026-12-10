@@ -600,7 +600,7 @@ class _DesktopCinemaBackdrop extends StatelessWidget {
             enableVideo: true,
             enableLive2d: true,
             interactive: false,
-            maxDecodeWidth: isDynamic ? null : 1920,
+            maxDecodeWidth: isDynamic ? null : 2560,
             alignment: (hasCustom || hasLinked)
                 ? Alignment.center
                 : preset.wallpaperAlignment,
@@ -1658,7 +1658,7 @@ class _DesktopHeroBanner extends StatelessWidget {
           TavernPortraitImage(
             source: preset.wallpaperAssetFor(isWide: true),
             enableVideo: true,
-            maxDecodeWidth: 1600,
+            maxDecodeWidth: 2560,
             alignment: preset.wallpaperAlignment,
           ),
           DecoratedBox(

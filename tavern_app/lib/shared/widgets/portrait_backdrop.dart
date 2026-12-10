@@ -62,8 +62,8 @@ class PortraitBackdrop extends StatelessWidget {
     // 按当前屏宽与像素密度动态决定高清解码宽度（手机 3x 与桌面端皆享发丝级细腻画质）
     final mq = MediaQuery.maybeOf(context);
     final targetDecodeW = mq == null
-        ? 1600
-        : (mq.size.width * mq.devicePixelRatio).round().clamp(1280, 1920);
+        ? 2560
+        : (mq.size.width * mq.devicePixelRatio).round().clamp(1280, 2560);
 
     // 仅对静态立绘/静态壁纸施加 2.5D 微呼吸律动（动态 WebP/MP4/Live2D 本身已具动态表现）
     final shouldBreathe = enableBreathing &&

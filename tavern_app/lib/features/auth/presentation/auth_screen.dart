@@ -1472,8 +1472,8 @@ class _CinemaStageBackdrop extends StatelessWidget {
   Widget build(BuildContext context) {
     final mq = MediaQuery.maybeOf(context);
     final decodeW = mq == null
-        ? 1600
-        : (mq.size.width * mq.devicePixelRatio).round().clamp(1280, 1920);
+        ? 2560
+        : (mq.size.width * mq.devicePixelRatio).round().clamp(1440, 2560);
     final resolvedAsset = scene.resolveStageAsset(isWideWeb: isWideWeb);
     final isDynamic =
         scene.isDynamic || PortraitMediaTypeExt.inferFromUrl(resolvedAsset).isDynamic;

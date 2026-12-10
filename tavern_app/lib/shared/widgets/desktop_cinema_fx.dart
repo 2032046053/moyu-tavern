@@ -1636,7 +1636,7 @@ class _WorkshopLivePreviewStage extends StatelessWidget {
                 enableVideo: false,
                 enableAnimation: false,
                 enableLive2d: false,
-                maxDecodeWidth: 720,
+                maxDecodeWidth: 1280,
                 alignment: preset.wallpaperAlignment,
                 fallbackColors: [pTokens.accent, pTokens.secondaryAccent],
               ),

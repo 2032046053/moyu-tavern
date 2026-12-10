@@ -54,7 +54,7 @@ class DesktopPageStageWrapper extends ConsumerWidget {
                   ? prefs.customHomeBackgroundUrl
                   : prefs.preset.wallpaperAssetFor(isWide: true),
               enableVideo: true,
-              maxDecodeWidth: 1600,
+              maxDecodeWidth: 2560,
               alignment: prefs.preset.wallpaperAlignment,
               fit: BoxFit.cover,
             ),

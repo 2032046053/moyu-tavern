@@ -136,16 +136,32 @@ class _SafeGZipMiddleware:
 
 
 class _CachedStaticFiles(StaticFiles):
-    """附带强 Cache-Control 响应头的静态资源挂载器，减少重复媒体拉取与服务端磁盘 IO。"""
+    """附带缓存策略的静态资源挂载器，支持别名映射与按目录精细控缓。"""
 
-    def __init__(self, *args, cache_control: str, **kwargs) -> None:
+    def __init__(
+        self,
+        *args,
+        cache_control: str,
+        short_cache_prefixes: tuple[str, ...] = (),
+        path_aliases: dict[str, str] | None = None,
+        **kwargs,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._cache_control = cache_control
+        self._short_cache_prefixes = short_cache_prefixes
+        self._path_aliases = path_aliases or {}
 
     async def get_response(self, path: str, scope: Scope):
+        norm = path.lstrip("/")
+        if norm in self._path_aliases:
+            path = self._path_aliases[norm]
+            norm = path.lstrip("/")
         response = await super().get_response(path, scope)
-        if response.status_code == 200 and "cache-control" not in response.headers:
-            response.headers["Cache-Control"] = self._cache_control
+        if response.status_code in (200, 206) and "cache-control" not in response.headers:
+            if any(p in norm for p in self._short_cache_prefixes):
+                response.headers["Cache-Control"] = "public, max-age=300, must-revalidate"
+            else:
+                response.headers["Cache-Control"] = self._cache_control
         return response
 
 
@@ -331,7 +347,7 @@ def create_app() -> FastAPI:
         name="uploads",
     )
 
-    # 官方内置高清动态 MP4 媒体目录（支持 HTTP Range 流式分片播放与 30 天强缓存）
+    # 官方内置高清动态 MP4 媒体目录（支持 HTTP Range 流式分片播放与 30 天强缓存；旧横版路径无缝别名指向真 2K 版）
     official_media_dir = Path(__file__).resolve().parent / "official_media"
     official_media_dir.mkdir(parents=True, exist_ok=True)
     app.mount(
@@ -339,6 +355,9 @@ def create_app() -> FastAPI:
         _CachedStaticFiles(
             directory=str(official_media_dir),
             cache_control="public, max-age=2592000, immutable",
+            path_aliases={
+                "starlight_oracle_wide.mp4": "starlight_oracle_wide_2k.mp4",
+            },
         ),
         name="official_media",
     )
@@ -481,6 +500,7 @@ def create_app() -> FastAPI:
             _CachedStaticFiles(
                 directory=str(web_dist / "assets"),
                 cache_control="public, max-age=604800",
+                short_cache_prefixes=("wallpapers/", "fonts/"),
             ),
             name="web_assets",
         )

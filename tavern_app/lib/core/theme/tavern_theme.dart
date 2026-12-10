@@ -309,10 +309,10 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.auroraSnow => '极光冰原臻藏',
       };
 
-  /// 装扮卡片横版主视觉头图（双端 MP4 主题自动选用 16:9 横版原生动态视频）
+  /// 装扮卡片横版主视觉头图（双端 MP4 主题自动选用真 2K 16:9 横版原生动态视频）
   String get bannerAsset => switch (this) {
         TavernThemePreset.starlightOracle =>
-          '/official-media/starlight_oracle_wide.mp4',
+          '/official-media/starlight_oracle_wide_2k.mp4',
         TavernThemePreset.bilibiliSakura => 'assets/portraits/sakura_banner_hd.webp',
         TavernThemePreset.sweetMaid => 'assets/portraits/sweet_maid.jpg',
         TavernThemePreset.snowFox => 'assets/portraits/snow_fox.jpg',
@@ -354,11 +354,11 @@ extension TavernThemePresetMeta on TavernThemePreset {
         _ => bannerAsset,
       };
 
-  /// 按当前屏幕比例智能选择最契合的壁纸资产（电脑宽屏用 16:9 横版 MP4，手机竖屏用 9:16 竖版 MP4）
+  /// 按当前屏幕比例智能选择最契合的壁纸资产（电脑宽屏用真 2K 16:9 横版 MP4，手机竖屏用 9:16 竖版 MP4）
   String wallpaperAssetFor({required bool isWide}) {
     if (this == TavernThemePreset.starlightOracle) {
       return isWide
-          ? '/official-media/starlight_oracle_wide.mp4'
+          ? '/official-media/starlight_oracle_wide_2k.mp4'
           : '/official-media/starlight_oracle_portrait.mp4';
     }
     return wallpaperAsset;
@@ -576,6 +576,12 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
             clean == 'assets/portraits/sakura_banner.webp' ||
             clean == 'assets/portraits/sakura_banner_hd.jpg') {
           const upgraded = 'assets/portraits/sakura_banner_hd.webp';
+          sp.setString(spKey, upgraded);
+          return upgraded;
+        }
+        if (clean == '/official-media/starlight_oracle_wide.mp4' ||
+            clean.endsWith('/official-media/starlight_oracle_wide.mp4')) {
+          const upgraded = '/official-media/starlight_oracle_wide_2k.mp4';
           sp.setString(spKey, upgraded);
           return upgraded;
         }

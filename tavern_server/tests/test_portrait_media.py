@@ -361,7 +361,11 @@ async def test_character_portrait_binding_and_png_export_with_dynamic_media():
 async def test_official_mp4_media_endpoints_support_range_streaming():
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        for fname in ("starlight_oracle_portrait.mp4", "starlight_oracle_wide.mp4"):
+        for fname in (
+            "starlight_oracle_portrait.mp4",
+            "starlight_oracle_wide_2k.mp4",
+            "starlight_oracle_wide.mp4",
+        ):
             url = f"/official-media/{fname}"
             r_head = await client.head(url)
             assert r_head.status_code == 200, url
