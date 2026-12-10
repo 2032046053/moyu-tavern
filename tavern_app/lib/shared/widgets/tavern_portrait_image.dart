@@ -156,6 +156,7 @@ class TavernPortraitImage extends StatelessWidget {
     this.enableVideo = true,
     this.enableLive2d = false,
     this.interactive = false,
+    this.muted,
     this.allowWhenAnimationsDisabled = true,
     this.maxDecodeWidth,
     this.live2dController,
@@ -176,6 +177,7 @@ class TavernPortraitImage extends StatelessWidget {
   final bool enableVideo;
   final bool enableLive2d;
   final bool interactive;
+  final bool? muted;
   final bool allowWhenAnimationsDisabled;
   /// 静态图片解码像素宽度上限（用于书架卡片、缩略图按需降采样，大幅降低显存与内存占用；动图自动忽略）
   final int? maxDecodeWidth;
@@ -194,6 +196,16 @@ class TavernPortraitImage extends StatelessWidget {
   static const String sakuraBannerAnimated =
       'assets/portraits/sakura_banner_hd.webp';
 
+  // 官方双端原生循环 MP4 动态立绘与本地零延迟高清静态首帧封面
+  static const String starlightOraclePortraitVideo =
+      '/official-media/starlight_oracle_portrait.mp4';
+  static const String starlightOracleWideVideo =
+      '/official-media/starlight_oracle_wide.mp4';
+  static const String starlightOraclePortraitPoster =
+      'assets/portraits/starlight_oracle_portrait.jpg';
+  static const String starlightOracleWidePoster =
+      'assets/wallpapers/starlight_oracle_wide.jpg';
+
   /// 将已升级为 2K 超清动态 WebP 的历史内置资源路径自动迁移至新版破缓存路径
   static String normalizeBuiltInAsset(String raw) {
     final clean = raw.trim();
@@ -205,7 +217,8 @@ class TavernPortraitImage extends StatelessWidget {
     return clean;
   }
 
-  /// 为已升级为动态 WebP 的内置资源返回真 2K 静态封面路径（供圆形小头像与宽屏景深底衬复用）
+  /// 为已升级为动态 WebP / 官方动态 MP4 的内置资源返回本地高清静态封面路径
+  /// （供视频首帧缓冲零黑屏垫底、缩略图预览与圆形小头像兜底复用）
   static String? staticPosterForBuiltInAsset(String raw) {
     final clean = raw.trim();
     if (clean == sakuraBanner ||
@@ -214,7 +227,33 @@ class TavernPortraitImage extends StatelessWidget {
         clean == _legacySakuraBannerAnimated) {
       return sakuraBanner;
     }
+    final cleanPath = clean.split('?').first.split('#').first;
+    if (cleanPath == starlightOraclePortraitVideo ||
+        cleanPath.endsWith(starlightOraclePortraitVideo) ||
+        cleanPath == starlightOraclePortraitPoster) {
+      return starlightOraclePortraitPoster;
+    }
+    if (cleanPath == starlightOracleWideVideo ||
+        cleanPath.endsWith(starlightOracleWideVideo) ||
+        cleanPath == starlightOracleWidePoster) {
+      return starlightOracleWidePoster;
+    }
     return null;
+  }
+
+  /// 为官方内置动态立绘构造标准 PortraitMediaMeta（含静态封面与循环参数）
+  static PortraitMediaMeta buildBuiltInMeta(String assetPath) {
+    final clean = assetPath.trim();
+    final type = PortraitMediaTypeExt.inferFromUrl(clean);
+    if (!type.isDynamic) return PortraitMediaMeta.empty;
+    final poster = staticPosterForBuiltInAsset(clean) ?? '';
+    return PortraitMediaMeta(
+      mediaUrl: clean,
+      posterUrl: poster,
+      format: PortraitMediaTypeExt.inferFormatFromUrl(clean),
+      loop: true,
+      muted: true,
+    );
   }
 
   /// 判断资源是否为内置竖版动态主题立绘（电脑宽屏时应采用双层景深舞台避免拉伸放大）
@@ -248,6 +287,7 @@ class TavernPortraitImage extends StatelessWidget {
   static const String sakuraStationWallpaper = 'assets/wallpapers/sakura_station.jpg';
 
   static const List<({String label, String assetPath})> builtInWallpapers = [
+    (label: '星海圣殿', assetPath: starlightOracleWideVideo),
     (label: '月夜彩窗', assetPath: moonlitTavernWallpaper),
     (label: '樱落花窗', assetPath: sakuraWindowWallpaper),
     (label: '晴空海道', assetPath: azureCrossingWallpaper),
@@ -259,6 +299,9 @@ class TavernPortraitImage extends StatelessWidget {
   ];
 
   static const List<({String label, String assetPath})> builtInPortraits = [
+    (label: '星海圣咏·竖', assetPath: starlightOraclePortraitVideo),
+    (label: '星海圣殿·横', assetPath: starlightOracleWideVideo),
+    (label: '音律樱粉', assetPath: sakuraBannerAnimated),
     (label: '银曜执事', assetPath: silverButlerPortrait),
     (label: '绯夜公爵', assetPath: crimsonDukePortrait),
     (label: '圣光王子', assetPath: goldenPrincePortrait),
@@ -266,7 +309,6 @@ class TavernPortraitImage extends StatelessWidget {
     (label: '堕羽圣徒', assetPath: fallenSeraphPortrait),
     (label: '雨夜浪客', assetPath: rainRoninPortrait),
     (label: '青莲谪仙', assetPath: immortalSagePortrait),
-    (label: '音律樱粉', assetPath: sakuraBannerAnimated),
     (label: '甜莓女仆', assetPath: sweetMaidPortrait),
     (label: '霜雪狐娘', assetPath: snowFoxPortrait),
     (label: '蜜桃精灵', assetPath: peachSpritePortrait),
@@ -312,7 +354,9 @@ class TavernPortraitImage extends StatelessWidget {
     final opacityAnim =
         clampedOpacity < 0.999 ? AlwaysStoppedAnimation<double>(clampedOpacity) : null;
 
-    final posterPath = meta.posterUrl.trim();
+    final posterPath = meta.posterUrl.trim().isNotEmpty
+        ? meta.posterUrl.trim()
+        : (staticPosterForBuiltInAsset(effectiveCandidate) ?? '');
     final Widget posterOrGradient = posterPath.isNotEmpty &&
             isRenderableImageUrl(posterPath)
         ? _buildFlexibleImage(
@@ -331,7 +375,7 @@ class TavernPortraitImage extends StatelessWidget {
         return PlatformLoopingVideoView(
           url: videoUrl,
           alignment: alignment,
-          muted: meta.muted,
+          muted: muted ?? meta.muted,
           fallback: posterOrGradient,
         );
       }
@@ -493,7 +537,10 @@ class TavernUserAvatar extends StatelessWidget {
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
     final avatarCacheWidth = (size * dpr).clamp(96.0, 256.0).round();
 
-    final posterPath = meta.posterUrl.trim();
+    final posterPath = meta.posterUrl.trim().isNotEmpty
+        ? meta.posterUrl.trim()
+        : (TavernPortraitImage.staticPosterForBuiltInAsset(effectiveCandidate) ??
+            '');
     final Widget posterOrFallback = posterPath.isNotEmpty &&
             isRenderableImageUrl(posterPath)
         ? _buildFlexibleImage(
@@ -509,14 +556,18 @@ class TavernUserAvatar extends StatelessWidget {
 
     Widget avatarMedia;
     if (resolvedType == PortraitMediaType.video && effectiveCandidate.isNotEmpty) {
-      if (enableDynamicMedia) {
+      final hasPoster =
+          posterPath.isNotEmpty && isRenderableImageUrl(posterPath);
+      if (enableDynamicMedia || !hasPoster) {
+        final resolvedVideoUrl = resolveTavernMediaUrl(effectiveCandidate);
         avatarMedia = SizedBox(
           width: size,
           height: size,
           child: PlatformLoopingVideoView(
-            url: effectiveCandidate,
+            url: resolvedVideoUrl,
             alignment: alignment,
             muted: true,
+            autoplay: enableDynamicMedia,
             circular: true,
             fallback: posterOrFallback,
           ),
@@ -612,6 +663,10 @@ class TavernUserAvatar extends StatelessWidget {
 
     // B站风炫彩双环头像挂件 + 右下角主题小徽章
     final (List<Color> ringColors, IconData badgeIcon) = switch (activeFrame) {
+      AvatarFrameStyle.starlightOracle => (
+          const [Color(0xFFF48FB1), Color(0xFFF5D08A), Color(0xFFC4B5FD)],
+          Icons.auto_awesome_rounded,
+        ),
       AvatarFrameStyle.sakuraMusic => (
           const [Color(0xFFFB7299), Color(0xFFFFC2D4), Color(0xFFA78BFA)],
           Icons.music_note_rounded,

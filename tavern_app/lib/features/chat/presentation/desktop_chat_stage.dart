@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -40,6 +41,52 @@ class DesktopChatStage extends ConsumerStatefulWidget {
 class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   bool _showPortraitWing = true;
   bool? _manualInspectorOpen; // null 表示超宽屏自动展开、标准宽屏默认折叠，手动点击后按用户偏好锁定
+  bool _cinemaFocusMode = false; // 桌面端独占「影院巨幕聚焦模式」（右栏收起 + 左翼立绘扩宽至 38% 黄金大展台）
+  bool _purePortraitShowcase = false; // 桌面端独占「纯享立绘写真模式」（隐去对话与侧栏，全屏大赏动态立绘/Live2D）
+  double? _customPortraitWingWidth; // 拖拽分栏手柄后的自定义立绘舞台宽度（双击复位）
+  Offset _pointerParallax = Offset.zero;
+
+  bool get _isWidgetTest =>
+      WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
+
+  void _toggleCinemaFocusMode() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _purePortraitShowcase = false;
+      _cinemaFocusMode = !_cinemaFocusMode;
+      if (_cinemaFocusMode) {
+        _showPortraitWing = true;
+        _manualInspectorOpen = false;
+        _customPortraitWingWidth = null;
+      }
+    });
+  }
+
+  void _togglePurePortraitShowcase() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _purePortraitShowcase = !_purePortraitShowcase;
+    });
+  }
+
+  void _exitPurePortraitIfActive() {
+    if (_purePortraitShowcase) {
+      HapticFeedback.selectionClick();
+      setState(() => _purePortraitShowcase = false);
+    }
+  }
+
+  void _openThemeWorkshop(UiPreferences prefs) {
+    HapticFeedback.selectionClick();
+    final notifier = ref.read(uiPreferencesProvider.notifier);
+    showDesktopThemePaletteDialog(
+      context,
+      currentPreset: prefs.preset,
+      onSelectPreset: notifier.setPreset,
+      currentEffectLevel: prefs.effectLevel,
+      onSelectEffectLevel: notifier.setEffectLevel,
+    );
+  }
 
   CharacterStatusData? _findLatestStatus(List<ChatMessage> messages) {
     for (var i = messages.length - 1; i >= 0; i--) {
@@ -102,146 +149,254 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             ? messages.last.id
             : null;
     final latestStatus = _findLatestStatus(messages);
-    final showInspector =
-        _manualInspectorOpen ?? isUltraWideTavernDesktop(context);
+    final showInspector = _cinemaFocusMode
+        ? false
+        : (_manualInspectorOpen ?? isUltraWideTavernDesktop(context));
 
-    final screenW = MediaQuery.sizeOf(context).width;
-    final portraitWingWidth = (screenW * 0.30).clamp(310.0, 420.0);
+    final size = MediaQuery.sizeOf(context);
+    final screenW = size.width;
+    final defaultWingWidth = _cinemaFocusMode
+        ? (screenW * 0.37).clamp(360.0, 520.0)
+        : (screenW * 0.30).clamp(310.0, 420.0);
+    final maxAllowedWingWidth = (screenW * 0.46).clamp(360.0, 580.0);
+    final portraitWingWidth = (_customPortraitWingWidth ?? defaultWingWidth)
+        .clamp(260.0, maxAllowedWingWidth);
 
     final customChatBg = prefs.resolveChatBackground(activeChar.id);
     final customChatMeta = prefs.resolveChatBackgroundMeta(activeChar.id);
     final hasCustomBg = customChatBg != null && customChatBg.trim().isNotEmpty;
 
-    return Scaffold(
-      key: const Key('desktop_chat_stage'),
-      backgroundColor: tokens.scaffoldBg,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          // 1. 全屏剧场氛围环境背景（优先使用自定义聊天背景，否则使用当前主题 1080P 高清壁纸 + 8 系特效）
-          _DesktopChatEnvironmentBackdrop(
-            preset: prefs.preset,
-            character: activeChar,
-            customBackgroundUrl: hasCustomBg ? customChatBg : null,
-            customBackgroundMeta: hasCustomBg ? customChatMeta : null,
-            dimOpacity: prefs.backdropDim,
-            effectLevel: prefs.effectLevel,
-            enableBreathing: prefs.portraitBreathing,
-          ),
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyF, alt: true):
+            _toggleCinemaFocusMode,
+        const SingleActivator(LogicalKeyboardKey.keyP, alt: true): () =>
+            _openThemeWorkshop(prefs),
+        const SingleActivator(LogicalKeyboardKey.keyH, alt: true):
+            _togglePurePortraitShowcase,
+        const SingleActivator(LogicalKeyboardKey.escape):
+            _exitPurePortraitIfActive,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+        key: const Key('desktop_chat_stage'),
+        backgroundColor: tokens.scaffoldBg,
+        body: DesktopCursorAuraOverlay(
+          primaryColor: tokens.accent,
+          secondaryColor: tokens.secondaryAccent,
+          isDark: tokens.isDark,
+          effectLevel: prefs.effectLevel,
+          child: MouseRegion(
+            onHover: !_isWidgetTest
+                ? (event) {
+                    if (size.width <= 0 || size.height <= 0) return;
+                    final nx = ((event.position.dx / size.width) - 0.5) * 2.0;
+                    final ny = ((event.position.dy / size.height) - 0.5) * 2.0;
+                    if ((nx - _pointerParallax.dx).abs() > 0.035 ||
+                        (ny - _pointerParallax.dy).abs() > 0.035) {
+                      setState(() => _pointerParallax = Offset(nx, ny));
+                    }
+                  }
+                : null,
+            onExit: (_) => setState(() => _pointerParallax = Offset.zero),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // 1. 全屏剧场氛围环境背景（溶图转场 + 呼吸极光 + 鼠标 3D 视差 + 8 系特效）
+                _DesktopChatEnvironmentBackdrop(
+                  preset: prefs.preset,
+                  character: activeChar,
+                  customBackgroundUrl: hasCustomBg ? customChatBg : null,
+                  customBackgroundMeta: hasCustomBg ? customChatMeta : null,
+                  dimOpacity: _purePortraitShowcase
+                      ? (prefs.backdropDim * 0.55).clamp(0.08, 0.35)
+                      : prefs.backdropDim,
+                  effectLevel: prefs.effectLevel,
+                  enableBreathing: prefs.portraitBreathing,
+                  parallax: _pointerParallax,
+                ),
 
-          // 2. 三栏 Galgame 电影级剧场布局
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // 左翼：角色动态立绘专属展示舞台（0 气泡遮挡！）
-                  if (_showPortraitWing) ...[
-                    SizedBox(
-                      width: portraitWingWidth,
-                      child: _DesktopPortraitTheaterWing(
-                        character: activeChar,
-                        allCharacters: allCharacters,
-                        latestStatus: latestStatus,
-                        isGenerating: session.isGenerating,
-                        enableBreathing: prefs.portraitBreathing,
-                        live2dController: widget.live2dController,
-                        onBackHome: () {
-                          if (context.canPop()) {
-                            context.pop();
-                          } else {
-                            context.go('/');
-                          }
-                        },
-                        onSwitchCharacter: (nextId) {
-                          if (nextId != activeChar.id) {
-                            context.go('/chat/$nextId');
-                          }
-                        },
-                        onImportPortrait: () =>
-                            _handleImportDynamicPortrait(activeChar),
-                        onCustomBackground: () => showCustomBackgroundSheet(
-                          context,
-                          characterId: activeChar.id,
-                          characterName: activeChar.name,
-                          initialScope: CustomBackgroundScope.characterChat,
-                        ),
-                        onCollapseWing: () {
-                          HapticFeedback.selectionClick();
-                          setState(() => _showPortraitWing = false);
-                        },
-                      ),
+                // 2. 桌面独占「纯享立绘写真模式」或「三栏 Galgame 电影级剧场布局」
+                if (_purePortraitShowcase)
+                  SafeArea(
+                    child: _DesktopPurePortraitShowcase(
+                      key: const Key('desktop_pure_portrait_showcase'),
+                      character: activeChar,
+                      latestStatus: latestStatus,
+                      isGenerating: session.isGenerating,
+                      enableBreathing: prefs.portraitBreathing,
+                      live2dController: widget.live2dController,
+                      onImportPortrait: () =>
+                          _handleImportDynamicPortrait(activeChar),
+                      onOpenThemeWorkshop: () => _openThemeWorkshop(prefs),
+                      onExitShowcase: _togglePurePortraitShowcase,
                     ),
-                    const SizedBox(width: 14),
-                  ],
-
-                  // 中枢：黄金阅读宽度剧场对话主舞台
-                  Expanded(
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 840),
-                        child: GlassSurface(
-                          blur: (prefs.glassBlur + 2).clamp(10.0, 20.0),
-                          color: tokens.surfaceElevated.withOpacityCompat(
-                            tokens.isDark ? 0.68 : 0.78,
-                          ),
-                          borderColor: activeChar.accentColor
-                              .withOpacityCompat(tokens.isDark ? 0.30 : 0.25),
-                          borderRadius: BorderRadius.circular(24),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withOpacityCompat(
-                                tokens.isDark ? 0.36 : 0.08,
+                  )
+                else
+                SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // 左翼：角色动态立绘专属展示舞台（支持可拖拽自由调宽 + 0 气泡遮挡！）
+                        if (_showPortraitWing) ...[
+                          AnimatedContainer(
+                            duration: _customPortraitWingWidth != null
+                                ? Duration.zero
+                                : const Duration(milliseconds: 300),
+                            curve: Curves.easeOutCubic,
+                            width: portraitWingWidth,
+                            child: _DesktopPortraitTheaterWing(
+                              character: activeChar,
+                              allCharacters: allCharacters,
+                              latestStatus: latestStatus,
+                              isGenerating: session.isGenerating,
+                              enableBreathing: prefs.portraitBreathing,
+                              cinemaFocusMode: _cinemaFocusMode,
+                              live2dController: widget.live2dController,
+                              onBackHome: () {
+                                if (context.canPop()) {
+                                  context.pop();
+                                } else {
+                                  context.go('/');
+                                }
+                              },
+                              onSwitchCharacter: (nextId) {
+                                if (nextId != activeChar.id) {
+                                  context.go('/chat/$nextId');
+                                }
+                              },
+                              onImportPortrait: () =>
+                                  _handleImportDynamicPortrait(activeChar),
+                              onCustomBackground: () =>
+                                  showCustomBackgroundSheet(
+                                context,
+                                characterId: activeChar.id,
+                                characterName: activeChar.name,
+                                initialScope:
+                                    CustomBackgroundScope.characterChat,
                               ),
-                              blurRadius: 28,
-                              offset: const Offset(0, 10),
+                              onCollapseWing: () {
+                                HapticFeedback.selectionClick();
+                                setState(() {
+                                  _cinemaFocusMode = false;
+                                  _showPortraitWing = false;
+                                });
+                              },
                             ),
-                          ],
-                          child: Column(
-                            children: [
-                              // 中枢剧场顶栏
-                              _DesktopChatHeaderBar(
-                                character: activeChar,
-                                session: session,
-                                prefs: prefs,
-                                showPortraitWing: _showPortraitWing,
-                                showInspector: showInspector,
-                                onBackHome: () {
-                                  if (context.canPop()) {
-                                    context.pop();
-                                  } else {
-                                    context.go('/');
-                                  }
-                                },
-                                onTogglePortraitWing: () {
-                                  HapticFeedback.selectionClick();
-                                  setState(() =>
-                                      _showPortraitWing = !_showPortraitWing);
-                                },
-                                onSwitchModel: () => showModelSwitcherSheet(
-                                  context,
-                                  ref,
-                                  characterId: activeChar.id,
-                                  currentModel: session.activeModelName,
-                                  saveImmediately: true,
-                                ),
-                                onToggleReadingMode: () {
-                                  final next = prefs.readingMode ==
-                                          ReadingMode.immersive
-                                      ? ReadingMode.bubble
-                                      : ReadingMode.immersive;
-                                  ref
-                                      .read(uiPreferencesProvider.notifier)
-                                      .setReadingMode(next);
-                                },
-                                onToggleInspector: () {
-                                  HapticFeedback.selectionClick();
-                                  setState(
-                                    () => _manualInspectorOpen = !showInspector,
-                                  );
-                                },
+                          ),
+                          DesktopResizableSplitHandle(
+                            key: const Key('desktop_chat_split_handle'),
+                            accentColor: activeChar.accentColor,
+                            secondaryColor: tokens.secondaryAccent,
+                            onDragDelta: (dx) {
+                              setState(() {
+                                final base =
+                                    _customPortraitWingWidth ?? portraitWingWidth;
+                                _customPortraitWingWidth =
+                                    (base + dx).clamp(260.0, maxAllowedWingWidth);
+                              });
+                            },
+                            onDoubleTapReset: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _customPortraitWingWidth = null);
+                            },
+                          ),
+                        ],
+
+                        // 中枢：黄金阅读宽度剧场对话主舞台（顶部棱镜折光线 + 生成态星轨流光边）
+                        Expanded(
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: _cinemaFocusMode ? 880 : 840,
                               ),
+                              child: DesktopPrismaticRim(
+                                primaryColor: activeChar.accentColor,
+                                secondaryColor: tokens.secondaryAccent,
+                                activeGlow: session.isGenerating,
+                                borderRadius: BorderRadius.circular(24),
+                                child: GlassSurface(
+                                  blur: (prefs.glassBlur + 2).clamp(10.0, 20.0),
+                                  color: tokens.surfaceElevated
+                                      .withOpacityCompat(
+                                    tokens.isDark ? 0.68 : 0.78,
+                                  ),
+                                  borderColor: activeChar.accentColor
+                                      .withOpacityCompat(
+                                    tokens.isDark ? 0.30 : 0.25,
+                                  ),
+                                  borderRadius: BorderRadius.circular(24),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withOpacityCompat(
+                                        tokens.isDark ? 0.36 : 0.08,
+                                      ),
+                                      blurRadius: 28,
+                                      offset: const Offset(0, 10),
+                                    ),
+                                  ],
+                                  child: Column(
+                                    children: [
+                                      // 中枢剧场顶栏
+                                      _DesktopChatHeaderBar(
+                                        character: activeChar,
+                                        session: session,
+                                        prefs: prefs,
+                                        showPortraitWing: _showPortraitWing,
+                                        showInspector: showInspector,
+                                        cinemaFocusMode: _cinemaFocusMode,
+                                        onBackHome: () {
+                                          if (context.canPop()) {
+                                            context.pop();
+                                          } else {
+                                            context.go('/');
+                                          }
+                                        },
+                                        onTogglePortraitWing: () {
+                                          HapticFeedback.selectionClick();
+                                          setState(() {
+                                            _cinemaFocusMode = false;
+                                            _showPortraitWing =
+                                                !_showPortraitWing;
+                                          });
+                                        },
+                                        onToggleCinemaFocus:
+                                            _toggleCinemaFocusMode,
+                                        onTogglePureShowcase:
+                                            _togglePurePortraitShowcase,
+                                        onOpenThemeWorkshop: () =>
+                                            _openThemeWorkshop(prefs),
+                                        onSwitchModel: () =>
+                                            showModelSwitcherSheet(
+                                          context,
+                                          ref,
+                                          characterId: activeChar.id,
+                                          currentModel: session.activeModelName,
+                                          saveImmediately: true,
+                                        ),
+                                        onToggleReadingMode: () {
+                                          final next = prefs.readingMode ==
+                                                  ReadingMode.immersive
+                                              ? ReadingMode.bubble
+                                              : ReadingMode.immersive;
+                                          ref
+                                              .read(
+                                                uiPreferencesProvider.notifier,
+                                              )
+                                              .setReadingMode(next);
+                                        },
+                                        onToggleInspector: () {
+                                          HapticFeedback.selectionClick();
+                                          setState(() {
+                                            _cinemaFocusMode = false;
+                                            _manualInspectorOpen =
+                                                !showInspector;
+                                          });
+                                        },
+                                      ),
 
                               Divider(
                                 height: 1,
@@ -414,6 +569,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                             ],
                           ),
                         ),
+                        ),
                       ),
                     ),
                   ),
@@ -423,14 +579,234 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                     const SizedBox(width: 14),
                     SizedBox(
                       width: 328,
-                      child: SessionControlDrawer(
-                        character: activeChar,
-                        live2dController: widget.live2dController,
-                        embedded: true,
+                      child: DesktopPrismaticRim(
+                        primaryColor: tokens.accent,
+                        secondaryColor: tokens.secondaryAccent,
+                        borderRadius: BorderRadius.circular(24),
+                        child: SessionControlDrawer(
+                          character: activeChar,
+                          live2dController: widget.live2dController,
+                          embedded: true,
+                        ),
                       ),
                     ),
                   ],
                 ],
+              ),
+            ),
+          ),
+
+          // 3. 桌面端专属：主题换装星穹光波转场 + 顶部高定琉璃铭牌浮岛
+          DesktopThemeTransitionOverlay(
+            preset: prefs.preset,
+            effectLevel: prefs.effectLevel,
+          ),
+        ],
+      ),
+      ),
+      ),
+    ),
+    ),
+    );
+  }
+}
+
+/// 桌面端独占：纯享立绘写真欣赏模式（一键隐去全部对话与控制台，居中超清赏析角色动态/Live2D 舞台）
+class _DesktopPurePortraitShowcase extends StatelessWidget {
+  const _DesktopPurePortraitShowcase({
+    super.key,
+    required this.character,
+    required this.latestStatus,
+    required this.isGenerating,
+    required this.enableBreathing,
+    required this.live2dController,
+    required this.onImportPortrait,
+    required this.onOpenThemeWorkshop,
+    required this.onExitShowcase,
+  });
+
+  final CharacterCardModel character;
+  final CharacterStatusData? latestStatus;
+  final bool isGenerating;
+  final bool enableBreathing;
+  final TavernLive2dController live2dController;
+  final VoidCallback onImportPortrait;
+  final VoidCallback onOpenThemeWorkshop;
+  final VoidCallback onExitShowcase;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final activeType = character.effectivePortraitType;
+    final isDynamic = activeType.isDynamic;
+    final size = MediaQuery.sizeOf(context);
+    final stageW = (size.height * 0.66).clamp(380.0, 620.0);
+
+    Widget portrait = TavernPortraitImage(
+      source: character.portraitAssetOrUrl ??
+          TavernPortraitImage.seraphinaPortrait,
+      portraitType: activeType,
+      portraitMeta: character.portraitMeta,
+      enableVideo: true,
+      enableLive2d: true,
+      interactive: character.portraitMeta.interactive,
+      maxDecodeWidth: isDynamic ? null : 1920,
+      live2dController: live2dController,
+      alignment: const Alignment(0, -0.25),
+      fallbackColors: character.themeColors,
+    );
+
+    if (enableBreathing && !isDynamic) {
+      portrait = LivingPortraitMotion(
+        enabled: true,
+        maxScale: 1.032,
+        maxOffsetY: 3.5,
+        child: portrait,
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.all(20),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // 居中无遮挡超清动态立绘展示殿堂
+          Center(
+            child: SizedBox(
+              width: stageW,
+              height: double.infinity,
+              child: DesktopPrismaticRim(
+                primaryColor: character.accentColor,
+                secondaryColor: tokens.secondaryAccent,
+                activeGlow: true,
+                borderRadius: BorderRadius.circular(28),
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(28),
+                    border: Border.all(
+                      color: character.accentColor.withOpacityCompat(0.55),
+                      width: 1.4,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: character.accentColor.withOpacityCompat(0.32),
+                        blurRadius: 42,
+                        offset: const Offset(0, 14),
+                      ),
+                    ],
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: portrait,
+                ),
+              ),
+            ),
+          ),
+          // 右下角极简琉璃浮岛控制条
+          Positioned(
+            right: 8,
+            bottom: 8,
+            child: DesktopPrismaticRim(
+              primaryColor: character.accentColor,
+              secondaryColor: tokens.secondaryAccent,
+              borderRadius: BorderRadius.circular(20),
+              child: GlassSurface(
+                blur: 20,
+                color: Colors.black.withOpacityCompat(0.62),
+                borderColor: Colors.white.withOpacityCompat(0.22),
+                borderRadius: BorderRadius.circular(20),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              character.name,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w900,
+                                color: Colors.white,
+                              ),
+                            ),
+                            if (isGenerating) ...[
+                              const SizedBox(width: 6),
+                              Text(
+                                '✦ 回应中',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: character.accentColor,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        Text(
+                          latestStatus?.mood.isNotEmpty == true
+                              ? '纯享立绘模式 · ${latestStatus!.mood}'
+                              : '纯享立绘写真模式 · 按 Esc 或 Alt+H 返回',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.white.withOpacityCompat(0.75),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 14),
+                    IconButton(
+                      tooltip: '更换动态立绘 / Live2D',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: onImportPortrait,
+                      icon: Icon(
+                        Icons.auto_awesome_motion_rounded,
+                        size: 18,
+                        color: character.accentColor,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '高定风格工坊（Alt+P）',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: onOpenThemeWorkshop,
+                      icon: Icon(
+                        Icons.palette_outlined,
+                        size: 18,
+                        color: tokens.secondaryAccent,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    FilledButton.icon(
+                      key: const Key('desktop_exit_pure_portrait_btn'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: character.accentColor,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 9,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: onExitShowcase,
+                      icon: const Icon(Icons.visibility_rounded, size: 16),
+                      label: const Text(
+                        '返回对话',
+                        style: TextStyle(
+                          fontSize: 12.2,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -440,7 +816,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   }
 }
 
-/// 桌面端聊天室全局环境氛围底衬
+/// 桌面端聊天室全局环境氛围底衬（电影溶图转场 + 鼠标 3D 视差 + 呼吸极光）
 class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
   const _DesktopChatEnvironmentBackdrop({
     required this.preset,
@@ -450,6 +826,7 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
     required this.dimOpacity,
     required this.effectLevel,
     required this.enableBreathing,
+    this.parallax = Offset.zero,
   });
 
   final TavernThemePreset preset;
@@ -459,13 +836,15 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
   final double dimOpacity;
   final AmbientEffectLevel effectLevel;
   final bool enableBreathing;
+  final Offset parallax;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final cleanCustom = customBackgroundUrl?.trim();
     final hasCustom = cleanCustom != null && cleanCustom.isNotEmpty;
-    final source = hasCustom ? cleanCustom : preset.wallpaperAsset;
+    final source =
+        hasCustom ? cleanCustom : preset.wallpaperAssetFor(isWide: true);
     final meta = hasCustom
         ? (customBackgroundMeta != null && customBackgroundMeta!.isNotEmpty
             ? PortraitMediaMeta.fromJson(customBackgroundMeta)
@@ -506,6 +885,18 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
       );
     }
 
+    if (!useWideDynamicStage) {
+      bg = AnimatedContainer(
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+        transform: Matrix4.identity()
+          ..translateByDouble(-parallax.dx * 9.0, -parallax.dy * 6.0, 0.0, 1.0)
+          ..scaleByDouble(1.036, 1.036, 1.0, 1.0),
+        transformAlignment: Alignment.center,
+        child: bg,
+      );
+    }
+
     final overlayBase = tokens.isDark ? Colors.black : tokens.scaffoldBg;
     final alpha = tokens.isDark
         ? (dimOpacity + 0.08).clamp(0.28, 0.86)
@@ -514,8 +905,29 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        ColoredBox(color: tokens.scaffoldBg),
-        RepaintBoundary(child: bg),
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 520),
+          color: tokens.scaffoldBg,
+        ),
+        RepaintBoundary(
+          child: ClipRect(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 680),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              child: SizedBox.expand(
+                key: ValueKey('chat_bg_${preset.name}_$source'),
+                child: bg,
+              ),
+            ),
+          ),
+        ),
+        DesktopCinemaAmbientAurora(
+          primaryColor: tokens.accent,
+          secondaryColor: tokens.secondaryAccent,
+          isDark: tokens.isDark,
+          effectLevel: effectLevel,
+        ),
         IgnorePointer(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -545,14 +957,15 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
   }
 }
 
-/// 左翼：无消息遮挡的角色动态 / Live2D / 2.5D 微呼吸专属立绘舞台
-class _DesktopPortraitTheaterWing extends StatelessWidget {
+/// 左翼：无消息遮挡的角色动态 / Live2D / 2.5D 微呼吸专属立绘舞台（含鼠标追光视差 + AI 回应流光星环）
+class _DesktopPortraitTheaterWing extends StatefulWidget {
   const _DesktopPortraitTheaterWing({
     required this.character,
     required this.allCharacters,
     required this.latestStatus,
     required this.isGenerating,
     required this.enableBreathing,
+    required this.cinemaFocusMode,
     required this.live2dController,
     required this.onBackHome,
     required this.onSwitchCharacter,
@@ -566,6 +979,7 @@ class _DesktopPortraitTheaterWing extends StatelessWidget {
   final CharacterStatusData? latestStatus;
   final bool isGenerating;
   final bool enableBreathing;
+  final bool cinemaFocusMode;
   final TavernLive2dController live2dController;
   final VoidCallback onBackHome;
   final ValueChanged<String> onSwitchCharacter;
@@ -574,7 +988,29 @@ class _DesktopPortraitTheaterWing extends StatelessWidget {
   final VoidCallback onCollapseWing;
 
   @override
+  State<_DesktopPortraitTheaterWing> createState() =>
+      _DesktopPortraitTheaterWingState();
+}
+
+class _DesktopPortraitTheaterWingState
+    extends State<_DesktopPortraitTheaterWing> {
+  Offset _stageParallax = Offset.zero;
+
+  @override
   Widget build(BuildContext context) {
+    final character = widget.character;
+    final allCharacters = widget.allCharacters;
+    final latestStatus = widget.latestStatus;
+    final isGenerating = widget.isGenerating;
+    final enableBreathing = widget.enableBreathing;
+    final live2dController = widget.live2dController;
+    final onBackHome = widget.onBackHome;
+    final onSwitchCharacter = widget.onSwitchCharacter;
+    final onImportPortrait = widget.onImportPortrait;
+    final onCustomBackground = widget.onCustomBackground;
+    final onCollapseWing = widget.onCollapseWing;
+    final tokens = context.tavernTokens;
+
     final activeType = character.effectivePortraitType;
     final isDynamic = activeType.isDynamic;
     final affinity = (latestStatus?.affinity ?? character.initialAffinity)
@@ -607,27 +1043,81 @@ class _DesktopPortraitTheaterWing extends StatelessWidget {
       );
     }
 
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(
-          color: character.accentColor.withOpacityCompat(0.48),
-          width: 1.3,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: character.accentColor.withOpacityCompat(0.22),
-            blurRadius: 28,
-            offset: const Offset(0, 10),
-          ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // 1. 全高无遮挡角色动态立绘 / Live2D
-          RepaintBoundary(child: portrait),
+    return DesktopPrismaticRim(
+      primaryColor: character.accentColor,
+      secondaryColor: tokens.secondaryAccent,
+      activeGlow: isGenerating || widget.cinemaFocusMode,
+      borderRadius: BorderRadius.circular(24),
+      child: LayoutBuilder(
+        builder: (ctx, box) => MouseRegion(
+          onHover: (e) {
+            if (box.maxWidth <= 0 || box.maxHeight <= 0) return;
+            final nx = ((e.localPosition.dx / box.maxWidth) - 0.5) * 2.0;
+            final ny = ((e.localPosition.dy / box.maxHeight) - 0.5) * 2.0;
+            setState(
+              () => _stageParallax =
+                  Offset(nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0)),
+            );
+          },
+          onExit: (_) => setState(() => _stageParallax = Offset.zero),
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: character.accentColor.withOpacityCompat(
+                  isGenerating ? 0.72 : 0.48,
+                ),
+                width: isGenerating ? 1.5 : 1.3,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: character.accentColor.withOpacityCompat(
+                    isGenerating ? 0.34 : 0.22,
+                  ),
+                  blurRadius: isGenerating ? 34 : 28,
+                  offset: const Offset(0, 10),
+                ),
+              ],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // 1. 全高无遮挡角色动态立绘 / Live2D（带轻柔 2.5D 鼠标追光视差）
+                RepaintBoundary(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    transform: Matrix4.identity()
+                      ..translateByDouble(
+                        -_stageParallax.dx * 7.0,
+                        -_stageParallax.dy * 5.0,
+                        0.0,
+                        1.0,
+                      )
+                      ..scaleByDouble(1.032, 1.032, 1.0, 1.0),
+                    transformAlignment: Alignment.center,
+                    child: portrait,
+                  ),
+                ),
+
+                // 1.5 影院舞台顶部跟随射灯柔光锥
+                IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: Alignment(_stageParallax.dx * 0.45, -0.92),
+                        radius: 1.05,
+                        colors: [
+                          character.accentColor.withOpacityCompat(
+                            widget.cinemaFocusMode ? 0.22 : 0.14,
+                          ),
+                          Colors.transparent,
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
 
           // 2. 顶部与底部柔光渐隐（中间绝不遮挡人物表情与立绘细节！）
           IgnorePointer(
@@ -696,31 +1186,56 @@ class _DesktopPortraitTheaterWing extends StatelessWidget {
                     tooltip: '切换同书架其他角色',
                     onSelected: onSwitchCharacter,
                     itemBuilder: (_) => allCharacters.map((c) {
+                      final isCurrent = c.id == character.id;
+                      final badge = c.dynamicBadgeLabel;
                       return PopupMenuItem<String>(
                         value: c.id,
                         child: Row(
                           children: [
                             TavernUserAvatar(
                               source: c.avatarMediaSource,
+                              portraitType: c.effectivePortraitType,
+                              portraitMeta: c.portraitMeta,
                               fallbackText: c.name,
                               accentColor: c.accentColor,
-                              radius: 13,
-                              enableDynamicMedia: false,
+                              radius: 14,
+                              enableDynamicMedia: true,
                               useDefaultUserAvatarFallback: false,
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 9),
                             Expanded(
                               child: Text(
                                 c.name,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontWeight: c.id == character.id
+                                  fontWeight: isCurrent
                                       ? FontWeight.w800
                                       : FontWeight.w500,
                                 ),
                               ),
                             ),
+                            if (badge != null) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5.5,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.accentColor.withOpacityCompat(0.16),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  badge,
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: c.accentColor,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       );
@@ -891,13 +1406,29 @@ class _DesktopPortraitTheaterWing extends StatelessWidget {
                           Expanded(
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(999),
-                              child: LinearProgressIndicator(
-                                value: affinity / 100.0,
-                                minHeight: 5,
-                                backgroundColor:
-                                    Colors.white.withOpacityCompat(0.18),
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                  character.accentColor,
+                              child: Container(
+                                height: 6,
+                                color: Colors.white.withOpacityCompat(0.16),
+                                alignment: Alignment.centerLeft,
+                                child: FractionallySizedBox(
+                                  widthFactor: (affinity / 100.0).clamp(0.0, 1.0),
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      gradient: LinearGradient(
+                                        colors: [
+                                          character.accentColor,
+                                          tokens.secondaryAccent,
+                                        ],
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: character.accentColor
+                                              .withOpacityCompat(0.70),
+                                          blurRadius: 6,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -1007,6 +1538,9 @@ class _DesktopPortraitTheaterWing extends StatelessWidget {
           ),
         ],
       ),
+    ),
+    ),
+    ),
     );
   }
 }
@@ -1019,8 +1553,12 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     required this.prefs,
     required this.showPortraitWing,
     required this.showInspector,
+    required this.cinemaFocusMode,
     required this.onBackHome,
     required this.onTogglePortraitWing,
+    required this.onToggleCinemaFocus,
+    required this.onTogglePureShowcase,
+    required this.onOpenThemeWorkshop,
     required this.onSwitchModel,
     required this.onToggleReadingMode,
     required this.onToggleInspector,
@@ -1031,8 +1569,12 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final UiPreferences prefs;
   final bool showPortraitWing;
   final bool showInspector;
+  final bool cinemaFocusMode;
   final VoidCallback onBackHome;
   final VoidCallback onTogglePortraitWing;
+  final VoidCallback onToggleCinemaFocus;
+  final VoidCallback onTogglePureShowcase;
+  final VoidCallback onOpenThemeWorkshop;
   final VoidCallback onSwitchModel;
   final VoidCallback onToggleReadingMode;
   final VoidCallback onToggleInspector;
@@ -1148,7 +1690,43 @@ class _DesktopChatHeaderBar extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
+          IconButton(
+            key: const Key('desktop_cinema_focus_btn'),
+            tooltip: cinemaFocusMode
+                ? '退出影院巨幕聚焦（Alt+F）'
+                : '影院巨幕聚焦模式：扩宽立绘大舞台（Alt+F）',
+            visualDensity: VisualDensity.compact,
+            onPressed: onToggleCinemaFocus,
+            icon: Icon(
+              Icons.theaters_rounded,
+              size: 18.5,
+              color:
+                  cinemaFocusMode ? character.accentColor : tokens.primaryText,
+            ),
+          ),
+          IconButton(
+            key: const Key('desktop_pure_portrait_btn'),
+            tooltip: '纯享立绘写真模式：隐去界面大赏角色立绘（Alt+H）',
+            visualDensity: VisualDensity.compact,
+            onPressed: onTogglePureShowcase,
+            icon: Icon(
+              Icons.center_focus_weak_rounded,
+              size: 18.5,
+              color: tokens.primaryText,
+            ),
+          ),
+          IconButton(
+            key: const Key('desktop_chat_theme_workshop_btn'),
+            tooltip: '高定风格工坊：星穹光波极速换肤（Alt+P）',
+            visualDensity: VisualDensity.compact,
+            onPressed: onOpenThemeWorkshop,
+            icon: Icon(
+              Icons.palette_outlined,
+              size: 18.5,
+              color: tokens.accent,
+            ),
+          ),
           IconButton(
             tooltip: prefs.readingMode == ReadingMode.immersive
                 ? '当前：沉浸小说模式（点击切气泡）'

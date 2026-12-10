@@ -106,11 +106,11 @@ extension PortraitMediaTypeExt on PortraitMediaType {
   }
 }
 
-/// 将相对 `/uploads/...` 地址拼接为可访问的完整 URL
+/// 将相对 `/uploads/...` 或 `/official-media/...` 地址拼接为可访问的完整 URL
 String resolveTavernMediaUrl(String rawUrl) {
   final clean = rawUrl.trim();
   if (clean.isEmpty) return '';
-  if (clean.startsWith('/uploads/')) {
+  if (clean.startsWith('/uploads/') || clean.startsWith('/official-media/')) {
     return '${TavernApiClient.instance.baseUrl}$clean';
   }
   return clean;

@@ -42,6 +42,9 @@ void main() {
     await tester.tap(find.text('装扮'));
     await tester.pumpAndSettle();
 
+    expect(find.text('星海圣咏 · 晶蝶神谕装扮'), findsOneWidget);
+    await tester.drag(find.byType(ListView).first, const Offset(0, -320));
+    await tester.pumpAndSettle();
     expect(find.text('音律炫彩 · 樱粉潮流装扮'), findsOneWidget);
     await tester.drag(find.byType(ListView).first, const Offset(0, -320));
     await tester.pumpAndSettle();

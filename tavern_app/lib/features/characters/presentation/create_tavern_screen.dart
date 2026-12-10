@@ -691,20 +691,26 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                               itemBuilder: (context, index) {
                                 final item =
                                     TavernPortraitImage.builtInPortraits[index];
+                                final itemType = PortraitMediaTypeExt.inferFromUrl(
+                                  item.assetPath,
+                                );
                                 final isSelected = _portraitUrlCtrl.text
                                         .trim()
                                         .isEmpty &&
-                                    _portraitType == PortraitMediaType.image &&
-                                    _portraitMeta.isEmpty &&
-                                    _selectedBuiltInPortrait == item.assetPath;
+                                    _selectedBuiltInPortrait == item.assetPath &&
+                                    (_portraitMeta.isEmpty ||
+                                        _portraitMeta.mediaUrl == item.assetPath);
                                 return GestureDetector(
                                   onTap: () {
                                     setState(() {
                                       _syncingUrlProgrammatically = true;
                                       _portraitUrlCtrl.clear();
                                       _syncingUrlProgrammatically = false;
-                                      _portraitType = PortraitMediaType.image;
-                                      _portraitMeta = PortraitMediaMeta.empty;
+                                      _portraitType = itemType;
+                                      _portraitMeta =
+                                          TavernPortraitImage.buildBuiltInMeta(
+                                        item.assetPath,
+                                      );
                                       _selectedBuiltInPortrait = item.assetPath;
                                     });
                                   },
@@ -723,26 +729,66 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                     child: Stack(
                                       fit: StackFit.expand,
                                       children: [
-                                        Image.asset(
-                                          item.assetPath,
+                                        TavernPortraitImage(
+                                          source: item.assetPath,
+                                          enableVideo: false,
+                                          enableAnimation: false,
+                                          maxDecodeWidth: 320,
                                           fit: BoxFit.cover,
-                                          alignment: const Alignment(0, -0.4),
+                                          alignment: const Alignment(0, -0.35),
                                         ),
+                                        if (itemType.isDynamic)
+                                          Positioned(
+                                            top: 4,
+                                            right: 4,
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 5,
+                                                vertical: 1.5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                gradient: LinearGradient(
+                                                  colors: [
+                                                    tokens.accent,
+                                                    tokens.secondaryAccent,
+                                                  ],
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                itemType ==
+                                                        PortraitMediaType.video
+                                                    ? 'MP4'
+                                                    : '动态',
+                                                style: const TextStyle(
+                                                  fontSize: 8.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
                                         Align(
                                           alignment: Alignment.bottomCenter,
                                           child: Container(
                                             width: double.infinity,
                                             padding: const EdgeInsets.symmetric(
+                                              horizontal: 3,
                                               vertical: 3,
                                             ),
                                             color: Colors.black
-                                                .withOpacityCompat(0.58),
+                                                .withOpacityCompat(0.62),
                                             child: Text(
                                               item.label,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                               textAlign: TextAlign.center,
                                               style: const TextStyle(
-                                                fontSize: 10.5,
+                                                fontSize: 10,
                                                 color: Colors.white,
+                                                fontWeight: FontWeight.w600,
                                               ),
                                             ),
                                           ),

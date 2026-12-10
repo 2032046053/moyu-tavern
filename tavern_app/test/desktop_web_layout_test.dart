@@ -5,10 +5,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tavern_app/core/theme/tavern_theme.dart';
 import 'package:tavern_app/features/auth/presentation/auth_screen.dart';
 import 'package:tavern_app/features/characters/data/mock_character_repository.dart';
+import 'package:tavern_app/features/characters/domain/portrait_media.dart';
 import 'package:tavern_app/features/characters/presentation/character_shelf_screen.dart';
 import 'package:tavern_app/features/chat/presentation/chat_screen.dart';
 import 'package:tavern_app/features/settings/presentation/app_settings_screen.dart';
 import 'package:tavern_app/features/wallet/presentation/wallet_screen.dart';
+import 'package:tavern_app/shared/widgets/desktop_cinema_fx.dart';
 import 'package:tavern_app/shared/widgets/tavern_portrait_image.dart';
 
 void main() {
@@ -197,6 +199,181 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.byType(WideDynamicPortraitStage), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('桌面端聊天室「换角色」下拉菜单正确渲染更换后的动态 MP4 立绘头像与角标',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      // 将第 1 个角色更换为自定义循环 MP4（无手动封面图）模拟玩家实际换装场景
+      final chars = container.read(characterListProvider);
+      final target = chars.first;
+      const customMp4Url = 'https://tavern.moyubooks.icu/uploads/custom_fox.mp4';
+      await container.read(characterListProvider.notifier).updateCharacterPortrait(
+            target.id,
+            portraitType: PortraitMediaType.video,
+            portraitUrl: customMp4Url,
+            portraitMeta: const PortraitMediaMeta(
+              mediaUrl: customMp4Url,
+              format: 'mp4',
+              loop: true,
+              muted: true,
+            ),
+          );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            home: ChatScreen(characterId: target.id),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 点开左侧立绘台顶部的「换角色」下拉菜单
+      expect(find.text('换角色'), findsOneWidget);
+      await tester.tap(find.text('换角色'));
+      await tester.pumpAndSettle();
+
+      // 验证菜单项中的 TavernUserAvatar 已正确接收 video 类型、元数据并启用动态立绘头像
+      final menuItems = find.byType(PopupMenuItem<String>);
+      expect(menuItems, findsWidgets);
+      final menuAvatars = tester
+          .widgetList<TavernUserAvatar>(
+            find.descendant(
+              of: menuItems.first,
+              matching: find.byType(TavernUserAvatar),
+            ),
+          )
+          .toList();
+      expect(menuAvatars, hasLength(1));
+      expect(menuAvatars.first.source, customMp4Url);
+      expect(menuAvatars.first.portraitType, PortraitMediaType.video);
+      expect(menuAvatars.first.portraitMeta?.mediaUrl, customMp4Url);
+      expect(menuAvatars.first.enableDynamicMedia, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('桌面端独占高级光学效果：3D全息海报卡、棱镜流光框、高定风格工坊星穹换装转场与影院巨幕聚焦模式',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1560, 920);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      // 1. 校验桌面大厅具备鼠标星辉追光层、3D 全息倾角海报卡与棱镜聚光台
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: Consumer(
+            builder: (ctx, ref, _) {
+              final preset = ref.watch(uiPreferencesProvider).preset;
+              return MaterialApp(
+                theme: buildTavernTheme(preset),
+                home: const CharacterShelfScreen(),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(DesktopCursorAuraOverlay), findsOneWidget);
+      expect(find.byType(DesktopHoloTiltCard), findsWidgets);
+      expect(find.byType(DesktopPrismaticRim), findsWidgets);
+      expect(find.byType(DesktopThemeTransitionOverlay), findsOneWidget);
+      expect(find.text('${TavernThemePreset.values.length}套'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 2. 进入桌面端三栏剧场聊天室，验证高定双色主题色卡、可拖拽立绘分栏、双栏风格工坊、影院巨幕聚焦与纯享立绘写真模式
+      final firstChar = container.read(characterListProvider).first;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: Consumer(
+            builder: (ctx, ref, _) {
+              final preset = ref.watch(uiPreferencesProvider).preset;
+              return MaterialApp(
+                theme: buildTavernTheme(preset),
+                home: ChatScreen(characterId: firstChar.id),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(DesktopThemePaletteChip), findsWidgets);
+      expect(find.byType(DesktopResizableSplitHandle), findsOneWidget);
+      expect(find.byKey(const Key('desktop_cinema_focus_btn')), findsOneWidget);
+      expect(find.byKey(const Key('desktop_pure_portrait_btn')), findsOneWidget);
+      expect(
+        find.byKey(const Key('desktop_chat_theme_workshop_btn')),
+        findsOneWidget,
+      );
+
+      // 拖拽分栏手柄动态拉宽立绘舞台，验证无布局异常
+      final splitHandle = find.byKey(const Key('desktop_chat_split_handle'));
+      await tester.drag(splitHandle, const Offset(48, 0));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // 打开双栏高定风格工坊（含左翼实景悬停预演舞台 + 分类筛选），切换至「星海圣咏」触发星穹棱镜光波转场铭牌
+      await tester.tap(find.byKey(const Key('desktop_chat_theme_workshop_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('桌面端高定风格工坊'), findsOneWidget);
+      expect(
+        find.byKey(const Key('desktop_workshop_live_preview')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('动态剧场'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('星海圣咏').last);
+      await tester.pumpAndSettle();
+      expect(
+        container.read(uiPreferencesProvider).preset,
+        TavernThemePreset.starlightOracle,
+      );
+      await tester.tap(find.byIcon(Icons.close_rounded).last);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('desktop_theme_transition_banner')),
+        findsOneWidget,
+      );
+
+      // 切换影院巨幕聚焦模式：收起右栏并扩宽左侧立绘舞台，零溢出
+      await tester.tap(find.byKey(const Key('desktop_cinema_focus_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('视觉风格偏好'), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      // 切换纯享立绘写真模式：隐去中枢对话与控制台，居中大赏动态立绘后一键返回对话
+      await tester.tap(find.byKey(const Key('desktop_pure_portrait_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('desktop_pure_portrait_showcase')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('desktop_exit_pure_portrait_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('desktop_pure_portrait_showcase')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('desktop_cinema_focus_btn')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -111,155 +112,195 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     final showSpotlight =
         widget.activeTabIndex == 0 && size.width >= 1260 && characters.isNotEmpty;
 
-    return Scaffold(
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyP, alt: true): () {
+          HapticFeedback.selectionClick();
+          showDesktopThemePaletteDialog(
+            context,
+            currentPreset: prefs.preset,
+            onSelectPreset: prefsNotifier.setPreset,
+            currentEffectLevel: prefs.effectLevel,
+            onSelectEffectLevel: prefsNotifier.setEffectLevel,
+          );
+        },
+        const SingleActivator(LogicalKeyboardKey.keyB, alt: true): () {
+          HapticFeedback.selectionClick();
+          setState(() => _sidebarCollapsed = !_sidebarCollapsed);
+        },
+        const SingleActivator(LogicalKeyboardKey.digit1, alt: true): () =>
+            widget.onSelectTab(0),
+        const SingleActivator(LogicalKeyboardKey.digit2, alt: true): () =>
+            widget.onSelectTab(1),
+        const SingleActivator(LogicalKeyboardKey.digit3, alt: true): () =>
+            widget.onSelectTab(2),
+      },
+      child: Scaffold(
       key: const Key('desktop_tavern_shell'),
       backgroundColor: tokens.scaffoldBg,
-      body: MouseRegion(
-        onHover: !_isWidgetTest
-            ? (event) {
-                if (size.width <= 0 || size.height <= 0) return;
-                final nx = ((event.position.dx / size.width) - 0.5) * 2.0;
-                final ny = ((event.position.dy / size.height) - 0.5) * 2.0;
-                if ((nx - _pointerParallax.dx).abs() > 0.03 ||
-                    (ny - _pointerParallax.dy).abs() > 0.03) {
-                  setState(() => _pointerParallax = Offset(nx, ny));
+      body: DesktopCursorAuraOverlay(
+        primaryColor: tokens.accent,
+        secondaryColor: tokens.secondaryAccent,
+        isDark: tokens.isDark,
+        effectLevel: prefs.effectLevel,
+        child: MouseRegion(
+          onHover: !_isWidgetTest
+              ? (event) {
+                  if (size.width <= 0 || size.height <= 0) return;
+                  final nx = ((event.position.dx / size.width) - 0.5) * 2.0;
+                  final ny = ((event.position.dy / size.height) - 0.5) * 2.0;
+                  if ((nx - _pointerParallax.dx).abs() > 0.03 ||
+                      (ny - _pointerParallax.dy).abs() > 0.03) {
+                    setState(() => _pointerParallax = Offset(nx, ny));
+                  }
                 }
-              }
-            : null,
-        onExit: (_) => setState(() => _pointerParallax = Offset.zero),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // 1. 桌面端全屏 1080P 高清主题壁纸 + 鼠标 3D 视差 + 2.5D 微呼吸 + 8 系电影级粒子特效
-            _DesktopCinemaBackdrop(
-              preset: prefs.preset,
-              customBackgroundUrl: prefs.customHomeBackgroundUrl,
-              customBackgroundMeta: prefs.backgroundMetaByKey['home'],
-              dimOpacity: prefs.backdropDim,
-              effectLevel: prefs.effectLevel,
-              enableBreathing: prefs.portraitBreathing,
-              parallax: _pointerParallax,
-            ),
+              : null,
+          onExit: (_) => setState(() => _pointerParallax = Offset.zero),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 1. 桌面端全屏 1080P 高清主题壁纸 + 溶图转场 + 呼吸极光 + 鼠标 3D 视差 + 8 系电影级粒子特效
+              _DesktopCinemaBackdrop(
+                preset: prefs.preset,
+                customBackgroundUrl: prefs.customHomeBackgroundUrl,
+                customBackgroundMeta: prefs.backgroundMetaByKey['home'],
+                dimOpacity: prefs.backdropDim,
+                effectLevel: prefs.effectLevel,
+                enableBreathing: prefs.portraitBreathing,
+                parallax: _pointerParallax,
+              ),
 
-            // 2. 悬浮四区玻璃桌面舞台
-            SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // 左翼：悬浮琉璃导航侧栏（可折叠为 76px 极简图标栏）
-                    _DesktopNavRail(
-                      collapsed: _sidebarCollapsed,
-                      activeTabIndex: widget.activeTabIndex,
-                      user: user,
-                      prefs: prefs,
-                      onToggleCollapse: () {
-                        HapticFeedback.selectionClick();
-                        setState(() => _sidebarCollapsed = !_sidebarCollapsed);
-                      },
-                      onSelectTab: (idx) {
-                        HapticFeedback.selectionClick();
-                        widget.onSelectTab(idx);
-                      },
-                      onOpenProfile: () => showUserProfileSheet(context),
-                      onCycleStatus: () => ref
-                          .read(authControllerProvider.notifier)
-                          .cycleOnlineStatus(),
-                      onOpenCommunity: () =>
-                          showCommunityContactSheet(context, ref),
-                      onOpen2fa: () => showTwoFactorSettingsSheet(context),
-                      onLogout: () =>
-                          ref.read(authControllerProvider.notifier).logout(),
-                    ),
-
-                    const SizedBox(width: 14),
-
-                    // 右侧主工作舞台（顶部指挥控制栏 + 主视图）
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          // 顶部极光琉璃控制顶栏
-                          _DesktopTopCommandBar(
-                            activeTabIndex: widget.activeTabIndex,
-                            greeting: _greetingText(),
-                            characterCount: characters.length,
-                            ownedBookCount: ownedBooks,
-                            prefs: prefs,
-                            searchController: _searchCtrl,
-                            searchQuery: _searchQuery,
-                            importingCard: _importingCard,
-                            onSearchChanged: (v) =>
-                                setState(() => _searchQuery = v),
-                            onClearSearch: () {
-                              _searchCtrl.clear();
-                              setState(() => _searchQuery = '');
-                            },
-                            onCycleEffect: () {
-                              HapticFeedback.selectionClick();
-                              final list = AmbientEffectLevel.values;
-                              final next = list[
-                                  (list.indexOf(prefs.effectLevel) + 1) %
-                                      list.length];
-                              prefsNotifier.setEffectLevel(next);
-                            },
-                            onCycleTheme: () {
-                              HapticFeedback.selectionClick();
-                              final list = TavernThemePreset.values;
-                              final next = list[
-                                  (list.indexOf(prefs.preset) + 1) %
-                                      list.length];
-                              prefsNotifier.setPreset(next);
-                            },
-                            onOpenCustomBg: () => showCustomBackgroundSheet(
-                              context,
-                              initialScope: CustomBackgroundScope.home,
-                            ),
-                            onImportCard: _importCharacterCardFromDesktop,
-                            onCreateCharacter: () =>
-                                context.push('/create-tavern'),
-                          ),
-
-                          const SizedBox(height: 14),
-
-                          // 主内容区（保活三栏 + 仅活跃 Tab 驱动 Ticker）
-                          Expanded(
-                            child: IndexedStack(
-                              index: widget.activeTabIndex,
-                              children: [
-                                TickerMode(
-                                  enabled: widget.activeTabIndex == 0,
-                                  child: _buildDesktopHallStage(
-                                    context,
-                                    characters: characters,
-                                    ownedBooks: ownedBooks,
-                                    walletBalance: user?.walletBalance ?? 0.0,
-                                    prefs: prefs,
-                                    showSpotlight: showSpotlight,
-                                  ),
-                                ),
-                                TickerMode(
-                                  enabled: widget.activeTabIndex == 1,
-                                  child: const WorldbookLibraryView(),
-                                ),
-                                TickerMode(
-                                  enabled: widget.activeTabIndex == 2,
-                                  child: const ThemeGarbStoreView(),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
+              // 2. 悬浮四区玻璃桌面舞台
+              SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // 左翼：悬浮琉璃导航侧栏（可折叠为 76px 极简图标栏）
+                      _DesktopNavRail(
+                        collapsed: _sidebarCollapsed,
+                        activeTabIndex: widget.activeTabIndex,
+                        user: user,
+                        prefs: prefs,
+                        onToggleCollapse: () {
+                          HapticFeedback.selectionClick();
+                          setState(
+                              () => _sidebarCollapsed = !_sidebarCollapsed);
+                        },
+                        onSelectTab: (idx) {
+                          HapticFeedback.selectionClick();
+                          widget.onSelectTab(idx);
+                        },
+                        onOpenProfile: () => showUserProfileSheet(context),
+                        onCycleStatus: () => ref
+                            .read(authControllerProvider.notifier)
+                            .cycleOnlineStatus(),
+                        onOpenCommunity: () =>
+                            showCommunityContactSheet(context, ref),
+                        onOpen2fa: () => showTwoFactorSettingsSheet(context),
+                        onLogout: () =>
+                            ref.read(authControllerProvider.notifier).logout(),
                       ),
-                    ),
-                  ],
+
+                      const SizedBox(width: 14),
+
+                      // 右侧主工作舞台（顶部指挥控制栏 + 主视图）
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // 顶部极光琉璃控制顶栏
+                            _DesktopTopCommandBar(
+                              activeTabIndex: widget.activeTabIndex,
+                              greeting: _greetingText(),
+                              characterCount: characters.length,
+                              ownedBookCount: ownedBooks,
+                              prefs: prefs,
+                              searchController: _searchCtrl,
+                              searchQuery: _searchQuery,
+                              importingCard: _importingCard,
+                              onSearchChanged: (v) =>
+                                  setState(() => _searchQuery = v),
+                              onClearSearch: () {
+                                _searchCtrl.clear();
+                                setState(() => _searchQuery = '');
+                              },
+                              onCycleEffect: () {
+                                HapticFeedback.selectionClick();
+                                final list = AmbientEffectLevel.values;
+                                final next = list[
+                                    (list.indexOf(prefs.effectLevel) + 1) %
+                                        list.length];
+                                prefsNotifier.setEffectLevel(next);
+                              },
+                              onCycleTheme: () {
+                                HapticFeedback.selectionClick();
+                                showDesktopThemePaletteDialog(
+                                  context,
+                                  currentPreset: prefs.preset,
+                                  onSelectPreset: prefsNotifier.setPreset,
+                                  currentEffectLevel: prefs.effectLevel,
+                                  onSelectEffectLevel:
+                                      prefsNotifier.setEffectLevel,
+                                );
+                              },
+                              onOpenCustomBg: () => showCustomBackgroundSheet(
+                                context,
+                                initialScope: CustomBackgroundScope.home,
+                              ),
+                              onImportCard: _importCharacterCardFromDesktop,
+                              onCreateCharacter: () =>
+                                  context.push('/create-tavern'),
+                            ),
+
+                            const SizedBox(height: 14),
+
+                            // 主内容区（保活三栏 + 仅活跃 Tab 驱动 Ticker）
+                            Expanded(
+                              child: IndexedStack(
+                                index: widget.activeTabIndex,
+                                children: [
+                                  TickerMode(
+                                    enabled: widget.activeTabIndex == 0,
+                                    child: _buildDesktopHallStage(
+                                      context,
+                                      characters: characters,
+                                      ownedBooks: ownedBooks,
+                                      walletBalance: user?.walletBalance ?? 0.0,
+                                      prefs: prefs,
+                                      showSpotlight: showSpotlight,
+                                    ),
+                                  ),
+                                  TickerMode(
+                                    enabled: widget.activeTabIndex == 1,
+                                    child: const WorldbookLibraryView(),
+                                  ),
+                                  TickerMode(
+                                    enabled: widget.activeTabIndex == 2,
+                                    child: const ThemeGarbStoreView(),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+
+              // 3. 桌面端专属：主题换装星穹光波转场 + 顶部高定琉璃铭牌浮岛
+              DesktopThemeTransitionOverlay(
+                preset: prefs.preset,
+                effectLevel: prefs.effectLevel,
+              ),
+            ],
+          ),
         ),
       ),
+    ),
     );
   }
 
@@ -494,7 +535,8 @@ class _DesktopCinemaBackdrop extends StatelessWidget {
       return ColoredBox(color: tokens.scaffoldBg);
     }
 
-    final source = hasCustom ? cleanCustom : preset.wallpaperAsset;
+    final source =
+        hasCustom ? cleanCustom : preset.wallpaperAssetFor(isWide: true);
     final meta = hasCustom
         ? (customBackgroundMeta != null && customBackgroundMeta!.isNotEmpty
             ? PortraitMediaMeta.fromJson(customBackgroundMeta)
@@ -554,8 +596,31 @@ class _DesktopCinemaBackdrop extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        ColoredBox(color: tokens.scaffoldBg),
-        RepaintBoundary(child: ClipRect(child: bgMedia)),
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 520),
+          color: tokens.scaffoldBg,
+        ),
+        // 电影级背景溶图过渡（切换主题时丝滑淡入，彻底告别硬切跳变）
+        RepaintBoundary(
+          child: ClipRect(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 680),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              child: SizedBox.expand(
+                key: ValueKey('desktop_bg_${preset.name}_$source'),
+                child: bgMedia,
+              ),
+            ),
+          ),
+        ),
+        // 桌面宽屏专属呼吸极光环境光云
+        DesktopCinemaAmbientAurora(
+          primaryColor: tokens.accent,
+          secondaryColor: tokens.secondaryAccent,
+          isDark: tokens.isDark,
+          effectLevel: effectLevel,
+        ),
         IgnorePointer(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -621,7 +686,11 @@ class _DesktopNavRail extends StatelessWidget {
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
       width: collapsed ? 78 : 238,
-      child: GlassSurface(
+      child: DesktopPrismaticRim(
+        primaryColor: tokens.accent,
+        secondaryColor: tokens.secondaryAccent,
+        borderRadius: BorderRadius.circular(24),
+        child: GlassSurface(
         blur: (prefs.glassBlur + 6).clamp(14.0, 24.0),
         color: tokens.surfaceElevated.withOpacityCompat(tokens.isDark ? 0.78 : 0.84),
         borderColor: tokens.accent.withOpacityCompat(tokens.isDark ? 0.34 : 0.28),
@@ -887,7 +956,7 @@ class _DesktopNavRail extends StatelessWidget {
                   _RailNavButton(
                     icon: Icons.style_rounded,
                     label: '个性装扮',
-                    badge: '21套',
+                    badge: '${TavernThemePreset.values.length}套',
                     selected: activeTabIndex == 2,
                     collapsed: collapsed,
                     onTap: () => onSelectTab(2),
@@ -1043,6 +1112,7 @@ class _DesktopNavRail extends StatelessWidget {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -1228,7 +1298,11 @@ class _DesktopTopCommandBar extends StatelessWidget {
       _ => ('墨屿酒馆大厅', '$greeting · 书架共有 $characterCount 位旅伴静候对话'),
     };
 
-    return GlassSurface(
+    return DesktopPrismaticRim(
+      primaryColor: tokens.accent,
+      secondaryColor: tokens.secondaryAccent,
+      borderRadius: BorderRadius.circular(20),
+      child: GlassSurface(
       blur: (prefs.glassBlur + 4).clamp(12.0, 22.0),
       color: tokens.surfaceElevated.withOpacityCompat(tokens.isDark ? 0.78 : 0.86),
       borderColor: tokens.glassBorder,
@@ -1402,11 +1476,12 @@ class _DesktopTopCommandBar extends StatelessWidget {
           ),
         ],
       ),
+    ),
     );
   }
 }
 
-class _TopQuickPill extends StatelessWidget {
+class _TopQuickPill extends StatefulWidget {
   const _TopQuickPill({
     required this.icon,
     required this.label,
@@ -1420,41 +1495,67 @@ class _TopQuickPill extends StatelessWidget {
   final bool highlighted;
 
   @override
+  State<_TopQuickPill> createState() => _TopQuickPillState();
+}
+
+class _TopQuickPillState extends State<_TopQuickPill> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    return TavernPressScale(
-      pressedScale: 0.95,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(
-            color: highlighted
-                ? tokens.accent.withOpacityCompat(0.15)
-                : tokens.surfaceGlass,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: highlighted
-                  ? tokens.accent.withOpacityCompat(0.45)
-                  : tokens.glassBorder,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 14.5, color: tokens.accent),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                maxLines: 1,
-                softWrap: false,
-                style: TextStyle(
-                  fontSize: 11.8,
-                  fontWeight: FontWeight.w700,
-                  color: tokens.primaryText,
-                ),
+    final active = widget.highlighted || _hovered;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: TavernPressScale(
+        pressedScale: 0.95,
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            transform: Matrix4.identity()
+              ..translateByDouble(0.0, _hovered ? -1.4 : 0.0, 0.0, 1.0),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: active
+                  ? tokens.accent.withOpacityCompat(_hovered ? 0.22 : 0.15)
+                  : tokens.surfaceGlass,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: active
+                    ? tokens.accent.withOpacityCompat(_hovered ? 0.68 : 0.45)
+                    : tokens.glassBorder,
               ),
-            ],
+              boxShadow: _hovered
+                  ? [
+                      BoxShadow(
+                        color: tokens.accent.withOpacityCompat(0.24),
+                        blurRadius: 12,
+                        offset: const Offset(0, 3),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(widget.icon, size: 14.5, color: tokens.accent),
+                const SizedBox(width: 5),
+                Text(
+                  widget.label,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: 11.8,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1487,7 +1588,12 @@ class _DesktopHeroBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    return Container(
+    return DesktopPrismaticRim(
+      primaryColor: tokens.accent,
+      secondaryColor: featured.accentColor,
+      activeGlow: true,
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
       height: 144,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(24),
@@ -1508,7 +1614,8 @@ class _DesktopHeroBanner extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           TavernPortraitImage(
-            source: preset.wallpaperAsset,
+            source: preset.wallpaperAssetFor(isWide: true),
+            enableVideo: true,
             maxDecodeWidth: 1600,
             alignment: preset.wallpaperAlignment,
           ),
@@ -1660,6 +1767,7 @@ class _DesktopHeroBanner extends StatelessWidget {
           ),
         ],
       ),
+    ),
     );
   }
 }
@@ -1695,39 +1803,42 @@ class _DesktopCharacterPosterCardState
     final active = _hovered || widget.focused;
 
     return RepaintBoundary(
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) {
-          setState(() => _hovered = true);
-          widget.onHover();
+      child: DesktopHoloTiltCard(
+        accentColor: c.accentColor,
+        secondaryColor: Color.lerp(c.accentColor, Colors.white, 0.42),
+        borderRadius: BorderRadius.circular(22),
+        maxTiltDeg: 4.8,
+        hoverElevationY: -6.0,
+        onHoverChanged: (hovering) {
+          setState(() => _hovered = hovering);
+          if (hovering) widget.onHover();
         },
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            transform: Matrix4.identity()
-              ..translateByDouble(0.0, _hovered ? -5.0 : 0.0, 0.0, 1.0),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(
-                color: active
-                    ? c.accentColor
-                    : c.accentColor.withOpacityCompat(0.35),
-                width: active ? 1.8 : 1.0,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: (active ? c.accentColor : Colors.black)
-                      .withOpacityCompat(active ? 0.34 : 0.22),
-                  blurRadius: active ? 26 : 16,
-                  offset: Offset(0, active ? 12 : 8),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: active
+                      ? c.accentColor
+                      : c.accentColor.withOpacityCompat(0.35),
+                  width: active ? 1.85 : 1.0,
                 ),
-              ],
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Stack(
+                boxShadow: [
+                  BoxShadow(
+                    color: (active ? c.accentColor : Colors.black)
+                        .withOpacityCompat(active ? 0.36 : 0.22),
+                    blurRadius: active ? 28 : 16,
+                    offset: Offset(0, active ? 12 : 8),
+                  ),
+                ],
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
               fit: StackFit.expand,
               children: [
                 // 高清立绘（悬停柔和放大）
@@ -1942,13 +2053,14 @@ class _DesktopCharacterPosterCardState
             ),
           ),
         ),
+        ),
       ),
     );
   }
 }
 
-/// 桌面端右侧常驻悬浮「角色立绘聚光预览舞台」
-class _DesktopCharacterSpotlightPanel extends StatelessWidget {
+/// 桌面端右侧常驻悬浮「角色立绘聚光预览舞台」（棱镜流光外框 + 悬停 2.5D 立绘追光）
+class _DesktopCharacterSpotlightPanel extends StatefulWidget {
   const _DesktopCharacterSpotlightPanel({
     required this.character,
     required this.enableBreathing,
@@ -1964,108 +2076,186 @@ class _DesktopCharacterSpotlightPanel extends StatelessWidget {
   final VoidCallback onMoreActions;
 
   @override
+  State<_DesktopCharacterSpotlightPanel> createState() =>
+      _DesktopCharacterSpotlightPanelState();
+}
+
+class _DesktopCharacterSpotlightPanelState
+    extends State<_DesktopCharacterSpotlightPanel> {
+  Offset _portraitParallax = Offset.zero;
+
+  @override
   Widget build(BuildContext context) {
+    final character = widget.character;
+    final enableBreathing = widget.enableBreathing;
+    final blur = widget.blur;
+    final onEnterChat = widget.onEnterChat;
+    final onMoreActions = widget.onMoreActions;
     final tokens = context.tavernTokens;
     final isDynamic = character.effectivePortraitType.isDynamic;
 
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 300),
+      duration: const Duration(milliseconds: 360),
       switchInCurve: Curves.easeOutCubic,
-      child: GlassSurface(
-        key: ValueKey('spotlight_${character.id}'),
-        blur: (blur + 6).clamp(14.0, 24.0),
-        color: tokens.surfaceElevated.withOpacityCompat(
-          tokens.isDark ? 0.80 : 0.88,
+      transitionBuilder: (child, anim) => FadeTransition(
+        opacity: anim,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.985, end: 1.0).animate(anim),
+          child: child,
         ),
-        borderColor: character.accentColor.withOpacityCompat(0.45),
+      ),
+      child: DesktopPrismaticRim(
+        key: ValueKey('spotlight_${character.id}'),
+        primaryColor: character.accentColor,
+        secondaryColor: tokens.secondaryAccent,
+        activeGlow: true,
         borderRadius: BorderRadius.circular(24),
-        boxShadow: [
-          BoxShadow(
-            color: character.accentColor.withOpacityCompat(0.18),
-            blurRadius: 28,
-            offset: const Offset(0, 10),
+        child: GlassSurface(
+          blur: (blur + 6).clamp(14.0, 24.0),
+          color: tokens.surfaceElevated.withOpacityCompat(
+            tokens.isDark ? 0.80 : 0.88,
           ),
-        ],
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // 上半部 58%：无遮挡全高清角色动态/微呼吸立绘展示窗
-            Expanded(
-              flex: 6,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  LivingPortraitMotion(
-                    enabled: enableBreathing && !isDynamic,
-                    maxScale: 1.036,
-                    maxOffsetY: 3.0,
-                    child: TavernPortraitImage(
-                      source: character.portraitAssetOrUrl ??
-                          TavernPortraitImage.seraphinaPortrait,
-                      portraitType: character.effectivePortraitType,
-                      portraitMeta: character.portraitMeta,
-                      enableVideo: true,
-                      enableLive2d: false,
-                      maxDecodeWidth: 1200,
-                      alignment: const Alignment(0, -0.38),
-                      fallbackColors: character.themeColors,
-                    ),
-                  ),
-                  IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          stops: const [0.0, 0.65, 1.0],
-                          colors: [
-                            Colors.black.withOpacityCompat(0.10),
-                            Colors.transparent,
-                            tokens.surfaceElevated,
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    top: 12,
-                    left: 12,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withOpacityCompat(0.52),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: character.accentColor.withOpacityCompat(0.65),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
+          borderColor: character.accentColor.withOpacityCompat(0.42),
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: [
+            BoxShadow(
+              color: character.accentColor.withOpacityCompat(0.22),
+              blurRadius: 30,
+              offset: const Offset(0, 12),
+            ),
+          ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 上半部 58%：无遮挡全高清角色动态/微呼吸立绘展示窗（支持鼠标 2.5D 追光视差）
+              Expanded(
+                flex: 6,
+                child: LayoutBuilder(
+                  builder: (ctx, box) => MouseRegion(
+                    onHover: (e) {
+                      if (box.maxWidth <= 0 || box.maxHeight <= 0) return;
+                      final nx =
+                          ((e.localPosition.dx / box.maxWidth) - 0.5) * 2.0;
+                      final ny =
+                          ((e.localPosition.dy / box.maxHeight) - 0.5) * 2.0;
+                      setState(
+                        () => _portraitParallax =
+                            Offset(nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0)),
+                      );
+                    },
+                    onExit: (_) =>
+                        setState(() => _portraitParallax = Offset.zero),
+                    child: ClipRect(
+                      child: Stack(
+                        fit: StackFit.expand,
                         children: [
-                          Icon(
-                            Icons.auto_awesome_rounded,
-                            size: 12,
-                            color: character.accentColor,
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOutCubic,
+                            transform: Matrix4.identity()
+                              ..translateByDouble(
+                                -_portraitParallax.dx * 8.0,
+                                -_portraitParallax.dy * 6.0,
+                                0.0,
+                                1.0,
+                              )
+                              ..scaleByDouble(1.04, 1.04, 1.0, 1.0),
+                            transformAlignment: Alignment.center,
+                            child: LivingPortraitMotion(
+                              enabled: enableBreathing && !isDynamic,
+                              maxScale: 1.036,
+                              maxOffsetY: 3.0,
+                              child: TavernPortraitImage(
+                                source: character.portraitAssetOrUrl ??
+                                    TavernPortraitImage.seraphinaPortrait,
+                                portraitType: character.effectivePortraitType,
+                                portraitMeta: character.portraitMeta,
+                                enableVideo: true,
+                                enableLive2d: false,
+                                maxDecodeWidth: 1200,
+                                alignment: const Alignment(0, -0.38),
+                                fallbackColors: character.themeColors,
+                              ),
+                            ),
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            character.dynamicBadgeLabel ?? '高清立绘聚光',
-                            style: const TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                          // 顶部电影聚光柔光锥
+                          IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: RadialGradient(
+                                  center: Alignment(
+                                    _portraitParallax.dx * 0.4,
+                                    -0.9,
+                                  ),
+                                  radius: 1.05,
+                                  colors: [
+                                    character.accentColor
+                                        .withOpacityCompat(0.18),
+                                    Colors.transparent,
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  stops: const [0.0, 0.65, 1.0],
+                                  colors: [
+                                    Colors.black.withOpacityCompat(0.10),
+                                    Colors.transparent,
+                                    tokens.surfaceElevated,
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            top: 12,
+                            left: 12,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withOpacityCompat(0.52),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: character.accentColor
+                                      .withOpacityCompat(0.65),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.auto_awesome_rounded,
+                                    size: 12,
+                                    color: character.accentColor,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    character.dynamicBadgeLabel ?? '高清立绘聚光',
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ],
                       ),
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
 
             // 下半部 42%：角色档案、开场白摘录与流光进入按钮
             Expanded(
@@ -2193,6 +2383,7 @@ class _DesktopCharacterSpotlightPanel extends StatelessWidget {
               ),
             ),
           ],
+        ),
         ),
       ),
     );

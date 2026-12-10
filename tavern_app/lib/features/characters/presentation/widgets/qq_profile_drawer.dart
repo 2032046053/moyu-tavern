@@ -96,17 +96,17 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     LivingPortraitMotion(
                       enabled: prefs.portraitBreathing &&
                           !PortraitMediaTypeExt.inferFromUrl(
-                                  prefs.preset.bannerAsset)
+                                  prefs.preset.drawerBannerAsset)
                               .isDynamic,
                       maxScale: 1.03,
                       maxOffsetY: 2.5,
                       child: TavernPortraitImage(
-                        source: prefs.preset.bannerAsset,
+                        source: prefs.preset.drawerBannerAsset,
                         enableVideo: true,
                         enableLive2d: true,
                         interactive: false,
                         maxDecodeWidth: 1280,
-                        alignment: const Alignment(0, -0.52),
+                        alignment: const Alignment(0, -0.32),
                       ),
                     )
                   else

@@ -52,7 +52,8 @@ class DesktopPageStageWrapper extends ConsumerWidget {
             child: TavernPortraitImage(
               source: prefs.customHomeBackgroundUrl?.trim().isNotEmpty == true
                   ? prefs.customHomeBackgroundUrl
-                  : prefs.preset.wallpaperAsset,
+                  : prefs.preset.wallpaperAssetFor(isWide: true),
+              enableVideo: true,
               maxDecodeWidth: 1600,
               alignment: prefs.preset.wallpaperAlignment,
               fit: BoxFit.cover,

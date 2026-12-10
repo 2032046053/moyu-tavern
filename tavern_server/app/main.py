@@ -66,6 +66,7 @@ class _SafeGZipMiddleware:
         if (
             path.startswith("/api/tasks/")
             or path.startswith("/uploads/")
+            or path.startswith("/official-media/")
             or path.startswith("/admin/themes/")
         ):
             await self.app(scope, receive, send)
@@ -328,6 +329,18 @@ def create_app() -> FastAPI:
             cache_control="public, max-age=2592000, immutable",
         ),
         name="uploads",
+    )
+
+    # 官方内置高清动态 MP4 媒体目录（支持 HTTP Range 流式分片播放与 30 天强缓存）
+    official_media_dir = Path(__file__).resolve().parent / "official_media"
+    official_media_dir.mkdir(parents=True, exist_ok=True)
+    app.mount(
+        "/official-media",
+        _CachedStaticFiles(
+            directory=str(official_media_dir),
+            cache_control="public, max-age=2592000, immutable",
+        ),
+        name="official_media",
     )
 
     app.include_router(auth_router)

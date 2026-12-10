@@ -355,3 +355,20 @@ async def test_character_portrait_binding_and_png_export_with_dynamic_media():
         )
         assert r_export.status_code == 200
         assert r_export.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+@pytest.mark.asyncio
+async def test_official_mp4_media_endpoints_support_range_streaming():
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for fname in ("starlight_oracle_portrait.mp4", "starlight_oracle_wide.mp4"):
+            url = f"/official-media/{fname}"
+            r_head = await client.head(url)
+            assert r_head.status_code == 200, url
+            assert "video/mp4" in (r_head.headers.get("content-type") or "")
+            assert int(r_head.headers.get("content-length") or 0) > 1_000_000
+
+            r_range = await client.get(url, headers={"Range": "bytes=0-31"})
+            assert r_range.status_code == 206, url
+            assert len(r_range.content) == 32
+            assert b"ftyp" in r_range.content

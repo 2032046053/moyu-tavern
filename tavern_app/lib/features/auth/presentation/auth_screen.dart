@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../characters/domain/portrait_media.dart';
@@ -17,7 +18,9 @@ class _HeroScene {
     required this.roleTitle,
     required this.quote,
     required this.assetPath,
+    this.wideAssetPath,
     required this.avatarAsset,
+    this.thumbAsset,
     required this.accentColor,
     required this.secondaryColor,
     required this.effect,
@@ -31,15 +34,46 @@ class _HeroScene {
   final String roleTitle;
   final String quote;
   final String assetPath;
+  /// 电脑宽屏专属横版媒体地址（如 16:9 原生循环 MP4）；未指定时回退 assetPath
+  final String? wideAssetPath;
   final String avatarAsset;
+  final String? thumbAsset;
   final Color accentColor;
   final Color secondaryColor;
   final ThemeAmbientEffectType effect;
   final Alignment alignment;
   final bool isDynamic;
+
+  String resolveStageAsset({required bool isWideWeb}) {
+    if (isWideWeb && (wideAssetPath?.isNotEmpty ?? false)) {
+      return wideAssetPath!;
+    }
+    return assetPath;
+  }
+
+  bool get isVideoScene =>
+      PortraitMediaTypeExt.inferFromUrl(assetPath) == PortraitMediaType.video ||
+      PortraitMediaTypeExt.inferFromUrl(wideAssetPath) ==
+          PortraitMediaType.video;
 }
 
 const List<_HeroScene> _kHeroScenes = [
+  _HeroScene(
+    id: 'starlight_oracle',
+    tag: '动态 MP4',
+    name: '星海圣咏 · 晶蝶神谕',
+    roleTitle: '星环圣殿 · 光羽守护神女',
+    quote: '「愿这片星海中的璀璨光芒，永远守护着你。」',
+    assetPath: TavernPortraitImage.starlightOraclePortraitVideo,
+    wideAssetPath: TavernPortraitImage.starlightOracleWideVideo,
+    avatarAsset: TavernPortraitImage.starlightOraclePortraitPoster,
+    thumbAsset: TavernPortraitImage.starlightOracleWidePoster,
+    accentColor: Color(0xFFF48FB1),
+    secondaryColor: Color(0xFFF5D08A),
+    effect: ThemeAmbientEffectType.sacredFeathers,
+    alignment: Alignment(0, -0.22),
+    isDynamic: true,
+  ),
   _HeroScene(
     id: 'sakura_live',
     tag: '动态立绘',
@@ -124,7 +158,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   bool _obscurePassword = true;
   bool _obscureConfirm = true;
   String _selectedGender = 'female';
-  int _sceneIndex = 1; // 默认首屏使用 1080P 电影级「月夜彩窗」震撼入场，点击或轮播可切动态 WebP 星野奏等 5 幕
+  int _sceneIndex = 0; // 默认首屏以双端原生 MP4「星海圣咏 · 晶蝶神谕」影院级入场，支持无缝切换 6 幕剧场
+  bool _stageVideoMuted = true; // 默认静音确保全浏览器无障碍自动循环播放，点击右上角可开启神女原声
   Offset _pointerParallax = Offset.zero; // 电脑网页端鼠标 3D 视差归一化偏移 (-1..1)
 
   Timer? _autoSlideTimer;
@@ -204,9 +239,11 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
       _selectedGender = gender;
       // 选性别时自动呼应最戳人的沉浸场景
       if (gender == 'female') {
-        _sceneIndex = 3; // 银曜执事 · 心动男神
+        final idx = _kHeroScenes.indexWhere((s) => s.id == 'silver_butler');
+        if (idx >= 0) _sceneIndex = idx; // 银曜执事 · 心动男神
       } else if (gender == 'male') {
-        _sceneIndex = 0; // 星野 奏 · 动态立绘
+        final idx = _kHeroScenes.indexWhere((s) => s.id == 'starlight_oracle');
+        if (idx >= 0) _sceneIndex = idx; // 星海圣咏 · 动态 MP4
       }
     });
     _startAutoSlide();
@@ -282,7 +319,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
         autofocus: true,
         child: Scaffold(
           backgroundColor: const Color(0xFF0A0B14),
-      body: MouseRegion(
+      body: Builder(
+        builder: (context) {
+          Widget bodyContent = MouseRegion(
         onHover: isWideWeb && !_isWidgetTest
             ? (event) {
                 if (size.width <= 0 || size.height <= 0) return;
@@ -300,13 +339,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // 1. 全屏剧场级 1080P 高清壁纸 / 动态 WebP 舞台（带跨幕淡入 + 2.5D 微呼吸 + 桌面端鼠标 3D 视差）
+            // 1. 全屏剧场级 1080P 高清壁纸 / 双端原生 MP4 / 动态 WebP 舞台（带跨幕淡入 + 2.5D 微呼吸 + 桌面端鼠标 3D 视差）
             _CinemaStageBackdrop(
               scene: scene,
               isWideWeb: isWideWeb,
               parallax: _pointerParallax,
               enableBreathing: prefs.portraitBreathing,
               effectLevel: prefs.effectLevel,
+              videoMuted: _stageVideoMuted,
             ),
 
             // 2. 分端专属布局主体（电脑网页宽屏分栏画廊 vs 手机竖屏沉浸剧场）
@@ -337,10 +377,64 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                     top: isWideWeb ? 16 : 8,
                     right: isWideWeb ? 24 : 12,
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // 特效档位一键快切
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (scene.isVideoScene) ...[
+                          TavernPressScale(
+                            pressedScale: 0.94,
+                            child: GestureDetector(
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                setState(
+                                  () => _stageVideoMuted = !_stageVideoMuted,
+                                );
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 5.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withOpacityCompat(0.42),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: (_stageVideoMuted
+                                            ? Colors.white
+                                            : scene.accentColor)
+                                        .withOpacityCompat(0.32),
+                                    width: 0.9,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _stageVideoMuted
+                                          ? Icons.volume_off_rounded
+                                          : Icons.volume_up_rounded,
+                                      size: 13.5,
+                                      color: _stageVideoMuted
+                                          ? Colors.white
+                                          : scene.secondaryColor,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      _stageVideoMuted ? '静音' : '原声',
+                                      style: const TextStyle(
+                                        fontSize: 11.2,
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                        ],
+                        // 特效档位一键快切
                       TavernPressScale(
                         pressedScale: 0.94,
                         child: GestureDetector(
@@ -390,19 +484,29 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                         ),
                       ),
                       const SizedBox(width: 7),
-                      // 全局主题快切胶囊
+                      // 全局主题快切胶囊（桌面端呼出高定风格工坊实景悬停画廊，手机端保持一键快切）
                       TavernPressScale(
                         pressedScale: 0.94,
                         child: GestureDetector(
                           onTap: () {
                             HapticFeedback.selectionClick();
-                            final values = TavernThemePreset.values;
-                            final next = values[
-                                (values.indexOf(prefs.preset) + 1) %
-                                    values.length];
-                            ref
-                                .read(uiPreferencesProvider.notifier)
-                                .setPreset(next);
+                            final notifier =
+                                ref.read(uiPreferencesProvider.notifier);
+                            if (isWideWeb) {
+                              showDesktopThemePaletteDialog(
+                                context,
+                                currentPreset: prefs.preset,
+                                onSelectPreset: notifier.setPreset,
+                                currentEffectLevel: prefs.effectLevel,
+                                onSelectEffectLevel: notifier.setEffectLevel,
+                              );
+                            } else {
+                              final values = TavernThemePreset.values;
+                              final next = values[
+                                  (values.indexOf(prefs.preset) + 1) %
+                                      values.length];
+                              notifier.setPreset(next);
+                            }
                           },
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 148),
@@ -453,8 +557,26 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                 ),
               ),
             ),
+            // 4. 桌面端专属：主题换装星穹光波转场 + 顶部高定琉璃铭牌浮岛
+            if (isWideWeb)
+              DesktopThemeTransitionOverlay(
+                preset: prefs.preset,
+                effectLevel: prefs.effectLevel,
+              ),
           ],
         ),
+      );
+          if (isWideWeb) {
+            bodyContent = DesktopCursorAuraOverlay(
+              primaryColor: scene.accentColor,
+              secondaryColor: scene.secondaryColor,
+              isDark: true,
+              effectLevel: prefs.effectLevel,
+              child: bodyContent,
+            );
+          }
+          return bodyContent;
+        },
       ),
     ),
     ),
@@ -673,7 +795,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                         ),
                         _FeaturePill(
                           icon: Icons.palette_rounded,
-                          label: '21 套二次元高定装扮',
+                          label: '22 套二次元高定装扮',
                           accent: scene.accentColor,
                         ),
                       ],
@@ -705,19 +827,25 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
               const SizedBox(width: 36),
 
-              // 右侧 42%：悬浮流光琉璃登录岛（始终居中垂直自适应，不遮挡左侧大片立绘）
+              // 右侧 42%：悬浮流光琉璃登录岛（桌面端独享棱镜星轨流光边 + 居中自适应，不遮挡左侧大片立绘）
               Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 428),
                   child: SingleChildScrollView(
                     physics: const BouncingScrollPhysics(),
-                    child: _buildAuthGlassCard(
-                      context,
-                      tokens: tokens,
-                      prefs: prefs,
-                      authState: authState,
-                      scene: scene,
-                      isWideWeb: true,
+                    child: DesktopPrismaticRim(
+                      primaryColor: scene.accentColor,
+                      secondaryColor: scene.secondaryColor,
+                      activeGlow: true,
+                      borderRadius: BorderRadius.circular(26),
+                      child: _buildAuthGlassCard(
+                        context,
+                        tokens: tokens,
+                        prefs: prefs,
+                        authState: authState,
+                        scene: scene,
+                        isWideWeb: true,
+                      ),
                     ),
                   ),
                 ),
@@ -1330,6 +1458,7 @@ class _CinemaStageBackdrop extends StatelessWidget {
     required this.parallax,
     required this.enableBreathing,
     required this.effectLevel,
+    required this.videoMuted,
   });
 
   final _HeroScene scene;
@@ -1337,6 +1466,7 @@ class _CinemaStageBackdrop extends StatelessWidget {
   final Offset parallax;
   final bool enableBreathing;
   final AmbientEffectLevel effectLevel;
+  final bool videoMuted;
 
   @override
   Widget build(BuildContext context) {
@@ -1344,20 +1474,21 @@ class _CinemaStageBackdrop extends StatelessWidget {
     final decodeW = mq == null
         ? 1600
         : (mq.size.width * mq.devicePixelRatio).round().clamp(1280, 1920);
+    final resolvedAsset = scene.resolveStageAsset(isWideWeb: isWideWeb);
     final isDynamic =
-        scene.isDynamic || PortraitMediaTypeExt.inferFromUrl(scene.assetPath).isDynamic;
+        scene.isDynamic || PortraitMediaTypeExt.inferFromUrl(resolvedAsset).isDynamic;
     final useWideDynamicStage =
-        isWideWeb && TavernPortraitImage.isBuiltInPortraitDynamic(scene.assetPath);
+        isWideWeb && TavernPortraitImage.isBuiltInPortraitDynamic(resolvedAsset);
 
     Widget stageMedia = AnimatedSwitcher(
       duration: const Duration(milliseconds: 700),
       switchInCurve: Curves.easeOutCubic,
       switchOutCurve: Curves.easeInCubic,
       child: SizedBox.expand(
-        key: ValueKey('stage_img_${scene.id}_wide_$useWideDynamicStage'),
+        key: ValueKey('stage_img_${scene.id}_wide_${isWideWeb}_$useWideDynamicStage'),
         child: useWideDynamicStage
             ? WideDynamicPortraitStage(
-                animatedSource: scene.assetPath,
+                animatedSource: resolvedAsset,
                 backdropSource: scene.avatarAsset,
                 portraitAlignment: const Alignment(-0.08, 0.0),
                 parallax: parallax,
@@ -1365,7 +1496,9 @@ class _CinemaStageBackdrop extends StatelessWidget {
                 backdropDim: 0.22,
               )
             : TavernPortraitImage(
-                source: scene.assetPath,
+                source: resolvedAsset,
+                enableVideo: true,
+                muted: videoMuted,
                 maxDecodeWidth: isDynamic ? null : decodeW,
                 alignment: scene.alignment,
                 fit: BoxFit.cover,
@@ -1749,8 +1882,9 @@ class _DesktopSceneThumbState extends State<_DesktopSceneThumb> {
             fit: StackFit.expand,
             children: [
               TavernPortraitImage(
-                source: s.isDynamic ? s.avatarAsset : s.assetPath,
+                source: s.thumbAsset ?? (s.isDynamic ? s.avatarAsset : s.assetPath),
                 enableAnimation: false,
+                enableVideo: false,
                 maxDecodeWidth: 480,
                 alignment: s.alignment,
               ),

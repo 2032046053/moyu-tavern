@@ -5,6 +5,7 @@ import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/domain/character.dart';
+import '../../characters/domain/portrait_media.dart';
 import '../domain/worldbook_package.dart';
 import 'worldbook_controller.dart';
 
@@ -289,10 +290,50 @@ class _PublishWorldbookScreenState
                                   ),
                                 ),
                                 clipBehavior: Clip.antiAlias,
-                                child: Image.asset(
-                                  item.assetPath,
-                                  fit: BoxFit.cover,
-                                  alignment: const Alignment(0, -0.35),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    TavernPortraitImage(
+                                      source: item.assetPath,
+                                      enableVideo: false,
+                                      enableAnimation: false,
+                                      maxDecodeWidth: 280,
+                                      fit: BoxFit.cover,
+                                      alignment: const Alignment(0, -0.35),
+                                    ),
+                                    if (PortraitMediaTypeExt.inferFromUrl(
+                                            item.assetPath)
+                                        .isDynamic)
+                                      Positioned(
+                                        top: 3,
+                                        right: 3,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4.5,
+                                            vertical: 1,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: tokens.accent
+                                                .withOpacityCompat(0.9),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            PortraitMediaTypeExt.inferFromUrl(
+                                                      item.assetPath,
+                                                    ) ==
+                                                    PortraitMediaType.video
+                                                ? 'MP4'
+                                                : '动态',
+                                            style: const TextStyle(
+                                              fontSize: 8,
+                                              fontWeight: FontWeight.w800,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ),
                             );

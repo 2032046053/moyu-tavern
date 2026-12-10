@@ -19,6 +19,7 @@ class PlatformLoopingVideoView extends StatefulWidget {
     required this.url,
     this.alignment = const Alignment(0, -0.35),
     this.muted = true,
+    this.autoplay = true,
     this.circular = false,
     this.fallback,
   });
@@ -26,6 +27,7 @@ class PlatformLoopingVideoView extends StatefulWidget {
   final String url;
   final Alignment alignment;
   final bool muted;
+  final bool autoplay;
   final bool circular;
   final Widget? fallback;
 
@@ -45,8 +47,8 @@ class _PlatformLoopingVideoViewState extends State<PlatformLoopingVideoView> {
     ui_web.platformViewRegistry.registerViewFactory(_viewType, (int _) {
       final el = web.HTMLVideoElement()
         ..src = widget.url
-        ..autoplay = true
-        ..loop = true
+        ..autoplay = widget.autoplay
+        ..loop = widget.autoplay
         ..muted = widget.muted
         ..defaultMuted = widget.muted
         ..playsInline = true
@@ -71,7 +73,22 @@ class _PlatformLoopingVideoViewState extends State<PlatformLoopingVideoView> {
       }
       _videoEl = el;
       try {
-        el.play();
+        if (widget.autoplay) {
+          el.play();
+        } else {
+          // 静态头像兜底模式：加载后定格首帧，避免无 posterUrl 的 MP4 头像退化为空白
+          el.addEventListener(
+            'loadeddata',
+            ((web.Event _) {
+              try {
+                if (el.currentTime < 0.05) {
+                  el.currentTime = 0.05;
+                }
+                el.pause();
+              } catch (_) {}
+            }).toJS,
+          );
+        }
       } catch (_) {}
       return el;
     });
@@ -86,7 +103,20 @@ class _PlatformLoopingVideoViewState extends State<PlatformLoopingVideoView> {
       el.src = widget.url;
       try {
         el.load();
-        el.play();
+        if (widget.autoplay) {
+          el.play();
+        }
+      } catch (_) {}
+    }
+    if (oldWidget.autoplay != widget.autoplay) {
+      el.autoplay = widget.autoplay;
+      el.loop = widget.autoplay;
+      try {
+        if (widget.autoplay) {
+          el.play();
+        } else {
+          el.pause();
+        }
       } catch (_) {}
     }
     if (oldWidget.alignment != widget.alignment) {

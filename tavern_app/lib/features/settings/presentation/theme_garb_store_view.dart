@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -76,21 +77,29 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      // 1. 1080P 高清壁纸 + 2.5D 微呼吸预览
+                      // 1. 1080P 高清壁纸 / 双端动态 MP4 预览 + 2.5D 微呼吸
                       if (previewTokens.hasHomeHeroBanner)
-                        LivingPortraitMotion(
-                          enabled: prefs.portraitBreathing &&
-                              !PortraitMediaTypeExt.inferFromUrl(
-                                      preset.wallpaperAsset)
-                                  .isDynamic,
-                          maxScale: 1.036,
-                          maxOffsetY: 3.5,
-                          child: TavernPortraitImage(
-                            source: preset.wallpaperAsset,
-                            maxDecodeWidth: 1600,
-                            alignment: preset.wallpaperAlignment,
-                            fit: BoxFit.cover,
-                          ),
+                        Builder(
+                          builder: (ctx) {
+                            final widePreview = MediaQuery.sizeOf(ctx).width >= 820;
+                            final previewSource =
+                                preset.wallpaperAssetFor(isWide: widePreview);
+                            return LivingPortraitMotion(
+                              enabled: prefs.portraitBreathing &&
+                                  !PortraitMediaTypeExt.inferFromUrl(
+                                          previewSource)
+                                      .isDynamic,
+                              maxScale: 1.036,
+                              maxOffsetY: 3.5,
+                              child: TavernPortraitImage(
+                                source: previewSource,
+                                enableVideo: true,
+                                maxDecodeWidth: 1600,
+                                alignment: preset.wallpaperAlignment,
+                                fit: BoxFit.cover,
+                              ),
+                            );
+                          },
                         )
                       else
                         ColoredBox(color: previewTokens.scaffoldBg),
@@ -482,20 +491,27 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
                       final preset = filteredPresets[index];
                       final isEquipped = prefs.preset == preset;
                       final previewTokens = tokensForPreset(preset);
-                      return _GarbSkinCard(
-                        preset: preset,
-                        previewTokens: previewTokens,
-                        userAvatar: user?.avatarUrl,
-                        userNickname: user?.nickname ?? '旅人',
-                        isEquipped: isEquipped,
-                        effectLevel: prefs.effectLevel,
-                        blur: prefs.glassBlur,
-                        onPreview: () => _showThemeImmersivePreview(
-                          preset,
+                      return DesktopHoloTiltCard(
+                        accentColor: previewTokens.accent,
+                        secondaryColor: previewTokens.secondaryAccent,
+                        borderRadius: BorderRadius.circular(22),
+                        maxTiltDeg: 3.8,
+                        hoverElevationY: -4.5,
+                        child: _GarbSkinCard(
+                          preset: preset,
+                          previewTokens: previewTokens,
                           userAvatar: user?.avatarUrl,
                           userNickname: user?.nickname ?? '旅人',
+                          isEquipped: isEquipped,
+                          effectLevel: prefs.effectLevel,
+                          blur: prefs.glassBlur,
+                          onPreview: () => _showThemeImmersivePreview(
+                            preset,
+                            userAvatar: user?.avatarUrl,
+                            userNickname: user?.nickname ?? '旅人',
+                          ),
+                          onEquip: () => _equipPreset(preset),
                         ),
-                        onEquip: () => _equipPreset(preset),
                       );
                     },
                     childCount: filteredPresets.length,
@@ -648,8 +664,10 @@ class _GarbSkinCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final currentTokens = context.tavernTokens;
-    final isDynamicBanner =
-        PortraitMediaTypeExt.inferFromUrl(preset.bannerAsset).isDynamic;
+    final bannerMediaType = PortraitMediaTypeExt.inferFromUrl(preset.bannerAsset);
+    final isDynamicBanner = bannerMediaType.isDynamic;
+    final dynamicBannerLabel =
+        bannerMediaType == PortraitMediaType.video ? '动态 MP4' : '动态 WebP';
     final has1080pWall = preset.wallpaperAsset.startsWith('assets/wallpapers/');
 
     return RepaintBoundary(
@@ -688,9 +706,11 @@ class _GarbSkinCard extends StatelessWidget {
                       if (previewTokens.hasHomeHeroBanner)
                         TavernPortraitImage(
                           source: preset.bannerAsset,
+                          enableVideo: true,
                           maxDecodeWidth: 1440,
-                          alignment: preset.isScenicWallpaperTheme
-                              ? const Alignment(0, -0.15)
+                          alignment: preset.isScenicWallpaperTheme ||
+                                  bannerMediaType == PortraitMediaType.video
+                              ? const Alignment(0, -0.18)
                               : (isDynamicBanner
                                   ? const Alignment(0, -0.44)
                                   : const Alignment(0, -0.52)),
@@ -793,9 +813,9 @@ class _GarbSkinCard extends StatelessWidget {
                                   ),
                                   borderRadius: BorderRadius.circular(999),
                                 ),
-                                child: const Text(
-                                  '动态 WebP',
-                                  style: TextStyle(
+                                child: Text(
+                                  dynamicBannerLabel,
+                                  style: const TextStyle(
                                     fontSize: 10,
                                     fontWeight: FontWeight.w700,
                                     color: Colors.white,

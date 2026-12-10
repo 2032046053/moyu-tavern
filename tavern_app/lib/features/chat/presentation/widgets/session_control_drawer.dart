@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/portrait_cache.dart';
 import '../../../../core/theme/tavern_theme.dart';
+import '../../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../../shared/widgets/theme_ambient_effects.dart';
 import '../../../auth/presentation/auth_controller.dart';
@@ -561,29 +563,25 @@ class SessionControlDrawer extends ConsumerWidget {
 
               const SizedBox(height: 20),
 
-              // 1. 风格偏好切换（按账号性别隔开展示专属主题）
+              // 1. 风格偏好切换（高定双色微光宝石色卡，按账号性别隔开展示专属主题）
               const _SectionTitle(title: '视觉风格偏好'),
-              const SizedBox(height: 8),
+              const SizedBox(height: 9),
               Wrap(
-                spacing: 8,
-                runSpacing: 8,
+                spacing: 7.5,
+                runSpacing: 7.5,
                 children: TavernThemePreset.values.where((preset) {
                   final g = ref.read(authControllerProvider).user?.gender ?? '';
                   if (g == 'female') return preset.isHusbandTheme;
                   if (g == 'male') return !preset.isHusbandTheme;
                   return true;
                 }).map((preset) {
-                  final selected = prefs.preset == preset;
-                  return ChoiceChip(
-                    label: Text(preset.label),
-                    selected: selected,
-                    onSelected: (_) => prefsNotifier.setPreset(preset),
-                    selectedColor: character.accentColor.withOpacityCompat(0.28),
-                    labelStyle: TextStyle(
-                      fontSize: 12.5,
-                      color: selected ? tokens.primaryText : tokens.secondaryText,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                    ),
+                  return DesktopThemePaletteChip(
+                    preset: preset,
+                    selected: prefs.preset == preset,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      prefsNotifier.setPreset(preset);
+                    },
                   );
                 }).toList(),
               ),

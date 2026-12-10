@@ -43,6 +43,7 @@ enum ReadingMode {
 
 /// 头像挂件样式枚举（对标 B站个性装扮头像框）
 enum AvatarFrameStyle {
+  starlightOracle, // 星海圣咏粉金神环晶蝶框
   sakuraMusic, // 音律樱粉双环星徽框
   sweetRibbon, // 甜莓女仆粉金丝带框
   snowKitsune, // 霜雪狐娘冰紫雪花框
@@ -68,6 +69,7 @@ enum AvatarFrameStyle {
 
 /// 全方位二次元特化主题与阅读风格枚举
 enum TavernThemePreset {
+  starlightOracle, // 星海圣咏 · 晶蝶神谕（双端原生循环 MP4 旗舰动态立绘）
   bilibiliSakura, // 音律炫彩 · 樱粉潮流（B站装扮风明亮特化）
   sweetMaid, // 甜莓女仆 · 草莓咖啡（软萌粉白二次元特化）
   snowFox, // 霜雪狐娘 · 幻紫绒耳（雪境灵狐紫白特化）
@@ -136,6 +138,7 @@ extension TavernThemePresetMeta on TavernThemePreset {
           ThemeAmbientEffectType.snowfall,
         TavernThemePreset.rainRonin => ThemeAmbientEffectType.nightRain,
         TavernThemePreset.cyberNeon => ThemeAmbientEffectType.cyberGlow,
+        TavernThemePreset.starlightOracle ||
         TavernThemePreset.fallenSeraph ||
         TavernThemePreset.velvetGambler =>
           ThemeAmbientEffectType.sacredFeathers,
@@ -160,6 +163,7 @@ extension TavernThemePresetMeta on TavernThemePreset {
       };
 
   String get label => switch (this) {
+        TavernThemePreset.starlightOracle => '星海圣咏',
         TavernThemePreset.bilibiliSakura => '音律樱粉',
         TavernThemePreset.sweetMaid => '甜莓女仆',
         TavernThemePreset.snowFox => '霜雪狐娘',
@@ -184,6 +188,7 @@ extension TavernThemePresetMeta on TavernThemePreset {
       };
 
   String get fullTitle => switch (this) {
+        TavernThemePreset.starlightOracle => '星海圣咏 · 晶蝶神谕装扮',
         TavernThemePreset.bilibiliSakura => '音律炫彩 · 樱粉潮流装扮',
         TavernThemePreset.sweetMaid => '甜莓女仆 · 草莓执事装扮',
         TavernThemePreset.snowFox => '霜雪狐娘 · 幻紫雪境装扮',
@@ -208,6 +213,8 @@ extension TavernThemePresetMeta on TavernThemePreset {
       };
 
   String get subtitle => switch (this) {
+        TavernThemePreset.starlightOracle =>
+          '双端原生循环 MP4 影院动态立绘 · 粉金星穹琉璃 · 光羽圣辉特效',
         TavernThemePreset.bilibiliSakura =>
           'B站同款元气樱粉配色 · 动态 WebP 专属头图 · 樱吹雪特效',
         TavernThemePreset.sweetMaid =>
@@ -253,6 +260,7 @@ extension TavernThemePresetMeta on TavernThemePreset {
 
   /// 对标 B站装扮编号铭牌
   String get serialCode => switch (this) {
+        TavernThemePreset.starlightOracle => 'SO.099001',
         TavernThemePreset.bilibiliSakura => 'CD.019001',
         TavernThemePreset.sweetMaid => 'SM.052013',
         TavernThemePreset.snowFox => 'SF.090818',
@@ -277,6 +285,7 @@ extension TavernThemePresetMeta on TavernThemePreset {
       };
 
   String get badgeSeriesName => switch (this) {
+        TavernThemePreset.starlightOracle => '星海神谕臻藏',
         TavernThemePreset.bilibiliSakura => '音律联觉限定',
         TavernThemePreset.sweetMaid => '甜莓女仆限定',
         TavernThemePreset.snowFox => '雪境灵狐典藏',
@@ -300,8 +309,10 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.auroraSnow => '极光冰原臻藏',
       };
 
-  /// 装扮卡片/侧边栏主视觉头图（优先展现主题专属角色或高清场景）
+  /// 装扮卡片横版主视觉头图（双端 MP4 主题自动选用 16:9 横版原生动态视频）
   String get bannerAsset => switch (this) {
+        TavernThemePreset.starlightOracle =>
+          '/official-media/starlight_oracle_wide.mp4',
         TavernThemePreset.bilibiliSakura => 'assets/portraits/sakura_banner_hd.webp',
         TavernThemePreset.sweetMaid => 'assets/portraits/sweet_maid.jpg',
         TavernThemePreset.snowFox => 'assets/portraits/snow_fox.jpg',
@@ -325,8 +336,10 @@ extension TavernThemePresetMeta on TavernThemePreset {
         TavernThemePreset.auroraSnow => 'assets/wallpapers/aurora_snow.jpg',
       };
 
-  /// 全屏首页与登录页精细壁纸资产（为老低分辨率主题无缝升级为 1920×1080 大师级二次元底图）
+  /// 全屏首页与登录页精细壁纸资产（手机竖屏默认走竖版动态 MP4，电脑宽屏通过 wallpaperAssetFor 走横版动态 MP4）
   String get wallpaperAsset => switch (this) {
+        TavernThemePreset.starlightOracle =>
+          '/official-media/starlight_oracle_portrait.mp4',
         TavernThemePreset.moonlitCathedral => 'assets/wallpapers/moonlit_tavern.jpg',
         TavernThemePreset.sakuraLattice => 'assets/wallpapers/sakura_window.jpg',
         TavernThemePreset.azureCrossing => 'assets/wallpapers/azure_crossing.jpg',
@@ -341,8 +354,26 @@ extension TavernThemePresetMeta on TavernThemePreset {
         _ => bannerAsset,
       };
 
+  /// 按当前屏幕比例智能选择最契合的壁纸资产（电脑宽屏用 16:9 横版 MP4，手机竖屏用 9:16 竖版 MP4）
+  String wallpaperAssetFor({required bool isWide}) {
+    if (this == TavernThemePreset.starlightOracle) {
+      return isWide
+          ? '/official-media/starlight_oracle_wide.mp4'
+          : '/official-media/starlight_oracle_portrait.mp4';
+    }
+    return wallpaperAsset;
+  }
+
+  /// 左侧抽屉头图资产（竖向大展示区优先使用竖版动态立绘，避免裁切）
+  String get drawerBannerAsset => switch (this) {
+        TavernThemePreset.starlightOracle =>
+          '/official-media/starlight_oracle_portrait.mp4',
+        _ => bannerAsset,
+      };
+
   /// 首页整屏壁纸对齐焦点（横版场景居中、人物立绘偏上防止切头）
   Alignment get wallpaperAlignment => switch (this) {
+        TavernThemePreset.starlightOracle => const Alignment(0, -0.22),
         TavernThemePreset.moonlitCathedral ||
         TavernThemePreset.sakuraLattice ||
         TavernThemePreset.azureCrossing ||
@@ -359,6 +390,7 @@ extension TavernThemePresetMeta on TavernThemePreset {
       };
 
   AvatarFrameStyle get frameStyle => switch (this) {
+        TavernThemePreset.starlightOracle => AvatarFrameStyle.starlightOracle,
         TavernThemePreset.bilibiliSakura => AvatarFrameStyle.sakuraMusic,
         TavernThemePreset.sweetMaid => AvatarFrameStyle.sweetRibbon,
         TavernThemePreset.snowFox => AvatarFrameStyle.snowKitsune,
@@ -1318,6 +1350,26 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
     isDark: true,
   );
 
+  /// 12. 星海圣咏 · 晶蝶神谕（粉金星穹紫晶暗色旗舰动态 MP4）
+  static const starlightOracle = TavernThemeTokens(
+    scaffoldBg: Color(0xFF140E1D),
+    surfaceGlass: Color(0x8C231834),
+    surfaceElevated: Color(0xF2271B3B),
+    glassBorder: Color(0x5CF4A2CB),
+    primaryText: Color(0xFFFFF7FB),
+    secondaryText: Color(0xFFD5BED8),
+    narrationText: Color(0xFFEBD9EE),
+    dialogueAccent: Color(0xFFFFDBA6),
+    userBubbleBg: Color(0xCCDF6C9F),
+    aiBubbleBg: Color(0xAA221734),
+    accent: Color(0xFFF48FB1),
+    secondaryAccent: Color(0xFFF5D08A),
+    homePatternColors: [Color(0xFF341D40), Color(0xFF21132E), Color(0xFF140E1D)],
+    usePortraitBackdrop: true,
+    hasHomeHeroBanner: true,
+    isDark: true,
+  );
+
   @override
   TavernThemeTokens copyWith({
     Color? scaffoldBg,
@@ -1396,6 +1448,7 @@ class TavernThemeTokens extends ThemeExtension<TavernThemeTokens> {
 
 TavernThemeTokens tokensForPreset(TavernThemePreset preset) {
   return switch (preset) {
+    TavernThemePreset.starlightOracle => TavernThemeTokens.starlightOracle,
     TavernThemePreset.bilibiliSakura => TavernThemeTokens.bilibiliSakura,
     TavernThemePreset.sweetMaid => TavernThemeTokens.sweetMaid,
     TavernThemePreset.snowFox => TavernThemeTokens.snowFox,

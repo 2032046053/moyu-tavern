@@ -18,6 +18,7 @@ class PlatformLoopingVideoView extends StatefulWidget {
     required this.url,
     this.alignment = const Alignment(0, -0.35),
     this.muted = true,
+    this.autoplay = true,
     this.circular = false,
     this.fallback,
   });
@@ -25,6 +26,7 @@ class PlatformLoopingVideoView extends StatefulWidget {
   final String url;
   final Alignment alignment;
   final bool muted;
+  final bool autoplay;
   final bool circular;
   final Widget? fallback;
 

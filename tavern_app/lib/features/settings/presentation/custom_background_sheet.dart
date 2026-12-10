@@ -693,9 +693,22 @@ class _CustomBackgroundSheetState
                     separatorBuilder: (_, __) => const SizedBox(width: 10),
                     itemBuilder: (context, index) {
                       final item = TavernPortraitImage.builtInWallpapers[index];
+                      final itemType =
+                          PortraitMediaTypeExt.inferFromUrl(item.assetPath);
                       final selected = currentUrl == item.assetPath;
                       return GestureDetector(
-                        onTap: () => _applyUrl(item.assetPath),
+                        onTap: () {
+                          final builtInMeta =
+                              TavernPortraitImage.buildBuiltInMeta(
+                            item.assetPath,
+                          );
+                          _applyUrl(
+                            item.assetPath,
+                            meta: builtInMeta.isEmpty
+                                ? null
+                                : builtInMeta.toJson(),
+                          );
+                        },
                         child: Container(
                           width: 124,
                           decoration: BoxDecoration(
@@ -713,6 +726,8 @@ class _CustomBackgroundSheetState
                             children: [
                               TavernPortraitImage(
                                 source: item.assetPath,
+                                enableVideo: false,
+                                enableAnimation: false,
                                 maxDecodeWidth: 512,
                                 alignment: Alignment.center,
                               ),
@@ -725,12 +740,24 @@ class _CustomBackgroundSheetState
                                     vertical: 1.5,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: tokens.accent.withOpacityCompat(0.88),
+                                    gradient: itemType.isDynamic
+                                        ? LinearGradient(
+                                            colors: [
+                                              tokens.accent,
+                                              tokens.secondaryAccent,
+                                            ],
+                                          )
+                                        : null,
+                                    color: itemType.isDynamic
+                                        ? null
+                                        : tokens.accent.withOpacityCompat(0.88),
                                     borderRadius: BorderRadius.circular(999),
                                   ),
-                                  child: const Text(
-                                    '1080P',
-                                    style: TextStyle(
+                                  child: Text(
+                                    itemType == PortraitMediaType.video
+                                        ? '动态 MP4'
+                                        : (itemType.isDynamic ? '动态' : '1080P'),
+                                    style: const TextStyle(
                                       fontSize: 9,
                                       fontWeight: FontWeight.w800,
                                       color: Colors.white,
@@ -789,9 +816,22 @@ class _CustomBackgroundSheetState
                     separatorBuilder: (_, __) => const SizedBox(width: 10),
                     itemBuilder: (context, index) {
                       final item = TavernPortraitImage.builtInPortraits[index];
+                      final itemType =
+                          PortraitMediaTypeExt.inferFromUrl(item.assetPath);
                       final selected = currentUrl == item.assetPath;
                       return GestureDetector(
-                        onTap: () => _applyUrl(item.assetPath),
+                        onTap: () {
+                          final builtInMeta =
+                              TavernPortraitImage.buildBuiltInMeta(
+                            item.assetPath,
+                          );
+                          _applyUrl(
+                            item.assetPath,
+                            meta: builtInMeta.isEmpty
+                                ? null
+                                : builtInMeta.toJson(),
+                          );
+                        },
                         child: Container(
                           width: 112,
                           decoration: BoxDecoration(
@@ -809,12 +849,12 @@ class _CustomBackgroundSheetState
                             children: [
                               TavernPortraitImage(
                                 source: item.assetPath,
+                                enableVideo: false,
+                                enableAnimation: false,
                                 maxDecodeWidth: 420,
                                 alignment: const Alignment(0, -0.35),
                               ),
-                              if (PortraitMediaTypeExt.inferFromUrl(
-                                      item.assetPath)
-                                  .isDynamic)
+                              if (itemType.isDynamic)
                                 Positioned(
                                   top: 5,
                                   right: 5,
@@ -824,15 +864,21 @@ class _CustomBackgroundSheetState
                                       vertical: 1.5,
                                     ),
                                     decoration: BoxDecoration(
-                                      color:
-                                          tokens.accent.withOpacityCompat(0.88),
+                                      gradient: LinearGradient(
+                                        colors: [
+                                          tokens.accent,
+                                          tokens.secondaryAccent,
+                                        ],
+                                      ),
                                       borderRadius: BorderRadius.circular(999),
                                     ),
-                                    child: const Text(
-                                      '动态',
-                                      style: TextStyle(
-                                        fontSize: 9.5,
-                                        fontWeight: FontWeight.w700,
+                                    child: Text(
+                                      itemType == PortraitMediaType.video
+                                          ? 'MP4'
+                                          : '动态',
+                                      style: const TextStyle(
+                                        fontSize: 9.2,
+                                        fontWeight: FontWeight.w800,
                                         color: Colors.white,
                                       ),
                                     ),

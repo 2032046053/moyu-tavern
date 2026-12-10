@@ -4,15 +4,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tavern_app/core/theme/tavern_theme.dart';
 import 'package:tavern_app/features/auth/presentation/auth_screen.dart';
+import 'package:tavern_app/features/characters/domain/portrait_media.dart';
 import 'package:tavern_app/features/characters/presentation/character_shelf_screen.dart';
+import 'package:tavern_app/features/characters/presentation/create_tavern_screen.dart';
+import 'package:tavern_app/features/characters/presentation/widgets/portrait_import_sheet.dart';
 import 'package:tavern_app/features/settings/presentation/theme_garb_store_view.dart';
 import 'package:tavern_app/shared/widgets/tavern_portrait_image.dart';
 import 'package:tavern_app/shared/widgets/theme_ambient_effects.dart';
 
 void main() {
   group('App 端主题、8 系特效、立绘微呼吸与 1080P 壁纸全方位升级测试', () {
-    test('全部 21 套主题均映射完整壁纸、特效、头像挂件与编号且无重复编号', () {
-      expect(TavernThemePreset.values.length, 21);
+    test('全部 22 套主题均映射完整壁纸、双端动态资源、特效、头像挂件与编号且无重复编号', () {
+      expect(TavernThemePreset.values.length, 22);
       final serials = <String>{};
       final usedEffects = <ThemeAmbientEffectType>{};
 
@@ -28,9 +31,35 @@ void main() {
         expect(tokens.accent, isNotNull);
       }
 
+      // 校验全新「星海圣咏 · 晶蝶神谕」双端原生 MP4 映射与静态封面兜底
+      expect(
+        TavernThemePreset.starlightOracle.wallpaperAssetFor(isWide: true),
+        TavernPortraitImage.starlightOracleWideVideo,
+      );
+      expect(
+        TavernThemePreset.starlightOracle.wallpaperAssetFor(isWide: false),
+        TavernPortraitImage.starlightOraclePortraitVideo,
+      );
+      expect(
+        TavernThemePreset.starlightOracle.drawerBannerAsset,
+        TavernPortraitImage.starlightOraclePortraitVideo,
+      );
+      expect(
+        TavernPortraitImage.staticPosterForBuiltInAsset(
+          TavernPortraitImage.starlightOraclePortraitVideo,
+        ),
+        TavernPortraitImage.starlightOraclePortraitPoster,
+      );
+      expect(
+        TavernPortraitImage.staticPosterForBuiltInAsset(
+          TavernPortraitImage.starlightOracleWideVideo,
+        ),
+        TavernPortraitImage.starlightOracleWidePoster,
+      );
+
       // 确认全部 8 种电影级动态特效 + 极简无特效均已覆盖
       expect(usedEffects.length, ThemeAmbientEffectType.values.length);
-      expect(TavernPortraitImage.builtInWallpapers.length, 8);
+      expect(TavernPortraitImage.builtInWallpapers.length, 9);
     });
 
     testWidgets('特效强度档位与 2.5D 立绘微呼吸开关支持持久化与恢复', (WidgetTester tester) async {
@@ -217,6 +246,83 @@ void main() {
       expect(find.text('墨屿酒馆'), findsOneWidget);
       expect(find.text('进入墨屿酒馆'), findsOneWidget);
       expect(find.text('游客免登录抢先体验'), findsOneWidget);
+      // 首屏默认展示「星海圣咏 · 晶蝶神谕」动态 MP4 剧幕并提供静音/原声切换
+      expect(find.textContaining('愿这片星海中的璀璨光芒'), findsOneWidget);
+      expect(find.text('静音'), findsOneWidget);
+      await tester.tap(find.text('静音'));
+      await tester.pumpAndSettle();
+      expect(find.text('原声'), findsOneWidget);
+    });
+
+    testWidgets('玩家可在创建角色页与更换立绘弹窗的官方立绘图中一键选用两款新 MP4 动态立绘',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(420, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // 1. 新建角色页官方立绘栏直接呈现「星海圣咏·竖」「星海圣殿·横」并可点选为 MP4 动态立绘
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+            home: const CreateTavernScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('星海圣咏·竖'), findsOneWidget);
+      expect(find.text('星海圣殿·横'), findsOneWidget);
+      await tester.tap(find.text('星海圣咏·竖'));
+      await tester.pumpAndSettle();
+      expect(find.text('循环 MP4'), findsWidgets);
+      expect(tester.takeException(), isNull);
+
+      // 2. 更换立绘弹窗提供「官方精选立绘图」快捷栏，点选「星海圣殿·横」后点击保存返回完整 video 结果
+      PortraitImportResult? pickedResult;
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => Center(
+                  child: FilledButton(
+                    onPressed: () async {
+                      pickedResult = await showPortraitImportSheet(ctx);
+                    },
+                    child: const Text('打开立绘选择器'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开立绘选择器'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('sheet_official_portraits_list')), findsOneWidget);
+      expect(find.text('星海圣咏·竖'), findsOneWidget);
+      expect(find.text('星海圣殿·横'), findsOneWidget);
+      await tester.tap(find.text('星海圣殿·横'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('确认应用立绘'));
+      await tester.tap(find.text('确认应用立绘'));
+      await tester.pumpAndSettle();
+
+      expect(pickedResult, isNotNull);
+      expect(pickedResult!.portraitType, PortraitMediaType.video);
+      expect(
+        pickedResult!.portraitUrl,
+        TavernPortraitImage.starlightOracleWideVideo,
+      );
+      expect(
+        pickedResult!.portraitMeta.posterUrl,
+        TavernPortraitImage.starlightOracleWidePoster,
+      );
+      expect(tester.takeException(), isNull);
     });
   });
 }

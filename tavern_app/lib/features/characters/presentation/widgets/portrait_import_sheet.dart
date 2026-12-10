@@ -569,7 +569,130 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
 
                 if (_activeTab == PortraitImportTab.media) ...[
                   Text(
-                    '支持循环透明 WebP、循环 GIF、静音循环 MP4 / WebM 视频，以及高清 PNG / JPG 静态立绘（视频上限 50MB，动图上限 20MB）。',
+                    '官方精选立绘图（含动态 MP4 / WebP，一键直用）',
+                    style: TextStyle(
+                      fontSize: 12.2,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    key: const Key('sheet_official_portraits_list'),
+                    height: 96,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: TavernPortraitImage.builtInPortraits.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 9),
+                      itemBuilder: (context, index) {
+                        final item =
+                            TavernPortraitImage.builtInPortraits[index];
+                        final itemType =
+                            PortraitMediaTypeExt.inferFromUrl(item.assetPath);
+                        final selected = _portraitUrl == item.assetPath;
+                        return GestureDetector(
+                          onTap: () {
+                            final meta = TavernPortraitImage.buildBuiltInMeta(
+                              item.assetPath,
+                            );
+                            setState(() {
+                              _portraitUrl = item.assetPath;
+                              _portraitType = itemType;
+                              _portraitMeta = meta;
+                              _mediaUrlCtrl.text =
+                                  item.assetPath.startsWith('assets/')
+                                      ? ''
+                                      : item.assetPath;
+                            });
+                            _setStatus(
+                              '已选用官方${itemType.isDynamic ? "动态" : ""}立绘「${item.label}」，可在上方实时预览',
+                            );
+                          },
+                          child: Container(
+                            width: 76,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(13),
+                              border: Border.all(
+                                color: selected
+                                    ? tokens.accent
+                                    : tokens.glassBorder,
+                                width: selected ? 2.0 : 1.0,
+                              ),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                TavernPortraitImage(
+                                  source: item.assetPath,
+                                  enableVideo: false,
+                                  enableAnimation: false,
+                                  maxDecodeWidth: 300,
+                                  alignment: const Alignment(0, -0.35),
+                                ),
+                                if (itemType.isDynamic)
+                                  Positioned(
+                                    top: 4,
+                                    right: 4,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 1.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        gradient: LinearGradient(
+                                          colors: [
+                                            tokens.accent,
+                                            tokens.secondaryAccent,
+                                          ],
+                                        ),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        itemType == PortraitMediaType.video
+                                            ? 'MP4'
+                                            : '动态',
+                                        style: const TextStyle(
+                                          fontSize: 8.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 3,
+                                      vertical: 3,
+                                    ),
+                                    color: Colors.black.withOpacityCompat(0.62),
+                                    child: Text(
+                                      item.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '或自行导入循环透明 WebP、循环 GIF、静音循环 MP4 / WebM 视频，以及高清 PNG / JPG 静态立绘（视频上限 50MB，动图上限 20MB）。',
                     style: TextStyle(
                       fontSize: 12,
                       height: 1.4,
