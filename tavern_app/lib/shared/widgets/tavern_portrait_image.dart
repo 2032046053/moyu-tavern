@@ -241,16 +241,21 @@ class TavernPortraitImage extends StatelessWidget {
     return null;
   }
 
-  /// 为官方内置动态立绘构造标准 PortraitMediaMeta（含静态封面与循环参数）
+  /// 为官方内置动态立绘构造标准 PortraitMediaMeta（含静态封面、循环参数及双比例横版大背景自动配对）
   static PortraitMediaMeta buildBuiltInMeta(String assetPath) {
     final clean = assetPath.trim();
     final type = PortraitMediaTypeExt.inferFromUrl(clean);
-    if (!type.isDynamic) return PortraitMediaMeta.empty;
-    final poster = staticPosterForBuiltInAsset(clean) ?? '';
+    final pairedWide = inferPairedWideMediaUrl(clean) ?? '';
+    final pairedWidePoster = inferPairedWidePosterUrl(clean) ?? '';
+    if (!type.isDynamic && pairedWide.isEmpty) return PortraitMediaMeta.empty;
+    final portraitSrc = inferPairedPortraitMediaUrl(clean) ?? clean;
+    final poster = staticPosterForBuiltInAsset(portraitSrc) ?? '';
     return PortraitMediaMeta(
-      mediaUrl: clean,
+      mediaUrl: portraitSrc,
       posterUrl: poster,
-      format: PortraitMediaTypeExt.inferFormatFromUrl(clean),
+      wideMediaUrl: pairedWide,
+      widePosterUrl: pairedWidePoster,
+      format: PortraitMediaTypeExt.inferFormatFromUrl(portraitSrc),
       loop: true,
       muted: true,
     );
@@ -299,7 +304,7 @@ class TavernPortraitImage extends StatelessWidget {
   ];
 
   static const List<({String label, String assetPath})> builtInPortraits = [
-    (label: '星海圣咏·竖', assetPath: starlightOraclePortraitVideo),
+    (label: '星海圣咏·双版', assetPath: starlightOraclePortraitVideo),
     (label: '星海圣殿·横', assetPath: starlightOracleWideVideo),
     (label: '音律樱粉', assetPath: sakuraBannerAnimated),
     (label: '银曜执事', assetPath: silverButlerPortrait),

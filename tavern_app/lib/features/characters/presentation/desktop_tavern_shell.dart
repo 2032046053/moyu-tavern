@@ -112,6 +112,22 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     final showSpotlight =
         widget.activeTabIndex == 0 && size.width >= 1260 && characters.isNotEmpty;
 
+    // 计算当前聚焦角色，用于双比例立绘联动：卡片/聚光台播 9:16 正常竖版，背后桌面大厅自动联动切 16:9 横版大背景
+    CharacterCardModel? activeSpotlightChar;
+    if (characters.isNotEmpty) {
+      activeSpotlightChar = characters.firstWhere(
+        (c) => c.id == _spotlightCharId,
+        orElse: () => characters.first,
+      );
+    }
+    final linkedHallWideBg = widget.activeTabIndex == 0 &&
+            (prefs.customHomeBackgroundUrl?.trim().isEmpty ?? true)
+        ? activeSpotlightChar?.desktopWideBackdropSource
+        : null;
+    final linkedHallWideMeta = linkedHallWideBg != null
+        ? activeSpotlightChar?.desktopWideBackdropMeta
+        : null;
+
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.keyP, alt: true): () {
@@ -159,11 +175,13 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // 1. 桌面端全屏 1080P 高清主题壁纸 + 溶图转场 + 呼吸极光 + 鼠标 3D 视差 + 8 系电影级粒子特效
+              // 1. 桌面端全屏 1080P 高清主题壁纸 / 聚焦角色 16:9 横版大立绘自动联动 + 溶图转场 + 呼吸极光 + 鼠标 3D 视差
               _DesktopCinemaBackdrop(
                 preset: prefs.preset,
                 customBackgroundUrl: prefs.customHomeBackgroundUrl,
                 customBackgroundMeta: prefs.backgroundMetaByKey['home'],
+                linkedWideBackdropUrl: linkedHallWideBg,
+                linkedWideBackdropMeta: linkedHallWideMeta,
                 dimOpacity: prefs.backdropDim,
                 effectLevel: prefs.effectLevel,
                 enableBreathing: prefs.portraitBreathing,
@@ -505,12 +523,14 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
   }
 }
 
-/// 桌面端全屏高清壁纸舞台（带鼠标 3D 视差 + 2.5D 微呼吸 + 8 系电影级粒子）
+/// 桌面端全屏高清壁纸舞台（支持聚焦角色 16:9 横版大立绘自动联动 + 鼠标 3D 视差 + 2.5D 微呼吸 + 8 系电影级粒子）
 class _DesktopCinemaBackdrop extends StatelessWidget {
   const _DesktopCinemaBackdrop({
     required this.preset,
     required this.customBackgroundUrl,
     required this.customBackgroundMeta,
+    this.linkedWideBackdropUrl,
+    this.linkedWideBackdropMeta,
     required this.dimOpacity,
     required this.effectLevel,
     required this.enableBreathing,
@@ -520,6 +540,8 @@ class _DesktopCinemaBackdrop extends StatelessWidget {
   final TavernThemePreset preset;
   final String? customBackgroundUrl;
   final Map<String, dynamic>? customBackgroundMeta;
+  final String? linkedWideBackdropUrl;
+  final PortraitMediaMeta? linkedWideBackdropMeta;
   final double dimOpacity;
   final AmbientEffectLevel effectLevel;
   final bool enableBreathing;
@@ -530,18 +552,36 @@ class _DesktopCinemaBackdrop extends StatelessWidget {
     final tokens = context.tavernTokens;
     final cleanCustom = customBackgroundUrl?.trim();
     final hasCustom = cleanCustom != null && cleanCustom.isNotEmpty;
+    final cleanLinked = linkedWideBackdropUrl?.trim();
+    final hasLinked = !hasCustom && cleanLinked != null && cleanLinked.isNotEmpty;
 
-    if (!hasCustom && !tokens.hasHomeHeroBanner) {
+    if (!hasCustom && !hasLinked && !tokens.hasHomeHeroBanner) {
       return ColoredBox(color: tokens.scaffoldBg);
     }
 
-    final source =
-        hasCustom ? cleanCustom : preset.wallpaperAssetFor(isWide: true);
-    final meta = hasCustom
-        ? (customBackgroundMeta != null && customBackgroundMeta!.isNotEmpty
-            ? PortraitMediaMeta.fromJson(customBackgroundMeta)
-            : PortraitMediaMeta(mediaUrl: cleanCustom))
-        : null;
+    final String source;
+    final PortraitMediaMeta? meta;
+    if (hasCustom) {
+      final upgraded = inferPairedWideMediaUrl(cleanCustom);
+      source = upgraded ?? cleanCustom;
+      meta = upgraded != null
+          ? PortraitMediaMeta(
+              mediaUrl: upgraded,
+              posterUrl: inferPairedWidePosterUrl(upgraded) ?? '',
+              format: PortraitMediaTypeExt.inferFormatFromUrl(upgraded),
+              loop: true,
+              muted: true,
+            )
+          : (customBackgroundMeta != null && customBackgroundMeta!.isNotEmpty
+              ? PortraitMediaMeta.fromJson(customBackgroundMeta)
+              : PortraitMediaMeta(mediaUrl: cleanCustom));
+    } else if (hasLinked) {
+      source = cleanLinked;
+      meta = linkedWideBackdropMeta;
+    } else {
+      source = preset.wallpaperAssetFor(isWide: true);
+      meta = null;
+    }
     final isDynamic = PortraitMediaTypeExt.inferFromUrl(source).isDynamic;
     final useWideDynamicStage =
         TavernPortraitImage.isBuiltInPortraitDynamic(source);
@@ -552,7 +592,7 @@ class _DesktopCinemaBackdrop extends StatelessWidget {
             portraitAlignment: const Alignment(-0.04, 0.0),
             parallax: parallax,
             blurSigma: 26.0,
-            backdropDim: tokens.isDark ? 0.28 : 0.10,
+            backdropDim: tokens.isDark ? 0.22 : 0.08,
           )
         : TavernPortraitImage(
             source: source,
@@ -561,7 +601,9 @@ class _DesktopCinemaBackdrop extends StatelessWidget {
             enableLive2d: true,
             interactive: false,
             maxDecodeWidth: isDynamic ? null : 1920,
-            alignment: hasCustom ? Alignment.center : preset.wallpaperAlignment,
+            alignment: (hasCustom || hasLinked)
+                ? Alignment.center
+                : preset.wallpaperAlignment,
             fit: BoxFit.cover,
           );
 
@@ -587,11 +629,11 @@ class _DesktopCinemaBackdrop extends StatelessWidget {
     }
 
     final veilAlphaTop = tokens.isDark
-        ? (dimOpacity * 0.65).clamp(0.24, 0.72)
-        : (dimOpacity * 0.78).clamp(0.32, 0.76);
+        ? (dimOpacity * 0.45).clamp(0.10, 0.56)
+        : (dimOpacity * 0.55).clamp(0.14, 0.62);
     final veilAlphaBottom = tokens.isDark
-        ? (dimOpacity + 0.16).clamp(0.45, 0.88)
-        : (dimOpacity + 0.22).clamp(0.56, 0.88);
+        ? (dimOpacity * 0.78).clamp(0.18, 0.72)
+        : (dimOpacity * 0.85).clamp(0.22, 0.74);
 
     return Stack(
       fit: StackFit.expand,
@@ -1847,10 +1889,10 @@ class _DesktopCharacterPosterCardState
                   duration: const Duration(milliseconds: 360),
                   curve: Curves.easeOutCubic,
                   child: TavernPortraitImage(
-                    source: c.portraitAssetOrUrl ??
+                    source: c.verticalPortraitSource ??
                         TavernPortraitImage.seraphinaPortrait,
                     portraitType: c.effectivePortraitType,
-                    portraitMeta: c.portraitMeta,
+                    portraitMeta: c.verticalPortraitMeta,
                     enableVideo: true,
                     enableLive2d: false,
                     maxDecodeWidth: 960,
@@ -2166,10 +2208,10 @@ class _DesktopCharacterSpotlightPanelState
                               maxScale: 1.036,
                               maxOffsetY: 3.0,
                               child: TavernPortraitImage(
-                                source: character.portraitAssetOrUrl ??
+                                source: character.verticalPortraitSource ??
                                     TavernPortraitImage.seraphinaPortrait,
                                 portraitType: character.effectivePortraitType,
-                                portraitMeta: character.portraitMeta,
+                                portraitMeta: character.verticalPortraitMeta,
                                 enableVideo: true,
                                 enableLive2d: false,
                                 maxDecodeWidth: 1200,

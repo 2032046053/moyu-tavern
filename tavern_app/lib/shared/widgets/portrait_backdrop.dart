@@ -47,17 +47,17 @@ class PortraitBackdrop extends StatelessWidget {
     }
 
     final imageSource = hasCustomBg
-        ? cleanCustom
-        : (character.portraitAssetOrUrl ??
+        ? (inferPairedPortraitMediaUrl(cleanCustom) ?? cleanCustom)
+        : (character.verticalPortraitSource ??
             TavernPortraitImage.seraphinaPortrait);
     final activeType = hasCustomBg
-        ? PortraitMediaTypeExt.inferFromUrl(cleanCustom)
+        ? PortraitMediaTypeExt.inferFromUrl(imageSource)
         : character.effectivePortraitType;
     final activeMeta = hasCustomBg
         ? (customBackgroundMeta != null && customBackgroundMeta!.isNotEmpty
             ? PortraitMediaMeta.fromJson(customBackgroundMeta)
-            : PortraitMediaMeta(mediaUrl: cleanCustom))
-        : character.portraitMeta;
+            : PortraitMediaMeta(mediaUrl: imageSource))
+        : character.verticalPortraitMeta;
 
     // 按当前屏宽与像素密度动态决定高清解码宽度（手机 3x 与桌面端皆享发丝级细腻画质）
     final mq = MediaQuery.maybeOf(context);

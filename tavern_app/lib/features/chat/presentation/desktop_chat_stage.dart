@@ -41,13 +41,19 @@ class DesktopChatStage extends ConsumerStatefulWidget {
 class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   bool _showPortraitWing = true;
   bool? _manualInspectorOpen; // null 表示超宽屏自动展开、标准宽屏默认折叠，手动点击后按用户偏好锁定
-  bool _cinemaFocusMode = false; // 桌面端独占「影院巨幕聚焦模式」（右栏收起 + 左翼立绘扩宽至 38% 黄金大展台）
-  bool _purePortraitShowcase = false; // 桌面端独占「纯享立绘写真模式」（隐去对话与侧栏，全屏大赏动态立绘/Live2D）
+  bool _cinemaFocusMode = false; // 桌面端独占「影院巨幕聚焦模式」（右栏收起 + 左翼立绘扩宽至 37% 黄金大展台）
+  bool _purePortraitShowcase = false; // 桌面端独占「纯享立绘写真模式」（隐去对话与侧栏，全屏大赏横版/竖版动态立绘）
+  bool _crystalBackdropMode = true; // 桌面端独占「三栏清透琉璃模式」（调透中右栏与大背景遮罩，清晰透出背后 16:9 横版大立绘）
   double? _customPortraitWingWidth; // 拖拽分栏手柄后的自定义立绘舞台宽度（双击复位）
   Offset _pointerParallax = Offset.zero;
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
+
+  void _toggleCrystalBackdropMode() {
+    HapticFeedback.selectionClick();
+    setState(() => _crystalBackdropMode = !_crystalBackdropMode);
+  }
 
   void _toggleCinemaFocusMode() {
     HapticFeedback.selectionClick();
@@ -157,14 +163,62 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     final screenW = size.width;
     final defaultWingWidth = _cinemaFocusMode
         ? (screenW * 0.37).clamp(360.0, 520.0)
-        : (screenW * 0.30).clamp(310.0, 420.0);
+        : (screenW * 0.265).clamp(276.0, 368.0);
     final maxAllowedWingWidth = (screenW * 0.46).clamp(360.0, 580.0);
     final portraitWingWidth = (_customPortraitWingWidth ?? defaultWingWidth)
         .clamp(260.0, maxAllowedWingWidth);
 
-    final customChatBg = prefs.resolveChatBackground(activeChar.id);
-    final customChatMeta = prefs.resolveChatBackgroundMeta(activeChar.id);
-    final hasCustomBg = customChatBg != null && customChatBg.trim().isNotEmpty;
+    // 桌面端大背景智能解析优先级（实现 1+3 双比例一键自动联动）：
+    // 1. 当前角色专属手动设置的剧场背景（若选的是官方竖版动态立绘，自动切换为 16:9 横版大背景）
+    // 2. 当前角色配对的 16:9 横版大背景立绘（官方「星海圣咏」或玩家上传绑定的横版大背景）
+    // 3. 全局自定义聊天背景 -> 4. 当前主题宽屏壁纸
+    final charSpecificBg = prefs.chatBackgroundByCharacter[activeChar.id]?.trim();
+    final pairedWideBg = activeChar.desktopWideBackdropSource;
+    final pairedWideMeta = activeChar.desktopWideBackdropMeta;
+    final globalChatBg = prefs.customChatBackgroundUrl?.trim();
+
+    String? resolvedBackdropUrl;
+    PortraitMediaMeta? resolvedBackdropMeta;
+    bool backdropLinkedFromCharacter = false;
+
+    if (charSpecificBg != null && charSpecificBg.isNotEmpty) {
+      final upgraded = inferPairedWideMediaUrl(charSpecificBg);
+      if (upgraded != null) {
+        resolvedBackdropUrl = upgraded;
+        resolvedBackdropMeta = PortraitMediaMeta(
+          mediaUrl: upgraded,
+          posterUrl: inferPairedWidePosterUrl(upgraded) ?? '',
+          format: PortraitMediaTypeExt.inferFormatFromUrl(upgraded),
+          loop: true,
+          muted: true,
+        );
+      } else {
+        resolvedBackdropUrl = charSpecificBg;
+        final rawMeta = prefs.backgroundMetaByKey['char:${activeChar.id}'];
+        resolvedBackdropMeta = rawMeta != null && rawMeta.isNotEmpty
+            ? PortraitMediaMeta.fromJson(rawMeta)
+            : PortraitMediaMeta(mediaUrl: charSpecificBg);
+      }
+    } else if (pairedWideBg != null && pairedWideBg.isNotEmpty) {
+      resolvedBackdropUrl = pairedWideBg;
+      resolvedBackdropMeta = pairedWideMeta;
+      backdropLinkedFromCharacter = true;
+    } else if (globalChatBg != null && globalChatBg.isNotEmpty) {
+      final upgraded = inferPairedWideMediaUrl(globalChatBg);
+      resolvedBackdropUrl = upgraded ?? globalChatBg;
+      final rawMeta = prefs.backgroundMetaByKey['chat'];
+      resolvedBackdropMeta = upgraded != null
+          ? PortraitMediaMeta(
+              mediaUrl: upgraded,
+              posterUrl: inferPairedWidePosterUrl(upgraded) ?? '',
+              format: PortraitMediaTypeExt.inferFormatFromUrl(upgraded),
+              loop: true,
+              muted: true,
+            )
+          : (rawMeta != null && rawMeta.isNotEmpty
+              ? PortraitMediaMeta.fromJson(rawMeta)
+              : PortraitMediaMeta(mediaUrl: globalChatBg));
+    }
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -174,6 +228,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             _openThemeWorkshop(prefs),
         const SingleActivator(LogicalKeyboardKey.keyH, alt: true):
             _togglePurePortraitShowcase,
+        const SingleActivator(LogicalKeyboardKey.keyT, alt: true):
+            _toggleCrystalBackdropMode,
         const SingleActivator(LogicalKeyboardKey.escape):
             _exitPurePortraitIfActive,
       },
@@ -203,21 +259,23 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // 1. 全屏剧场氛围环境背景（溶图转场 + 呼吸极光 + 鼠标 3D 视差 + 8 系特效）
+                // 1. 全屏剧场氛围环境背景（双比例横版自动联动 + 溶图转场 + 呼吸极光 + 鼠标 3D 视差 + 清透光幕）
                 _DesktopChatEnvironmentBackdrop(
+                  key: const Key('desktop_chat_backdrop'),
                   preset: prefs.preset,
                   character: activeChar,
-                  customBackgroundUrl: hasCustomBg ? customChatBg : null,
-                  customBackgroundMeta: hasCustomBg ? customChatMeta : null,
+                  resolvedBackdropUrl: resolvedBackdropUrl,
+                  resolvedBackdropMeta: resolvedBackdropMeta,
                   dimOpacity: _purePortraitShowcase
-                      ? (prefs.backdropDim * 0.55).clamp(0.08, 0.35)
+                      ? 0.04
                       : prefs.backdropDim,
+                  crystalMode: _crystalBackdropMode || _purePortraitShowcase,
                   effectLevel: prefs.effectLevel,
                   enableBreathing: prefs.portraitBreathing,
                   parallax: _pointerParallax,
                 ),
 
-                // 2. 桌面独占「纯享立绘写真模式」或「三栏 Galgame 电影级剧场布局」
+                // 2. 桌面独占「纯享立绘写真模式」或「三栏 Galgame 电影级清透剧场布局」
                 if (_purePortraitShowcase)
                   SafeArea(
                     child: _DesktopPurePortraitShowcase(
@@ -226,6 +284,10 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                       latestStatus: latestStatus,
                       isGenerating: session.isGenerating,
                       enableBreathing: prefs.portraitBreathing,
+                      hasWideBackdrop: backdropLinkedFromCharacter ||
+                          (resolvedBackdropUrl != null &&
+                              resolvedBackdropUrl.isNotEmpty) ||
+                          prefs.preset == TavernThemePreset.starlightOracle,
                       live2dController: widget.live2dController,
                       onImportPortrait: () =>
                           _handleImportDynamicPortrait(activeChar),
@@ -240,7 +302,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // 左翼：角色动态立绘专属展示舞台（支持可拖拽自由调宽 + 0 气泡遮挡！）
+                        // 左翼：角色正常 9:16 竖版动态立绘专属舞台（支持可拖拽自由调宽 + 0 气泡遮挡！）
                         if (_showPortraitWing) ...[
                           AnimatedContainer(
                             duration: _customPortraitWingWidth != null
@@ -255,6 +317,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                               isGenerating: session.isGenerating,
                               enableBreathing: prefs.portraitBreathing,
                               cinemaFocusMode: _cinemaFocusMode,
+                              dualBackdropActive: backdropLinkedFromCharacter,
                               live2dController: widget.live2dController,
                               onBackHome: () {
                                 if (context.canPop()) {
@@ -306,12 +369,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                           ),
                         ],
 
-                        // 中枢：黄金阅读宽度剧场对话主舞台（顶部棱镜折光线 + 生成态星轨流光边）
+                        // 中枢：黄金阅读宽度水晶清透剧场主舞台（顶部棱镜折光线 + 生成态星轨流光边 + 清透背景透视）
                         Expanded(
                           child: Center(
                             child: ConstrainedBox(
                               constraints: BoxConstraints(
-                                maxWidth: _cinemaFocusMode ? 880 : 840,
+                                maxWidth: _cinemaFocusMode ? 840 : 780,
                               ),
                               child: DesktopPrismaticRim(
                                 primaryColor: activeChar.accentColor,
@@ -319,22 +382,29 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                 activeGlow: session.isGenerating,
                                 borderRadius: BorderRadius.circular(24),
                                 child: GlassSurface(
-                                  blur: (prefs.glassBlur + 2).clamp(10.0, 20.0),
+                                  blur: _crystalBackdropMode
+                                      ? (prefs.glassBlur * 0.45)
+                                          .clamp(3.0, 10.0)
+                                      : (prefs.glassBlur + 2).clamp(10.0, 20.0),
                                   color: tokens.surfaceElevated
                                       .withOpacityCompat(
-                                    tokens.isDark ? 0.68 : 0.78,
+                                    _crystalBackdropMode
+                                        ? (tokens.isDark ? 0.44 : 0.56)
+                                        : (tokens.isDark ? 0.72 : 0.82),
                                   ),
                                   borderColor: activeChar.accentColor
                                       .withOpacityCompat(
-                                    tokens.isDark ? 0.30 : 0.25,
+                                    _crystalBackdropMode
+                                        ? (tokens.isDark ? 0.36 : 0.30)
+                                        : (tokens.isDark ? 0.30 : 0.25),
                                   ),
                                   borderRadius: BorderRadius.circular(24),
                                   boxShadow: [
                                     BoxShadow(
                                       color: Colors.black.withOpacityCompat(
-                                        tokens.isDark ? 0.36 : 0.08,
+                                        tokens.isDark ? 0.28 : 0.08,
                                       ),
-                                      blurRadius: 28,
+                                      blurRadius: 26,
                                       offset: const Offset(0, 10),
                                     ),
                                   ],
@@ -348,6 +418,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         showPortraitWing: _showPortraitWing,
                                         showInspector: showInspector,
                                         cinemaFocusMode: _cinemaFocusMode,
+                                        crystalBackdropMode:
+                                            _crystalBackdropMode,
                                         onBackHome: () {
                                           if (context.canPop()) {
                                             context.pop();
@@ -363,6 +435,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 !_showPortraitWing;
                                           });
                                         },
+                                        onToggleCrystalMode:
+                                            _toggleCrystalBackdropMode,
                                         onToggleCinemaFocus:
                                             _toggleCinemaFocusMode,
                                         onTogglePureShowcase:
@@ -574,11 +648,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                     ),
                   ),
 
-                  // 右翼：常驻可折叠会话与世界书控制台（100% 复用 SessionControlDrawer）
+                  // 右翼：常驻可折叠会话与世界书控制台（100% 复用 SessionControlDrawer，跟随清透琉璃态）
                   if (showInspector) ...[
                     const SizedBox(width: 14),
                     SizedBox(
-                      width: 328,
+                      width: 306,
                       child: DesktopPrismaticRim(
                         primaryColor: tokens.accent,
                         secondaryColor: tokens.secondaryAccent,
@@ -587,6 +661,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                           character: activeChar,
                           live2dController: widget.live2dController,
                           embedded: true,
+                          crystalTranslucent: _crystalBackdropMode,
                         ),
                       ),
                     ),
@@ -611,14 +686,15 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   }
 }
 
-/// 桌面端独占：纯享立绘写真欣赏模式（一键隐去全部对话与控制台，居中超清赏析角色动态/Live2D 舞台）
-class _DesktopPurePortraitShowcase extends StatelessWidget {
+/// 桌面端独占：纯享立绘写真欣赏模式（支持一键切换「16:9 横版满屏大背景」与「9:16 竖版立绘精装殿堂」）
+class _DesktopPurePortraitShowcase extends StatefulWidget {
   const _DesktopPurePortraitShowcase({
     super.key,
     required this.character,
     required this.latestStatus,
     required this.isGenerating,
     required this.enableBreathing,
+    required this.hasWideBackdrop,
     required this.live2dController,
     required this.onImportPortrait,
     required this.onOpenThemeWorkshop,
@@ -629,13 +705,34 @@ class _DesktopPurePortraitShowcase extends StatelessWidget {
   final CharacterStatusData? latestStatus;
   final bool isGenerating;
   final bool enableBreathing;
+  final bool hasWideBackdrop;
   final TavernLive2dController live2dController;
   final VoidCallback onImportPortrait;
   final VoidCallback onOpenThemeWorkshop;
   final VoidCallback onExitShowcase;
 
   @override
+  State<_DesktopPurePortraitShowcase> createState() =>
+      _DesktopPurePortraitShowcaseState();
+}
+
+class _DesktopPurePortraitShowcaseState
+    extends State<_DesktopPurePortraitShowcase> {
+  late bool _wideFullscreenView;
+
+  @override
+  void initState() {
+    super.initState();
+    // 具备配对 16:9 横版大立绘时，默认直出 0 遮挡满屏横版全景，一键可切换回居中 9:16 竖版精装殿堂
+    _wideFullscreenView = widget.hasWideBackdrop;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final character = widget.character;
+    final latestStatus = widget.latestStatus;
+    final isGenerating = widget.isGenerating;
+    final enableBreathing = widget.enableBreathing;
     final tokens = context.tavernTokens;
     final activeType = character.effectivePortraitType;
     final isDynamic = activeType.isDynamic;
@@ -643,15 +740,15 @@ class _DesktopPurePortraitShowcase extends StatelessWidget {
     final stageW = (size.height * 0.66).clamp(380.0, 620.0);
 
     Widget portrait = TavernPortraitImage(
-      source: character.portraitAssetOrUrl ??
+      source: character.verticalPortraitSource ??
           TavernPortraitImage.seraphinaPortrait,
       portraitType: activeType,
-      portraitMeta: character.portraitMeta,
+      portraitMeta: character.verticalPortraitMeta,
       enableVideo: true,
       enableLive2d: true,
-      interactive: character.portraitMeta.interactive,
+      interactive: character.verticalPortraitMeta.interactive,
       maxDecodeWidth: isDynamic ? null : 1920,
-      live2dController: live2dController,
+      live2dController: widget.live2dController,
       alignment: const Alignment(0, -0.25),
       fallbackColors: character.themeColors,
     );
@@ -670,37 +767,38 @@ class _DesktopPurePortraitShowcase extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // 居中无遮挡超清动态立绘展示殿堂
-          Center(
-            child: SizedBox(
-              width: stageW,
-              height: double.infinity,
-              child: DesktopPrismaticRim(
-                primaryColor: character.accentColor,
-                secondaryColor: tokens.secondaryAccent,
-                activeGlow: true,
-                borderRadius: BorderRadius.circular(28),
-                child: Container(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(28),
-                    border: Border.all(
-                      color: character.accentColor.withOpacityCompat(0.55),
-                      width: 1.4,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: character.accentColor.withOpacityCompat(0.32),
-                        blurRadius: 42,
-                        offset: const Offset(0, 14),
+          // 竖版模式：居中无遮挡 9:16 精装殿堂；横版全景模式：0 遮挡直接欣赏背后 16:9 全屏横版大立绘
+          if (!_wideFullscreenView)
+            Center(
+              child: SizedBox(
+                width: stageW,
+                height: double.infinity,
+                child: DesktopPrismaticRim(
+                  primaryColor: character.accentColor,
+                  secondaryColor: tokens.secondaryAccent,
+                  activeGlow: true,
+                  borderRadius: BorderRadius.circular(28),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(28),
+                      border: Border.all(
+                        color: character.accentColor.withOpacityCompat(0.55),
+                        width: 1.4,
                       ),
-                    ],
+                      boxShadow: [
+                        BoxShadow(
+                          color: character.accentColor.withOpacityCompat(0.32),
+                          blurRadius: 42,
+                          offset: const Offset(0, 14),
+                        ),
+                      ],
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: portrait,
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: portrait,
                 ),
               ),
             ),
-          ),
           // 右下角极简琉璃浮岛控制条
           Positioned(
             right: 8,
@@ -750,9 +848,11 @@ class _DesktopPurePortraitShowcase extends StatelessWidget {
                           ],
                         ),
                         Text(
-                          latestStatus?.mood.isNotEmpty == true
-                              ? '纯享立绘模式 · ${latestStatus!.mood}'
-                              : '纯享立绘写真模式 · 按 Esc 或 Alt+H 返回',
+                          _wideFullscreenView
+                              ? '16:9 横版大背景纯享 · 按 Esc 或 Alt+H 返回'
+                              : (latestStatus?.mood.isNotEmpty == true
+                                  ? '9:16 竖版立绘纯享 · ${latestStatus!.mood}'
+                                  : '9:16 竖版立绘纯享 · 按 Esc 或 Alt+H 返回'),
                           style: TextStyle(
                             fontSize: 11,
                             color: Colors.white.withOpacityCompat(0.75),
@@ -760,11 +860,50 @@ class _DesktopPurePortraitShowcase extends StatelessWidget {
                         ),
                       ],
                     ),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 12),
+                    if (widget.hasWideBackdrop) ...[
+                      OutlinedButton.icon(
+                        key: const Key('desktop_pure_toggle_wide_btn'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: BorderSide(
+                            color: character.accentColor.withOpacityCompat(0.6),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                        ),
+                        onPressed: () {
+                          HapticFeedback.selectionClick();
+                          setState(
+                            () => _wideFullscreenView = !_wideFullscreenView,
+                          );
+                        },
+                        icon: Icon(
+                          _wideFullscreenView
+                              ? Icons.portrait_rounded
+                              : Icons.aspect_ratio_rounded,
+                          size: 15,
+                          color: character.accentColor,
+                        ),
+                        label: Text(
+                          _wideFullscreenView ? '切9:16竖版' : '切16:9横版',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
                     IconButton(
                       tooltip: '更换动态立绘 / Live2D',
                       visualDensity: VisualDensity.compact,
-                      onPressed: onImportPortrait,
+                      onPressed: widget.onImportPortrait,
                       icon: Icon(
                         Icons.auto_awesome_motion_rounded,
                         size: 18,
@@ -774,7 +913,7 @@ class _DesktopPurePortraitShowcase extends StatelessWidget {
                     IconButton(
                       tooltip: '高定风格工坊（Alt+P）',
                       visualDensity: VisualDensity.compact,
-                      onPressed: onOpenThemeWorkshop,
+                      onPressed: widget.onOpenThemeWorkshop,
                       icon: Icon(
                         Icons.palette_outlined,
                         size: 18,
@@ -795,7 +934,7 @@ class _DesktopPurePortraitShowcase extends StatelessWidget {
                           borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                      onPressed: onExitShowcase,
+                      onPressed: widget.onExitShowcase,
                       icon: const Icon(Icons.visibility_rounded, size: 16),
                       label: const Text(
                         '返回对话',
@@ -816,14 +955,16 @@ class _DesktopPurePortraitShowcase extends StatelessWidget {
   }
 }
 
-/// 桌面端聊天室全局环境氛围底衬（电影溶图转场 + 鼠标 3D 视差 + 呼吸极光）
+/// 桌面端聊天室全局环境氛围底衬（双比例 16:9 横版自动联动 + 电影溶图转场 + 鼠标 3D 视差 + 清透低遮罩）
 class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
   const _DesktopChatEnvironmentBackdrop({
+    super.key,
     required this.preset,
     required this.character,
-    required this.customBackgroundUrl,
-    required this.customBackgroundMeta,
+    required this.resolvedBackdropUrl,
+    required this.resolvedBackdropMeta,
     required this.dimOpacity,
+    required this.crystalMode,
     required this.effectLevel,
     required this.enableBreathing,
     this.parallax = Offset.zero,
@@ -831,9 +972,10 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
 
   final TavernThemePreset preset;
   final CharacterCardModel character;
-  final String? customBackgroundUrl;
-  final Map<String, dynamic>? customBackgroundMeta;
+  final String? resolvedBackdropUrl;
+  final PortraitMediaMeta? resolvedBackdropMeta;
   final double dimOpacity;
+  final bool crystalMode;
   final AmbientEffectLevel effectLevel;
   final bool enableBreathing;
   final Offset parallax;
@@ -841,15 +983,11 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    final cleanCustom = customBackgroundUrl?.trim();
+    final cleanCustom = resolvedBackdropUrl?.trim();
     final hasCustom = cleanCustom != null && cleanCustom.isNotEmpty;
     final source =
         hasCustom ? cleanCustom : preset.wallpaperAssetFor(isWide: true);
-    final meta = hasCustom
-        ? (customBackgroundMeta != null && customBackgroundMeta!.isNotEmpty
-            ? PortraitMediaMeta.fromJson(customBackgroundMeta)
-            : PortraitMediaMeta(mediaUrl: cleanCustom))
-        : null;
+    final meta = hasCustom ? resolvedBackdropMeta : null;
     final isDynamic = PortraitMediaTypeExt.inferFromUrl(source).isDynamic;
     final useWideDynamicStage =
         TavernPortraitImage.isBuiltInPortraitDynamic(source);
@@ -863,7 +1001,7 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
             animatedSource: source,
             portraitAlignment: const Alignment(0.0, 0.0),
             blurSigma: 26.0,
-            backdropDim: tokens.isDark ? 0.28 : 0.12,
+            backdropDim: tokens.isDark ? 0.20 : 0.08,
           )
         : TavernPortraitImage(
             source: source,
@@ -897,10 +1035,18 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
       );
     }
 
+    // 清透琉璃态下大幅削减全屏暗色遮罩，彻底释放 16:9 横版大立绘的通透色彩与细节
     final overlayBase = tokens.isDark ? Colors.black : tokens.scaffoldBg;
-    final alpha = tokens.isDark
-        ? (dimOpacity + 0.08).clamp(0.28, 0.86)
-        : (dimOpacity + 0.16).clamp(0.36, 0.88);
+    final alphaTop = crystalMode
+        ? (dimOpacity * 0.42).clamp(0.03, 0.46)
+        : (tokens.isDark
+            ? (dimOpacity + 0.06).clamp(0.22, 0.80)
+            : (dimOpacity + 0.12).clamp(0.28, 0.84));
+    final alphaBottom = crystalMode
+        ? (dimOpacity * 0.72).clamp(0.06, 0.58)
+        : (tokens.isDark
+            ? (dimOpacity + 0.10).clamp(0.28, 0.86)
+            : (dimOpacity + 0.16).clamp(0.34, 0.88));
 
     return Stack(
       fit: StackFit.expand,
@@ -935,8 +1081,8 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  overlayBase.withOpacityCompat(alpha * 0.86),
-                  overlayBase.withOpacityCompat(alpha),
+                  overlayBase.withOpacityCompat(alphaTop),
+                  overlayBase.withOpacityCompat(alphaBottom),
                 ],
               ),
             ),
@@ -957,7 +1103,7 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
   }
 }
 
-/// 左翼：无消息遮挡的角色动态 / Live2D / 2.5D 微呼吸专属立绘舞台（含鼠标追光视差 + AI 回应流光星环）
+/// 左翼：无消息遮挡的角色正常 9:16 竖版动态 / Live2D 专属立绘舞台（含鼠标追光视差 + AI 回应流光星环 + 双比例联动标）
 class _DesktopPortraitTheaterWing extends StatefulWidget {
   const _DesktopPortraitTheaterWing({
     required this.character,
@@ -966,6 +1112,7 @@ class _DesktopPortraitTheaterWing extends StatefulWidget {
     required this.isGenerating,
     required this.enableBreathing,
     required this.cinemaFocusMode,
+    required this.dualBackdropActive,
     required this.live2dController,
     required this.onBackHome,
     required this.onSwitchCharacter,
@@ -980,6 +1127,7 @@ class _DesktopPortraitTheaterWing extends StatefulWidget {
   final bool isGenerating;
   final bool enableBreathing;
   final bool cinemaFocusMode;
+  final bool dualBackdropActive;
   final TavernLive2dController live2dController;
   final VoidCallback onBackHome;
   final ValueChanged<String> onSwitchCharacter;
@@ -1021,13 +1169,13 @@ class _DesktopPortraitTheaterWingState
     final mood = latestStatus?.mood ?? '';
 
     Widget portrait = TavernPortraitImage(
-      source: character.portraitAssetOrUrl ??
+      source: character.verticalPortraitSource ??
           TavernPortraitImage.seraphinaPortrait,
       portraitType: activeType,
-      portraitMeta: character.portraitMeta,
+      portraitMeta: character.verticalPortraitMeta,
       enableVideo: true,
       enableLive2d: true,
-      interactive: character.portraitMeta.interactive,
+      interactive: character.verticalPortraitMeta.interactive,
       maxDecodeWidth: isDynamic ? null : 1600,
       live2dController: live2dController,
       alignment: const Alignment(0, -0.32),
@@ -1300,9 +1448,11 @@ class _DesktopPortraitTheaterWingState
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 5,
                   children: [
-                    if (character.dynamicBadgeLabel != null) ...[
+                    if (character.dynamicBadgeLabel != null)
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
@@ -1321,8 +1471,31 @@ class _DesktopPortraitTheaterWingState
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6),
-                    ],
+                    if (widget.dualBackdropActive)
+                      Container(
+                        key: const Key('desktop_dual_aspect_badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: [
+                              tokens.accent.withOpacityCompat(0.88),
+                              tokens.secondaryAccent.withOpacityCompat(0.85),
+                            ],
+                          ),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          '✦ 16:9 横版背景联动',
+                          style: TextStyle(
+                            fontSize: 9.8,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
                     if (isGenerating)
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -1554,8 +1727,10 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     required this.showPortraitWing,
     required this.showInspector,
     required this.cinemaFocusMode,
+    required this.crystalBackdropMode,
     required this.onBackHome,
     required this.onTogglePortraitWing,
+    required this.onToggleCrystalMode,
     required this.onToggleCinemaFocus,
     required this.onTogglePureShowcase,
     required this.onOpenThemeWorkshop,
@@ -1570,8 +1745,10 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final bool showPortraitWing;
   final bool showInspector;
   final bool cinemaFocusMode;
+  final bool crystalBackdropMode;
   final VoidCallback onBackHome;
   final VoidCallback onTogglePortraitWing;
+  final VoidCallback onToggleCrystalMode;
   final VoidCallback onToggleCinemaFocus;
   final VoidCallback onTogglePureShowcase;
   final VoidCallback onOpenThemeWorkshop;
@@ -1690,43 +1867,51 @@ class _DesktopChatHeaderBar extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(width: 4),
-          IconButton(
+          const SizedBox(width: 6),
+          _HeaderActionPill(
+            key: const Key('desktop_crystal_mode_btn'),
+            tooltip: crystalBackdropMode
+                ? '当前：水晶清透模式（透出背后 16:9 横版大立绘，Alt+T 切护眼）'
+                : '当前：专注护眼模式（点击 Alt+T 切水晶清透透视背景）',
+            icon: Icons.blur_on_rounded,
+            label: crystalBackdropMode ? '清透' : '护眼',
+            active: crystalBackdropMode,
+            accentColor: character.accentColor,
+            onTap: onToggleCrystalMode,
+          ),
+          const SizedBox(width: 5),
+          _HeaderActionPill(
             key: const Key('desktop_cinema_focus_btn'),
             tooltip: cinemaFocusMode
                 ? '退出影院巨幕聚焦（Alt+F）'
                 : '影院巨幕聚焦模式：扩宽立绘大舞台（Alt+F）',
-            visualDensity: VisualDensity.compact,
-            onPressed: onToggleCinemaFocus,
-            icon: Icon(
-              Icons.theaters_rounded,
-              size: 18.5,
-              color:
-                  cinemaFocusMode ? character.accentColor : tokens.primaryText,
-            ),
+            icon: Icons.aspect_ratio_rounded,
+            label: '巨幕',
+            active: cinemaFocusMode,
+            accentColor: character.accentColor,
+            onTap: onToggleCinemaFocus,
           ),
-          IconButton(
+          const SizedBox(width: 5),
+          _HeaderActionPill(
             key: const Key('desktop_pure_portrait_btn'),
-            tooltip: '纯享立绘写真模式：隐去界面大赏角色立绘（Alt+H）',
-            visualDensity: VisualDensity.compact,
-            onPressed: onTogglePureShowcase,
-            icon: Icon(
-              Icons.center_focus_weak_rounded,
-              size: 18.5,
-              color: tokens.primaryText,
-            ),
+            tooltip: '纯享立绘 / 16:9 横版大背景欣赏模式（Alt+H）',
+            icon: Icons.visibility_rounded,
+            label: '纯享',
+            active: false,
+            accentColor: character.accentColor,
+            onTap: onTogglePureShowcase,
           ),
-          IconButton(
+          const SizedBox(width: 5),
+          _HeaderActionPill(
             key: const Key('desktop_chat_theme_workshop_btn'),
             tooltip: '高定风格工坊：星穹光波极速换肤（Alt+P）',
-            visualDensity: VisualDensity.compact,
-            onPressed: onOpenThemeWorkshop,
-            icon: Icon(
-              Icons.palette_outlined,
-              size: 18.5,
-              color: tokens.accent,
-            ),
+            icon: Icons.palette_outlined,
+            label: '风格',
+            active: false,
+            accentColor: tokens.accent,
+            onTap: onOpenThemeWorkshop,
           ),
+          const SizedBox(width: 2),
           IconButton(
             tooltip: prefs.readingMode == ReadingMode.immersive
                 ? '当前：沉浸小说模式（点击切气泡）'
@@ -1752,6 +1937,91 @@ class _DesktopChatHeaderBar extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 桌面聊天室顶栏高定迷你微光胶囊（固有高频图标 + 短中文标签，永不因字体缓存隐形且一眼即懂）
+class _HeaderActionPill extends StatefulWidget {
+  const _HeaderActionPill({
+    super.key,
+    required this.tooltip,
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.accentColor,
+    required this.onTap,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final String label;
+  final bool active;
+  final Color accentColor;
+  final VoidCallback onTap;
+
+  @override
+  State<_HeaderActionPill> createState() => _HeaderActionPillState();
+}
+
+class _HeaderActionPillState extends State<_HeaderActionPill> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final highlight = widget.active || _hovered;
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            decoration: BoxDecoration(
+              color: widget.active
+                  ? widget.accentColor.withOpacityCompat(
+                      tokens.isDark ? 0.24 : 0.16,
+                    )
+                  : (_hovered
+                      ? widget.accentColor.withOpacityCompat(0.12)
+                      : tokens.surfaceGlass.withOpacityCompat(0.65)),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: highlight
+                    ? widget.accentColor.withOpacityCompat(
+                        widget.active ? 0.65 : 0.45,
+                      )
+                    : tokens.glassBorder,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  widget.icon,
+                  size: 13.5,
+                  color: highlight ? widget.accentColor : tokens.primaryText,
+                ),
+                const SizedBox(width: 3.5),
+                Text(
+                  widget.label,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight:
+                        widget.active ? FontWeight.w800 : FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

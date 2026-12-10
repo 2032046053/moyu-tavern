@@ -135,6 +135,48 @@ class CharacterCardModel {
     return type.labelFor(format: fmt);
   }
 
+  /// 桌面端左侧竖版立绘舞台与手机端立绘使用的源（自动防止把官方 16:9 横版视频硬塞竖框）
+  String? get verticalPortraitSource {
+    final resolved = portraitMeta.resolvePortraitSlotSource(portraitAssetOrUrl);
+    return resolved.isEmpty ? portraitAssetOrUrl : resolved;
+  }
+
+  /// 与 [verticalPortraitSource] 配套的竖版立绘元数据
+  PortraitMediaMeta get verticalPortraitMeta {
+    final vertical = verticalPortraitSource;
+    if (vertical == null ||
+        vertical.isEmpty ||
+        vertical == portraitMeta.mediaUrl) {
+      return portraitMeta;
+    }
+    if (vertical == kOfficialStarlightPortraitVideo &&
+        portraitMeta.mediaUrl != kOfficialStarlightPortraitVideo) {
+      return portraitMeta.copyWith(
+        mediaUrl: kOfficialStarlightPortraitVideo,
+        posterUrl: kOfficialStarlightPortraitPoster,
+        wideMediaUrl: portraitMeta.wideMediaUrl.isNotEmpty
+            ? portraitMeta.wideMediaUrl
+            : kOfficialStarlightWideVideo,
+        widePosterUrl: portraitMeta.widePosterUrl.isNotEmpty
+            ? portraitMeta.widePosterUrl
+            : kOfficialStarlightWidePoster,
+      );
+    }
+    return portraitMeta;
+  }
+
+  /// 桌面端配对 16:9 横版大背景立绘地址（支持玩家自定义双比例上传与官方双比例自动联动）
+  String? get desktopWideBackdropSource =>
+      portraitMeta.resolveWideMediaSource(portraitAssetOrUrl);
+
+  /// 桌面端配对 16:9 横版大背景元数据
+  PortraitMediaMeta? get desktopWideBackdropMeta =>
+      portraitMeta.buildWideBackdropMeta(portraitAssetOrUrl);
+
+  /// 当前角色是否具备「竖版立绘 + 桌面端 16:9 横版大背景」双比例联动配置
+  bool get hasDualAspectPortrait =>
+      (desktopWideBackdropSource ?? '').isNotEmpty;
+
   CharacterCardModel copyWith({
     String? id,
     String? name,

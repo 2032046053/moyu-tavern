@@ -145,9 +145,18 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
       final parsed = PortraitImportResult.fromApiJson(rawRes);
       if (!mounted) return;
       setState(() {
+        final keepWide = _portraitMeta.wideMediaUrl;
+        final keepWidePoster = _portraitMeta.widePosterUrl;
         _portraitType = parsed.portraitType;
         _portraitUrl = parsed.portraitUrl;
-        _portraitMeta = parsed.portraitMeta;
+        _portraitMeta = parsed.portraitMeta.copyWith(
+          wideMediaUrl: parsed.portraitMeta.wideMediaUrl.isNotEmpty
+              ? parsed.portraitMeta.wideMediaUrl
+              : keepWide,
+          widePosterUrl: parsed.portraitMeta.widePosterUrl.isNotEmpty
+              ? parsed.portraitMeta.widePosterUrl
+              : keepWidePoster,
+        );
         if (!parsed.portraitUrl.startsWith('data:')) {
           _mediaUrlCtrl.text = parsed.portraitUrl;
         }
@@ -156,6 +165,58 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
       _setStatus('已导入$label，可在上方直接预览效果');
     } catch (e) {
       _setStatus('导入立绘失败：$e', isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// 上传并绑定配对的桌面端 16:9 横版大背景立绘（支持 MP4 / WebM / 动态 WebP / GIF / 高清图）
+  Future<void> _pickWideBackdropMediaFile() async {
+    if (_busy) return;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const [
+          'mp4',
+          'webm',
+          'webp',
+          'gif',
+          'png',
+          'jpg',
+          'jpeg',
+        ],
+        withData: true,
+      );
+      if (result == null || result.files.isEmpty) return;
+      final file = result.files.first;
+      final bytes = file.bytes;
+      if (bytes == null || bytes.isEmpty) {
+        _setStatus('未能读取所选横版大背景文件，请重试', isError: true);
+        return;
+      }
+
+      setState(() => _busy = true);
+      _setStatus('正在上传桌面端 16:9 横版大背景立绘…');
+      final rawRes = await TavernApiClient.instance.uploadPortraitMediaBytes(
+        bytes,
+        filename: file.name.isEmpty ? 'wide_backdrop.mp4' : file.name,
+      );
+      final parsed = PortraitImportResult.fromApiJson(rawRes);
+      if (!mounted) return;
+      final wideUrl = parsed.portraitMeta.mediaUrl.isNotEmpty
+          ? parsed.portraitMeta.mediaUrl
+          : parsed.portraitUrl;
+      final widePoster = parsed.portraitMeta.posterUrl;
+      setState(() {
+        _portraitMeta = _portraitMeta.copyWith(
+          wideMediaUrl: wideUrl,
+          widePosterUrl: widePoster,
+        );
+      });
+      final label = parsed.portraitType.labelFor(format: parsed.portraitMeta.format);
+      _setStatus('已绑定桌面端 16:9 横版大背景（$label）：左侧正常显示竖版，桌面大背景自动切换横版');
+    } catch (e) {
+      _setStatus('上传横版大背景失败：$e', isError: true);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -209,12 +270,17 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
     }
     final fmt = PortraitMediaTypeExt.inferFormatFromUrl(raw);
     final keepPoster = raw == _portraitUrl ? _portraitMeta.posterUrl : '';
+    final pairedWide = inferPairedWideMediaUrl(raw) ?? _portraitMeta.wideMediaUrl;
+    final pairedWidePoster =
+        inferPairedWidePosterUrl(raw) ?? _portraitMeta.widePosterUrl;
     setState(() {
       _portraitType = inferred;
       _portraitUrl = raw;
       _portraitMeta = PortraitMediaMeta(
         mediaUrl: raw,
         posterUrl: keepPoster,
+        wideMediaUrl: pairedWide,
+        widePosterUrl: pairedWidePoster,
         format: fmt,
         loop: inferred != PortraitMediaType.image,
         muted: true,
@@ -595,17 +661,23 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                             final meta = TavernPortraitImage.buildBuiltInMeta(
                               item.assetPath,
                             );
+                            final normalizedPortrait =
+                                inferPairedPortraitMediaUrl(item.assetPath) ??
+                                    item.assetPath;
                             setState(() {
-                              _portraitUrl = item.assetPath;
+                              _portraitUrl = normalizedPortrait;
                               _portraitType = itemType;
                               _portraitMeta = meta;
                               _mediaUrlCtrl.text =
-                                  item.assetPath.startsWith('assets/')
+                                  normalizedPortrait.startsWith('assets/')
                                       ? ''
-                                      : item.assetPath;
+                                      : normalizedPortrait;
                             });
+                            final hasWide = meta.wideMediaUrl.isNotEmpty;
                             _setStatus(
-                              '已选用官方${itemType.isDynamic ? "动态" : ""}立绘「${item.label}」，可在上方实时预览',
+                              hasWide
+                                  ? '已启用「${item.label}」双比例联动：左侧/手机显示竖版立绘，桌面端大背景自动切换为 16:9 横版立绘'
+                                  : '已选用官方${itemType.isDynamic ? "动态" : ""}立绘「${item.label}」，可在上方实时预览',
                             );
                           },
                           child: Container(
@@ -768,6 +840,186 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                       ),
                     ),
                   ],
+                  // 桌面端 16:9 横版大背景成对联动配置卡片（支持自动配对或自定义上传第二份横版立绘）
+                  const SizedBox(height: 12),
+                  Builder(
+                    builder: (context) {
+                      final resolvedWide =
+                          _portraitMeta.resolveWideMediaSource(_portraitUrl);
+                      final hasWide =
+                          resolvedWide != null && resolvedWide.isNotEmpty;
+                      final wideType = hasWide
+                          ? PortraitMediaTypeExt.inferFromUrl(resolvedWide)
+                          : PortraitMediaType.image;
+                      return Container(
+                        key: const Key('sheet_wide_backdrop_pairing_card'),
+                        padding: const EdgeInsets.all(11),
+                        decoration: BoxDecoration(
+                          color: hasWide
+                              ? tokens.accent.withOpacityCompat(
+                                  tokens.isDark ? 0.14 : 0.08,
+                                )
+                              : tokens.surfaceGlass,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: hasWide
+                                ? tokens.accent.withOpacityCompat(0.45)
+                                : tokens.glassBorder,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.panorama_wide_angle_select_rounded,
+                                  size: 16,
+                                  color: tokens.accent,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '桌面端 16:9 横版大背景配对（双比例联动）',
+                                    style: TextStyle(
+                                      fontSize: 12.2,
+                                      fontWeight: FontWeight.w800,
+                                      color: tokens.primaryText,
+                                    ),
+                                  ),
+                                ),
+                                if (hasWide)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      gradient: LinearGradient(
+                                        colors: [
+                                          tokens.accent,
+                                          tokens.secondaryAccent,
+                                        ],
+                                      ),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      wideType.isDynamic
+                                          ? '已联动 ${wideType.labelFor(format: PortraitMediaTypeExt.inferFormatFromUrl(resolvedWide))}'
+                                          : '已联动 16:9 横版',
+                                      style: const TextStyle(
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              hasWide
+                                  ? '桌面端左侧将保持正常 9:16 竖版立绘，背后整屏大背景自动无缝切换为下方横版立绘。'
+                                  : '可额外上传一张 16:9 横版动态 MP4 / WebP / 高清图：左侧/手机播竖版，桌面大背景自动切横版！',
+                              style: TextStyle(
+                                fontSize: 11.2,
+                                height: 1.38,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                            const SizedBox(height: 9),
+                            Row(
+                              children: [
+                                if (hasWide) ...[
+                                  Container(
+                                    width: 78,
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(9),
+                                      border: Border.all(
+                                        color: tokens.accent
+                                            .withOpacityCompat(0.55),
+                                      ),
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: TavernPortraitImage(
+                                      source: resolvedWide,
+                                      portraitMeta: _portraitMeta
+                                          .buildWideBackdropMeta(_portraitUrl),
+                                      enableVideo: false,
+                                      enableAnimation: false,
+                                      maxDecodeWidth: 320,
+                                      alignment: Alignment.center,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 9),
+                                ],
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    key: const Key(
+                                      'sheet_pick_wide_backdrop_button',
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 9,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(11),
+                                      ),
+                                    ),
+                                    onPressed: _busy
+                                        ? null
+                                        : _pickWideBackdropMediaFile,
+                                    icon: Icon(
+                                      Icons.wallpaper_rounded,
+                                      size: 16,
+                                      color: tokens.accent,
+                                    ),
+                                    label: Text(
+                                      hasWide
+                                          ? '更换 16:9 横版大背景'
+                                          : '上传 16:9 横版大背景（选填）',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 11.8,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (_portraitMeta.hasExplicitWideMedia) ...[
+                                  const SizedBox(width: 6),
+                                  IconButton(
+                                    tooltip: '取消自定义横版大背景绑定',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: _busy
+                                        ? null
+                                        : () {
+                                            setState(() {
+                                              _portraitMeta =
+                                                  _portraitMeta.copyWith(
+                                                wideMediaUrl: '',
+                                                widePosterUrl: '',
+                                              );
+                                            });
+                                            _setStatus('已移除自定义横版大背景绑定');
+                                          },
+                                    icon: Icon(
+                                      Icons.link_off_rounded,
+                                      size: 17,
+                                      color: tokens.secondaryText,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                 ] else ...[
                   Text(
                     '支持导入 Live2D Cubism 3/4/5 导出的 .zip 完整模型包（含 .model3.json、.moc3、贴图与动作），也可直接多选 .moc3 与贴图散文件，或粘贴 .model3.json 直链。',

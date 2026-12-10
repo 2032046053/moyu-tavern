@@ -711,7 +711,11 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                           TavernPortraitImage.buildBuiltInMeta(
                                         item.assetPath,
                                       );
-                                      _selectedBuiltInPortrait = item.assetPath;
+                                      _selectedBuiltInPortrait =
+                                          inferPairedPortraitMediaUrl(
+                                                item.assetPath,
+                                              ) ??
+                                              item.assetPath;
                                     });
                                   },
                                   child: Container(

@@ -31,11 +31,14 @@ class SessionControlDrawer extends ConsumerWidget {
     required this.character,
     this.live2dController,
     this.embedded = false,
+    this.crystalTranslucent = false,
   });
 
   final CharacterCardModel character;
   final TavernLive2dController? live2dController;
   final bool embedded;
+  /// 桌面端清透琉璃模式：降低右栏面板底色与模糊，让背后 16:9 横版大立绘清透显现
+  final bool crystalTranslucent;
 
   Future<void> _choosePersona(BuildContext context, String chatId) async {
     final api = TavernApiClient.instance;
@@ -492,10 +495,16 @@ class SessionControlDrawer extends ConsumerWidget {
         (session.contextTokensUsed / session.contextTokensLimit).clamp(0.0, 1.0);
 
     final panel = GlassSurface(
-      blur: prefs.glassBlur + 6,
-      color: tokens.surfaceElevated.withOpacityCompat(embedded ? 0.82 : 0.94),
+      blur: embedded && crystalTranslucent
+          ? (prefs.glassBlur * 0.55).clamp(4.0, 12.0)
+          : prefs.glassBlur + 6,
+      color: tokens.surfaceElevated.withOpacityCompat(
+        embedded
+            ? (crystalTranslucent ? (tokens.isDark ? 0.52 : 0.64) : 0.80)
+            : 0.94,
+      ),
       borderColor: embedded
-          ? character.accentColor.withOpacityCompat(0.30)
+          ? character.accentColor.withOpacityCompat(0.32)
           : tokens.glassBorder,
       borderRadius: embedded
           ? BorderRadius.circular(24)

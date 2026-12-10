@@ -125,12 +125,58 @@ bool isRenderableImageUrl(String? rawUrl) {
       type == PortraitMediaType.animatedImage;
 }
 
-/// 动态立绘与 Live2D 元数据配置
+/// 官方内置横竖双比例动态立绘常量（左侧/手机端自动竖版 9:16，桌面宽屏大背景自动联动横版 16:9）
+const String kOfficialStarlightPortraitVideo =
+    '/official-media/starlight_oracle_portrait.mp4';
+const String kOfficialStarlightWideVideo =
+    '/official-media/starlight_oracle_wide.mp4';
+const String kOfficialStarlightPortraitPoster =
+    'assets/portraits/starlight_oracle_portrait.jpg';
+const String kOfficialStarlightWidePoster =
+    'assets/wallpapers/starlight_oracle_wide.jpg';
+
+bool _matchesMediaSuffix(String? rawUrl, String suffix) {
+  final clean = (rawUrl ?? '').trim().split('?').first.split('#').first;
+  if (clean.isEmpty) return false;
+  return clean == suffix || clean.endsWith(suffix);
+}
+
+/// 若立绘属于官方双比例资源，自动推导其配对的桌面端 16:9 横版大背景地址
+String? inferPairedWideMediaUrl(String? rawUrl) {
+  if (_matchesMediaSuffix(rawUrl, kOfficialStarlightPortraitVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialStarlightWideVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialStarlightPortraitPoster) ||
+      _matchesMediaSuffix(rawUrl, kOfficialStarlightWidePoster)) {
+    return kOfficialStarlightWideVideo;
+  }
+  return null;
+}
+
+/// 若立绘属于官方双比例资源，自动推导其配对的横版静态首帧封面
+String? inferPairedWidePosterUrl(String? rawUrl) {
+  if (inferPairedWideMediaUrl(rawUrl) == kOfficialStarlightWideVideo) {
+    return kOfficialStarlightWidePoster;
+  }
+  return null;
+}
+
+/// 竖版立绘槽位防裁切纠偏：若误将官方横版视频填入竖版立绘槽位，自动映射为配对 9:16 正常竖版立绘
+String? inferPairedPortraitMediaUrl(String? rawUrl) {
+  if (_matchesMediaSuffix(rawUrl, kOfficialStarlightWideVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialStarlightWidePoster)) {
+    return kOfficialStarlightPortraitVideo;
+  }
+  return null;
+}
+
+/// 动态立绘与 Live2D 元数据配置（支持双比例立绘配对：竖版立绘 + 桌面端 16:9 横版大背景）
 @immutable
 class PortraitMediaMeta {
   const PortraitMediaMeta({
     this.mediaUrl = '',
     this.posterUrl = '',
+    this.wideMediaUrl = '',
+    this.widePosterUrl = '',
     this.format = '',
     this.bundleId = '',
     this.modelJsonUrl = '',
@@ -155,6 +201,10 @@ class PortraitMediaMeta {
 
   final String mediaUrl;
   final String posterUrl;
+  /// 桌面端配对 16:9 横版大背景立绘地址（支持 MP4 / WebM / 动态 WebP / GIF / 高清图）
+  final String wideMediaUrl;
+  /// 桌面端横版大背景首帧静态封面（可选）
+  final String widePosterUrl;
   final String format;
   final String bundleId;
   final String modelJsonUrl;
@@ -177,8 +227,12 @@ class PortraitMediaMeta {
   bool get isEmpty =>
       mediaUrl.isEmpty &&
       posterUrl.isEmpty &&
+      wideMediaUrl.isEmpty &&
+      widePosterUrl.isEmpty &&
       modelJsonUrl.isEmpty &&
       bundleId.isEmpty;
+
+  bool get hasExplicitWideMedia => wideMediaUrl.trim().isNotEmpty;
 
   factory PortraitMediaMeta.fromJson(Map<String, dynamic>? json) {
     if (json == null || json.isEmpty) return PortraitMediaMeta.empty;
@@ -194,6 +248,8 @@ class PortraitMediaMeta {
     return PortraitMediaMeta(
       mediaUrl: (json['mediaUrl'] ?? '').toString().trim(),
       posterUrl: (json['posterUrl'] ?? '').toString().trim(),
+      wideMediaUrl: (json['wideMediaUrl'] ?? '').toString().trim(),
+      widePosterUrl: (json['widePosterUrl'] ?? '').toString().trim(),
       format: (json['format'] ?? '').toString().trim(),
       bundleId: (json['bundleId'] ?? '').toString().trim(),
       modelJsonUrl: (json['modelJsonUrl'] ?? '').toString().trim(),
@@ -219,6 +275,8 @@ class PortraitMediaMeta {
     return {
       if (mediaUrl.isNotEmpty) 'mediaUrl': mediaUrl,
       if (posterUrl.isNotEmpty) 'posterUrl': posterUrl,
+      if (wideMediaUrl.isNotEmpty) 'wideMediaUrl': wideMediaUrl,
+      if (widePosterUrl.isNotEmpty) 'widePosterUrl': widePosterUrl,
       if (format.isNotEmpty) 'format': format,
       if (bundleId.isNotEmpty) 'bundleId': bundleId,
       if (modelJsonUrl.isNotEmpty) 'modelJsonUrl': modelJsonUrl,
@@ -243,6 +301,8 @@ class PortraitMediaMeta {
   PortraitMediaMeta copyWith({
     String? mediaUrl,
     String? posterUrl,
+    String? wideMediaUrl,
+    String? widePosterUrl,
     String? format,
     String? bundleId,
     String? modelJsonUrl,
@@ -265,6 +325,8 @@ class PortraitMediaMeta {
     return PortraitMediaMeta(
       mediaUrl: mediaUrl ?? this.mediaUrl,
       posterUrl: posterUrl ?? this.posterUrl,
+      wideMediaUrl: wideMediaUrl ?? this.wideMediaUrl,
+      widePosterUrl: widePosterUrl ?? this.widePosterUrl,
       format: format ?? this.format,
       bundleId: bundleId ?? this.bundleId,
       modelJsonUrl: modelJsonUrl ?? this.modelJsonUrl,
@@ -284,6 +346,39 @@ class PortraitMediaMeta {
       interactive: interactive ?? this.interactive,
       warnings: warnings ?? this.warnings,
     );
+  }
+
+  /// 解析桌面端 16:9 横版大背景原始路径（支持自定义上传绑定与官方双比例自动配对）
+  String? resolveWideMediaSource(String? fallbackPortraitUrl) {
+    final explicit = wideMediaUrl.trim();
+    if (explicit.isNotEmpty) return explicit;
+    return inferPairedWideMediaUrl(mediaUrl) ??
+        inferPairedWideMediaUrl(fallbackPortraitUrl);
+  }
+
+  /// 构造专供桌面宽屏大背景渲染使用的元数据
+  PortraitMediaMeta? buildWideBackdropMeta(String? fallbackPortraitUrl) {
+    final wideSrc = resolveWideMediaSource(fallbackPortraitUrl);
+    if (wideSrc == null || wideSrc.isEmpty) return null;
+    final poster = widePosterUrl.trim().isNotEmpty
+        ? widePosterUrl.trim()
+        : (inferPairedWidePosterUrl(wideSrc) ?? '');
+    return PortraitMediaMeta(
+      mediaUrl: wideSrc,
+      posterUrl: poster,
+      format: PortraitMediaTypeExt.inferFormatFromUrl(wideSrc),
+      loop: true,
+      muted: true,
+      interactive: false,
+    );
+  }
+
+  /// 竖版立绘槽位纠偏：确保左侧立绘框/手机端始终展示正常 9:16 竖版立绘
+  String resolvePortraitSlotSource(String? fallbackPortraitUrl) {
+    final raw = (fallbackPortraitUrl ?? '').trim().isNotEmpty
+        ? fallbackPortraitUrl!.trim()
+        : mediaUrl.trim();
+    return inferPairedPortraitMediaUrl(raw) ?? raw;
   }
 
   /// 解析实际媒体播放地址（MP4 / WebP / GIF / .model3.json）

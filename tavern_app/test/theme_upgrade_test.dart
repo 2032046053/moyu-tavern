@@ -262,7 +262,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      // 1. 新建角色页官方立绘栏直接呈现「星海圣咏·竖」「星海圣殿·横」并可点选为 MP4 动态立绘
+      // 1. 新建角色页官方立绘栏直接呈现「星海圣咏·双版」「星海圣殿·横」并可点选为 MP4 动态立绘
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
@@ -272,14 +272,15 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('星海圣咏·竖'), findsOneWidget);
+      expect(find.text('星海圣咏·双版'), findsOneWidget);
       expect(find.text('星海圣殿·横'), findsOneWidget);
-      await tester.tap(find.text('星海圣咏·竖'));
+      await tester.tap(find.text('星海圣咏·双版'));
       await tester.pumpAndSettle();
       expect(find.text('循环 MP4'), findsWidgets);
       expect(tester.takeException(), isNull);
 
-      // 2. 更换立绘弹窗提供「官方精选立绘图」快捷栏，点选「星海圣殿·横」后点击保存返回完整 video 结果
+      // 2. 更换立绘弹窗提供「官方精选立绘图」快捷栏与「桌面端 16:9 横版大背景配对」卡片，
+      //    点选后自动将左侧主立绘归一为正常 9:16 竖版并配对绑定 16:9 横版大背景
       PortraitImportResult? pickedResult;
       await tester.pumpWidget(
         ProviderScope(
@@ -304,7 +305,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('sheet_official_portraits_list')), findsOneWidget);
-      expect(find.text('星海圣咏·竖'), findsOneWidget);
+      expect(
+        find.byKey(const Key('sheet_wide_backdrop_pairing_card')),
+        findsOneWidget,
+      );
+      expect(find.text('星海圣咏·双版'), findsOneWidget);
       expect(find.text('星海圣殿·横'), findsOneWidget);
       await tester.tap(find.text('星海圣殿·横'));
       await tester.pumpAndSettle();
@@ -316,10 +321,18 @@ void main() {
       expect(pickedResult!.portraitType, PortraitMediaType.video);
       expect(
         pickedResult!.portraitUrl,
-        TavernPortraitImage.starlightOracleWideVideo,
+        TavernPortraitImage.starlightOraclePortraitVideo,
       );
       expect(
         pickedResult!.portraitMeta.posterUrl,
+        TavernPortraitImage.starlightOraclePortraitPoster,
+      );
+      expect(
+        pickedResult!.portraitMeta.wideMediaUrl,
+        TavernPortraitImage.starlightOracleWideVideo,
+      );
+      expect(
+        pickedResult!.portraitMeta.widePosterUrl,
         TavernPortraitImage.starlightOracleWidePoster,
       );
       expect(tester.takeException(), isNull);

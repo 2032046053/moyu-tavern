@@ -376,5 +376,97 @@ void main() {
       expect(find.byKey(const Key('desktop_cinema_focus_btn')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+        '桌面端双比例立绘自动联动：左侧正常9:16竖版立绘 + 背后大背景自动切16:9横版 + 水晶清透三栏与横竖纯享切换',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1560, 920);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      // 当前全局主题保持「音律樱粉」，但为角色绑定双比例动态立绘（模拟历史误选横版或选中双版）
+      final target = container.read(characterListProvider).first;
+      await container.read(characterListProvider.notifier).updateCharacterPortrait(
+            target.id,
+            portraitType: PortraitMediaType.video,
+            portraitUrl: TavernPortraitImage.starlightOracleWideVideo,
+            portraitMeta: TavernPortraitImage.buildBuiltInMeta(
+              TavernPortraitImage.starlightOracleWideVideo,
+            ),
+          );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: Consumer(
+            builder: (ctx, ref, _) {
+              final preset = ref.watch(uiPreferencesProvider).preset;
+              return MaterialApp(
+                theme: buildTavernTheme(preset),
+                home: ChatScreen(characterId: target.id),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. 左侧立绘自动纠偏为正常 9:16 竖版立绘，并点亮「✦ 16:9 横版背景联动」徽章
+      expect(find.byKey(const Key('desktop_dual_aspect_badge')), findsOneWidget);
+      final updatedChar = container
+          .read(characterListProvider)
+          .firstWhere((c) => c.id == target.id);
+      expect(
+        updatedChar.verticalPortraitSource,
+        TavernPortraitImage.starlightOraclePortraitVideo,
+      );
+      expect(
+        updatedChar.desktopWideBackdropSource,
+        TavernPortraitImage.starlightOracleWideVideo,
+      );
+
+      // 2. 桌面背后大背景即使在「音律樱粉」主题下也已自动联动为 16:9 横版 MP4
+      final backdropImages = tester
+          .widgetList<TavernPortraitImage>(
+            find.descendant(
+              of: find.byKey(const Key('desktop_chat_backdrop')),
+              matching: find.byType(TavernPortraitImage),
+            ),
+          )
+          .toList();
+      expect(backdropImages, isNotEmpty);
+      expect(
+        backdropImages.first.source,
+        TavernPortraitImage.starlightOracleWideVideo,
+      );
+
+      // 3. 顶栏水晶清透胶囊按钮默认激活「清透」，支持一键切换「护眼」；巨幕/纯享/风格胶囊均清晰展示
+      expect(find.byKey(const Key('desktop_crystal_mode_btn')), findsOneWidget);
+      expect(find.text('清透'), findsOneWidget);
+      expect(find.text('巨幕'), findsOneWidget);
+      expect(find.text('纯享'), findsOneWidget);
+      expect(find.text('风格'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('desktop_crystal_mode_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('护眼'), findsOneWidget);
+
+      // 4. 进入纯享模式后支持在「16:9 横版全景」与「9:16 竖版殿堂」间一键切换
+      await tester.tap(find.byKey(const Key('desktop_pure_portrait_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('desktop_pure_toggle_wide_btn')),
+        findsOneWidget,
+      );
+      expect(find.text('切9:16竖版'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('desktop_pure_toggle_wide_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('切16:9横版'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }
