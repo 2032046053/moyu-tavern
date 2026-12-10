@@ -162,6 +162,7 @@ class TavernPortraitImage extends StatelessWidget {
     this.allowWhenAnimationsDisabled = true,
     this.maxDecodeWidth,
     this.live2dController,
+    this.fallbackPosterSource,
     this.fallbackColors = const [
       Color(0xFF1F163D),
       Color(0xFF392363),
@@ -184,6 +185,8 @@ class TavernPortraitImage extends StatelessWidget {
   /// 静态图片解码像素宽度上限（用于书架卡片、缩略图按需降采样，大幅降低显存与内存占用；动图自动忽略）
   final int? maxDecodeWidth;
   final TavernLive2dController? live2dController;
+  /// 当动态视频 / Live2D 未单独设置静态封面 posterUrl 时，优先使用的静态图兜底（如角色原立绘/头像）
+  final String? fallbackPosterSource;
   final List<Color> fallbackColors;
 
   static const String defaultUserAvatar = 'assets/portraits/default_avatar.jpg';
@@ -416,11 +419,17 @@ class TavernPortraitImage extends StatelessWidget {
     final opacityAnim =
         clampedOpacity < 0.999 ? AlwaysStoppedAnimation<double>(clampedOpacity) : null;
 
+    final rawFallbackPoster = (fallbackPosterSource ?? '').trim();
+    final safeFallbackPoster =
+        rawFallbackPoster.isNotEmpty && isRenderableImageUrl(rawFallbackPoster)
+            ? normalizeBuiltInAsset(rawFallbackPoster)
+            : '';
     final posterPath = meta.posterUrl.trim().isNotEmpty
         ? normalizeBuiltInAsset(meta.posterUrl.trim())
-        : (staticPosterForBuiltInAsset(effectiveCandidate) ?? '');
-    final Widget posterOrGradient = posterPath.isNotEmpty &&
-            isRenderableImageUrl(posterPath)
+        : (staticPosterForBuiltInAsset(effectiveCandidate) ?? safeFallbackPoster);
+    final hasStaticPoster =
+        posterPath.isNotEmpty && isRenderableImageUrl(posterPath);
+    final Widget posterOrGradient = hasStaticPoster
         ? _buildFlexibleImage(
             path: posterPath,
             fit: fit,
@@ -449,6 +458,17 @@ class TavernPortraitImage extends StatelessWidget {
           alignment: alignment,
           muted: muted ?? meta.muted,
           fallback: posterOrGradient,
+        );
+      }
+      // 若视频列表卡在真手机系统浏览器下被限流（enableVideo=false）且用户自建 MP4 没有静态封面，
+      // 在非受限 WebView 环境下自动启用「首帧定格静态模式 (autoplay=false)」，绝不退化成纯紫空白块！
+      if (!hasStaticPoster && !isConstrainedInAppWebView && videoUrl.isNotEmpty) {
+        return PlatformLoopingVideoView(
+          url: videoUrl,
+          alignment: alignment,
+          muted: true,
+          autoplay: false,
+          fallback: gradientFallback,
         );
       }
       return posterOrGradient;

@@ -978,10 +978,12 @@ class _CharacterPortraitCard extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             TavernPortraitImage(
-              source: character.portraitAssetOrUrl ??
+              source: character.verticalPortraitSource ??
+                  character.portraitAssetOrUrl ??
                   TavernPortraitImage.seraphinaPortrait,
               portraitType: character.effectivePortraitType,
-              portraitMeta: character.portraitMeta,
+              portraitMeta: character.verticalPortraitMeta,
+              fallbackPosterSource: character.avatarPortraitSource,
               enableVideo:
                   isSafeForInlineWebVideo(context, isPrimaryStage: false),
               enableLive2d: false,

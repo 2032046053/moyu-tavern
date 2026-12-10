@@ -1010,5 +1010,126 @@ void main() {
       expect(find.textContaining('邮箱'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('桌面网页缩窄至手机宽度时自建无封面循环MP4卡正常播视频不显紫底；真手机浏览器自动定格首帧且微信仍安全禁用',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      // 模拟电脑浏览器缩窄到 420×840 窄屏窗口（非移动 UA、非微信 WebView）
+      tester.view.physicalSize = const Size(420, 840);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        debugForceMobileWebMode = null;
+        debugSetWebEnvOverride(
+          mobileUserAgent: null,
+          constrainedInAppWebView: null,
+        );
+      });
+
+      const customMp4Meta = PortraitMediaMeta(
+        mediaUrl: '/uploads/custom_card_loop.mp4',
+        format: 'mp4',
+        loop: true,
+        muted: true,
+      );
+
+      // 1. 电脑缩窄窗口：切为单列布局但绝不误判为低内存手机，允许直接播循环 MP4
+      debugForceMobileWebMode = null;
+      debugSetWebEnvOverride(
+        mobileUserAgent: false,
+        constrainedInAppWebView: false,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) {
+                expect(isDesktopTavernLayout(ctx), isFalse);
+                expect(isMobileWebViewport(ctx), isFalse);
+                expect(
+                  isSafeForInlineWebVideo(ctx, isPrimaryStage: false),
+                  isTrue,
+                );
+                return TavernPortraitImage(
+                  source: '/uploads/custom_card_loop.mp4',
+                  portraitType: PortraitMediaType.video,
+                  portraitMeta: customMp4Meta,
+                  enableVideo:
+                      isSafeForInlineWebVideo(ctx, isPrimaryStage: false),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final desktopNarrowVideo = tester.widget<PlatformLoopingVideoView>(
+        find.byType(PlatformLoopingVideoView),
+      );
+      expect(desktopNarrowVideo.autoplay, isTrue);
+
+      // 2. 真手机系统浏览器（非微信）：列表卡限流 enableVideo=false，但裸 MP4 无封面时自动定格首帧(autoplay=false)而非纯紫块
+      debugForceMobileWebMode = true;
+      debugSetWebEnvOverride(
+        mobileUserAgent: true,
+        constrainedInAppWebView: false,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) {
+                expect(
+                  isSafeForInlineWebVideo(ctx, isPrimaryStage: false),
+                  isFalse,
+                );
+                return TavernPortraitImage(
+                  source: '/uploads/custom_card_loop.mp4',
+                  portraitType: PortraitMediaType.video,
+                  portraitMeta: customMp4Meta,
+                  enableVideo:
+                      isSafeForInlineWebVideo(ctx, isPrimaryStage: false),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final mobileFreezeVideo = tester.widget<PlatformLoopingVideoView>(
+        find.byType(PlatformLoopingVideoView),
+      );
+      expect(mobileFreezeVideo.autoplay, isFalse);
+
+      // 3. 微信受限 WebView：严格禁止挂载视频视图，有 fallbackPosterSource 时展示静态图
+      debugForceMobileWebMode = true;
+      debugSetWebEnvOverride(
+        mobileUserAgent: true,
+        constrainedInAppWebView: true,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) {
+                return TavernPortraitImage(
+                  source: '/uploads/custom_card_loop.mp4',
+                  portraitType: PortraitMediaType.video,
+                  portraitMeta: customMp4Meta,
+                  fallbackPosterSource: TavernPortraitImage.seraphinaPortrait,
+                  enableVideo:
+                      isSafeForInlineWebVideo(ctx, isPrimaryStage: false),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(PlatformLoopingVideoView), findsNothing);
+      expect(find.byType(Image), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

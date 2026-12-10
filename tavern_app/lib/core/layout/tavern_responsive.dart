@@ -29,13 +29,13 @@ bool isUltraWideTavernDesktop(BuildContext context) {
 /// 测试期可强制开启手机网页护航模式，用于验证微信/移动浏览器防 OOM 逻辑
 bool? debugForceMobileWebMode;
 
-/// 判断当前是否运行在「手机网页端 / 内置 WebView」（内存与 WebGL 显存受限环境）
-/// - 电脑网页端（>= 960 且非移动 UA）与原生 Android App（!kIsWeb）均返回 false，零降级保留满血 2K 画质与毛玻璃
+/// 判断当前是否运行在「真移动终端网页端 / 内置 WebView」（内存与 WebGL 显存受限环境）
+/// - 电脑桌面浏览器（非移动 UA 且非受限 WebView）即使手动缩窄窗口到 < 960px 切单列布局，
+///   依然保有桌面级 GPU 与大内存，绝不误杀自建 MP4 动态立绘播放、毛玻璃与 2K 画质；
+/// - 原生 Android App（!kIsWeb）返回 false，保留原生硬件加速与满血画质。
 bool isMobileWebViewport(BuildContext context) {
   if (debugForceMobileWebMode != null) return debugForceMobileWebMode!;
   if (!kIsWeb) return false;
-  final mq = MediaQuery.maybeOf(context);
-  if (mq != null && mq.size.width < kDesktopTavernBreakpoint) return true;
   return isMobileUserAgent || isConstrainedInAppWebView;
 }
 
