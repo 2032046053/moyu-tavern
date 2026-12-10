@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -956,6 +957,58 @@ void main() {
         ),
         'assets/wallpapers/starlight_oracle_wide_v3.jpg',
       );
+    });
+
+    testWidgets('桌面端登录页按 Enter / 小键盘 Enter 在邮箱框跳焦、在密码框与空白失焦区均能直接触发登录提交',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(home: AuthScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final textFields = find.byType(TextField);
+      expect(textFields, findsNWidgets(2));
+
+      // 1. 仅填邮箱、密码留空，在邮箱框按 Enter 自动聚焦到密码框（不误报提交）
+      await tester.tap(textFields.at(0));
+      await tester.pump();
+      await tester.enterText(textFields.at(0), 'demo@moyubooks.icu');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(textFields.at(1)).focusNode?.hasFocus,
+        isTrue,
+      );
+
+      // 2. 在密码框输入过短密码后直接按主键盘 Enter，必须真正触发 _submit() 并弹出表单校验提示（不会被吞掉）
+      await tester.enterText(textFields.at(1), '123');
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(find.textContaining('密码'), findsWidgets);
+      expect(find.textContaining('6 位'), findsWidgets);
+
+      // 3. 失焦到页面空白处后等待防抖窗口，按小键盘 NumpadEnter 同样能直接触发提交
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.enterText(textFields.at(0), '');
+      await tester.pump();
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.numpadEnter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.numpadEnter);
+      await tester.pump();
+      expect(find.textContaining('邮箱'), findsWidgets);
+      expect(tester.takeException(), isNull);
     });
   });
 }

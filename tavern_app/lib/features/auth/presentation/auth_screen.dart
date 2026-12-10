@@ -194,12 +194,16 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   final _confirmFocus = FocusNode();
   final _totpFocus = FocusNode();
 
+  bool _localSubmitting = false;
+  DateTime? _lastSubmitAt;
+
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
 
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_handleHardwareEnter);
     _shimmerController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2800),
@@ -230,6 +234,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleHardwareEnter);
     _autoSlideTimer?.cancel();
     _shimmerController.dispose();
     _nicknameController.dispose();
@@ -266,33 +271,127 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     _startAutoSlide();
   }
 
-  Future<void> _submit() async {
-    final authState = ref.read(authControllerProvider);
-    if (authState.isSubmitting) return;
-    FocusScope.of(context).unfocus();
-    final notifier = ref.read(authControllerProvider.notifier);
+  bool _isComposing(TextEditingController ctrl) {
+    final c = ctrl.value.composing;
+    return c.isValid && !c.isCollapsed;
+  }
 
-    if (authState.requires2fa) {
-      await notifier.verifyTwoFactorLogin(_totpController.text);
-      return;
+  /// 桌面端全局 Enter / 小键盘 Enter 键盘处理器：
+  /// 彻底避免 CallbackShortcuts 吞掉输入框按键导致密码框按回车无反应，同时解决点击背景失焦后回车失效问题。
+  bool _handleHardwareEnter(KeyEvent event) {
+    if (!mounted) return false;
+    if (event is! KeyDownEvent) return false;
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.enter &&
+        key != LogicalKeyboardKey.numpadEnter) {
+      return false;
+    }
+    if (HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed ||
+        HardwareKeyboard.instance.isAltPressed) {
+      return false;
+    }
+    // 顶部有弹窗（如风格工坊对话框）打开时不抢占回车
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      return false;
     }
 
-    if (_isRegisterMode) {
-      await notifier.register(
-        nickname: _nicknameController.text,
-        email: _emailController.text,
-        password: _passwordController.text,
-        confirmPassword: _confirmController.text,
-        gender: _selectedGender,
-      );
-    } else {
-      final ok = await notifier.login(
-        email: _emailController.text,
-        password: _passwordController.text,
-      );
-      if (!ok && ref.read(authControllerProvider).requires2fa) {
-        _totpController.clear();
+    final authState = ref.read(authControllerProvider);
+    if (authState.isSubmitting || _localSubmitting) return true;
+
+    final primary = FocusManager.instance.primaryFocus;
+    // 中文输入法选词组词中，让出回车给输入法正常上屏
+    if (primary == _nicknameFocus && _isComposing(_nicknameController)) {
+      return false;
+    }
+    if (primary == _emailFocus && _isComposing(_emailController)) {
+      return false;
+    }
+    if (primary == _passwordFocus && _isComposing(_passwordController)) {
+      return false;
+    }
+    if (primary == _confirmFocus && _isComposing(_confirmController)) {
+      return false;
+    }
+    if (primary == _totpFocus && _isComposing(_totpController)) {
+      return false;
+    }
+
+    if (authState.requires2fa) {
+      _submit();
+      return true;
+    }
+
+    if (primary == _nicknameFocus) {
+      _emailFocus.requestFocus();
+      return true;
+    }
+    if (primary == _emailFocus) {
+      if (!_isRegisterMode && _passwordController.text.isNotEmpty) {
+        _submit();
+      } else {
+        _passwordFocus.requestFocus();
       }
+      return true;
+    }
+    if (primary == _passwordFocus) {
+      if (_isRegisterMode) {
+        _confirmFocus.requestFocus();
+      } else {
+        _submit();
+      }
+      return true;
+    }
+    if (primary == _confirmFocus || primary == _totpFocus) {
+      _submit();
+      return true;
+    }
+
+    // 焦点在空白处或浏览器自动填充完毕后直接按 Enter，立即进入墨屿酒馆
+    _submit();
+    return true;
+  }
+
+  Future<void> _submit() async {
+    if (_localSubmitting) return;
+    final now = DateTime.now();
+    if (_lastSubmitAt != null &&
+        now.difference(_lastSubmitAt!) < const Duration(milliseconds: 280)) {
+      return;
+    }
+    final authState = ref.read(authControllerProvider);
+    if (authState.isSubmitting) return;
+    _localSubmitting = true;
+    _lastSubmitAt = now;
+    try {
+      FocusScope.of(context).unfocus();
+      final notifier = ref.read(authControllerProvider.notifier);
+
+      if (authState.requires2fa) {
+        await notifier.verifyTwoFactorLogin(_totpController.text);
+        return;
+      }
+
+      if (_isRegisterMode) {
+        await notifier.register(
+          nickname: _nicknameController.text,
+          email: _emailController.text,
+          password: _passwordController.text,
+          confirmPassword: _confirmController.text,
+          gender: _selectedGender,
+        );
+      } else {
+        final ok = await notifier.login(
+          email: _emailController.text,
+          password: _passwordController.text,
+        );
+        if (mounted && !ok && ref.read(authControllerProvider).requires2fa) {
+          _totpController.clear();
+        }
+      }
+    } finally {
+      _localSubmitting = false;
     }
   }
 
@@ -313,29 +412,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     final size = MediaQuery.sizeOf(context);
     final isWideWeb = size.width >= 920;
 
-    void handleGlobalEnter() {
-      if (authState.isSubmitting) return;
-      final primary = FocusManager.instance.primaryFocus;
-      final isInputFocused = primary == _nicknameFocus ||
-          primary == _emailFocus ||
-          primary == _passwordFocus ||
-          primary == _confirmFocus ||
-          primary == _totpFocus;
-      // 焦点已在输入框内时由 TextField.onSubmitted 精准处理跳焦/提交；焦点在页面其他区域时由全局回车直接提交登录
-      if (!isInputFocused) {
-        _submit();
-      }
-    }
-
-    return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.enter): handleGlobalEnter,
-        const SingleActivator(LogicalKeyboardKey.numpadEnter): handleGlobalEnter,
-      },
-      child: Focus(
-        autofocus: true,
-        child: Scaffold(
-          backgroundColor: const Color(0xFF0A0B14),
+    return Scaffold(
+      backgroundColor: const Color(0xFF0A0B14),
       body: Builder(
         builder: (context) {
           Widget bodyContent = MouseRegion(
@@ -602,8 +680,6 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
           return bodyContent;
         },
       ),
-    ),
-    ),
     );
   }
 
@@ -1109,10 +1185,11 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
           isWideWeb ? 24 : 18,
           isWideWeb ? 22 : 18,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
+        child: AutofillGroup(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
             if (isWideWeb) ...[
               Row(
                 children: [
@@ -1468,6 +1545,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
               ),
             ),
           ],
+        ),
         ),
       ),
     );
