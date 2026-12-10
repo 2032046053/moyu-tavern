@@ -975,13 +975,15 @@ class _DesktopNavRail extends StatelessWidget {
 
             const SizedBox(height: 12),
 
-            // 3. 主导航列表
+            // 3. 主导航列表（全部采用零字体依赖的 TavernVectorIcon，杜绝 Web 字体裁剪或缓存偏移导致图标隐形）
             Expanded(
               child: ListView(
                 padding: EdgeInsets.symmetric(horizontal: collapsed ? 8 : 10),
                 children: [
                   _RailNavButton(
-                    icon: Icons.local_bar_rounded,
+                    key: const Key('desktop_rail_nav_hall'),
+                    glyph: TavernVectorGlyph.hall,
+                    iconKey: const Key('desktop_rail_icon_hall'),
                     label: '酒馆大厅',
                     badge: 'HALL',
                     selected: activeTabIndex == 0,
@@ -989,14 +991,18 @@ class _DesktopNavRail extends StatelessWidget {
                     onTap: () => onSelectTab(0),
                   ),
                   _RailNavButton(
-                    icon: Icons.auto_stories_rounded,
+                    key: const Key('desktop_rail_nav_worldbook'),
+                    glyph: TavernVectorGlyph.worldbook,
+                    iconKey: const Key('desktop_rail_icon_worldbook'),
                     label: '世界书库',
                     selected: activeTabIndex == 1,
                     collapsed: collapsed,
                     onTap: () => onSelectTab(1),
                   ),
                   _RailNavButton(
-                    icon: Icons.style_rounded,
+                    key: const Key('desktop_rail_nav_garb'),
+                    glyph: TavernVectorGlyph.garb,
+                    iconKey: const Key('desktop_rail_icon_garb'),
                     label: '个性装扮',
                     badge: '${TavernThemePreset.values.length}套',
                     selected: activeTabIndex == 2,
@@ -1014,42 +1020,54 @@ class _DesktopNavRail extends StatelessWidget {
                     ),
                   ),
                   _RailNavButton(
-                    icon: Icons.auto_fix_high_rounded,
+                    key: const Key('desktop_rail_nav_workshop'),
+                    glyph: TavernVectorGlyph.workshop,
+                    iconKey: const Key('desktop_rail_icon_workshop'),
                     label: '角色工坊',
                     selected: false,
                     collapsed: collapsed,
                     onTap: () => context.push('/create-tavern'),
                   ),
                   _RailNavButton(
-                    icon: Icons.tune_rounded,
+                    key: const Key('desktop_rail_nav_preset'),
+                    glyph: TavernVectorGlyph.preset,
+                    iconKey: const Key('desktop_rail_icon_preset'),
                     label: '提示词预设',
                     selected: false,
                     collapsed: collapsed,
                     onTap: () => context.push('/presets'),
                   ),
                   _RailNavButton(
-                    icon: Icons.account_balance_wallet_outlined,
+                    key: const Key('desktop_rail_nav_wallet'),
+                    glyph: TavernVectorGlyph.wallet,
+                    iconKey: const Key('desktop_rail_icon_wallet'),
                     label: '钱包与账单',
                     selected: false,
                     collapsed: collapsed,
                     onTap: () => context.push('/wallet'),
                   ),
                   _RailNavButton(
-                    icon: Icons.settings_rounded,
+                    key: const Key('desktop_rail_nav_settings'),
+                    glyph: TavernVectorGlyph.settings,
+                    iconKey: const Key('desktop_rail_icon_settings'),
                     label: '外观与设置',
                     selected: false,
                     collapsed: collapsed,
                     onTap: () => context.push('/settings'),
                   ),
                   _RailNavButton(
-                    icon: Icons.menu_book_outlined,
+                    key: const Key('desktop_rail_nav_guide'),
+                    glyph: TavernVectorGlyph.guide,
+                    iconKey: const Key('desktop_rail_icon_guide'),
                     label: '新手指南',
                     selected: false,
                     collapsed: collapsed,
                     onTap: () => context.push('/guide'),
                   ),
                   _RailNavButton(
-                    icon: Icons.forum_outlined,
+                    key: const Key('desktop_rail_nav_community'),
+                    glyph: TavernVectorGlyph.community,
+                    iconKey: const Key('desktop_rail_icon_community'),
                     label: '站长交流群',
                     selected: false,
                     collapsed: collapsed,
@@ -1082,9 +1100,9 @@ class _DesktopNavRail extends StatelessWidget {
                         IconButton(
                           tooltip: '切换账号 / 退出',
                           onPressed: onLogout,
-                          icon: Icon(
-                            Icons.logout_rounded,
-                            size: 18,
+                          icon: TavernVectorIcon(
+                            TavernVectorGlyph.logout,
+                            size: 17,
                             color: tokens.secondaryText,
                           ),
                         ),
@@ -1105,8 +1123,8 @@ class _DesktopNavRail extends StatelessWidget {
                               ),
                             ),
                             onPressed: onOpen2fa,
-                            icon: Icon(
-                              Icons.verified_user_outlined,
+                            icon: TavernVectorIcon(
+                              TavernVectorGlyph.shield,
                               size: 14.5,
                               color: user?.twoFactorEnabled == true
                                   ? const Color(0xFF22C55E)
@@ -1135,8 +1153,8 @@ class _DesktopNavRail extends StatelessWidget {
                               ),
                             ),
                             onPressed: onLogout,
-                            icon: Icon(
-                              Icons.logout_rounded,
+                            icon: TavernVectorIcon(
+                              TavernVectorGlyph.logout,
                               size: 14.5,
                               color: tokens.secondaryText,
                             ),
@@ -1162,7 +1180,9 @@ class _DesktopNavRail extends StatelessWidget {
 
 class _RailNavButton extends StatefulWidget {
   const _RailNavButton({
-    required this.icon,
+    super.key,
+    required this.glyph,
+    this.iconKey,
     required this.label,
     required this.selected,
     required this.collapsed,
@@ -1170,7 +1190,8 @@ class _RailNavButton extends StatefulWidget {
     this.badge,
   });
 
-  final IconData icon;
+  final TavernVectorGlyph glyph;
+  final Key? iconKey;
   final String label;
   final bool selected;
   final bool collapsed;
@@ -1244,10 +1265,13 @@ class _RailNavButtonState extends State<_RailNavButton> {
                     ),
                   ),
                 ],
-                Icon(
-                  widget.icon,
+                TavernVectorIcon(
+                  widget.glyph,
+                  key: widget.iconKey,
                   size: 19,
-                  color: widget.selected ? activeColor : tokens.secondaryText,
+                  color: widget.selected || _hovered
+                      ? activeColor
+                      : tokens.secondaryText,
                 ),
                 if (!widget.collapsed) ...[
                   const SizedBox(width: 10),

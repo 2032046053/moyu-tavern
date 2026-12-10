@@ -1,6 +1,8 @@
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../platform/web_env_helper.dart';
 import '../theme/tavern_theme.dart';
 import '../../shared/widgets/tavern_portrait_image.dart';
@@ -79,18 +81,456 @@ int recommendedCardDecodeWidth(
   return desktopWidth;
 }
 
-/// 桌面端二级页面剧场舞台包装器（设置、钱包、角色工坊、提示词预设等）
-/// - 手机端（< 960）：零开销直通返回 child
-/// - 桌面端（>= 960）：全屏铺满当前主题 1080P 壁纸与柔光特效，内容区优雅居中呈现为悬浮琉璃卡片
+/// 桌面端 / 手机端自适应弹窗容器：
+/// - 手机端（< 960）：保持原生贴底抽屉 `showModalBottomSheet`
+/// - 桌面端（>= 960）：弹出优雅居中的悬浮琉璃对话框，彻底告别 1920px 横贯屏幕底部的拉宽底栏
+Future<T?> showTavernAdaptiveModal<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  double desktopMaxWidth = 540,
+  double desktopMaxHeightFactor = 0.86,
+}) {
+  if (!isDesktopTavernLayout(context)) {
+    return showModalBottomSheet<T>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: builder,
+    );
+  }
+  return showDialog<T>(
+    context: context,
+    barrierColor: Colors.black.withOpacityCompat(0.46),
+    builder: (dialogCtx) {
+      final h = MediaQuery.sizeOf(dialogCtx).height;
+      return Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: desktopMaxWidth,
+            maxHeight: h * desktopMaxHeightFactor,
+          ),
+          child: builder(dialogCtx),
+        ),
+      );
+    },
+  );
+}
+
+/// 零字体依赖的桌面高定线性矢量图标枚举（彻底杜绝 Web `--tree-shake-icons` 或旧浏览器字体缓存导致图标隐形）
+enum TavernVectorGlyph {
+  hall,
+  worldbook,
+  garb,
+  workshop,
+  preset,
+  wallet,
+  settings,
+  guide,
+  community,
+  back,
+  shield,
+  logout,
+}
+
+/// 墨屿酒馆自绘高分屏矢量线性图标组件（纯 Canvas Path 绘制，发丝级锐利且 100% 永不丢字形）
+class TavernVectorIcon extends StatelessWidget {
+  const TavernVectorIcon(
+    this.glyph, {
+    super.key,
+    this.size = 19,
+    this.color,
+    this.strokeWidth,
+  });
+
+  final TavernVectorGlyph glyph;
+  final double size;
+  final Color? color;
+  final double? strokeWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final resolvedColor =
+        color ?? IconTheme.of(context).color ?? context.tavernTokens.primaryText;
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        size: Size.square(size),
+        painter: _TavernVectorIconPainter(
+          glyph: glyph,
+          color: resolvedColor,
+          strokeWidth: strokeWidth ?? (size * 0.092).clamp(1.45, 2.2),
+        ),
+      ),
+    );
+  }
+}
+
+class _TavernVectorIconPainter extends CustomPainter {
+  const _TavernVectorIconPainter({
+    required this.glyph,
+    required this.color,
+    required this.strokeWidth,
+  });
+
+  final TavernVectorGlyph glyph;
+  final Color color;
+  final double strokeWidth;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true;
+    final fill = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+
+    switch (glyph) {
+      case TavernVectorGlyph.hall:
+        // 精致高脚鸡尾酒杯 + 右上轻樱签
+        final cup = Path()
+          ..moveTo(w * 0.18, h * 0.22)
+          ..lineTo(w * 0.82, h * 0.22)
+          ..lineTo(w * 0.50, h * 0.56)
+          ..close();
+        canvas.drawPath(cup, stroke);
+        canvas.drawLine(
+          Offset(w * 0.30, h * 0.34),
+          Offset(w * 0.70, h * 0.34),
+          stroke..strokeWidth = strokeWidth * 0.85,
+        );
+        stroke.strokeWidth = strokeWidth;
+        canvas.drawLine(
+          Offset(w * 0.50, h * 0.56),
+          Offset(w * 0.50, h * 0.84),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.32, h * 0.84),
+          Offset(w * 0.68, h * 0.84),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.62, h * 0.30),
+          Offset(w * 0.78, h * 0.12),
+          stroke,
+        );
+        break;
+
+      case TavernVectorGlyph.worldbook:
+        // 翻开的精装书卷
+        final leftPage = Path()
+          ..moveTo(w * 0.50, h * 0.28)
+          ..quadraticBezierTo(w * 0.32, h * 0.18, w * 0.13, h * 0.24)
+          ..lineTo(w * 0.13, h * 0.77)
+          ..quadraticBezierTo(w * 0.32, h * 0.72, w * 0.50, h * 0.82);
+        final rightPage = Path()
+          ..moveTo(w * 0.50, h * 0.28)
+          ..quadraticBezierTo(w * 0.68, h * 0.18, w * 0.87, h * 0.24)
+          ..lineTo(w * 0.87, h * 0.77)
+          ..quadraticBezierTo(w * 0.68, h * 0.72, w * 0.50, h * 0.82);
+        canvas.drawPath(leftPage, stroke);
+        canvas.drawPath(rightPage, stroke);
+        canvas.drawLine(
+          Offset(w * 0.50, h * 0.28),
+          Offset(w * 0.50, h * 0.82),
+          stroke,
+        );
+        break;
+
+      case TavernVectorGlyph.garb:
+        // 星芒菱钻（个性装扮工坊）
+        final mainStar = Path()
+          ..moveTo(w * 0.44, h * 0.14)
+          ..quadraticBezierTo(w * 0.48, h * 0.44, w * 0.78, h * 0.48)
+          ..quadraticBezierTo(w * 0.48, h * 0.52, w * 0.44, h * 0.82)
+          ..quadraticBezierTo(w * 0.40, h * 0.52, w * 0.10, h * 0.48)
+          ..quadraticBezierTo(w * 0.40, h * 0.44, w * 0.44, h * 0.14)
+          ..close();
+        canvas.drawPath(mainStar, stroke);
+        // 右上副星芒
+        canvas.drawLine(
+          Offset(w * 0.78, h * 0.16),
+          Offset(w * 0.78, h * 0.30),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.71, h * 0.23),
+          Offset(w * 0.85, h * 0.23),
+          stroke,
+        );
+        canvas.drawCircle(Offset(w * 0.76, h * 0.76), w * 0.055, fill);
+        break;
+
+      case TavernVectorGlyph.workshop:
+        // 魔法星杖（角色工坊）
+        canvas.drawLine(
+          Offset(w * 0.16, h * 0.84),
+          Offset(w * 0.64, h * 0.36),
+          stroke,
+        );
+        // 杖端星芒
+        canvas.drawLine(
+          Offset(w * 0.72, h * 0.14),
+          Offset(w * 0.72, h * 0.36),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.61, h * 0.25),
+          Offset(w * 0.83, h * 0.25),
+          stroke,
+        );
+        canvas.drawCircle(Offset(w * 0.36, h * 0.28), w * 0.05, fill);
+        canvas.drawCircle(Offset(w * 0.80, h * 0.56), w * 0.05, fill);
+        break;
+
+      case TavernVectorGlyph.preset:
+        // 三行精密调音滑块（提示词预设）
+        final ys = [h * 0.26, h * 0.50, h * 0.74];
+        final xs = [w * 0.36, w * 0.68, w * 0.44];
+        for (var i = 0; i < 3; i++) {
+          final y = ys[i];
+          final cx = xs[i];
+          final r = w * 0.095;
+          canvas.drawLine(
+            Offset(w * 0.14, y),
+            Offset((cx - r).clamp(w * 0.14, w * 0.86), y),
+            stroke,
+          );
+          canvas.drawLine(
+            Offset((cx + r).clamp(w * 0.14, w * 0.86), y),
+            Offset(w * 0.86, y),
+            stroke,
+          );
+          canvas.drawCircle(Offset(cx, y), r, stroke);
+        }
+        break;
+
+      case TavernVectorGlyph.wallet:
+        // 圆角琉璃钱包 + 侧边卡扣
+        final body = RRect.fromRectAndRadius(
+          Rect.fromLTWH(w * 0.13, h * 0.26, w * 0.74, h * 0.54),
+          Radius.circular(w * 0.14),
+        );
+        canvas.drawRRect(body, stroke);
+        final topFlap = Path()
+          ..moveTo(w * 0.20, h * 0.26)
+          ..lineTo(w * 0.24, h * 0.17)
+          ..quadraticBezierTo(w * 0.26, h * 0.14, w * 0.31, h * 0.14)
+          ..lineTo(w * 0.72, h * 0.14)
+          ..quadraticBezierTo(w * 0.77, h * 0.14, w * 0.78, h * 0.20)
+          ..lineTo(w * 0.79, h * 0.26);
+        canvas.drawPath(topFlap, stroke);
+        final clasp = RRect.fromRectAndRadius(
+          Rect.fromLTWH(w * 0.58, h * 0.44, w * 0.29, h * 0.18),
+          Radius.circular(w * 0.09),
+        );
+        canvas.drawRRect(clasp, stroke);
+        canvas.drawCircle(Offset(w * 0.69, h * 0.53), w * 0.042, fill);
+        break;
+
+      case TavernVectorGlyph.settings:
+        // 8 齿精密机械齿轮 + 内心圆环（外观与设置，彻底根治图标隐形）
+        final cx = w * 0.50;
+        final cy = h * 0.50;
+        final outerR = w * 0.41;
+        final innerR = w * 0.285;
+        const teeth = 8;
+        final gear = Path();
+        for (var i = 0; i < teeth; i++) {
+          final baseAngle = (i * 2 * math.pi) / teeth - math.pi / 2;
+          const step = (2 * math.pi) / teeth;
+          final a0 = baseAngle - step * 0.28;
+          final a1 = baseAngle - step * 0.16;
+          final a2 = baseAngle + step * 0.16;
+          final a3 = baseAngle + step * 0.28;
+          final p0 = Offset(cx + innerR * math.cos(a0), cy + innerR * math.sin(a0));
+          final p1 = Offset(cx + outerR * math.cos(a1), cy + outerR * math.sin(a1));
+          final p2 = Offset(cx + outerR * math.cos(a2), cy + outerR * math.sin(a2));
+          final p3 = Offset(cx + innerR * math.cos(a3), cy + innerR * math.sin(a3));
+          if (i == 0) {
+            gear.moveTo(p0.dx, p0.dy);
+          } else {
+            gear.lineTo(p0.dx, p0.dy);
+          }
+          gear
+            ..lineTo(p1.dx, p1.dy)
+            ..lineTo(p2.dx, p2.dy)
+            ..lineTo(p3.dx, p3.dy);
+        }
+        gear.close();
+        canvas.drawPath(gear, stroke);
+        canvas.drawCircle(Offset(cx, cy), w * 0.145, stroke);
+        break;
+
+      case TavernVectorGlyph.guide:
+        // 新手指南手册（书脊 + 书签 + 目录线）
+        final cover = RRect.fromRectAndRadius(
+          Rect.fromLTWH(w * 0.18, h * 0.14, w * 0.64, h * 0.72),
+          Radius.circular(w * 0.11),
+        );
+        canvas.drawRRect(cover, stroke);
+        canvas.drawLine(
+          Offset(w * 0.34, h * 0.15),
+          Offset(w * 0.34, h * 0.85),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.46, h * 0.36),
+          Offset(w * 0.69, h * 0.36),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.46, h * 0.52),
+          Offset(w * 0.69, h * 0.52),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.46, h * 0.68),
+          Offset(w * 0.61, h * 0.68),
+          stroke,
+        );
+        break;
+
+      case TavernVectorGlyph.community:
+        // 双气泡站长交流群
+        final mainBubble = Path()
+          ..moveTo(w * 0.22, h * 0.20)
+          ..lineTo(w * 0.68, h * 0.20)
+          ..quadraticBezierTo(w * 0.78, h * 0.20, w * 0.78, h * 0.30)
+          ..lineTo(w * 0.78, h * 0.52)
+          ..quadraticBezierTo(w * 0.78, h * 0.62, w * 0.68, h * 0.62)
+          ..lineTo(w * 0.34, h * 0.62)
+          ..lineTo(w * 0.18, h * 0.74)
+          ..lineTo(w * 0.20, h * 0.62)
+          ..quadraticBezierTo(w * 0.12, h * 0.60, w * 0.12, h * 0.52)
+          ..lineTo(w * 0.12, h * 0.30)
+          ..quadraticBezierTo(w * 0.12, h * 0.20, w * 0.22, h * 0.20)
+          ..close();
+        canvas.drawPath(mainBubble, stroke);
+        final subBubble = Path()
+          ..moveTo(w * 0.78, h * 0.44)
+          ..lineTo(w * 0.82, h * 0.44)
+          ..quadraticBezierTo(w * 0.89, h * 0.44, w * 0.89, h * 0.52)
+          ..lineTo(w * 0.89, h * 0.68)
+          ..quadraticBezierTo(w * 0.89, h * 0.76, w * 0.81, h * 0.76)
+          ..lineTo(w * 0.78, h * 0.76)
+          ..lineTo(w * 0.82, h * 0.86)
+          ..lineTo(w * 0.66, h * 0.76)
+          ..lineTo(w * 0.48, h * 0.76)
+          ..quadraticBezierTo(w * 0.42, h * 0.76, w * 0.42, h * 0.70);
+        canvas.drawPath(subBubble, stroke);
+        canvas.drawCircle(Offset(w * 0.35, h * 0.41), w * 0.042, fill);
+        canvas.drawCircle(Offset(w * 0.55, h * 0.41), w * 0.042, fill);
+        break;
+
+      case TavernVectorGlyph.back:
+        final back = Path()
+          ..moveTo(w * 0.64, h * 0.20)
+          ..lineTo(w * 0.32, h * 0.50)
+          ..lineTo(w * 0.64, h * 0.80);
+        canvas.drawPath(back, stroke);
+        break;
+
+      case TavernVectorGlyph.shield:
+        final shield = Path()
+          ..moveTo(w * 0.50, h * 0.14)
+          ..lineTo(w * 0.82, h * 0.26)
+          ..lineTo(w * 0.82, h * 0.52)
+          ..quadraticBezierTo(w * 0.82, h * 0.76, w * 0.50, h * 0.88)
+          ..quadraticBezierTo(w * 0.18, h * 0.76, w * 0.18, h * 0.52)
+          ..lineTo(w * 0.18, h * 0.26)
+          ..close();
+        canvas.drawPath(shield, stroke);
+        final check = Path()
+          ..moveTo(w * 0.36, h * 0.51)
+          ..lineTo(w * 0.46, h * 0.61)
+          ..lineTo(w * 0.65, h * 0.40);
+        canvas.drawPath(check, stroke);
+        break;
+
+      case TavernVectorGlyph.logout:
+        final frame = Path()
+          ..moveTo(w * 0.54, h * 0.18)
+          ..lineTo(w * 0.26, h * 0.18)
+          ..quadraticBezierTo(w * 0.18, h * 0.18, w * 0.18, h * 0.26)
+          ..lineTo(w * 0.18, h * 0.74)
+          ..quadraticBezierTo(w * 0.18, h * 0.82, w * 0.26, h * 0.82)
+          ..lineTo(w * 0.54, h * 0.82);
+        canvas.drawPath(frame, stroke);
+        canvas.drawLine(
+          Offset(w * 0.44, h * 0.50),
+          Offset(w * 0.84, h * 0.50),
+          stroke,
+        );
+        final arrow = Path()
+          ..moveTo(w * 0.68, h * 0.34)
+          ..lineTo(w * 0.84, h * 0.50)
+          ..lineTo(w * 0.68, h * 0.66);
+        canvas.drawPath(arrow, stroke);
+        break;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _TavernVectorIconPainter oldDelegate) =>
+      oldDelegate.glyph != glyph ||
+      oldDelegate.color != color ||
+      oldDelegate.strokeWidth != strokeWidth;
+}
+
+/// 桌面端二级页面高定剧场舞台包装器（角色工坊、提示词预设、钱包、外观设置、新手指南、世界书管理等）
+/// - 手机端（< 960）：零开销直通返回 child，100% 保持原移动 App 布局
+/// - 桌面端（>= 960）：全屏铺满当前主题 2K 壁纸与柔光景深遮罩，内容区居中呈现为高定悬浮琉璃工作室，
+///   传入 [title] 时自动渲染与桌面大厅/聊天室同源的悬浮琉璃顶栏（「返回大厅」胶囊 + 徽章标题 + 右侧操作组）
 class DesktopPageStageWrapper extends ConsumerWidget {
   const DesktopPageStageWrapper({
     super.key,
     required this.child,
-    this.maxWidth = 940,
+    this.maxWidth = 1120,
+    this.title,
+    this.subtitle,
+    this.glyph,
+    this.actions,
+    this.onBack,
+    this.backLabel = '返回大厅',
+    this.footer,
+    this.stageKey,
   });
 
   final Widget child;
   final double maxWidth;
+  final String? title;
+  final String? subtitle;
+  final TavernVectorGlyph? glyph;
+  final List<Widget>? actions;
+  final VoidCallback? onBack;
+  final String backLabel;
+  final Widget? footer;
+  final Key? stageKey;
+
+  void _defaultBack(BuildContext context) {
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+      return;
+    }
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/');
+    }
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -123,8 +563,8 @@ class DesktopPageStageWrapper extends ConsumerWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  tokens.scaffoldBg.withOpacityCompat(tokens.isDark ? 0.68 : 0.78),
-                  tokens.scaffoldBg.withOpacityCompat(tokens.isDark ? 0.86 : 0.90),
+                  tokens.scaffoldBg.withOpacityCompat(tokens.isDark ? 0.66 : 0.74),
+                  tokens.scaffoldBg.withOpacityCompat(tokens.isDark ? 0.84 : 0.88),
                 ],
               ),
             ),
@@ -136,37 +576,257 @@ class DesktopPageStageWrapper extends ConsumerWidget {
             effectType: prefs.preset.ambientEffect,
             primaryColor: tokens.accent,
             secondaryColor: tokens.secondaryAccent,
-            particleCount: 18,
+            particleCount: 16,
             isDark: tokens.isDark,
             level: prefs.effectLevel,
           ),
-        Center(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: maxWidth),
-              child: GlassSurface(
-                blur: (prefs.glassBlur + 4).clamp(12.0, 22.0),
-                color: tokens.surfaceElevated.withOpacityCompat(
-                  tokens.isDark ? 0.80 : 0.88,
-                ),
-                borderColor: tokens.accent.withOpacityCompat(0.28),
-                borderRadius: BorderRadius.circular(24),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacityCompat(
-                      tokens.isDark ? 0.34 : 0.08,
-                    ),
-                    blurRadius: 28,
-                    offset: const Offset(0, 10),
+        SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(26, 16, 26, 18),
+              child: ConstrainedBox(
+                key: stageKey ?? const Key('desktop_stage_container'),
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: GlassSurface(
+                  blur: (prefs.glassBlur + 4).clamp(12.0, 22.0),
+                  color: tokens.surfaceElevated.withOpacityCompat(
+                    tokens.isDark ? 0.82 : 0.90,
                   ),
-                ],
-                child: child,
+                  borderColor: tokens.accent.withOpacityCompat(0.30),
+                  borderRadius: BorderRadius.circular(26),
+                  boxShadow: [
+                    BoxShadow(
+                      color: tokens.accent.withOpacityCompat(
+                        tokens.isDark ? 0.14 : 0.08,
+                      ),
+                      blurRadius: 36,
+                      spreadRadius: 1,
+                      offset: const Offset(0, 10),
+                    ),
+                    BoxShadow(
+                      color: Colors.black.withOpacityCompat(
+                        tokens.isDark ? 0.36 : 0.09,
+                      ),
+                      blurRadius: 28,
+                      offset: const Offset(0, 12),
+                    ),
+                  ],
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (title != null)
+                          _DesktopStageHeader(
+                            title: title!,
+                            subtitle: subtitle,
+                            glyph: glyph,
+                            backLabel: backLabel,
+                            onBack: onBack ?? () => _defaultBack(context),
+                            actions: actions,
+                          ),
+                        Expanded(child: child),
+                        if (footer != null)
+                          Container(
+                            padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
+                            decoration: BoxDecoration(
+                              color: tokens.surfaceElevated.withOpacityCompat(
+                                tokens.isDark ? 0.65 : 0.78,
+                              ),
+                              border: Border(
+                                top: BorderSide(
+                                  color:
+                                      tokens.glassBorder.withOpacityCompat(0.75),
+                                ),
+                              ),
+                            ),
+                            child: footer,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 桌面端二级页统一高定悬浮顶栏（与桌面大厅顶部指挥栏、聊天室左翼返回胶囊视觉一脉相承）
+class _DesktopStageHeader extends StatefulWidget {
+  const _DesktopStageHeader({
+    required this.title,
+    this.subtitle,
+    this.glyph,
+    required this.backLabel,
+    required this.onBack,
+    this.actions,
+  });
+
+  final String title;
+  final String? subtitle;
+  final TavernVectorGlyph? glyph;
+  final String backLabel;
+  final VoidCallback onBack;
+  final List<Widget>? actions;
+
+  @override
+  State<_DesktopStageHeader> createState() => _DesktopStageHeaderState();
+}
+
+class _DesktopStageHeaderState extends State<_DesktopStageHeader> {
+  bool _backHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return Container(
+      key: const Key('desktop_stage_header'),
+      padding: const EdgeInsets.fromLTRB(18, 13, 18, 13),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            tokens.accent.withOpacityCompat(tokens.isDark ? 0.11 : 0.08),
+            tokens.secondaryAccent.withOpacityCompat(tokens.isDark ? 0.05 : 0.04),
+            Colors.transparent,
+          ],
+        ),
+        border: Border(
+          bottom: BorderSide(
+            color: tokens.glassBorder.withOpacityCompat(0.85),
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _backHovered = true),
+            onExit: (_) => setState(() => _backHovered = false),
+            child: GestureDetector(
+              onTap: widget.onBack,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7.5,
+                ),
+                decoration: BoxDecoration(
+                  color: _backHovered
+                      ? tokens.accent.withOpacityCompat(0.16)
+                      : tokens.surfaceGlass.withOpacityCompat(
+                          tokens.isDark ? 0.72 : 0.85,
+                        ),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: _backHovered
+                        ? tokens.accent.withOpacityCompat(0.55)
+                        : tokens.glassBorder,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TavernVectorIcon(
+                      TavernVectorGlyph.back,
+                      size: 14,
+                      color: _backHovered ? tokens.accent : tokens.primaryText,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      widget.backLabel,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color:
+                            _backHovered ? tokens.accent : tokens.primaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Container(
+            width: 1,
+            height: 22,
+            margin: const EdgeInsets.symmetric(horizontal: 14),
+            color: tokens.glassBorder.withOpacityCompat(0.85),
+          ),
+          if (widget.glyph != null) ...[
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    tokens.accent.withOpacityCompat(0.22),
+                    tokens.secondaryAccent.withOpacityCompat(0.14),
+                  ],
+                ),
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(
+                  color: tokens.accent.withOpacityCompat(0.36),
+                ),
+              ),
+              alignment: Alignment.center,
+              child: TavernVectorIcon(
+                widget.glyph!,
+                size: 18,
+                color: tokens.accent,
+              ),
+            ),
+            const SizedBox(width: 11),
+          ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  widget.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w800,
+                    color: tokens.primaryText,
+                    letterSpacing: 0.2,
+                  ),
+                ),
+                if (widget.subtitle != null && widget.subtitle!.isNotEmpty) ...[
+                  const SizedBox(height: 1.5),
+                  Text(
+                    widget.subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.8,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (widget.actions != null && widget.actions!.isNotEmpty) ...[
+            const SizedBox(width: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: widget.actions!,
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

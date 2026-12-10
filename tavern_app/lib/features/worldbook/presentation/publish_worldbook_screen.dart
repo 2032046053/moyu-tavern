@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
@@ -216,30 +217,57 @@ class _PublishWorldbookScreenState
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
+    final isDesktop = isDesktopTavernLayout(context);
 
     return Scaffold(
       backgroundColor: tokens.scaffoldBg,
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
-          onPressed: () => context.pop(),
-        ),
-        title: const Text(
-          '上架角色世界书',
-          style: TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700),
-        ),
+      appBar: isDesktop
+          ? null
+          : AppBar(
+              leading: IconButton(
+                icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+                onPressed: () => context.pop(),
+              ),
+              title: const Text(
+                '上架角色世界书',
+                style: TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700),
+              ),
+              actions: [
+                TextButton.icon(
+                  onPressed: _showLorebookJsonDialog,
+                  icon: Icon(Icons.code_rounded, size: 17, color: tokens.accent),
+                  label: Text(
+                    '导入 JSON',
+                    style: TextStyle(color: tokens.accent, fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+      body: DesktopPageStageWrapper(
+        maxWidth: 960,
+        stageKey: const Key('desktop_publish_worldbook_stage'),
+        title: '上架角色世界书',
+        subtitle: '定制书封立绘、设定词条与可选附赠角色卡，共享到公共世界书库',
+        glyph: TavernVectorGlyph.worldbook,
         actions: [
-          TextButton.icon(
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: tokens.accent,
+              side: BorderSide(color: tokens.accent.withOpacityCompat(0.45)),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
             onPressed: _showLorebookJsonDialog,
-            icon: Icon(Icons.code_rounded, size: 17, color: tokens.accent),
-            label: Text(
+            icon: const Icon(Icons.code_rounded, size: 16),
+            label: const Text(
               '导入 JSON',
-              style: TextStyle(color: tokens.accent, fontSize: 13),
+              style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700),
             ),
           ),
         ],
-      ),
-      body: Column(
+        child: Column(
         children: [
           Expanded(
             child: ListView(
@@ -536,6 +564,7 @@ class _PublishWorldbookScreenState
             ),
           ),
         ],
+      ),
       ),
     );
   }

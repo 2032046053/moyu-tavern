@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../chat/presentation/chat_controller.dart';
 import '../domain/prompt_preset.dart';
@@ -138,11 +139,11 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
       return '$bytes B';
     }
 
-    await showModalBottomSheet<void>(
+    await showTavernAdaptiveModal<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      desktopMaxWidth: 580,
       builder: (sheetCtx) {
+        final isDesktopModal = isDesktopTavernLayout(sheetCtx);
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             final tokens = ctx.tavernTokens;
@@ -150,7 +151,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                 pickedFileJson != null && pickedFileJson!.isNotEmpty;
             return Padding(
               padding: EdgeInsets.only(
-                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+                bottom: isDesktopModal ? 0 : MediaQuery.viewInsetsOf(ctx).bottom,
               ),
               child: Container(
                 constraints: BoxConstraints(
@@ -158,8 +159,14 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                 ),
                 decoration: BoxDecoration(
                   color: tokens.surfaceElevated,
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.circular(24)),
+                  borderRadius: isDesktopModal
+                      ? BorderRadius.circular(24)
+                      : const BorderRadius.vertical(top: Radius.circular(24)),
+                  border: Border.all(
+                    color: tokens.accent.withOpacityCompat(
+                      isDesktopModal ? 0.30 : 0.16,
+                    ),
+                  ),
                 ),
                 child: SafeArea(
                   top: false,
@@ -411,11 +418,11 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
       return '$bytes B';
     }
 
-    await showModalBottomSheet<void>(
+    await showTavernAdaptiveModal<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      desktopMaxWidth: 580,
       builder: (sheetCtx) {
+        final isDesktopModal = isDesktopTavernLayout(sheetCtx);
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             final tokens = ctx.tavernTokens;
@@ -423,7 +430,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                 pickedFileJson != null && pickedFileJson!.isNotEmpty;
             return Padding(
               padding: EdgeInsets.only(
-                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+                bottom: isDesktopModal ? 0 : MediaQuery.viewInsetsOf(ctx).bottom,
               ),
               child: Container(
                 constraints: BoxConstraints(
@@ -431,8 +438,14 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                 ),
                 decoration: BoxDecoration(
                   color: tokens.surfaceElevated,
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.circular(24)),
+                  borderRadius: isDesktopModal
+                      ? BorderRadius.circular(24)
+                      : const BorderRadius.vertical(top: Radius.circular(24)),
+                  border: Border.all(
+                    color: tokens.accent.withOpacityCompat(
+                      isDesktopModal ? 0.30 : 0.16,
+                    ),
+                  ),
                 ),
                 child: SafeArea(
                   top: false,
@@ -740,17 +753,17 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
     int injPos = existing?.injectionPosition ?? 0;
     int injDepth = existing?.injectionDepth ?? 1;
 
-    await showModalBottomSheet<void>(
+    await showTavernAdaptiveModal<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      desktopMaxWidth: 600,
       builder: (sheetCtx) {
+        final isDesktopModal = isDesktopTavernLayout(sheetCtx);
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             final tokens = ctx.tavernTokens;
             return Padding(
               padding: EdgeInsets.only(
-                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+                bottom: isDesktopModal ? 0 : MediaQuery.viewInsetsOf(ctx).bottom,
               ),
               child: Container(
                 constraints: BoxConstraints(
@@ -758,8 +771,14 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                 ),
                 decoration: BoxDecoration(
                   color: tokens.surfaceElevated,
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.circular(24)),
+                  borderRadius: isDesktopModal
+                      ? BorderRadius.circular(24)
+                      : const BorderRadius.vertical(top: Radius.circular(24)),
+                  border: Border.all(
+                    color: tokens.accent.withOpacityCompat(
+                      isDesktopModal ? 0.30 : 0.16,
+                    ),
+                  ),
                 ),
                 child: SafeArea(
                   top: false,
@@ -964,12 +983,449 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
     );
   }
 
+  Widget _buildDesktopPresetSidebar(
+    TavernThemeTokens tokens,
+    List<PromptPresetModel> presets,
+    PromptPresetModel current,
+  ) {
+    return Container(
+      width: 258,
+      decoration: BoxDecoration(
+        color: tokens.scaffoldBg.withOpacityCompat(tokens.isDark ? 0.34 : 0.42),
+        border: Border(
+          right: BorderSide(color: tokens.glassBorder.withOpacityCompat(0.8)),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 14, 10),
+            child: Row(
+              children: [
+                Text(
+                  '预设目录库',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.accent.withOpacityCompat(0.14),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '${presets.length}',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.accent,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView.separated(
+              padding: const EdgeInsets.fromLTRB(12, 2, 12, 12),
+              itemCount: presets.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 8),
+              itemBuilder: (context, idx) {
+                final p = presets[idx];
+                final isSelected = p.id == current.id;
+                return InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => _selectPreset(p),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? tokens.accent.withOpacityCompat(
+                              tokens.isDark ? 0.20 : 0.12,
+                            )
+                          : tokens.surfaceElevated.withOpacityCompat(
+                              tokens.isDark ? 0.65 : 0.80,
+                            ),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: isSelected
+                            ? tokens.accent.withOpacityCompat(0.55)
+                            : tokens.glassBorder,
+                        width: isSelected ? 1.4 : 1.0,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5.5,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: (p.isOfficial
+                                        ? tokens.accent
+                                        : const Color(0xFF8B5CF6))
+                                    .withOpacityCompat(0.16),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                p.isOfficial ? '官方' : '我的',
+                                style: TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: p.isOfficial
+                                      ? tokens.accent
+                                      : const Color(0xFF8B5CF6),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                p.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: isSelected
+                                      ? FontWeight.w800
+                                      : FontWeight.w600,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ),
+                            if (!p.isOfficial)
+                              InkWell(
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: () async {
+                                  await ref
+                                      .read(presetLibraryProvider.notifier)
+                                      .deletePreset(p.id);
+                                  if (!mounted) return;
+                                  final remaining =
+                                      ref.read(presetLibraryProvider).presets;
+                                  if (remaining.isNotEmpty) {
+                                    _selectPreset(remaining.first);
+                                  }
+                                },
+                                child: const Padding(
+                                  padding: EdgeInsets.all(4),
+                                  child: Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 16,
+                                    color: Colors.redAccent,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        if (p.description.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Text(
+                            p.description,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              height: 1.35,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        Text(
+                          '${p.prompts.length} 条目 · ${p.sampling.regexScripts.length} 正则 · T=${p.sampling.temperature.toStringAsFixed(1)}',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: isSelected
+                                ? tokens.accent
+                                : tokens.secondaryText,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: tokens.accent,
+                side: BorderSide(
+                  color: tokens.accent.withOpacityCompat(0.45),
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              onPressed: _openCreateCloneDialog,
+              icon: const Icon(Icons.add_circle_outline_rounded, size: 16),
+              label: const Text(
+                '新建 / 复制预设',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final libState = ref.watch(presetLibraryProvider);
     final presets = libState.presets;
     final current = _editing ?? (presets.isNotEmpty ? presets.first : null);
+    final isDesktop = isDesktopTavernLayout(context);
+
+    if (isDesktop) {
+      final viewportW = MediaQuery.sizeOf(context).width;
+      final splitThreeColumns = viewportW >= 1180;
+
+      return Scaffold(
+        backgroundColor: tokens.scaffoldBg,
+        body: DesktopPageStageWrapper(
+          maxWidth: 1280,
+          stageKey: const Key('desktop_preset_manager_stage'),
+          title: '提示词预设中心 (Preset)',
+          subtitle: current != null && current.description.isNotEmpty
+              ? '当前编辑「${current.name}」 · ${current.description}'
+              : '可视编排 Prompt 管道 · 深度注入 · SillyTavern 正则脚本与采样参数调校',
+          glyph: TavernVectorGlyph.preset,
+          actions: [
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 8,
+                ),
+                side: BorderSide(color: tokens.glassBorder),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              onPressed: _openImportRegexDialog,
+              icon: const Icon(Icons.filter_alt_outlined, size: 15),
+              label: const Text(
+                '导入正则',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+            ),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: tokens.accent,
+                side: BorderSide(
+                  color: tokens.accent.withOpacityCompat(0.45),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 8,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              onPressed: _openImportDialog,
+              icon: const Icon(Icons.file_upload_outlined, size: 15),
+              label: const Text(
+                '导入预设 JSON',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+            ),
+            IconButton(
+              tooltip: '导出 JSON 到剪贴板',
+              onPressed: _exportCurrent,
+              icon: const Icon(Icons.ios_share_rounded, size: 19),
+            ),
+          ],
+          footer: current == null
+              ? null
+              : Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: (_dirty ? Colors.amber : tokens.accent)
+                            .withOpacityCompat(0.14),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        _dirty
+                            ? '● 有未保存的编排/参数改动'
+                            : '当前预设：${current.name}（${current.prompts.length} 条目 / ${current.sampling.regexScripts.length} 正则）',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: _dirty ? Colors.amber.shade700 : tokens.accent,
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    if (_dirty)
+                      OutlinedButton.icon(
+                        onPressed: _saving
+                            ? null
+                            : () => _saveCurrent(applyToChat: false),
+                        icon: const Icon(Icons.save_outlined, size: 16),
+                        label: Text(
+                          current.isOfficial ? '另存为我的预设' : '保存修改',
+                        ),
+                      ),
+                    if (_dirty && widget.characterId != null)
+                      const SizedBox(width: 10),
+                    if (widget.characterId != null)
+                      FilledButton.icon(
+                        onPressed: _saving
+                            ? null
+                            : () => _saveCurrent(applyToChat: true),
+                        icon: const Icon(
+                          Icons.check_circle_outline,
+                          size: 16,
+                        ),
+                        label: Text(
+                          _dirty ? '保存并应用到当前会话' : '应用到当前会话',
+                        ),
+                      )
+                    else if (!_dirty)
+                      FilledButton.tonalIcon(
+                        onPressed: _openImportDialog,
+                        icon: const Icon(Icons.file_upload_outlined, size: 16),
+                        label: const Text('导入 SillyTavern 预设 JSON'),
+                      ),
+                  ],
+                ),
+          child: current == null
+              ? const Center(child: CircularProgressIndicator())
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildDesktopPresetSidebar(tokens, presets, current),
+                    if (splitThreeColumns) ...[
+                      Expanded(
+                        flex: 12,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.view_stream_rounded,
+                                    size: 16,
+                                    color: tokens.accent,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Prompt 编排管道',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: tokens.primaryText,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              child: _buildPromptPipelineTab(
+                                tokens,
+                                current,
+                                showJumpToRegexTab: false,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      VerticalDivider(
+                        width: 1,
+                        thickness: 1,
+                        color: tokens.glassBorder.withOpacityCompat(0.8),
+                      ),
+                      Expanded(
+                        flex: 9,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.tune_rounded,
+                                    size: 16,
+                                    color: tokens.accent,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '采样参数与正则净化',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: tokens.primaryText,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              child: _buildSamplingTab(tokens, current),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ] else
+                      Expanded(
+                        child: Column(
+                          children: [
+                            TabBar(
+                              controller: _tabController,
+                              labelColor: tokens.accent,
+                              unselectedLabelColor: tokens.secondaryText,
+                              indicatorColor: tokens.accent,
+                              tabs: const [
+                                Tab(text: 'Prompt 编排管道'),
+                                Tab(text: '采样参数与正则'),
+                              ],
+                            ),
+                            Expanded(
+                              child: TabBarView(
+                                controller: _tabController,
+                                children: [
+                                  _buildPromptPipelineTab(tokens, current),
+                                  _buildSamplingTab(tokens, current),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+        ),
+      );
+    }
 
     return Scaffold(
       backgroundColor: tokens.scaffoldBg,
@@ -1167,8 +1623,9 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
 
   Widget _buildPromptPipelineTab(
     TavernThemeTokens tokens,
-    PromptPresetModel current,
-  ) {
+    PromptPresetModel current, {
+    bool showJumpToRegexTab = true,
+  }) {
     final entries = current.prompts;
     final enabledCount = entries.where((e) => e.enabled).length;
     final visibleIndices = <int>[
@@ -1224,25 +1681,26 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                 onSelected: (_) => setState(() => _onlyEnabledEntries = true),
               ),
               const Spacer(),
-              ActionChip(
-                avatar: Icon(
-                  Icons.filter_alt_outlined,
-                  size: 14,
-                  color: tokens.accent,
+              if (showJumpToRegexTab)
+                ActionChip(
+                  avatar: Icon(
+                    Icons.filter_alt_outlined,
+                    size: 14,
+                    color: tokens.accent,
+                  ),
+                  label: Text(
+                    '正则 (${current.sampling.regexScripts.length})',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    if (current.sampling.regexScripts.isEmpty) {
+                      _openImportRegexDialog();
+                    } else {
+                      _tabController.animateTo(1);
+                    }
+                  },
                 ),
-                label: Text(
-                  '正则 (${current.sampling.regexScripts.length})',
-                  style: const TextStyle(fontSize: 11.5),
-                ),
-                visualDensity: VisualDensity.compact,
-                onPressed: () {
-                  if (current.sampling.regexScripts.isEmpty) {
-                    _openImportRegexDialog();
-                  } else {
-                    _tabController.animateTo(1);
-                  }
-                },
-              ),
             ],
           ),
         ),
@@ -1740,12 +2198,13 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
             current.copyWith(sampling: s.copyWith(topK: v.round())),
           ),
         ),
-        Container(
-          decoration: BoxDecoration(
-            color: tokens.surfaceElevated,
+        Material(
+          color: tokens.surfaceElevated,
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: tokens.glassBorder),
+            side: BorderSide(color: tokens.glassBorder),
           ),
+          clipBehavior: Clip.antiAlias,
           child: SwitchListTile(
             title: Text(
               '中转兼容：中间 System 消息降级为 User',

@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/desktop_cinema_fx.dart';
@@ -569,10 +570,759 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
     context.pushReplacement('/chat/${created.id}');
   }
 
+  List<Widget> _buildFormSections(
+    TavernThemeTokens tokens,
+    UiPreferences prefs, {
+    required bool isDesktop,
+  }) {
+    return [
+      // 1. 立绘底图与氛围色盘选择
+      _FormSectionCard(
+        title: '一、 角色背景立绘与色盘',
+        blur: prefs.glassBlur,
+        children: [
+          Text(
+            '选择内置立绘，或下方直接导入循环 WebP / GIF / MP4 动态立绘与真 Live2D（.moc3）模型',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: tokens.secondaryText,
+            ),
+          ),
+          const SizedBox(height: 10),
+          TavernHorizontalGallery(
+            height: 98,
+            separatorWidth: 10,
+            itemCount: TavernPortraitImage.builtInPortraits.length,
+            itemBuilder: (context, index) {
+              final item = TavernPortraitImage.builtInPortraits[index];
+              final itemType =
+                  PortraitMediaTypeExt.inferFromUrl(item.assetPath);
+              final isSelected = _portraitUrlCtrl.text.trim().isEmpty &&
+                  _selectedBuiltInPortrait == item.assetPath &&
+                  (_portraitMeta.isEmpty ||
+                      _portraitMeta.mediaUrl == item.assetPath);
+              return GestureDetector(
+                onTap: () {
+                  setState(() {
+                    _syncingUrlProgrammatically = true;
+                    _portraitUrlCtrl.clear();
+                    _syncingUrlProgrammatically = false;
+                    _portraitType = itemType;
+                    _portraitMeta = TavernPortraitImage.buildBuiltInMeta(
+                      item.assetPath,
+                    );
+                    _selectedBuiltInPortrait =
+                        inferPairedPortraitMediaUrl(item.assetPath) ??
+                            item.assetPath;
+                  });
+                },
+                child: Container(
+                  width: 78,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: isSelected
+                          ? _selectedPalette.accentColor
+                          : tokens.glassBorder,
+                      width: isSelected ? 2 : 1,
+                    ),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      TavernPortraitImage(
+                        source: item.assetPath,
+                        enableVideo: false,
+                        enableAnimation: false,
+                        maxDecodeWidth: 320,
+                        fit: BoxFit.cover,
+                        alignment: const Alignment(0, -0.35),
+                      ),
+                      if (itemType.isDynamic)
+                        Positioned(
+                          top: 4,
+                          right: 4,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                colors: [
+                                  tokens.accent,
+                                  tokens.secondaryAccent,
+                                ],
+                              ),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              itemType == PortraitMediaType.video
+                                  ? 'MP4'
+                                  : '动态',
+                              style: const TextStyle(
+                                fontSize: 8.5,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ),
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 3,
+                            vertical: 3,
+                          ),
+                          color: Colors.black.withOpacityCompat(0.62),
+                          child: Text(
+                            item.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 10,
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 12),
+          if (isDesktop)
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const Key('import_dynamic_portrait_button'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _selectedPalette.accentColor,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 12,
+                      ),
+                      side: BorderSide(
+                        color: _selectedPalette.accentColor
+                            .withOpacityCompat(0.5),
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: _uploadingPortrait
+                        ? null
+                        : _pickDynamicPortraitFromLocal,
+                    icon: _uploadingPortrait
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(
+                            Icons.add_photo_alternate_outlined,
+                            size: 17,
+                          ),
+                    label: Text(
+                      _uploadingPortrait
+                          ? '正在上传立绘媒体…'
+                          : '导入本地动态立绘 / 图片',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    key: const Key('import_live2d_portrait_button'),
+                    style: FilledButton.styleFrom(
+                      foregroundColor: _selectedPalette.accentColor,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 12,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: _uploadingPortrait
+                        ? null
+                        : () => _openPortraitImportSheet(
+                              PortraitImportTab.live2d,
+                            ),
+                    icon: const Icon(
+                      Icons.auto_awesome_motion_rounded,
+                      size: 17,
+                    ),
+                    label: Text(
+                      _portraitType == PortraitMediaType.live2d
+                          ? '调校 Live2D 模型'
+                          : '导入真 Live2D (.moc3)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+            )
+          else ...[
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                key: const Key('import_dynamic_portrait_button'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _selectedPalette.accentColor,
+                  side: BorderSide(
+                    color: _selectedPalette.accentColor.withOpacityCompat(0.5),
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: _uploadingPortrait
+                    ? null
+                    : _pickDynamicPortraitFromLocal,
+                icon: _uploadingPortrait
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(
+                        Icons.add_photo_alternate_outlined,
+                        size: 18,
+                      ),
+                label: Text(
+                  _uploadingPortrait
+                      ? '正在上传立绘媒体…'
+                      : '导入本地立绘（WebP / GIF / MP4 / 图片）',
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.tonalIcon(
+                key: const Key('import_live2d_portrait_button'),
+                style: FilledButton.styleFrom(
+                  foregroundColor: _selectedPalette.accentColor,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: _uploadingPortrait
+                    ? null
+                    : () => _openPortraitImportSheet(PortraitImportTab.live2d),
+                icon: const Icon(
+                  Icons.auto_awesome_motion_rounded,
+                  size: 18,
+                ),
+                label: Text(
+                  _portraitType == PortraitMediaType.live2d
+                      ? '已接入 Live2D 模型 · 点击调校或更换（.zip / .moc3）'
+                      : '导入真 Live2D 模型（.zip / .moc3 / .model3.json）',
+                ),
+              ),
+            ),
+          ],
+          if (_portraitType.isDynamic) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: _selectedPalette.accentColor.withOpacityCompat(0.10),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: _selectedPalette.accentColor.withOpacityCompat(0.32),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        _portraitType == PortraitMediaType.live2d
+                            ? Icons.animation_rounded
+                            : Icons.movie_filter_rounded,
+                        size: 16,
+                        color: _selectedPalette.accentColor,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '当前已启用：${_portraitType.labelFor(format: _portraitMeta.format)}'
+                          '${_portraitMeta.moc3VersionLabel.isNotEmpty ? " · ${_portraitMeta.moc3VersionLabel}" : ""}',
+                          style: TextStyle(
+                            fontSize: 12.2,
+                            fontWeight: FontWeight.w700,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        onPressed: () => _openPortraitImportSheet(
+                          _portraitType == PortraitMediaType.live2d
+                              ? PortraitImportTab.live2d
+                              : PortraitImportTab.media,
+                        ),
+                        child: const Text('调校 / 封面'),
+                      ),
+                    ],
+                  ),
+                  if (_portraitType == PortraitMediaType.live2d &&
+                      (_portraitMeta.motions.isNotEmpty ||
+                          _portraitMeta.expressions.isNotEmpty)) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final m in _portraitMeta.motions.take(4))
+                          ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              '动作 $m',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            onPressed: () =>
+                                _live2dPreviewCtrl.triggerMotion(m),
+                          ),
+                        for (final e in _portraitMeta.expressions.take(4))
+                          ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              '表情 $e',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            onPressed: () =>
+                                _live2dPreviewCtrl.setExpression(e),
+                          ),
+                      ],
+                    ),
+                  ],
+                  for (final warn in _portraitMeta.warnings)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        '提示：$warn',
+                        style: const TextStyle(
+                          fontSize: 11.2,
+                          color: Colors.orangeAccent,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          _LabeledInput(
+            label:
+                '自定义立绘直链（支持 WebP / GIF / MP4 / .model3.json / 图片）',
+            hint: 'https://... 或上传后自动回填',
+            controller: _portraitUrlCtrl,
+          ),
+          const SizedBox(height: 14),
+          Text(
+            '边框与气泡强调色盘',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: tokens.secondaryText,
+            ),
+          ),
+          const SizedBox(height: 9),
+          Wrap(
+            spacing: 9,
+            runSpacing: 9,
+            children: TavernColorPalette.presets.map((palette) {
+              final isSelected = palette.id == _selectedPalette.id;
+              return GestureDetector(
+                onTap: () => setState(() => _selectedPalette = palette),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: palette.gradientColors,
+                    ),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(
+                      color: isSelected
+                          ? palette.accentColor
+                          : Colors.white.withOpacityCompat(0.16),
+                      width: isSelected ? 1.6 : 0.9,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 10,
+                        height: 10,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: palette.accentColor,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        palette.name,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: Colors.white,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+
+      const SizedBox(height: 16),
+
+      // 2. 基础名片信息组
+      _FormSectionCard(
+        title: '二、 酒馆与主理人名片',
+        blur: prefs.glassBlur,
+        children: [
+          if (isDesktop) ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: _LabeledInput(
+                    fieldKey: const Key('create_tavern_name_field'),
+                    label: '角色 / 酒馆主理人姓名 *',
+                    hint: '例如：艾莉娅、白川 零',
+                    controller: _nameCtrl,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: _LabeledInput(
+                    label: '酒馆场景与头衔',
+                    hint: '例如：迷雾港湾 · 占卜酒馆老板娘',
+                    controller: _titleCtrl,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  flex: 6,
+                  child: _LabeledInput(
+                    label: '首页卡片氛围引言',
+                    hint: '展示在书架海报底部的一句话台词…',
+                    controller: _taglineCtrl,
+                    maxLines: 2,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  flex: 4,
+                  child: _LabeledInput(
+                    label: '初始所在场景地点',
+                    hint: '例如：二楼露台 · 壁炉旁',
+                    controller: _locationCtrl,
+                  ),
+                ),
+              ],
+            ),
+          ] else ...[
+            _LabeledInput(
+              fieldKey: const Key('create_tavern_name_field'),
+              label: '角色 / 酒馆主理人姓名 *',
+              hint: '例如：艾莉娅、白川 零',
+              controller: _nameCtrl,
+            ),
+            const SizedBox(height: 12),
+            _LabeledInput(
+              label: '酒馆场景与头衔',
+              hint: '例如：迷雾港湾 · 占卜酒馆老板娘',
+              controller: _titleCtrl,
+            ),
+            const SizedBox(height: 12),
+            _LabeledInput(
+              label: '首页卡片氛围引言',
+              hint: '展示在书架海报底部的一句话台词…',
+              controller: _taglineCtrl,
+              maxLines: 2,
+            ),
+            const SizedBox(height: 12),
+            _LabeledInput(
+              label: '初始所在场景地点',
+              hint: '例如：二楼露台 · 壁炉旁',
+              controller: _locationCtrl,
+            ),
+          ],
+          const SizedBox(height: 14),
+          Text(
+            '题材与风格标签',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: tokens.secondaryText,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 7,
+            runSpacing: 7,
+            children: [
+              ...{..._presetTags, ..._selectedTags}.map((tag) {
+                final selected = _selectedTags.contains(tag);
+                return FilterChip(
+                  label: Text(tag),
+                  selected: selected,
+                  selectedColor:
+                      _selectedPalette.accentColor.withOpacityCompat(0.28),
+                  checkmarkColor: tokens.primaryText,
+                  labelStyle: TextStyle(
+                    fontSize: 12,
+                    color: selected ? tokens.primaryText : tokens.secondaryText,
+                  ),
+                  onSelected: (val) {
+                    setState(() {
+                      if (val) {
+                        _selectedTags.add(tag);
+                      } else {
+                        _selectedTags.remove(tag);
+                      }
+                    });
+                  },
+                );
+              }),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _customTagCtrl,
+                  style: TextStyle(fontSize: 13, color: tokens.primaryText),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: '输入自定义标签…',
+                    hintStyle: TextStyle(
+                      fontSize: 12.5,
+                      color: tokens.secondaryText,
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 9,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(color: tokens.glassBorder),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: () {
+                  final t = _customTagCtrl.text.trim();
+                  if (t.isNotEmpty) {
+                    setState(() {
+                      _selectedTags.add(t);
+                      _customTagCtrl.clear();
+                    });
+                  }
+                },
+                child: const Text('添加'),
+              ),
+            ],
+          ),
+        ],
+      ),
+
+      const SizedBox(height: 16),
+
+      // 3. 灵魂设定与开场白
+      _FormSectionCard(
+        title: '三、 角色灵魂设定与开场白',
+        blur: prefs.glassBlur,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '角色性格与酒馆背景设定',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ),
+              _MiniInsertButton(
+                label: '+ {{char}}',
+                onTap: () => _insertInto(_personaCtrl, '{{char}}'),
+              ),
+              const SizedBox(width: 6),
+              _MiniInsertButton(
+                label: '+ {{user}}',
+                onTap: () => _insertInto(_personaCtrl, '{{user}}'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          _RawMultilineField(
+            controller: _personaCtrl,
+            hint: '描述 {{char}} 的身世、说话语气、与 {{user}} 的关系，以及这家酒馆的独特规则…',
+            minLines: 3,
+            maxLines: 6,
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '推门首句开场白',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ),
+              _MiniInsertButton(
+                label: '*动作*',
+                onTap: () => _insertInto(_openingCtrl, '*', '*'),
+              ),
+              const SizedBox(width: 6),
+              _MiniInsertButton(
+                label: '「对话」',
+                onTap: () => _insertInto(_openingCtrl, '「', '」'),
+              ),
+              const SizedBox(width: 6),
+              _MiniInsertButton(
+                label: '{{user}}',
+                onTap: () => _insertInto(_openingCtrl, '{{user}}'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          _RawMultilineField(
+            controller: _openingCtrl,
+            hint: '*风铃轻响，她抬眸望向你…*\n「欢迎光临，{{user}}。」（留空将自动生成默认开场白）',
+            minLines: 4,
+            maxLines: 8,
+          ),
+          const SizedBox(height: 12),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            activeThumbColor: _selectedPalette.accentColor,
+            title: Text(
+              '开启原生好感度 / 场景状态栏卡片',
+              style: TextStyle(
+                fontSize: 13.5,
+                color: tokens.primaryText,
+              ),
+            ),
+            subtitle: Text(
+              '在每轮回复底部展示时间、地点、心境与好感度进度条',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: tokens.secondaryText,
+              ),
+            ),
+            value: _enableStatusBar,
+            onChanged: (v) => setState(() => _enableStatusBar = v),
+          ),
+          if (_enableStatusBar) ...[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  '初始好感度',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+                Text(
+                  '${_initialAffinity.round()} / 100',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: _selectedPalette.accentColor,
+                  ),
+                ),
+              ],
+            ),
+            Slider(
+              value: _initialAffinity,
+              min: 0,
+              max: 100,
+              activeColor: _selectedPalette.accentColor,
+              onChanged: (v) => setState(() => _initialAffinity = v),
+            ),
+          ],
+        ],
+      ),
+    ];
+  }
+
+  Widget _buildSubmitCta() {
+    return SizedBox(
+      width: double.infinity,
+      height: 50,
+      child: FilledButton.icon(
+        style: FilledButton.styleFrom(
+          backgroundColor: _selectedPalette.accentColor,
+          foregroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+        ),
+        onPressed: _handleCreate,
+        icon: const Icon(Icons.auto_awesome_rounded, size: 19),
+        label: Text(
+          _isEditing ? '保存角色书修改' : '点亮招牌并进入酒馆',
+          style: const TextStyle(
+            fontSize: 15.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.4,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
+    final isDesktop = isDesktopTavernLayout(context);
 
     final previewName =
         _nameCtrl.text.trim().isEmpty ? '未命名角色' : _nameCtrl.text.trim();
@@ -582,6 +1332,137 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
     final previewTagline = _taglineCtrl.text.trim().isEmpty
         ? '「在这里写下推开酒馆木门时的第一抹印象……」'
         : _taglineCtrl.text.trim();
+
+    if (isDesktop) {
+      return Scaffold(
+        backgroundColor: tokens.scaffoldBg,
+        body: DesktopPageStageWrapper(
+          maxWidth: 1220,
+          stageKey: const Key('desktop_create_tavern_stage'),
+          title: _isEditing ? '二次编辑角色书' : '创建专属酒馆',
+          subtitle: '定制动态立绘 / 真 Live2D (.moc3)、性格灵魂与推门开场白，左侧实时预览成卡效果',
+          glyph: TavernVectorGlyph.workshop,
+          actions: [
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: _selectedPalette.accentColor,
+                side: BorderSide(
+                  color: _selectedPalette.accentColor.withOpacityCompat(0.5),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 9,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              onPressed: _showJsonImportDialog,
+              icon: const Icon(Icons.file_upload_outlined, size: 16),
+              label: const Text(
+                '导入 JSON / PNG',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(22, 18, 22, 18),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 左翼：368px 固定沉浸竖版海报舞台 + 摘要状态条 + 压轴 CTA
+                SizedBox(
+                  width: 368,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: _LivePosterPreview(
+                          name: previewName,
+                          title: previewTitle,
+                          tagline: previewTagline,
+                          palette: _selectedPalette,
+                          portraitSource: _effectivePortraitSource,
+                          portraitType: _portraitType,
+                          portraitMeta: _portraitMeta,
+                          live2dController: _live2dPreviewCtrl,
+                          blur: prefs.glassBlur,
+                          height: null,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 13,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tokens.surfaceGlass.withOpacityCompat(
+                            tokens.isDark ? 0.65 : 0.82,
+                          ),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: tokens.glassBorder),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 10,
+                              height: 10,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: _selectedPalette.accentColor,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '色盘：${_selectedPalette.name} · 标签 ${_selectedTags.length} 个',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              _enableStatusBar
+                                  ? '好感 ${_initialAffinity.round()}'
+                                  : '纯剧情',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: _selectedPalette.accentColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      _buildSubmitCta(),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 22),
+                // 右翼：弹性独立滚动精致分节表单工作台
+                Expanded(
+                  child: ListView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.only(right: 4, bottom: 16),
+                    children: _buildFormSections(
+                      tokens,
+                      prefs,
+                      isDesktop: true,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     return Scaffold(
       backgroundColor: tokens.scaffoldBg,
@@ -666,642 +1547,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                         blur: prefs.glassBlur,
                       ),
                       const SizedBox(height: 18),
-
-                      // 2. 立绘底图与氛围色盘选择
-                      _FormSectionCard(
-                        title: '一、 角色背景立绘与色盘',
-                        blur: prefs.glassBlur,
-                        children: [
-                          Text(
-                            '选择内置立绘，或下方直接导入循环 WebP / GIF / MP4 动态立绘与真 Live2D（.moc3）模型',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.secondaryText,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          TavernHorizontalGallery(
-                            height: 98,
-                            separatorWidth: 10,
-                            itemCount:
-                                TavernPortraitImage.builtInPortraits.length,
-                            itemBuilder: (context, index) {
-                                final item =
-                                    TavernPortraitImage.builtInPortraits[index];
-                                final itemType = PortraitMediaTypeExt.inferFromUrl(
-                                  item.assetPath,
-                                );
-                                final isSelected = _portraitUrlCtrl.text
-                                        .trim()
-                                        .isEmpty &&
-                                    _selectedBuiltInPortrait == item.assetPath &&
-                                    (_portraitMeta.isEmpty ||
-                                        _portraitMeta.mediaUrl == item.assetPath);
-                                return GestureDetector(
-                                  onTap: () {
-                                    setState(() {
-                                      _syncingUrlProgrammatically = true;
-                                      _portraitUrlCtrl.clear();
-                                      _syncingUrlProgrammatically = false;
-                                      _portraitType = itemType;
-                                      _portraitMeta =
-                                          TavernPortraitImage.buildBuiltInMeta(
-                                        item.assetPath,
-                                      );
-                                      _selectedBuiltInPortrait =
-                                          inferPairedPortraitMediaUrl(
-                                                item.assetPath,
-                                              ) ??
-                                              item.assetPath;
-                                    });
-                                  },
-                                  child: Container(
-                                    width: 78,
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(14),
-                                      border: Border.all(
-                                        color: isSelected
-                                            ? _selectedPalette.accentColor
-                                            : tokens.glassBorder,
-                                        width: isSelected ? 2 : 1,
-                                      ),
-                                    ),
-                                    clipBehavior: Clip.antiAlias,
-                                    child: Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        TavernPortraitImage(
-                                          source: item.assetPath,
-                                          enableVideo: false,
-                                          enableAnimation: false,
-                                          maxDecodeWidth: 320,
-                                          fit: BoxFit.cover,
-                                          alignment: const Alignment(0, -0.35),
-                                        ),
-                                        if (itemType.isDynamic)
-                                          Positioned(
-                                            top: 4,
-                                            right: 4,
-                                            child: Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: 5,
-                                                vertical: 1.5,
-                                              ),
-                                              decoration: BoxDecoration(
-                                                gradient: LinearGradient(
-                                                  colors: [
-                                                    tokens.accent,
-                                                    tokens.secondaryAccent,
-                                                  ],
-                                                ),
-                                                borderRadius:
-                                                    BorderRadius.circular(999),
-                                              ),
-                                              child: Text(
-                                                itemType ==
-                                                        PortraitMediaType.video
-                                                    ? 'MP4'
-                                                    : '动态',
-                                                style: const TextStyle(
-                                                  fontSize: 8.5,
-                                                  fontWeight: FontWeight.w800,
-                                                  color: Colors.white,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        Align(
-                                          alignment: Alignment.bottomCenter,
-                                          child: Container(
-                                            width: double.infinity,
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 3,
-                                              vertical: 3,
-                                            ),
-                                            color: Colors.black
-                                                .withOpacityCompat(0.62),
-                                            child: Text(
-                                              item.label,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              textAlign: TextAlign.center,
-                                              style: const TextStyle(
-                                                fontSize: 10,
-                                                color: Colors.white,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                            },
-                          ),
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            width: double.infinity,
-                            child: OutlinedButton.icon(
-                              key: const Key('import_dynamic_portrait_button'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: _selectedPalette.accentColor,
-                                side: BorderSide(
-                                  color: _selectedPalette.accentColor
-                                      .withOpacityCompat(0.5),
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              onPressed: _uploadingPortrait
-                                  ? null
-                                  : _pickDynamicPortraitFromLocal,
-                              icon: _uploadingPortrait
-                                  ? const SizedBox(
-                                      width: 15,
-                                      height: 15,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(
-                                      Icons.add_photo_alternate_outlined,
-                                      size: 18,
-                                    ),
-                              label: Text(
-                                _uploadingPortrait
-                                    ? '正在上传立绘媒体…'
-                                    : '导入本地立绘（WebP / GIF / MP4 / 图片）',
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          SizedBox(
-                            width: double.infinity,
-                            child: FilledButton.tonalIcon(
-                              key: const Key('import_live2d_portrait_button'),
-                              style: FilledButton.styleFrom(
-                                foregroundColor: _selectedPalette.accentColor,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              onPressed: _uploadingPortrait
-                                  ? null
-                                  : () => _openPortraitImportSheet(
-                                        PortraitImportTab.live2d,
-                                      ),
-                              icon: const Icon(
-                                Icons.auto_awesome_motion_rounded,
-                                size: 18,
-                              ),
-                              label: Text(
-                                _portraitType == PortraitMediaType.live2d
-                                    ? '已接入 Live2D 模型 · 点击调校或更换（.zip / .moc3）'
-                                    : '导入真 Live2D 模型（.zip / .moc3 / .model3.json）',
-                              ),
-                            ),
-                          ),
-                          if (_portraitType.isDynamic) ...[
-                            const SizedBox(height: 10),
-                            Container(
-                              padding: const EdgeInsets.all(11),
-                              decoration: BoxDecoration(
-                                color: _selectedPalette.accentColor
-                                    .withOpacityCompat(0.10),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: _selectedPalette.accentColor
-                                      .withOpacityCompat(0.32),
-                                ),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Icon(
-                                        _portraitType == PortraitMediaType.live2d
-                                            ? Icons.animation_rounded
-                                            : Icons.movie_filter_rounded,
-                                        size: 16,
-                                        color: _selectedPalette.accentColor,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Expanded(
-                                        child: Text(
-                                          '当前已启用：${_portraitType.labelFor(format: _portraitMeta.format)}'
-                                          '${_portraitMeta.moc3VersionLabel.isNotEmpty ? " · ${_portraitMeta.moc3VersionLabel}" : ""}',
-                                          style: TextStyle(
-                                            fontSize: 12.2,
-                                            fontWeight: FontWeight.w700,
-                                            color: tokens.primaryText,
-                                          ),
-                                        ),
-                                      ),
-                                      TextButton(
-                                        style: TextButton.styleFrom(
-                                          visualDensity: VisualDensity.compact,
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                          ),
-                                        ),
-                                        onPressed: () =>
-                                            _openPortraitImportSheet(
-                                          _portraitType ==
-                                                  PortraitMediaType.live2d
-                                              ? PortraitImportTab.live2d
-                                              : PortraitImportTab.media,
-                                        ),
-                                        child: const Text('调校 / 封面'),
-                                      ),
-                                    ],
-                                  ),
-                                  if (_portraitType == PortraitMediaType.live2d &&
-                                      (_portraitMeta.motions.isNotEmpty ||
-                                          _portraitMeta
-                                              .expressions.isNotEmpty)) ...[
-                                    const SizedBox(height: 6),
-                                    Wrap(
-                                      spacing: 6,
-                                      runSpacing: 6,
-                                      children: [
-                                        for (final m
-                                            in _portraitMeta.motions.take(4))
-                                          ActionChip(
-                                            visualDensity:
-                                                VisualDensity.compact,
-                                            label: Text(
-                                              '动作 $m',
-                                              style:
-                                                  const TextStyle(fontSize: 11),
-                                            ),
-                                            onPressed: () => _live2dPreviewCtrl
-                                                .triggerMotion(m),
-                                          ),
-                                        for (final e in _portraitMeta
-                                            .expressions
-                                            .take(4))
-                                          ActionChip(
-                                            visualDensity:
-                                                VisualDensity.compact,
-                                            label: Text(
-                                              '表情 $e',
-                                              style:
-                                                  const TextStyle(fontSize: 11),
-                                            ),
-                                            onPressed: () => _live2dPreviewCtrl
-                                                .setExpression(e),
-                                          ),
-                                      ],
-                                    ),
-                                  ],
-                                  for (final warn in _portraitMeta.warnings)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 4),
-                                      child: Text(
-                                        '提示：$warn',
-                                        style: const TextStyle(
-                                          fontSize: 11.2,
-                                          color: Colors.orangeAccent,
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 10),
-                          _LabeledInput(
-                            label:
-                                '自定义立绘直链（支持 WebP / GIF / MP4 / .model3.json / 图片）',
-                            hint: 'https://... 或上传后自动回填',
-                            controller: _portraitUrlCtrl,
-                          ),
-                          const SizedBox(height: 14),
-                          Text(
-                            '边框与气泡强调色盘',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.secondaryText,
-                            ),
-                          ),
-                          const SizedBox(height: 9),
-                          Wrap(
-                            spacing: 9,
-                            runSpacing: 9,
-                            children: TavernColorPalette.presets.map((palette) {
-                              final isSelected =
-                                  palette.id == _selectedPalette.id;
-                              return GestureDetector(
-                                onTap: () => setState(
-                                  () => _selectedPalette = palette,
-                                ),
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 180),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      colors: palette.gradientColors,
-                                    ),
-                                    borderRadius: BorderRadius.circular(11),
-                                    border: Border.all(
-                                      color: isSelected
-                                          ? palette.accentColor
-                                          : Colors.white
-                                              .withOpacityCompat(0.16),
-                                      width: isSelected ? 1.6 : 0.9,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Container(
-                                        width: 10,
-                                        height: 10,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: palette.accentColor,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        palette.name,
-                                        style: const TextStyle(
-                                          fontSize: 11.5,
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.w500,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 16),
-
-                      // 3. 基础名片信息组
-                      _FormSectionCard(
-                        title: '二、 酒馆与主理人名片',
-                        blur: prefs.glassBlur,
-                        children: [
-                          _LabeledInput(
-                            fieldKey: const Key('create_tavern_name_field'),
-                            label: '角色 / 酒馆主理人姓名 *',
-                            hint: '例如：艾莉娅、白川 零',
-                            controller: _nameCtrl,
-                          ),
-                          const SizedBox(height: 12),
-                          _LabeledInput(
-                            label: '酒馆场景与头衔',
-                            hint: '例如：迷雾港湾 · 占卜酒馆老板娘',
-                            controller: _titleCtrl,
-                          ),
-                          const SizedBox(height: 12),
-                          _LabeledInput(
-                            label: '首页卡片氛围引言',
-                            hint: '展示在书架海报底部的一句话台词…',
-                            controller: _taglineCtrl,
-                            maxLines: 2,
-                          ),
-                          const SizedBox(height: 12),
-                          _LabeledInput(
-                            label: '初始所在场景地点',
-                            hint: '例如：二楼露台 · 壁炉旁',
-                            controller: _locationCtrl,
-                          ),
-                          const SizedBox(height: 14),
-                          Text(
-                            '题材与风格标签',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.secondaryText,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 7,
-                            runSpacing: 7,
-                            children: [
-                              ...{..._presetTags, ..._selectedTags}.map((tag) {
-                                final selected = _selectedTags.contains(tag);
-                                return FilterChip(
-                                  label: Text(tag),
-                                  selected: selected,
-                                  selectedColor: _selectedPalette.accentColor
-                                      .withOpacityCompat(0.28),
-                                  checkmarkColor: tokens.primaryText,
-                                  labelStyle: TextStyle(
-                                    fontSize: 12,
-                                    color: selected
-                                        ? tokens.primaryText
-                                        : tokens.secondaryText,
-                                  ),
-                                  onSelected: (val) {
-                                    setState(() {
-                                      if (val) {
-                                        _selectedTags.add(tag);
-                                      } else {
-                                        _selectedTags.remove(tag);
-                                      }
-                                    });
-                                  },
-                                );
-                              }),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: _customTagCtrl,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: tokens.primaryText,
-                                  ),
-                                  decoration: InputDecoration(
-                                    isDense: true,
-                                    hintText: '输入自定义标签…',
-                                    hintStyle: TextStyle(
-                                      fontSize: 12.5,
-                                      color: tokens.secondaryText,
-                                    ),
-                                    contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 9,
-                                    ),
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(10),
-                                      borderSide:
-                                          BorderSide(color: tokens.glassBorder),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              OutlinedButton(
-                                onPressed: () {
-                                  final t = _customTagCtrl.text.trim();
-                                  if (t.isNotEmpty) {
-                                    setState(() {
-                                      _selectedTags.add(t);
-                                      _customTagCtrl.clear();
-                                    });
-                                  }
-                                },
-                                child: const Text('添加'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 16),
-
-                      // 4. 灵魂设定与开场白
-                      _FormSectionCard(
-                        title: '三、 角色灵魂设定与开场白',
-                        blur: prefs.glassBlur,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  '角色性格与酒馆背景设定',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: tokens.secondaryText,
-                                  ),
-                                ),
-                              ),
-                              _MiniInsertButton(
-                                label: '+ {{char}}',
-                                onTap: () =>
-                                    _insertInto(_personaCtrl, '{{char}}'),
-                              ),
-                              const SizedBox(width: 6),
-                              _MiniInsertButton(
-                                label: '+ {{user}}',
-                                onTap: () =>
-                                    _insertInto(_personaCtrl, '{{user}}'),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 7),
-                          _RawMultilineField(
-                            controller: _personaCtrl,
-                            hint: '描述 {{char}} 的身世、说话语气、与 {{user}} 的关系，以及这家酒馆的独特规则…',
-                            minLines: 3,
-                            maxLines: 6,
-                          ),
-                          const SizedBox(height: 14),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  '推门首句开场白',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: tokens.secondaryText,
-                                  ),
-                                ),
-                              ),
-                              _MiniInsertButton(
-                                label: '*动作*',
-                                onTap: () =>
-                                    _insertInto(_openingCtrl, '*', '*'),
-                              ),
-                              const SizedBox(width: 6),
-                              _MiniInsertButton(
-                                label: '「对话」',
-                                onTap: () =>
-                                    _insertInto(_openingCtrl, '「', '」'),
-                              ),
-                              const SizedBox(width: 6),
-                              _MiniInsertButton(
-                                label: '{{user}}',
-                                onTap: () =>
-                                    _insertInto(_openingCtrl, '{{user}}'),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 7),
-                          _RawMultilineField(
-                            controller: _openingCtrl,
-                            hint: '*风铃轻响，她抬眸望向你…*\n「欢迎光临，{{user}}。」（留空将自动生成默认开场白）',
-                            minLines: 4,
-                            maxLines: 8,
-                          ),
-                          const SizedBox(height: 12),
-                          SwitchListTile.adaptive(
-                            contentPadding: EdgeInsets.zero,
-                            dense: true,
-                            activeThumbColor: _selectedPalette.accentColor,
-                            title: Text(
-                              '开启原生好感度 / 场景状态栏卡片',
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                color: tokens.primaryText,
-                              ),
-                            ),
-                            subtitle: Text(
-                              '在每轮回复底部展示时间、地点、心境与好感度进度条',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: tokens.secondaryText,
-                              ),
-                            ),
-                            value: _enableStatusBar,
-                            onChanged: (v) =>
-                                setState(() => _enableStatusBar = v),
-                          ),
-                          if (_enableStatusBar) ...[
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(
-                                  '初始好感度',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    color: tokens.secondaryText,
-                                  ),
-                                ),
-                                Text(
-                                  '${_initialAffinity.round()} / 100',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: _selectedPalette.accentColor,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            Slider(
-                              value: _initialAffinity,
-                              min: 0,
-                              max: 100,
-                              activeColor: _selectedPalette.accentColor,
-                              onChanged: (v) =>
-                                  setState(() => _initialAffinity = v),
-                            ),
-                          ],
-                        ],
-                      ),
+                      ..._buildFormSections(tokens, prefs, isDesktop: false),
                     ],
                   ),
                 ),
@@ -1309,29 +1555,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                 // 底部确认按钮
                 Padding(
                   padding: const EdgeInsets.fromLTRB(18, 6, 18, 12),
-                  child: SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: _selectedPalette.accentColor,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                      ),
-                      onPressed: _handleCreate,
-                      icon: const Icon(Icons.auto_awesome_rounded, size: 19),
-                      label: Text(
-                        _isEditing ? '保存角色书修改' : '点亮招牌并进入酒馆',
-                        style: const TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.4,
-                        ),
-                      ),
-                    ),
-                  ),
+                  child: _buildSubmitCta(),
                 ),
               ],
             ),
@@ -1353,6 +1577,7 @@ class _LivePosterPreview extends StatelessWidget {
     required this.portraitMeta,
     required this.live2dController,
     required this.blur,
+    this.height = 212,
   });
 
   final String name;
@@ -1364,6 +1589,7 @@ class _LivePosterPreview extends StatelessWidget {
   final PortraitMediaMeta portraitMeta;
   final TavernLive2dController live2dController;
   final double blur;
+  final double? height;
 
   @override
   Widget build(BuildContext context) {
@@ -1376,7 +1602,7 @@ class _LivePosterPreview extends StatelessWidget {
         : null;
 
     return Container(
-      height: 212,
+      height: height,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
@@ -1543,20 +1769,23 @@ class _FormSectionCard extends StatelessWidget {
       blur: blur,
       borderRadius: BorderRadius.circular(20),
       padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w700,
-              color: tokens.primaryText,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                color: tokens.primaryText,
+              ),
             ),
-          ),
-          const SizedBox(height: 13),
-          ...children,
-        ],
+            const SizedBox(height: 13),
+            ...children,
+          ],
+        ),
       ),
     );
   }

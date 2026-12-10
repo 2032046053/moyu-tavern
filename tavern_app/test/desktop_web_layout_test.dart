@@ -10,10 +10,14 @@ import 'package:tavern_app/features/auth/presentation/auth_screen.dart';
 import 'package:tavern_app/features/characters/data/mock_character_repository.dart';
 import 'package:tavern_app/features/characters/domain/portrait_media.dart';
 import 'package:tavern_app/features/characters/presentation/character_shelf_screen.dart';
+import 'package:tavern_app/features/characters/presentation/create_tavern_screen.dart';
 import 'package:tavern_app/features/characters/presentation/widgets/portrait_import_sheet.dart';
 import 'package:tavern_app/features/chat/presentation/chat_screen.dart';
+import 'package:tavern_app/features/presets/presentation/preset_manager_screen.dart';
 import 'package:tavern_app/features/settings/presentation/app_settings_screen.dart';
+import 'package:tavern_app/features/settings/presentation/community_contact_sheet.dart';
 import 'package:tavern_app/features/settings/presentation/custom_background_sheet.dart';
+import 'package:tavern_app/features/settings/presentation/new_player_guide_screen.dart';
 import 'package:tavern_app/features/settings/presentation/theme_garb_store_view.dart';
 import 'package:tavern_app/features/wallet/presentation/wallet_screen.dart';
 import 'package:tavern_app/features/worldbook/presentation/worldbook_library_view.dart';
@@ -725,6 +729,169 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(ThemeGarbStoreView), findsNothing);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        '桌面左侧栏全量矢量图标（含外观与设置齿轮）永不隐形，且从角色工坊起的6个二级页均采用居中高定工作台绝不拉宽',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      // 使用 1680×960 超宽桌面视口验证居中限宽约束与多栏专业工作台
+      tester.view.physicalSize = const Size(1680, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // 1. 左侧栏 9 个导航项全部使用零字体依赖的 TavernVectorIcon，尤其「外观与设置」齿轮图标完整渲染
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            home: const CharacterShelfScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      for (final iconId in const [
+        'hall',
+        'worldbook',
+        'garb',
+        'workshop',
+        'preset',
+        'wallet',
+        'settings',
+        'guide',
+        'community',
+      ]) {
+        final iconFinder = find.byKey(Key('desktop_rail_icon_$iconId'));
+        expect(iconFinder, findsOneWidget);
+        final iconSize = tester.getSize(iconFinder);
+        expect(iconSize.width, greaterThanOrEqualTo(18.0));
+        expect(iconSize.height, greaterThanOrEqualTo(18.0));
+      }
+
+      // 2. 角色工坊：居中双栏高定工作台（<= 1220），左实时立绘海报 + 右独立滚动表单，无全宽手机 AppBar
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            home: const CreateTavernScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('desktop_stage_header')), findsOneWidget);
+      expect(find.byType(AppBar), findsNothing);
+      final createStageSize =
+          tester.getSize(find.byKey(const Key('desktop_create_tavern_stage')));
+      expect(createStageSize.width, lessThanOrEqualTo(1220.5));
+      expect(find.text('实时海报预览'), findsOneWidget);
+      expect(find.text('点亮招牌并进入酒馆'), findsOneWidget);
+
+      // 3. 提示词预设中心：居中三栏 IDE 工作台（<= 1280），左目录 + 中编排 + 右采样与正则同屏展示
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.moonlitCathedral),
+            home: const PresetManagerScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('desktop_stage_header')), findsOneWidget);
+      expect(find.byType(AppBar), findsNothing);
+      final presetStageSize =
+          tester.getSize(find.byKey(const Key('desktop_preset_manager_stage')));
+      expect(presetStageSize.width, lessThanOrEqualTo(1280.5));
+      expect(find.text('预设目录库'), findsOneWidget);
+      expect(find.text('Prompt 编排管道'), findsOneWidget);
+      expect(find.text('采样参数与正则净化'), findsOneWidget);
+
+      // 4. 钱包与账单：居中高定舞台（<= 1180），无全宽 AppBar
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.astralNeko),
+            home: const WalletScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('desktop_stage_header')), findsOneWidget);
+      expect(find.byType(AppBar), findsNothing);
+      final walletStageSize =
+          tester.getSize(find.byKey(const Key('desktop_wallet_stage')));
+      expect(walletStageSize.width, lessThanOrEqualTo(1180.5));
+
+      // 5. 外观与设置：居中双栏高定工作台（<= 1200），无全宽 AppBar
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.astralNeko),
+            home: const AppSettingsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('desktop_stage_header')), findsOneWidget);
+      expect(find.byType(AppBar), findsNothing);
+      final settingsStageSize =
+          tester.getSize(find.byKey(const Key('desktop_settings_stage')));
+      expect(settingsStageSize.width, lessThanOrEqualTo(1200.5));
+      expect(find.text('外观与全局设置'), findsOneWidget);
+
+      // 6. 新手指南：居中双列杂志风舞台（<= 1160）+ 动态主题数量文案同步更新
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            home: const NewPlayerGuideScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('desktop_stage_header')), findsOneWidget);
+      expect(find.byType(AppBar), findsNothing);
+      final guideStageSize =
+          tester.getSize(find.byKey(const Key('desktop_guide_stage')));
+      expect(guideStageSize.width, lessThanOrEqualTo(1160.5));
+      expect(
+        find.textContaining('${TavernThemePreset.values.length} 套二次元主题装扮'),
+        findsOneWidget,
+      );
+
+      // 7. 站长交流群：桌面端弹出居中圆角琉璃 Dialog（宽 <= 460），绝不拉满 1680px 屏幕底部
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            home: Scaffold(
+              body: Consumer(
+                builder: (ctx, ref, _) => Center(
+                  child: ElevatedButton(
+                    onPressed: () => showCommunityContactSheet(ctx, ref),
+                    child: const Text('打开站长群弹窗'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('打开站长群弹窗'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Dialog), findsOneWidget);
+      final communityCardSize =
+          tester.getSize(find.byKey(const Key('community_contact_modal_card')));
+      expect(communityCardSize.width, lessThanOrEqualTo(460.5));
     });
   });
 }

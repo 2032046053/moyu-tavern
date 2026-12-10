@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/platform/external_link_helper.dart';
 import '../../../core/theme/tavern_theme.dart';
@@ -75,16 +76,15 @@ final communityContactProvider =
   return const CommunityContactInfo();
 });
 
-/// 打开「站长 QQ 与官方 QQ 群」底部弹窗
+/// 打开「站长 QQ 与官方 QQ 群」弹窗（手机端贴底抽屉，桌面端居中悬浮琉璃卡片）
 Future<void> showCommunityContactSheet(
   BuildContext context,
   WidgetRef ref,
 ) {
   ref.invalidate(communityContactProvider);
-  return showModalBottomSheet<void>(
+  return showTavernAdaptiveModal<void>(
     context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
+    desktopMaxWidth: 460,
     builder: (_) => const _CommunityContactSheet(),
   );
 }
@@ -165,32 +165,58 @@ class _CommunityContactSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = context.tavernTokens;
     final asyncContact = ref.watch(communityContactProvider);
+    final isDesktop = isDesktopTavernLayout(context);
 
     return Container(
+      key: const Key('community_contact_modal_card'),
       decoration: BoxDecoration(
         color: tokens.surfaceElevated,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border.all(color: tokens.glassBorder),
+        borderRadius: isDesktop
+            ? BorderRadius.circular(24)
+            : const BorderRadius.vertical(top: Radius.circular(24)),
+        border: Border.all(
+          color: isDesktop
+              ? tokens.accent.withOpacityCompat(0.32)
+              : tokens.glassBorder,
+        ),
+        boxShadow: isDesktop
+            ? [
+                BoxShadow(
+                  color: Colors.black.withOpacityCompat(
+                    tokens.isDark ? 0.42 : 0.14,
+                  ),
+                  blurRadius: 32,
+                  offset: const Offset(0, 14),
+                ),
+              ]
+            : null,
       ),
       child: SafeArea(
         top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 22),
+        bottom: !isDesktop,
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            isDesktop ? 22 : 18,
+            isDesktop ? 18 : 14,
+            isDesktop ? 22 : 18,
+            isDesktop ? 22 : 22,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  decoration: BoxDecoration(
-                    color: tokens.secondaryText.withOpacityCompat(0.32),
-                    borderRadius: BorderRadius.circular(999),
+              if (!isDesktop)
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: tokens.secondaryText.withOpacityCompat(0.32),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
                   ),
                 ),
-              ),
               Row(
                 children: [
                   Icon(

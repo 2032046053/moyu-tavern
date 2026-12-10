@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
@@ -224,26 +225,22 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
 
     final staticCount = _parsedEntries.where((e) => e.isConstant).length;
     final dynamicCount = _parsedEntries.length - staticCount;
+    final isDesktop = isDesktopTavernLayout(context);
 
-    return Scaffold(
-      backgroundColor: tokens.scaffoldBg,
-      appBar: AppBar(
-        backgroundColor: tokens.surfaceElevated,
-        title: const Text('导入与管理世界书'),
-        bottom: TabBar(
-          controller: _tabController,
-          indicatorColor: tokens.accent,
-          labelColor: tokens.primaryText,
-          unselectedLabelColor: tokens.secondaryText,
-          tabs: [
-            const Tab(text: '导入世界书 JSON'),
-            Tab(text: '我的世界书 (${ownedBooks.length})'),
-          ],
-        ),
-      ),
-      body: TabBarView(
-        controller: _tabController,
-        children: [
+    final tabBarWidget = TabBar(
+      controller: _tabController,
+      indicatorColor: tokens.accent,
+      labelColor: tokens.primaryText,
+      unselectedLabelColor: tokens.secondaryText,
+      tabs: [
+        const Tab(text: '导入世界书 JSON'),
+        Tab(text: '我的世界书 (${ownedBooks.length})'),
+      ],
+    );
+
+    final tabBody = TabBarView(
+      controller: _tabController,
+      children: [
           // ────────── Tab 1: 导入新世界书 ──────────
           ListView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
@@ -639,6 +636,38 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
                   },
                 ),
         ],
+      );
+
+    return Scaffold(
+      backgroundColor: tokens.scaffoldBg,
+      appBar: isDesktop
+          ? null
+          : AppBar(
+              backgroundColor: tokens.surfaceElevated,
+              title: const Text('导入与管理世界书'),
+              bottom: tabBarWidget,
+            ),
+      body: DesktopPageStageWrapper(
+        maxWidth: 960,
+        stageKey: const Key('desktop_import_worldbook_stage'),
+        title: '导入与管理世界书',
+        subtitle: '支持本地 SillyTavern World Info JSON 解析、静态常驻 / 动态关键词触发与角色绑定',
+        glyph: TavernVectorGlyph.worldbook,
+        child: isDesktop
+            ? Column(
+                children: [
+                  Container(
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(color: tokens.glassBorder),
+                      ),
+                    ),
+                    child: tabBarWidget,
+                  ),
+                  Expanded(child: tabBody),
+                ],
+              )
+            : tabBody,
       ),
     );
   }
