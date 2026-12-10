@@ -66,12 +66,16 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
   @override
   void initState() {
     super.initState();
-    _walletBalance = ref.read(authControllerProvider).user?.walletBalance ?? 0.0;
+    final user = ref.read(authControllerProvider).user;
+    _walletBalance = user?.walletBalance ?? 0.0;
     if (widget.initialModels != null && widget.initialModels!.isNotEmpty) {
       _models = [...widget.initialModels!];
+    } else if (user != null && user.savedLlmModels.isNotEmpty) {
+      _models = user.enabledSavedLlmModels
+          .map((m) => LlmModelOption(id: m.model, contextTokens: m.contextTokens))
+          .toList();
     } else {
-      final saved = ref.read(authControllerProvider).user?.availableLlmModels ??
-          const <String>[];
+      final saved = user?.availableLlmModels ?? const <String>[];
       _models = saved
           .map((id) => LlmModelOption(id: id, contextTokens: _guessCtx(id)))
           .toList();
@@ -79,7 +83,8 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
     if (widget.saveImmediately) {
       Future.microtask(_loadOfficialModels);
     }
-    if (_models.isEmpty) {
+    final hasAnySavedEntries = (user?.savedLlmModels.isNotEmpty ?? false);
+    if (_models.isEmpty && !hasAnySavedEntries) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _refreshModels();
       });
@@ -167,6 +172,36 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
     });
   }
 
+  Future<void> _selectSavedModelItem(SavedLlmModelItem item) async {
+    if (widget.saveImmediately) {
+      final err = await ref
+          .read(authControllerProvider.notifier)
+          .updateSavedLlmModel(item.id, activate: true);
+      if (!mounted) return;
+      if (err != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(err)),
+        );
+        return;
+      }
+      if (widget.characterId != null && widget.characterId!.isNotEmpty) {
+        await ref
+            .read(chatSessionProvider(widget.characterId!).notifier)
+            .refreshRemoteSession();
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已切换对话模型为 ${item.model}（${item.hostSummary}）'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+    if (mounted) {
+      Navigator.of(context).pop(item.model);
+    }
+  }
+
   Future<void> _selectModel(String modelId) async {
     final clean = modelId.trim();
     if (clean.isEmpty) return;
@@ -203,11 +238,26 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final user = ref.watch(authControllerProvider).user;
+    final enabledSaved = user?.enabledSavedLlmModels ?? const <SavedLlmModelItem>[];
+    final useSavedCards =
+        widget.saveImmediately &&
+        widget.initialModels == null &&
+        (user?.savedLlmModels.isNotEmpty ?? false);
     final activeModel = widget.currentModel ??
         (user?.customLlmModel.isNotEmpty == true
             ? user!.customLlmModel
             : '');
     final q = _searchCtrl.text.trim().toLowerCase();
+    final filteredSaved = q.isEmpty
+        ? enabledSaved
+        : enabledSaved
+            .where(
+              (m) =>
+                  m.model.toLowerCase().contains(q) ||
+                  m.label.toLowerCase().contains(q) ||
+                  m.hostSummary.toLowerCase().contains(q),
+            )
+            .toList();
     final filtered = q.isEmpty
         ? _models
         : _models.where((m) => m.id.toLowerCase().contains(q)).toList();
@@ -256,30 +306,26 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                         ],
                       ),
                     ),
-                    TextButton.icon(
-                      onPressed: _loading ? null : _refreshModels,
-                      icon: _loading
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.refresh_rounded, size: 17),
-                      label: const Text('刷新列表'),
-                    ),
-                    if (widget.characterId != null)
-                      IconButton(
-                        tooltip: '修改 API URL / Key',
-                        icon: Icon(
-                          Icons.settings_outlined,
-                          size: 19,
-                          color: tokens.secondaryText,
-                        ),
-                        onPressed: () {
-                          Navigator.pop(context);
-                          context.push('/settings');
-                        },
+                    if (!useSavedCards)
+                      TextButton.icon(
+                        onPressed: _loading ? null : _refreshModels,
+                        icon: _loading
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.refresh_rounded, size: 17),
+                        label: const Text('刷新列表'),
                       ),
+                    TextButton.icon(
+                      onPressed: () {
+                        Navigator.pop(context);
+                        context.push('/model-hub');
+                      },
+                      icon: const Icon(Icons.tune_rounded, size: 16),
+                      label: const Text('管理模型'),
+                    ),
                   ],
                 ),
               ),
@@ -376,14 +422,110 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                     ],
                   ),
                 ),
-              if (filtered.isEmpty && !_loading)
+              if (useSavedCards)
+                if (filteredSaved.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
+                    child: Column(
+                      children: [
+                        Text(
+                          enabledSaved.isEmpty
+                              ? '你保存的个人对话模型目前都已关闭，请前往「模型与语音接口」开启或添加新模型。'
+                              : '未找到匹配的已启用模型',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        FilledButton.icon(
+                          onPressed: () {
+                            Navigator.pop(context);
+                            context.push('/model-hub');
+                          },
+                          icon: const Icon(Icons.hub_outlined, size: 17),
+                          label: const Text('前往模型与语音接口'),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                      itemCount: filteredSaved.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final item = filteredSaved[index];
+                        final isSelected =
+                            user?.llmChannelMode != 'official' &&
+                            (item.isActive ||
+                                item.id == user?.activeSavedLlmId);
+                        return ListTile(
+                          dense: true,
+                          leading: Icon(
+                            isSelected
+                                ? Icons.check_circle_rounded
+                                : Icons.auto_awesome_outlined,
+                            size: 19,
+                            color: isSelected
+                                ? tokens.accent
+                                : tokens.secondaryText,
+                          ),
+                          title: Text(
+                            item.model,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: isSelected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: tokens.primaryText,
+                            ),
+                          ),
+                          subtitle: Text(
+                            '${item.hostSummary}${item.apiKeyMasked.isNotEmpty ? ' · ${item.apiKeyMasked}' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                          trailing: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.accent.withOpacityCompat(0.14),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              item.contextBadge,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: tokens.accent,
+                              ),
+                            ),
+                          ),
+                          onTap: () => _selectSavedModelItem(item),
+                        );
+                      },
+                    ),
+                  )
+              else if (filtered.isEmpty && !_loading)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
                   child: Column(
                     children: [
                       Text(
                         _models.isEmpty
-                            ? '暂未拉取到模型列表，请点击右上角「刷新列表」或在设置中核对 URL 与 Key'
+                            ? '暂未配置个人对话模型，请前往「模型与语音接口」勾选保存喜欢的模型，或手动输入模型名'
                             : '未找到匹配的模型',
                         textAlign: TextAlign.center,
                         style: TextStyle(

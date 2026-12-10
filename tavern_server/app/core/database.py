@@ -81,6 +81,8 @@ def run_lightweight_migrations() -> None:
             "users": {
                 "default_persona_id": "VARCHAR(48) NOT NULL DEFAULT ''",
                 "custom_tts_config_json": "TEXT NOT NULL DEFAULT '{}'",
+                "saved_llm_models_json": "TEXT NOT NULL DEFAULT '[]'",
+                "active_saved_llm_id": "VARCHAR(48) NOT NULL DEFAULT ''",
             },
             "characters": {
                 "portrait_type": "VARCHAR(24) NOT NULL DEFAULT 'image'",

@@ -18,20 +18,97 @@ class LlmModelOption {
   final String id;
   final int contextTokens;
 
-  String get contextBadge {
-    if (contextTokens >= 1000000) {
-      final m = contextTokens / 1048576.0;
+  static String formatContextBadge(int tokens) {
+    if (tokens >= 1000000) {
+      final m = tokens / 1048576.0;
       return (m - m.round()).abs() < 0.08
           ? '${m.round()}M'
           : '${m.toStringAsFixed(1)}M';
     }
-    if (contextTokens == 200000) return '200K';
-    if (contextTokens >= 10000) {
-      final k = contextTokens / 1024.0;
+    if (tokens == 200000) return '200K';
+    if (tokens >= 10000) {
+      final k = tokens / 1024.0;
       if ((k - k.round()).abs() < 0.5) return '${k.round()}K';
-      return '${(contextTokens / 1000.0).round()}K';
+      return '${(tokens / 1000.0).round()}K';
     }
-    return '${(contextTokens / 1000.0).toStringAsFixed(0)}K';
+    return '${(tokens / 1000.0).toStringAsFixed(0)}K';
+  }
+
+  String get contextBadge => formatContextBadge(contextTokens);
+}
+
+/// 玩家个人已保存的对话大模型条目（支持多 Key 混存、独立启用/关闭、一键切换与删除）
+@immutable
+class SavedLlmModelItem {
+  const SavedLlmModelItem({
+    required this.id,
+    required this.label,
+    required this.model,
+    required this.baseUrl,
+    this.apiKeyMasked = '',
+    this.hasApiKey = false,
+    this.contextTokens = 131072,
+    this.enabled = true,
+    this.isActive = false,
+  });
+
+  final String id;
+  final String label;
+  final String model;
+  final String baseUrl;
+  final String apiKeyMasked;
+  final bool hasApiKey;
+  final int contextTokens;
+  final bool enabled;
+  final bool isActive;
+
+  String get contextBadge => LlmModelOption.formatContextBadge(contextTokens);
+
+  String get hostSummary {
+    final clean = baseUrl.trim();
+    if (clean.isEmpty) return '默认渠道';
+    final uri = Uri.tryParse(clean);
+    if (uri != null && uri.host.isNotEmpty) return uri.host;
+    return clean;
+  }
+
+  factory SavedLlmModelItem.fromJson(Map<String, dynamic> j) {
+    final model = (j['model'] ?? '').toString().trim();
+    final label = (j['label'] ?? model).toString().trim();
+    return SavedLlmModelItem(
+      id: (j['id'] ?? '').toString().trim(),
+      label: label.isEmpty ? model : label,
+      model: model,
+      baseUrl: (j['baseUrl'] ?? '').toString().trim(),
+      apiKeyMasked: (j['apiKeyMasked'] ?? '').toString().trim(),
+      hasApiKey: j['hasApiKey'] == true,
+      contextTokens: (j['contextTokens'] as num?)?.toInt() ?? 131072,
+      enabled: j['enabled'] != false,
+      isActive: j['isActive'] == true,
+    );
+  }
+
+  SavedLlmModelItem copyWith({
+    String? label,
+    String? model,
+    String? baseUrl,
+    String? apiKeyMasked,
+    bool? hasApiKey,
+    int? contextTokens,
+    bool? enabled,
+    bool? isActive,
+  }) {
+    return SavedLlmModelItem(
+      id: id,
+      label: label ?? this.label,
+      model: model ?? this.model,
+      baseUrl: baseUrl ?? this.baseUrl,
+      apiKeyMasked: apiKeyMasked ?? this.apiKeyMasked,
+      hasApiKey: hasApiKey ?? this.hasApiKey,
+      contextTokens: contextTokens ?? this.contextTokens,
+      enabled: enabled ?? this.enabled,
+      isActive: isActive ?? this.isActive,
+    );
   }
 }
 
@@ -52,6 +129,8 @@ class TavernUser {
     this.customLlmBaseUrl = '',
     this.customLlmModel = '',
     this.availableLlmModels = const [],
+    this.savedLlmModels = const [],
+    this.activeSavedLlmId = '',
     this.walletBalance = 0.0,
     this.llmChannelMode = 'custom',
     this.officialModelId = '',
@@ -71,10 +150,24 @@ class TavernUser {
   final String customLlmBaseUrl;
   final String customLlmModel;
   final List<String> availableLlmModels;
+  final List<SavedLlmModelItem> savedLlmModels;
+  final String activeSavedLlmId;
   final double walletBalance;
   final String llmChannelMode;
   final String officialModelId;
   final bool twoFactorEnabled;
+
+  List<SavedLlmModelItem> get enabledSavedLlmModels =>
+      savedLlmModels.where((m) => m.enabled).toList(growable: false);
+
+  SavedLlmModelItem? get activeSavedLlmItem {
+    for (final m in savedLlmModels) {
+      if (m.enabled && (m.isActive || m.id == activeSavedLlmId)) {
+        return m;
+      }
+    }
+    return null;
+  }
 
   factory TavernUser.fromJson(Map<String, dynamic> json) {
     final rawAvatar = (json['avatarUrl'] ?? '').toString().trim();
@@ -85,6 +178,14 @@ class TavernUser {
             .where((e) => e.isNotEmpty)
             .toList()
         : const <String>[];
+    final rawSaved = json['savedLlmModels'];
+    final parsedSaved = rawSaved is List
+        ? rawSaved
+            .whereType<Map<String, dynamic>>()
+            .map(SavedLlmModelItem.fromJson)
+            .where((e) => e.id.isNotEmpty && e.model.isNotEmpty)
+            .toList()
+        : const <SavedLlmModelItem>[];
     return TavernUser(
       id: (json['id'] ?? '').toString(),
       nickname: (json['nickname'] ?? '旅人').toString(),
@@ -100,6 +201,8 @@ class TavernUser {
       customLlmBaseUrl: (json['customLlmBaseUrl'] ?? '').toString(),
       customLlmModel: (json['customLlmModel'] ?? '').toString(),
       availableLlmModels: parsedModels,
+      savedLlmModels: parsedSaved,
+      activeSavedLlmId: (json['activeSavedLlmId'] ?? '').toString().trim(),
       walletBalance: (json['walletBalance'] as num?)?.toDouble() ?? 0.0,
       llmChannelMode: (json['llmChannelMode'] ?? 'custom').toString(),
       officialModelId: (json['officialModelId'] ?? '').toString(),
@@ -119,6 +222,8 @@ class TavernUser {
     String? customLlmBaseUrl,
     String? customLlmModel,
     List<String>? availableLlmModels,
+    List<SavedLlmModelItem>? savedLlmModels,
+    String? activeSavedLlmId,
     double? walletBalance,
     String? llmChannelMode,
     String? officialModelId,
@@ -138,6 +243,8 @@ class TavernUser {
       customLlmBaseUrl: customLlmBaseUrl ?? this.customLlmBaseUrl,
       customLlmModel: customLlmModel ?? this.customLlmModel,
       availableLlmModels: availableLlmModels ?? this.availableLlmModels,
+      savedLlmModels: savedLlmModels ?? this.savedLlmModels,
+      activeSavedLlmId: activeSavedLlmId ?? this.activeSavedLlmId,
       walletBalance: walletBalance ?? this.walletBalance,
       llmChannelMode: llmChannelMode ?? this.llmChannelMode,
       officialModelId: officialModelId ?? this.officialModelId,
@@ -688,9 +795,263 @@ class AuthController extends Notifier<AuthState> {
 
   /// 仅切换当前激活的自定义模型（保留已保存的 Base URL 与 API Key，并切回 custom 通道）
   Future<String?> switchActiveModel(String modelId) async {
+    final current = state.user;
+    if (current != null) {
+      for (final item in current.enabledSavedLlmModels) {
+        if (item.model == modelId.trim()) {
+          return updateSavedLlmModel(item.id, activate: true);
+        }
+      }
+    }
     final err = await saveCustomLlmConfig(model: modelId);
     if (err != null) return err;
     return selectLlmChannel(channelMode: 'custom');
+  }
+
+  static String _maskKeyLocal(String raw) {
+    final k = raw.trim();
+    if (k.length >= 10) return '${k.substring(0, 4)}…${k.substring(k.length - 4)}';
+    return k.isEmpty ? '' : '已配置';
+  }
+
+  TavernUser _reconcileLocalSavedLlm(
+    TavernUser current,
+    List<SavedLlmModelItem> nextList, {
+    String? preferredActiveId,
+    bool forceCustomChannel = false,
+  }) {
+    final enabledList = nextList.where((m) => m.enabled).toList();
+    SavedLlmModelItem? active;
+    final targetId = preferredActiveId ?? current.activeSavedLlmId;
+    for (final m in enabledList) {
+      if (m.id == targetId) {
+        active = m;
+        break;
+      }
+    }
+    active ??= enabledList.isNotEmpty ? enabledList.first : null;
+    final normalized = nextList
+        .map(
+          (m) => m.copyWith(
+            isActive: active != null && m.enabled && m.id == active.id,
+          ),
+        )
+        .toList();
+    return current.copyWith(
+      savedLlmModels: normalized,
+      activeSavedLlmId: active?.id ?? '',
+      hasCustomLlm: active != null && active.hasApiKey,
+      customLlmBaseUrl: active?.baseUrl ?? current.customLlmBaseUrl,
+      customLlmModel: active?.model ?? '',
+      availableLlmModels: enabledList.map((e) => e.model).toSet().toList(),
+      llmChannelMode: forceCustomChannel && active != null
+          ? 'custom'
+          : current.llmChannelMode,
+    );
+  }
+
+  /// 批量勾选保存 1~N 个喜欢的对话大模型（默认全部启用，支持多 Key 混存）
+  Future<({int addedCount, int updatedCount, String? error})>
+      batchSaveLlmModels({
+    required String baseUrl,
+    required String apiKey,
+    required List<LlmModelOption> models,
+    bool activateFirst = true,
+  }) async {
+    final current = state.user;
+    if (current == null) {
+      return (addedCount: 0, updatedCount: 0, error: '当前尚未登录');
+    }
+    if (models.isEmpty) {
+      return (addedCount: 0, updatedCount: 0, error: '请先勾选至少 1 个模型');
+    }
+
+    final cleanUrl = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final cleanKey = apiKey.trim();
+
+    if (!current.isGuest && TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance.postJson(
+          '/api/auth/llm-models/batch',
+          {
+            'baseUrl': cleanUrl,
+            'apiKey': cleanKey,
+            'models': models
+                .map(
+                  (m) => {
+                    'id': m.id.trim(),
+                    'label': m.id.trim(),
+                    'contextTokens': m.contextTokens,
+                  },
+                )
+                .toList(),
+            'activateFirst': activateFirst,
+          },
+        );
+        if (res['user'] is Map<String, dynamic>) {
+          state = state.copyWith(user: TavernUser.fromJson(res['user']));
+        }
+        return (
+          addedCount: (res['addedCount'] as num?)?.toInt() ?? 0,
+          updatedCount: (res['updatedCount'] as num?)?.toInt() ?? 0,
+          error: null,
+        );
+      } on ApiException catch (e) {
+        return (addedCount: 0, updatedCount: 0, error: e.message);
+      } catch (e) {
+        return (addedCount: 0, updatedCount: 0, error: '批量保存失败：$e');
+      }
+    }
+
+    // 游客/本地预览模式：直接更新内存列表方便无网体验与测试
+    if (cleanUrl.isEmpty) {
+      return (addedCount: 0, updatedCount: 0, error: '请先填写接口地址 (Base URL)');
+    }
+    final nextList = [...current.savedLlmModels];
+    var added = 0;
+    var updated = 0;
+    String? firstId;
+    for (var i = 0; i < models.length; i++) {
+      final m = models[i];
+      final mid = m.id.trim();
+      if (mid.isEmpty) continue;
+      final existIdx = nextList.indexWhere(
+        (x) =>
+            x.baseUrl.toLowerCase() == cleanUrl.toLowerCase() && x.model == mid,
+      );
+      if (existIdx >= 0) {
+        final old = nextList[existIdx];
+        final merged = old.copyWith(
+          enabled: true,
+          contextTokens: m.contextTokens,
+          hasApiKey: cleanKey.isNotEmpty || old.hasApiKey,
+          apiKeyMasked: cleanKey.isNotEmpty
+              ? _maskKeyLocal(cleanKey)
+              : old.apiKeyMasked,
+        );
+        nextList[existIdx] = merged;
+        firstId ??= merged.id;
+        updated++;
+      } else {
+        final newId =
+            'ul_local_${DateTime.now().microsecondsSinceEpoch}_$i';
+        nextList.add(
+          SavedLlmModelItem(
+            id: newId,
+            label: mid,
+            model: mid,
+            baseUrl: cleanUrl,
+            apiKeyMasked: _maskKeyLocal(cleanKey),
+            hasApiKey: cleanKey.isNotEmpty,
+            contextTokens: m.contextTokens,
+            enabled: true,
+          ),
+        );
+        firstId ??= newId;
+        added++;
+      }
+    }
+    state = state.copyWith(
+      user: _reconcileLocalSavedLlm(
+        current,
+        nextList,
+        preferredActiveId: activateFirst ? firstId : null,
+        forceCustomChannel: activateFirst,
+      ),
+    );
+    return (addedCount: added, updatedCount: updated, error: null);
+  }
+
+  /// 更新单条已保存的对话大模型（单独启用/关闭、设为当前使用或修改备注名）
+  Future<String?> updateSavedLlmModel(
+    String itemId, {
+    bool? enabled,
+    bool? activate,
+    String? label,
+  }) async {
+    final current = state.user;
+    if (current == null) return '当前尚未登录';
+
+    if (!current.isGuest && TavernApiClient.instance.hasToken) {
+      try {
+        final payload = <String, dynamic>{
+          if (enabled != null) 'enabled': enabled,
+          if (activate != null) 'activate': activate,
+          if (label != null) 'label': label.trim(),
+        };
+        final res = await TavernApiClient.instance
+            .patchJson('/api/auth/llm-models/$itemId', payload);
+        if (res['user'] is Map<String, dynamic>) {
+          state = state.copyWith(user: TavernUser.fromJson(res['user']));
+        }
+        return null;
+      } on ApiException catch (e) {
+        return e.message;
+      } catch (e) {
+        return '更新模型状态失败：$e';
+      }
+    }
+
+    final idx = current.savedLlmModels.indexWhere((x) => x.id == itemId);
+    if (idx < 0) return '未找到对应的已保存模型';
+    final nextList = [...current.savedLlmModels];
+    var target = nextList[idx];
+    if (label != null && label.trim().isNotEmpty) {
+      target = target.copyWith(label: label.trim());
+    }
+    if (enabled != null) {
+      target = target.copyWith(enabled: enabled);
+    }
+    if (activate == true) {
+      target = target.copyWith(enabled: true);
+    }
+    nextList[idx] = target;
+    state = state.copyWith(
+      user: _reconcileLocalSavedLlm(
+        current,
+        nextList,
+        preferredActiveId: activate == true
+            ? itemId
+            : (enabled == false && current.activeSavedLlmId == itemId
+                ? ''
+                : current.activeSavedLlmId),
+        forceCustomChannel: activate == true,
+      ),
+    );
+    return null;
+  }
+
+  /// 删除单条已保存的对话大模型
+  Future<String?> deleteSavedLlmModel(String itemId) async {
+    final current = state.user;
+    if (current == null) return '当前尚未登录';
+
+    if (!current.isGuest && TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance
+            .deleteJson('/api/auth/llm-models/$itemId');
+        if (res['user'] is Map<String, dynamic>) {
+          state = state.copyWith(user: TavernUser.fromJson(res['user']));
+        }
+        return null;
+      } on ApiException catch (e) {
+        return e.message;
+      } catch (e) {
+        return '删除模型失败：$e';
+      }
+    }
+
+    final nextList =
+        current.savedLlmModels.where((x) => x.id != itemId).toList();
+    state = state.copyWith(
+      user: _reconcileLocalSavedLlm(
+        current,
+        nextList,
+        preferredActiveId:
+            current.activeSavedLlmId == itemId ? '' : current.activeSavedLlmId,
+      ),
+    );
+    return null;
   }
 
   /// 切换官方自带模型通道 / 自定义 API 通道

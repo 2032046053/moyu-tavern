@@ -86,13 +86,198 @@ class FetchLlmModelsRequest(BaseModel):
     apiKey: str = ""
 
 
-def _serialize_user(user: User) -> dict:
+class SavedLlmModelInput(BaseModel):
+    id: str = Field(min_length=1, max_length=160)
+    label: str = ""
+    contextTokens: Optional[int] = None
+
+
+class BatchSaveLlmModelsRequest(BaseModel):
+    baseUrl: str = ""
+    apiKey: str = ""
+    models: List[SavedLlmModelInput] = Field(min_length=1, max_length=80)
+    activateFirst: bool = True
+
+
+class UpdateSavedLlmModelRequest(BaseModel):
+    enabled: Optional[bool] = None
+    activate: Optional[bool] = None
+    label: Optional[str] = None
+
+
+def _mask_secret(raw: str) -> str:
+    key = (raw or "").strip()
+    if len(key) >= 10:
+        return f"{key[:4]}…{key[-4:]}"
+    if key:
+        return "已配置"
+    return ""
+
+
+def _clean_base_url(raw: str) -> str:
+    clean_url = (raw or "").strip().rstrip("/")
+    if clean_url.endswith("/chat/completions"):
+        clean_url = clean_url[: -len("/chat/completions")]
+    return clean_url
+
+
+def _load_saved_llm_models(user: User) -> List[dict]:
+    """读取用户保存的个人大模型条目列表（兼容旧版单渠道数据自动无损迁移）。"""
+    raw_str = getattr(user, "saved_llm_models_json", "") or "[]"
+    items: List[dict] = []
     try:
-        saved_models = json.loads(user.custom_llm_models_json or "[]")
-        if not isinstance(saved_models, list):
-            saved_models = []
+        parsed = json.loads(raw_str)
+        if isinstance(parsed, list):
+            for entry in parsed:
+                if not isinstance(entry, dict):
+                    continue
+                model_id = str(entry.get("model") or "").strip()
+                if not model_id:
+                    continue
+                item_id = str(entry.get("id") or "").strip() or f"ul_{uuid.uuid4().hex[:10]}"
+                ctx = entry.get("contextTokens")
+                try:
+                    ctx_int = int(ctx) if ctx else infer_model_context_tokens(model_id)
+                except (TypeError, ValueError):
+                    ctx_int = infer_model_context_tokens(model_id)
+                items.append(
+                    {
+                        "id": item_id,
+                        "label": str(entry.get("label") or model_id).strip()[:120] or model_id,
+                        "model": model_id,
+                        "baseUrl": _clean_base_url(str(entry.get("baseUrl") or "")),
+                        "apiKey": str(entry.get("apiKey") or "").strip(),
+                        "contextTokens": max(4096, min(2097152, ctx_int)),
+                        "enabled": bool(entry.get("enabled", True)),
+                    }
+                )
     except Exception:
-        saved_models = []
+        items = []
+
+    # 兼容迁移：老账号已填过单套自定义模型但新列表为空时，自动投影成一条已启用记录
+    if (
+        not items
+        and (user.custom_llm_api_key or "").strip()
+        and (user.custom_llm_model or "").strip()
+    ):
+        legacy_model = user.custom_llm_model.strip()
+        items.append(
+            {
+                "id": f"ul_legacy_{user.id[-6:]}",
+                "label": legacy_model,
+                "model": legacy_model,
+                "baseUrl": _clean_base_url(user.custom_llm_base_url or ""),
+                "apiKey": (user.custom_llm_api_key or "").strip(),
+                "contextTokens": infer_model_context_tokens(legacy_model),
+                "enabled": True,
+            }
+        )
+    return items
+
+
+def _sync_saved_llm_to_user(
+    user: User,
+    items: List[dict],
+    *,
+    preferred_active_id: Optional[str] = None,
+    force_custom_channel: bool = False,
+) -> None:
+    """持久化个人已保存大模型列表，并同步更新当前生效的 custom_llm_* 字段。"""
+    trimmed = items[:120]
+    user.saved_llm_models_json = json.dumps(trimmed, ensure_ascii=False)
+
+    enabled_items = [x for x in trimmed if x.get("enabled", True)]
+    current_active_id = (
+        preferred_active_id
+        if preferred_active_id is not None
+        else (getattr(user, "active_saved_llm_id", "") or "")
+    )
+    active_item = next(
+        (x for x in enabled_items if x["id"] == current_active_id),
+        None,
+    )
+    if active_item is None and enabled_items:
+        # 优先匹配当前 custom_llm_model 同名已启用项，否则顺延第一条已启用模型
+        active_item = next(
+            (x for x in enabled_items if x["model"] == (user.custom_llm_model or "").strip()),
+            enabled_items[0],
+        )
+
+    if active_item is not None:
+        user.active_saved_llm_id = active_item["id"]
+        user.custom_llm_base_url = active_item["baseUrl"]
+        user.custom_llm_api_key = active_item["apiKey"]
+        user.custom_llm_model = active_item["model"]
+        if force_custom_channel:
+            user.llm_channel_mode = "custom"
+    else:
+        user.active_saved_llm_id = ""
+        # 全部已保存模型都关闭或删除时，清空激活自定义模型避免误发请求
+        user.custom_llm_model = ""
+        user.custom_llm_api_key = ""
+
+    # 同步可用模型清单为所有已启用模型（去重）
+    seen = set()
+    enabled_names: List[str] = []
+    for x in enabled_items:
+        m = x["model"]
+        if m not in seen:
+            seen.add(m)
+            enabled_names.append(m)
+    user.custom_llm_models_json = json.dumps(enabled_names[:200], ensure_ascii=False)
+
+
+def _serialize_user(user: User) -> dict:
+    saved_entries = _load_saved_llm_models(user)
+    active_saved_id = (getattr(user, "active_saved_llm_id", "") or "").strip()
+    enabled_entries = [x for x in saved_entries if x.get("enabled", True)]
+    if active_saved_id and not any(x["id"] == active_saved_id for x in enabled_entries):
+        active_saved_id = ""
+    if not active_saved_id and enabled_entries:
+        matched = next(
+            (x for x in enabled_entries if x["model"] == (user.custom_llm_model or "").strip()),
+            enabled_entries[0],
+        )
+        active_saved_id = matched["id"]
+
+    has_explicit_saved_store = False
+    try:
+        raw_saved_json = json.loads(getattr(user, "saved_llm_models_json", "") or "[]")
+        if isinstance(raw_saved_json, list) and len(raw_saved_json) > 0:
+            has_explicit_saved_store = True
+    except Exception:
+        has_explicit_saved_store = False
+
+    if has_explicit_saved_store:
+        seen = set()
+        available_models: List[str] = []
+        for x in enabled_entries:
+            if x["model"] not in seen:
+                seen.add(x["model"])
+                available_models.append(x["model"])
+    else:
+        try:
+            raw_models = json.loads(user.custom_llm_models_json or "[]")
+            if not isinstance(raw_models, list):
+                raw_models = []
+        except Exception:
+            raw_models = []
+        available_models = [str(m) for m in raw_models if str(m).strip()]
+
+    masked_saved = [
+        {
+            "id": x["id"],
+            "label": x["label"],
+            "model": x["model"],
+            "baseUrl": x["baseUrl"],
+            "apiKeyMasked": _mask_secret(x.get("apiKey", "")),
+            "hasApiKey": bool(x.get("apiKey", "")),
+            "contextTokens": x["contextTokens"],
+            "enabled": bool(x.get("enabled", True)),
+            "isActive": bool(x.get("enabled", True) and x["id"] == active_saved_id),
+        }
+        for x in saved_entries
+    ]
 
     return {
         "id": user.id,
@@ -107,7 +292,9 @@ def _serialize_user(user: User) -> dict:
         "hasCustomLlm": bool(user.custom_llm_api_key),
         "customLlmBaseUrl": user.custom_llm_base_url,
         "customLlmModel": user.custom_llm_model,
-        "availableLlmModels": [str(m) for m in saved_models if str(m).strip()],
+        "availableLlmModels": available_models,
+        "savedLlmModels": masked_saved,
+        "activeSavedLlmId": active_saved_id,
         "walletBalance": round(float(user.wallet_balance or 0.0), 4),
         "llmChannelMode": user.llm_channel_mode or "custom",
         "officialModelId": user.official_model_id or "",
@@ -408,7 +595,21 @@ def update_user_llm_config(
     elif req.apiKey is not None and req.apiKey.strip():
         current_user.custom_llm_api_key = req.apiKey.strip()
     if req.model is not None:
-        current_user.custom_llm_model = req.model.strip()
+        target_model = req.model.strip()
+        current_user.custom_llm_model = target_model
+        # 若该模型属于用户已保存的多渠道模型库，同步切换到对应的专属 Base URL 与 API Key
+        if target_model and req.baseUrl is None and req.apiKey is None:
+            saved_items = _load_saved_llm_models(current_user)
+            matched = next(
+                (x for x in saved_items if x.get("enabled", True) and x["model"] == target_model),
+                None,
+            )
+            if matched is not None:
+                current_user.active_saved_llm_id = matched["id"]
+                if matched["baseUrl"]:
+                    current_user.custom_llm_base_url = matched["baseUrl"]
+                if matched["apiKey"]:
+                    current_user.custom_llm_api_key = matched["apiKey"]
     if req.availableModels is not None:
         cleaned = []
         seen = set()
@@ -418,6 +619,146 @@ def update_user_llm_config(
                 seen.add(s)
                 cleaned.append(s)
         current_user.custom_llm_models_json = json.dumps(cleaned[:200], ensure_ascii=False)
+    db.commit()
+    db.refresh(current_user)
+    return {"user": _serialize_user(current_user)}
+
+
+@router.post("/llm-models/batch")
+def batch_save_user_llm_models(
+    req: BatchSaveLlmModelsRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """从一个 Key 下勾选 1 个或多个喜欢的模型批量保存为独立条目（默认全部启用）。"""
+    saved_items = _load_saved_llm_models(current_user)
+    base_url = _clean_base_url(req.baseUrl or current_user.custom_llm_base_url or "")
+    api_key = (req.apiKey or "").strip() or (current_user.custom_llm_api_key or "").strip()
+    if not api_key:
+        # 若刚清空过当前槽位，尝试从同 baseUrl 的已保存条目继承密钥
+        same_host = next(
+            (x for x in saved_items if x["baseUrl"] == base_url and x.get("apiKey")),
+            None,
+        )
+        if same_host:
+            api_key = same_host["apiKey"]
+    if not base_url:
+        raise HTTPException(status_code=400, detail="请先填写大模型接口地址 (Base URL)")
+    if not api_key:
+        raise HTTPException(status_code=400, detail="请先填写对应的 API Key")
+
+    first_added_id: Optional[str] = None
+    added_count = 0
+    updated_count = 0
+    for item in req.models:
+        model_id = item.id.strip()
+        if not model_id:
+            continue
+        ctx = int(item.contextTokens or infer_model_context_tokens(model_id))
+        label = (item.label or "").strip()[:120] or model_id
+        # 相同 (baseUrl, model) 更新并默认重新启用，避免重复堆积
+        existing = next(
+            (x for x in saved_items if x["baseUrl"] == base_url and x["model"] == model_id),
+            None,
+        )
+        if existing is not None:
+            existing["apiKey"] = api_key
+            existing["label"] = label
+            existing["contextTokens"] = max(4096, min(2097152, ctx))
+            existing["enabled"] = True
+            if first_added_id is None:
+                first_added_id = existing["id"]
+            updated_count += 1
+        else:
+            new_id = f"ul_{uuid.uuid4().hex[:10]}"
+            saved_items.append(
+                {
+                    "id": new_id,
+                    "label": label,
+                    "model": model_id,
+                    "baseUrl": base_url,
+                    "apiKey": api_key,
+                    "contextTokens": max(4096, min(2097152, ctx)),
+                    "enabled": True,
+                }
+            )
+            if first_added_id is None:
+                first_added_id = new_id
+            added_count += 1
+
+    saved_total = added_count + updated_count
+    if saved_total == 0:
+        raise HTTPException(status_code=400, detail="请至少勾选 1 个有效模型后再保存")
+
+    preferred_id = (
+        first_added_id
+        if (req.activateFirst or not (getattr(current_user, "active_saved_llm_id", "") or "").strip())
+        else None
+    )
+    _sync_saved_llm_to_user(
+        current_user,
+        saved_items,
+        preferred_active_id=preferred_id,
+        force_custom_channel=bool(req.activateFirst),
+    )
+    db.commit()
+    db.refresh(current_user)
+    return {
+        "addedCount": added_count,
+        "updatedCount": updated_count,
+        "savedCount": saved_total,
+        "user": _serialize_user(current_user),
+    }
+
+
+@router.patch("/llm-models/{item_id}")
+def update_saved_llm_model(
+    item_id: str,
+    req: UpdateSavedLlmModelRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """单独启用/关闭、重命名或一键激活某条已保存的个人大模型。"""
+    saved_items = _load_saved_llm_models(current_user)
+    target = next((x for x in saved_items if x["id"] == item_id), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="未找到该已保存模型")
+
+    if req.label is not None and req.label.strip():
+        target["label"] = req.label.strip()[:120]
+    if req.enabled is not None:
+        target["enabled"] = bool(req.enabled)
+    preferred_id: Optional[str] = None
+    force_custom = False
+    if req.activate:
+        target["enabled"] = True
+        preferred_id = target["id"]
+        force_custom = True
+
+    _sync_saved_llm_to_user(
+        current_user,
+        saved_items,
+        preferred_active_id=preferred_id,
+        force_custom_channel=force_custom,
+    )
+    db.commit()
+    db.refresh(current_user)
+    return {"user": _serialize_user(current_user)}
+
+
+@router.delete("/llm-models/{item_id}")
+def delete_saved_llm_model(
+    item_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """删除某条已保存的个人大模型（若正处于使用中则自动顺延至下一条已启用模型）。"""
+    saved_items = _load_saved_llm_models(current_user)
+    remaining = [x for x in saved_items if x["id"] != item_id]
+    if len(remaining) == len(saved_items):
+        raise HTTPException(status_code=404, detail="未找到该已保存模型")
+
+    _sync_saved_llm_to_user(current_user, remaining)
     db.commit()
     db.refresh(current_user)
     return {"user": _serialize_user(current_user)}

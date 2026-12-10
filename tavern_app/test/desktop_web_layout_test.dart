@@ -761,6 +761,7 @@ void main() {
         'workshop',
         'preset',
         'wallet',
+        'model_hub',
         'settings',
         'guide',
         'community',

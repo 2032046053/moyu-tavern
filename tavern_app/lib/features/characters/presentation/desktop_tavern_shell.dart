@@ -1047,6 +1047,18 @@ class _DesktopNavRail extends StatelessWidget {
                     onTap: () => context.push('/wallet'),
                   ),
                   _RailNavButton(
+                    key: const Key('desktop_rail_nav_model_hub'),
+                    glyph: TavernVectorGlyph.modelHub,
+                    iconKey: const Key('desktop_rail_icon_model_hub'),
+                    label: '模型与语音',
+                    badge: (user?.enabledSavedLlmModels.isNotEmpty ?? false)
+                        ? '${user!.enabledSavedLlmModels.length}启'
+                        : 'API',
+                    selected: false,
+                    collapsed: collapsed,
+                    onTap: () => context.push('/model-hub'),
+                  ),
+                  _RailNavButton(
                     key: const Key('desktop_rail_nav_settings'),
                     glyph: TavernVectorGlyph.settings,
                     iconKey: const Key('desktop_rail_icon_settings'),

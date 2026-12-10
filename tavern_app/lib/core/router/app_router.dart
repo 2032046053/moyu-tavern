@@ -9,6 +9,7 @@ import '../../features/characters/presentation/create_tavern_screen.dart';
 import '../../features/chat/presentation/chat_screen.dart';
 import '../../features/presets/presentation/preset_manager_screen.dart';
 import '../../features/settings/presentation/app_settings_screen.dart';
+import '../../features/settings/presentation/model_hub_screen.dart';
 import '../../features/settings/presentation/new_player_guide_screen.dart';
 import '../../features/wallet/presentation/wallet_screen.dart';
 import '../../features/worldbook/presentation/import_worldbook_screen.dart';
@@ -94,6 +95,17 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           key: state.pageKey,
           child: const AppSettingsScreen(),
         ),
+      ),
+      GoRoute(
+        path: '/model-hub',
+        name: 'model_hub',
+        pageBuilder: (context, state) {
+          final tab = state.uri.queryParameters['tab']?.trim().toLowerCase();
+          return _smoothSlidePage(
+            key: state.pageKey,
+            child: ModelHubScreen(initialTab: tab == 'tts' ? 1 : 0),
+          );
+        },
       ),
       GoRoute(
         path: '/guide',

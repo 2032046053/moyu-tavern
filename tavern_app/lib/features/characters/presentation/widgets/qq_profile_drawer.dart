@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/audio/character_tts_service.dart';
 import '../../../../core/layout/tavern_responsive.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
@@ -28,8 +29,11 @@ class QqProfileSideDrawer extends ConsumerWidget {
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
     final user = ref.watch(authControllerProvider).user;
+    final voiceState = ref.watch(characterVoiceProvider);
     final tavernCount = ref.watch(characterListProvider).length;
     final communityContact = ref.watch(communityContactProvider).valueOrNull;
+    final enabledLlmCount = user?.enabledSavedLlmModels.length ?? 0;
+    final enabledTtsCount = voiceState.enabledSavedTtsModels.length;
 
     return Drawer(
       width: MediaQuery.sizeOf(context).width * 0.86,
@@ -480,6 +484,19 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     },
                   ),
                   _DrawerMenuItem(
+                    key: const Key('mobile_drawer_model_hub'),
+                    icon: Icons.hub_rounded,
+                    iconColor: const Color(0xFFEC4899),
+                    title: '模型与语音接口',
+                    subtitle: (enabledLlmCount > 0 || enabledTtsCount > 0)
+                        ? '已启用 $enabledLlmCount 个对话模型 · $enabledTtsCount 个配音模型'
+                        : '配置个人对话 API 与配音大模型 · 多选保存独立开关',
+                    onTap: () {
+                      Navigator.pop(context);
+                      context.push('/model-hub');
+                    },
+                  ),
+                  _DrawerMenuItem(
                     icon: Icons.style_outlined,
                     iconColor: const Color(0xFF2EA8FF),
                     title: '个性装扮中心',
@@ -618,6 +635,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
 
 class _DrawerMenuItem extends StatelessWidget {
   const _DrawerMenuItem({
+    super.key,
     required this.icon,
     required this.iconColor,
     required this.title,

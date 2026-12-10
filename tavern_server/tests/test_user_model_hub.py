@@ -1,0 +1,298 @@
+"""墨屿酒馆 · 个人模型与语音接口中心（多选勾选保存 / 独立启用关闭 / 删除 / 多 Key 混存切换）测试。"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import tempfile
+import uuid
+
+if "DATABASE_URL" not in os.environ:
+    _tmp_dir = tempfile.mkdtemp(prefix="moyu_tavern_model_hub_test_")
+    os.environ["DATABASE_URL"] = f"sqlite:///{(Path(_tmp_dir) / 'test.db').as_posix()}"
+    os.environ["UPLOAD_DIR"] = str(Path(_tmp_dir) / "uploads")
+    os.environ["JWT_SECRET"] = "moyu-unit-test-only-signing-secret-2026"
+
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+
+from app.api import tts_routes  # noqa: E402
+from app.core.database import Base, SessionLocal, engine, run_lightweight_migrations  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models.entities import SiteSetting, User  # noqa: E402
+from app.services.seed_data import seed_defaults_if_empty  # noqa: E402
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _ensure_db():
+    Base.metadata.create_all(bind=engine)
+    run_lightweight_migrations()
+    db = SessionLocal()
+    try:
+        seed_defaults_if_empty(db)
+    finally:
+        db.close()
+
+
+async def _register_test_user(client: httpx.AsyncClient) -> tuple[str, dict[str, str]]:
+    nonce = uuid.uuid4().hex[:10]
+    email = f"hub_{nonce}@example.com"
+    resp = await client.post(
+        "/api/auth/register",
+        json={
+            "nickname": f"模型旅人{nonce[:4]}",
+            "email": email,
+            "password": "password123",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    return data["user"]["id"], {"Authorization": f"Bearer {data['accessToken']}"}
+
+
+@pytest.mark.asyncio
+async def test_saved_llm_models_batch_toggle_multi_key_and_delete():
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        user_id, headers = await _register_test_user(client)
+
+        # 1. 同一个 Key 下勾选 3 个喜欢的对话模型批量保存（默认全部启用）
+        batch1 = await client.post(
+            "/api/auth/llm-models/batch",
+            headers=headers,
+            json={
+                "baseUrl": "https://api.deepseek.com/v1",
+                "apiKey": "sk-deepseek-key-11112222",
+                "models": [
+                    {"id": "deepseek-chat", "contextTokens": 131072},
+                    {"id": "deepseek-reasoner", "contextTokens": 131072},
+                    {"id": "deepseek-v3-pro", "contextTokens": 262144},
+                ],
+                "activateFirst": True,
+            },
+        )
+        assert batch1.status_code == 200, batch1.text
+        b1 = batch1.json()
+        assert b1["addedCount"] == 3
+        user1 = b1["user"]
+        saved1 = user1["savedLlmModels"]
+        assert len(saved1) == 3
+        assert all(item["enabled"] is True for item in saved1)
+        assert user1["customLlmModel"] == "deepseek-chat"
+        assert user1["availableLlmModels"] == [
+            "deepseek-chat",
+            "deepseek-reasoner",
+            "deepseek-v3-pro",
+        ]
+        # 返回结果绝不泄露完整明文 Key
+        assert all("sk-deepseek-key-11112222" not in str(item) for item in saved1)
+        assert saved1[0]["apiKeyMasked"] == "sk-d…2222"
+
+        id_chat = saved1[0]["id"]
+        id_reasoner = saved1[1]["id"]
+        id_pro = saved1[2]["id"]
+
+        # 2. 单独关闭第 2 个模型（deepseek-reasoner）-> 从可用清单隐藏，但记录保留且 enabled=False
+        off_res = await client.patch(
+            f"/api/auth/llm-models/{id_reasoner}",
+            headers=headers,
+            json={"enabled": False},
+        )
+        assert off_res.status_code == 200, off_res.text
+        u_off = off_res.json()["user"]
+        assert u_off["availableLlmModels"] == ["deepseek-chat", "deepseek-v3-pro"]
+        target_reasoner = next(x for x in u_off["savedLlmModels"] if x["id"] == id_reasoner)
+        assert target_reasoner["enabled"] is False
+        assert target_reasoner["isActive"] is False
+
+        # 3. 追加第 2 套完全不同的 Key + Base URL 下的 1 个模型，并验证多 Key 混存切换生效
+        batch2 = await client.post(
+            "/api/auth/llm-models/batch",
+            headers=headers,
+            json={
+                "baseUrl": "https://relay.example.com/v1",
+                "apiKey": "sk-relay-second-99998888",
+                "models": [
+                    {"id": "claude-sonnet-4-5", "contextTokens": 200000},
+                ],
+                "activateFirst": False,
+            },
+        )
+        assert batch2.status_code == 200, batch2.text
+        u_b2 = batch2.json()["user"]
+        assert len(u_b2["savedLlmModels"]) == 4
+        claude_item = next(
+            x for x in u_b2["savedLlmModels"] if x["model"] == "claude-sonnet-4-5"
+        )
+        id_claude = claude_item["id"]
+
+        # 一键激活第 2 套 Key 的 claude-sonnet-4-5，验证底层 User.custom_llm_* 切换为第 2 套 Key
+        act_res = await client.patch(
+            f"/api/auth/llm-models/{id_claude}",
+            headers=headers,
+            json={"activate": True},
+        )
+        assert act_res.status_code == 200, act_res.text
+        u_act = act_res.json()["user"]
+        assert u_act["customLlmModel"] == "claude-sonnet-4-5"
+        assert u_act["customLlmBaseUrl"] == "https://relay.example.com/v1"
+        db = SessionLocal()
+        try:
+            db_user = db.get(User, user_id)
+            assert db_user is not None
+            assert db_user.custom_llm_api_key == "sk-relay-second-99998888"
+            assert db_user.custom_llm_base_url == "https://relay.example.com/v1"
+            assert db_user.custom_llm_model == "claude-sonnet-4-5"
+        finally:
+            db.close()
+
+        # 4. 删除当前激活的 claude-sonnet-4-5 -> 自动顺延回到已启用的 deepseek-chat 并恢复对应 Key
+        del_res = await client.delete(
+            f"/api/auth/llm-models/{id_claude}",
+            headers=headers,
+        )
+        assert del_res.status_code == 200, del_res.text
+        u_del = del_res.json()["user"]
+        assert len(u_del["savedLlmModels"]) == 3
+        assert u_del["customLlmModel"] == "deepseek-chat"
+        db = SessionLocal()
+        try:
+            db_user = db.get(User, user_id)
+            assert db_user is not None
+            assert db_user.custom_llm_api_key == "sk-deepseek-key-11112222"
+        finally:
+            db.close()
+
+        # 5. 将剩余启用的两条全部关闭 -> 清空激活模型，避免误发请求
+        for mid in (id_chat, id_pro):
+            r = await client.patch(
+                f"/api/auth/llm-models/{mid}",
+                headers=headers,
+                json={"enabled": False},
+            )
+            assert r.status_code == 200, r.text
+        me = (await client.get("/api/auth/me", headers=headers)).json()["user"]
+        assert me["availableLlmModels"] == []
+        assert me["customLlmModel"] == ""
+        assert me["activeSavedLlmId"] == ""
+
+
+@pytest.mark.asyncio
+async def test_saved_tts_models_query_batch_toggle_and_fallback(monkeypatch):
+    # 清理官方站点 TTS 配置以确保全关回退测试稳定指向 edge，结束后恢复
+    db = SessionLocal()
+    prev_val = None
+    had_prev = False
+    try:
+        row = db.query(SiteSetting).filter(SiteSetting.key == "official_tts_config").first()
+        if row is not None:
+            had_prev = True
+            prev_val = row.value
+            db.delete(row)
+            db.commit()
+    finally:
+        db.close()
+
+    async def fake_query_upstream(base_url: str, api_key: str, require_non_empty: bool = False):
+        return {
+            "baseUrl": base_url.rstrip("/"),
+            "models": [
+                {"id": "gpt-4o"},
+                {"id": "gpt-4o-mini-tts"},
+                {"id": "tts-1-hd"},
+            ],
+        }
+
+    monkeypatch.setattr(tts_routes, "query_upstream_models", fake_query_upstream)
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            _, headers = await _register_test_user(client)
+
+            # 1. 查询上游配音模型：TTS 模型应标为 recommended=True 且自动置顶
+            q_res = await client.post(
+                "/api/tts/user-models/query",
+                headers=headers,
+                json={
+                    "provider": "openai",
+                    "baseUrl": "https://tts-relay.example.com/v1",
+                    "apiKey": "sk-tts-secret-55556666",
+                },
+            )
+            assert q_res.status_code == 200, q_res.text
+            q_models = q_res.json()["models"]
+            assert q_models[0]["recommended"] is True
+            assert q_models[0]["id"] in ("gpt-4o-mini-tts", "tts-1-hd")
+
+            # 2. 勾选保存其中 2 个配音模型 -> 默认全部启用，第 1 个立即成为生效配音引擎
+            b_res = await client.post(
+                "/api/tts/user-models/batch",
+                headers=headers,
+                json={
+                    "provider": "openai",
+                    "baseUrl": "https://tts-relay.example.com/v1",
+                    "apiKey": "sk-tts-secret-55556666",
+                    "defaultVoice": "nova",
+                    "fallbackToEdge": True,
+                    "models": [
+                        {"id": "gpt-4o-mini-tts", "label": "GPT-4o Mini TTS"},
+                        {"id": "tts-1-hd", "label": "TTS-1 HD"},
+                    ],
+                    "activateFirst": True,
+                },
+            )
+            assert b_res.status_code == 200, b_res.text
+            b_data = b_res.json()
+            assert b_data["addedCount"] == 2
+            assert b_data["activeProvider"] == "openai"
+            assert b_data["activeModel"] == "gpt-4o-mini-tts"
+            assert b_data["configSource"] == "user_custom"
+            saved_tts = b_data["savedTtsModels"]
+            assert len(saved_tts) == 2
+            assert all(x["enabled"] is True for x in saved_tts)
+            assert saved_tts[0]["isActive"] is True
+            assert saved_tts[0]["apiKeyMasked"] == "sk-t…6666"
+
+            id_first = saved_tts[0]["id"]
+            id_second = saved_tts[1]["id"]
+
+            # 3. 激活第 2 个配音模型
+            act = await client.patch(
+                f"/api/tts/user-models/{id_second}",
+                headers=headers,
+                json={"activate": True},
+            )
+            assert act.status_code == 200, act.text
+            assert act.json()["activeModel"] == "tts-1-hd"
+
+            # 4. 全部关闭 -> 自动回退免费微软神经语音（edge），但两条模型记录仍保留方便重新打开
+            for tid in (id_first, id_second):
+                r = await client.patch(
+                    f"/api/tts/user-models/{tid}",
+                    headers=headers,
+                    json={"enabled": False},
+                )
+                assert r.status_code == 200, r.text
+            presets = (await client.get("/api/tts/presets", headers=headers)).json()
+            assert presets["activeProvider"] == "edge"
+            assert presets["configSource"] in ("official", "edge_free")
+            assert len(presets["savedTtsModels"]) == 2
+            assert all(x["enabled"] is False for x in presets["savedTtsModels"])
+
+            # 5. 删除第 1 个配音模型 -> 仅剩第 2 个
+            d_res = await client.delete(
+                f"/api/tts/user-models/{id_first}",
+                headers=headers,
+            )
+            assert d_res.status_code == 200, d_res.text
+            assert len(d_res.json()["savedTtsModels"]) == 1
+            assert d_res.json()["savedTtsModels"][0]["id"] == id_second
+    finally:
+        if had_prev and prev_val is not None:
+            db = SessionLocal()
+            try:
+                db.add(SiteSetting(key="official_tts_config", value=prev_val))
+                db.commit()
+            finally:
+                db.close()

@@ -1,0 +1,2110 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/audio/character_tts_service.dart';
+import '../../../core/layout/tavern_responsive.dart';
+import '../../../core/theme/tavern_theme.dart';
+import '../../auth/presentation/auth_controller.dart';
+
+/// 模型与语音接口中心（独立抽屉页面）
+/// - 将「云端对话大模型密钥接口」与「角色情感配音大模型接口」统一收纳为专属工作台
+/// - 双方均支持输入 Base URL + API Key 查询模型列表，按需多选勾选 1 / 2 / 3 或更多喜欢的模型批量保存
+/// - 每条已保存模型独立成卡展示：默认启用，支持单独启用/关闭开关、一键设为当前使用以及删除
+class ModelHubScreen extends ConsumerStatefulWidget {
+  const ModelHubScreen({
+    super.key,
+    this.initialTab = 0,
+  });
+
+  /// 0 = 云端对话大模型接口，1 = 角色配音大模型接口
+  final int initialTab;
+
+  @override
+  ConsumerState<ModelHubScreen> createState() => _ModelHubScreenState();
+}
+
+class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
+  static const List<({String label, String url})> _llmChannelPresets = [
+    (label: 'DeepSeek', url: 'https://api.deepseek.com/v1'),
+    (label: 'OpenAI', url: 'https://api.openai.com/v1'),
+    (
+      label: 'Gemini 兼容',
+      url: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    ),
+    (label: '硅基流动', url: 'https://api.siliconflow.cn/v1'),
+    (label: 'OpenRouter', url: 'https://openrouter.ai/api/v1'),
+  ];
+
+  static const Map<String, String> _ttsDefaultBaseUrls = {
+    'openai': 'https://api.openai.com/v1',
+    'gemini': 'https://generativelanguage.googleapis.com',
+    'fish': 'https://api.fish.audio',
+  };
+
+  late int _activeTab;
+
+  // ── 对话大模型接口表单与多选状态 ──
+  late final TextEditingController _llmBaseUrlCtrl;
+  late final TextEditingController _llmApiKeyCtrl;
+  final TextEditingController _llmSearchCtrl = TextEditingController();
+  final TextEditingController _llmManualModelCtrl = TextEditingController();
+  bool _llmObscureKey = true;
+  bool _llmQuerying = false;
+  bool _llmSaving = false;
+  String? _llmQueryNotice;
+  List<LlmModelOption> _llmCandidateModels = [];
+  final Set<String> _llmSelectedIds = {};
+
+  // ── 配音大模型接口表单与多选状态 ──
+  String _ttsProvider = 'openai';
+  late final TextEditingController _ttsBaseUrlCtrl;
+  late final TextEditingController _ttsApiKeyCtrl;
+  late final TextEditingController _ttsDefaultVoiceCtrl;
+  final TextEditingController _ttsSearchCtrl = TextEditingController();
+  final TextEditingController _ttsManualModelCtrl = TextEditingController();
+  bool _ttsObscureKey = true;
+  bool _ttsFallbackToEdge = true;
+  bool _ttsQuerying = false;
+  bool _ttsSaving = false;
+  String? _ttsQueryNotice;
+  List<TtsModelQueryOption> _ttsCandidateModels = [];
+  final Set<String> _ttsSelectedIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _activeTab = widget.initialTab == 1 ? 1 : 0;
+
+    final user = ref.read(authControllerProvider).user;
+    final voice = ref.read(characterVoiceProvider);
+
+    _llmBaseUrlCtrl = TextEditingController(
+      text: user?.customLlmBaseUrl.isNotEmpty == true
+          ? user!.customLlmBaseUrl
+          : 'https://api.deepseek.com/v1',
+    );
+    _llmApiKeyCtrl = TextEditingController();
+
+    final savedTtsProvider = voice.userTtsConfig.provider;
+    _ttsProvider = (savedTtsProvider == 'gemini' ||
+            savedTtsProvider == 'openai' ||
+            savedTtsProvider == 'fish')
+        ? savedTtsProvider
+        : 'openai';
+    _ttsBaseUrlCtrl = TextEditingController(
+      text: voice.userTtsConfig.baseUrl.isNotEmpty
+          ? voice.userTtsConfig.baseUrl
+          : (_ttsDefaultBaseUrls[_ttsProvider] ?? 'https://api.openai.com/v1'),
+    );
+    _ttsApiKeyCtrl = TextEditingController();
+    _ttsDefaultVoiceCtrl =
+        TextEditingController(text: voice.userTtsConfig.defaultVoice);
+    _ttsFallbackToEdge = voice.userTtsConfig.fallbackToEdge;
+    _ttsCandidateModels =
+        CharacterVoiceController.suggestedModelsForProvider(_ttsProvider);
+
+    Future.microtask(() async {
+      await ref.read(authControllerProvider.notifier).refreshProfile();
+      await ref.read(characterVoiceProvider.notifier).refreshEngineStatus();
+      if (!mounted) return;
+      final refreshedUser = ref.read(authControllerProvider).user;
+      final refreshedVoice = ref.read(characterVoiceProvider);
+      if (refreshedUser != null &&
+          refreshedUser.customLlmBaseUrl.isNotEmpty &&
+          _llmBaseUrlCtrl.text.trim() == 'https://api.deepseek.com/v1') {
+        _llmBaseUrlCtrl.text = refreshedUser.customLlmBaseUrl;
+      }
+      if (refreshedVoice.userTtsConfig.baseUrl.isNotEmpty &&
+          _ttsApiKeyCtrl.text.isEmpty) {
+        final p = refreshedVoice.userTtsConfig.provider;
+        if (p == 'gemini' || p == 'openai' || p == 'fish') {
+          setState(() {
+            _ttsProvider = p;
+            _ttsBaseUrlCtrl.text = refreshedVoice.userTtsConfig.baseUrl;
+            _ttsDefaultVoiceCtrl.text =
+                refreshedVoice.userTtsConfig.defaultVoice;
+            _ttsFallbackToEdge = refreshedVoice.userTtsConfig.fallbackToEdge;
+            if (_ttsCandidateModels.isEmpty) {
+              _ttsCandidateModels =
+                  CharacterVoiceController.suggestedModelsForProvider(p);
+            }
+          });
+        }
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _llmBaseUrlCtrl.dispose();
+    _llmApiKeyCtrl.dispose();
+    _llmSearchCtrl.dispose();
+    _llmManualModelCtrl.dispose();
+    _ttsBaseUrlCtrl.dispose();
+    _ttsApiKeyCtrl.dispose();
+    _ttsDefaultVoiceCtrl.dispose();
+    _ttsSearchCtrl.dispose();
+    _ttsManualModelCtrl.dispose();
+    super.dispose();
+  }
+
+  static int _guessLlmContextTokens(String modelId) {
+    final m = modelId.toLowerCase();
+    if (m.contains('1m') || m.contains('gemini') || m.contains('gpt-4.1')) {
+      return 1048576;
+    }
+    if (m.contains('512k')) return 524288;
+    if (m.contains('256k')) return 262144;
+    if (m.contains('claude') || m.contains('200k') || m.contains('kimi')) {
+      return 200000;
+    }
+    return 131072;
+  }
+
+  void _showToast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // 对话大模型交互逻辑
+  // ═══════════════════════════════════════════════════════════
+
+  Future<void> _queryLlmModels() async {
+    if (_llmQuerying) return;
+    setState(() {
+      _llmQuerying = true;
+      _llmQueryNotice = null;
+    });
+    final res = await ref
+        .read(authControllerProvider.notifier)
+        .fetchAvailableLlmModels(
+          baseUrl: _llmBaseUrlCtrl.text.trim(),
+          apiKey: _llmApiKeyCtrl.text.trim(),
+        );
+    if (!mounted) return;
+    setState(() {
+      _llmQuerying = false;
+      if (res.error != null) {
+        _llmQueryNotice = res.error;
+      } else {
+        if (res.baseUrl != null && res.baseUrl!.isNotEmpty) {
+          _llmBaseUrlCtrl.text = res.baseUrl!;
+        }
+        _llmCandidateModels = res.models;
+        _llmSelectedIds.clear();
+        _llmQueryNotice = '已查询到 ${res.models.length} 个模型，请勾选想保存的模型（支持多选）';
+      }
+    });
+  }
+
+  void _addManualLlmCandidate() {
+    final raw = _llmManualModelCtrl.text.trim();
+    if (raw.isEmpty) {
+      _showToast('请先输入想添加的对话模型名称（支持逗号或换行分隔多个）');
+      return;
+    }
+    final parts = raw
+        .split(RegExp(r'[,，\n\r]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return;
+
+    setState(() {
+      final existingIds = _llmCandidateModels.map((e) => e.id).toSet();
+      for (final id in parts) {
+        if (!existingIds.contains(id)) {
+          _llmCandidateModels.insert(
+            0,
+            LlmModelOption(id: id, contextTokens: _guessLlmContextTokens(id)),
+          );
+          existingIds.add(id);
+        }
+        _llmSelectedIds.add(id);
+      }
+      _llmManualModelCtrl.clear();
+      _llmQueryNotice = '已加入待选并自动勾选，点击下方按钮即可保存为独立启用模型';
+    });
+  }
+
+  Future<void> _batchSaveSelectedLlmModels() async {
+    if (_llmSaving) return;
+    final selected = _llmCandidateModels
+        .where((m) => _llmSelectedIds.contains(m.id))
+        .toList();
+    if (selected.isEmpty) {
+      _showToast('请先勾选至少 1 个喜欢的对话模型');
+      return;
+    }
+    setState(() => _llmSaving = true);
+    final res = await ref
+        .read(authControllerProvider.notifier)
+        .batchSaveLlmModels(
+          baseUrl: _llmBaseUrlCtrl.text.trim(),
+          apiKey: _llmApiKeyCtrl.text.trim(),
+          models: selected,
+          activateFirst: true,
+        );
+    if (!mounted) return;
+    setState(() => _llmSaving = false);
+    if (res.error != null) {
+      _showToast(res.error!);
+      return;
+    }
+    setState(() {
+      _llmSelectedIds.clear();
+    });
+    final parts = <String>[];
+    if (res.addedCount > 0) parts.add('新增 ${res.addedCount} 个');
+    if (res.updatedCount > 0) parts.add('更新 ${res.updatedCount} 个');
+    _showToast('已保存对话模型（${parts.isEmpty ? '已同步' : parts.join('，')}），默认全部启用');
+  }
+
+  Future<void> _toggleSavedLlmEnabled(
+    SavedLlmModelItem item,
+    bool enabled,
+  ) async {
+    final err = await ref
+        .read(authControllerProvider.notifier)
+        .updateSavedLlmModel(item.id, enabled: enabled);
+    if (!mounted) return;
+    if (err != null) {
+      _showToast(err);
+      return;
+    }
+    _showToast(enabled ? '已启用对话模型：${item.model}' : '已关闭对话模型：${item.model}');
+  }
+
+  Future<void> _activateSavedLlm(SavedLlmModelItem item) async {
+    final err = await ref
+        .read(authControllerProvider.notifier)
+        .updateSavedLlmModel(item.id, activate: true);
+    if (!mounted) return;
+    if (err != null) {
+      _showToast(err);
+      return;
+    }
+    _showToast('已切换当前对话模型为：${item.model}');
+  }
+
+  Future<void> _deleteSavedLlm(SavedLlmModelItem item) async {
+    final err = await ref
+        .read(authControllerProvider.notifier)
+        .deleteSavedLlmModel(item.id);
+    if (!mounted) return;
+    if (err != null) {
+      _showToast(err);
+      return;
+    }
+    _showToast('已删除对话模型：${item.model}');
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // 配音大模型交互逻辑
+  // ═══════════════════════════════════════════════════════════
+
+  void _switchTtsProvider(String nextProvider) {
+    if (_ttsProvider == nextProvider) return;
+    final oldDefault = _ttsDefaultBaseUrls[_ttsProvider] ?? '';
+    setState(() {
+      _ttsProvider = nextProvider;
+      if (_ttsBaseUrlCtrl.text.trim().isEmpty ||
+          _ttsBaseUrlCtrl.text.trim() == oldDefault) {
+        _ttsBaseUrlCtrl.text = _ttsDefaultBaseUrls[nextProvider] ?? '';
+      }
+      _ttsCandidateModels =
+          CharacterVoiceController.suggestedModelsForProvider(nextProvider);
+      _ttsSelectedIds.clear();
+      _ttsQueryNotice = null;
+    });
+  }
+
+  Future<void> _queryTtsModels() async {
+    if (_ttsQuerying) return;
+    setState(() {
+      _ttsQuerying = true;
+      _ttsQueryNotice = null;
+    });
+    final res = await ref
+        .read(characterVoiceProvider.notifier)
+        .queryUserTtsModels(
+          provider: _ttsProvider,
+          baseUrl: _ttsBaseUrlCtrl.text.trim(),
+          apiKey: _ttsApiKeyCtrl.text.trim(),
+        );
+    if (!mounted) return;
+    setState(() {
+      _ttsQuerying = false;
+      if (res.error != null) {
+        _ttsQueryNotice = res.error;
+      } else {
+        if (res.baseUrl != null && res.baseUrl!.isNotEmpty) {
+          _ttsBaseUrlCtrl.text = res.baseUrl!;
+        }
+        _ttsCandidateModels = res.models;
+        _ttsSelectedIds.clear();
+        _ttsQueryNotice =
+            res.notice ?? '已查询到 ${res.models.length} 个配音模型，请勾选想保存的模型';
+      }
+    });
+  }
+
+  void _addManualTtsCandidate() {
+    final raw = _ttsManualModelCtrl.text.trim();
+    if (raw.isEmpty) {
+      _showToast('请先输入想添加的配音模型名称（如 tts-1-hd / gemini-3.8-flash-preview-tts）');
+      return;
+    }
+    final parts = raw
+        .split(RegExp(r'[,，\n\r]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return;
+
+    setState(() {
+      final existingIds = _ttsCandidateModels.map((e) => e.id).toSet();
+      for (final id in parts) {
+        if (!existingIds.contains(id)) {
+          _ttsCandidateModels.insert(
+            0,
+            TtsModelQueryOption(
+              id: id,
+              label: id,
+              recommended: true,
+              defaultVoice: _ttsDefaultVoiceCtrl.text.trim(),
+            ),
+          );
+          existingIds.add(id);
+        }
+        _ttsSelectedIds.add(id);
+      }
+      _ttsManualModelCtrl.clear();
+      _ttsQueryNotice = '已加入待选并自动勾选，点击下方按钮即可保存为独立启用配音模型';
+    });
+  }
+
+  Future<void> _batchSaveSelectedTtsModels() async {
+    if (_ttsSaving) return;
+    final selected = _ttsCandidateModels
+        .where((m) => _ttsSelectedIds.contains(m.id))
+        .toList();
+    if (selected.isEmpty) {
+      _showToast('请先勾选至少 1 个喜欢的配音模型');
+      return;
+    }
+    setState(() => _ttsSaving = true);
+    final res = await ref
+        .read(characterVoiceProvider.notifier)
+        .batchSaveUserTtsModels(
+          provider: _ttsProvider,
+          baseUrl: _ttsBaseUrlCtrl.text.trim(),
+          apiKey: _ttsApiKeyCtrl.text.trim(),
+          defaultVoice: _ttsDefaultVoiceCtrl.text.trim(),
+          fallbackToEdge: _ttsFallbackToEdge,
+          models: selected,
+          activateFirst: true,
+        );
+    if (!mounted) return;
+    setState(() => _ttsSaving = false);
+    if (res.error != null) {
+      _showToast(res.error!);
+      return;
+    }
+    setState(() {
+      _ttsSelectedIds.clear();
+    });
+    final parts = <String>[];
+    if (res.addedCount > 0) parts.add('新增 ${res.addedCount} 个');
+    if (res.updatedCount > 0) parts.add('更新 ${res.updatedCount} 个');
+    _showToast('已保存配音模型（${parts.isEmpty ? '已同步' : parts.join('，')}），默认全部启用');
+  }
+
+  Future<void> _toggleSavedTtsEnabled(
+    SavedTtsModelItem item,
+    bool enabled,
+  ) async {
+    final err = await ref
+        .read(characterVoiceProvider.notifier)
+        .updateSavedTtsModel(item.id, enabled: enabled);
+    if (!mounted) return;
+    if (err != null) {
+      _showToast(err);
+      return;
+    }
+    _showToast(enabled ? '已启用配音模型：${item.model}' : '已关闭配音模型：${item.model}');
+  }
+
+  Future<void> _activateSavedTts(SavedTtsModelItem item) async {
+    final err = await ref
+        .read(characterVoiceProvider.notifier)
+        .updateSavedTtsModel(item.id, activate: true);
+    if (!mounted) return;
+    if (err != null) {
+      _showToast(err);
+      return;
+    }
+    _showToast('已切换当前配音引擎为：${item.model}');
+  }
+
+  Future<void> _deleteSavedTts(SavedTtsModelItem item) async {
+    final err = await ref
+        .read(characterVoiceProvider.notifier)
+        .deleteSavedTtsModel(item.id);
+    if (!mounted) return;
+    if (err != null) {
+      _showToast(err);
+      return;
+    }
+    _showToast('已删除配音模型：${item.model}');
+  }
+
+  Future<void> _auditionSavedTts(SavedTtsModelItem item) async {
+    if (!item.isActive || !item.enabled) {
+      final err = await ref
+          .read(characterVoiceProvider.notifier)
+          .updateSavedTtsModel(item.id, activate: true);
+      if (!mounted) return;
+      if (err != null) {
+        _showToast(err);
+        return;
+      }
+    }
+    final err = await ref.read(characterVoiceProvider.notifier).auditionVoice(
+          voiceConfig: CharacterVoiceConfig(
+            voicePresetId: 'sakura_genki',
+            customVoiceId: item.defaultVoice,
+          ),
+          sampleText: '「欢迎光临墨屿酒馆，现在的声音正由你挑选的配音模型为你倾情演绎哦。」',
+        );
+    if (!mounted) return;
+    if (err != null && err.isNotEmpty) {
+      _showToast(err);
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // 公共视觉组件构建
+  // ═══════════════════════════════════════════════════════════
+
+  Widget _buildTabBar(
+    TavernThemeTokens tokens, {
+    required int llmEnabledCount,
+    required int llmTotalCount,
+    required int ttsEnabledCount,
+    required int ttsTotalCount,
+  }) {
+    Widget buildTabButton({
+      required Key key,
+      required int index,
+      required IconData icon,
+      required String title,
+      required String countLabel,
+    }) {
+      final selected = _activeTab == index;
+      return Expanded(
+        child: Material(
+          color: selected
+              ? tokens.accent.withOpacityCompat(tokens.isDark ? 0.24 : 0.16)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: key,
+            onTap: () => setState(() => _activeTab = index),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: selected
+                      ? tokens.accent.withOpacityCompat(0.65)
+                      : Colors.transparent,
+                ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    icon,
+                    size: 17,
+                    color: selected ? tokens.accent : tokens.secondaryText,
+                  ),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight:
+                            selected ? FontWeight.w800 : FontWeight.w600,
+                        color: selected
+                            ? tokens.primaryText
+                            : tokens.secondaryText,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? tokens.accent.withOpacityCompat(0.22)
+                          : tokens.surfaceGlass.withOpacityCompat(0.75),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      countLabel,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: selected ? tokens.accent : tokens.secondaryText,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: tokens.surfaceElevated.withOpacityCompat(
+          tokens.isDark ? 0.72 : 0.88,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: tokens.glassBorder),
+      ),
+      child: Row(
+        children: [
+          buildTabButton(
+            key: const Key('model_hub_tab_llm'),
+            index: 0,
+            icon: Icons.auto_awesome_rounded,
+            title: '云端对话大模型',
+            countLabel: '$llmEnabledCount/$llmTotalCount',
+          ),
+          const SizedBox(width: 6),
+          buildTabButton(
+            key: const Key('model_hub_tab_tts'),
+            index: 1,
+            icon: Icons.record_voice_over_rounded,
+            title: '角色配音大模型',
+            countLabel: '$ttsEnabledCount/$ttsTotalCount',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSectionPanel(
+    TavernThemeTokens tokens, {
+    required String title,
+    String? subtitle,
+    Widget? trailing,
+    required Widget child,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: tokens.surfaceElevated.withOpacityCompat(
+          tokens.isDark ? 0.78 : 0.92,
+        ),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: tokens.glassBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                    if (subtitle != null && subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (trailing != null) ...[
+                const SizedBox(width: 8),
+                trailing,
+              ],
+            ],
+          ),
+          const SizedBox(height: 14),
+          child,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBadge(
+    TavernThemeTokens tokens,
+    String text, {
+    required Color fg,
+    required Color bg,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          color: fg,
+        ),
+      ),
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // Tab 0：云端对话大模型接口面板
+  // ═══════════════════════════════════════════════════════════
+
+  Widget _buildLlmConnectPanel(
+    TavernThemeTokens tokens,
+    TavernUser? user,
+  ) {
+    final savedModels = user?.savedLlmModels ?? const <SavedLlmModelItem>[];
+    final savedSet = savedModels
+        .map((e) => '${e.baseUrl.toLowerCase()}|${e.model}')
+        .toSet();
+    final currentUrlKey = _llmBaseUrlCtrl.text
+        .trim()
+        .replaceAll(RegExp(r'/+$'), '')
+        .toLowerCase();
+    final q = _llmSearchCtrl.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? _llmCandidateModels
+        : _llmCandidateModels
+            .where((m) => m.id.toLowerCase().contains(q))
+            .toList();
+
+    return _buildSectionPanel(
+      tokens,
+      title: '连接对话 API 密钥并勾选模型',
+      subtitle: '同一 Key 可自由勾选 1、2、3 或多个喜欢的模型一起保存，也支持添加多套不同 Key 的模型',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: _llmChannelPresets.map((preset) {
+              final active =
+                  _llmBaseUrlCtrl.text.trim().toLowerCase() ==
+                  preset.url.toLowerCase();
+              return ActionChip(
+                visualDensity: VisualDensity.compact,
+                label: Text(
+                  preset.label,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    color: active ? tokens.accent : tokens.primaryText,
+                  ),
+                ),
+                side: BorderSide(
+                  color: active
+                      ? tokens.accent.withOpacityCompat(0.75)
+                      : tokens.glassBorder,
+                ),
+                backgroundColor: active
+                    ? tokens.accent.withOpacityCompat(0.14)
+                    : tokens.surfaceGlass.withOpacityCompat(0.5),
+                onPressed: () {
+                  setState(() {
+                    _llmBaseUrlCtrl.text = preset.url;
+                  });
+                },
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('llm_base_url_field'),
+            controller: _llmBaseUrlCtrl,
+            style: TextStyle(fontSize: 13.5, color: tokens.primaryText),
+            decoration: InputDecoration(
+              labelText: 'OpenAI 兼容接口地址 (Base URL)',
+              hintText: '如 https://api.deepseek.com/v1',
+              isDense: true,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const Key('llm_api_key_field'),
+            controller: _llmApiKeyCtrl,
+            obscureText: _llmObscureKey,
+            style: TextStyle(fontSize: 13.5, color: tokens.primaryText),
+            decoration: InputDecoration(
+              labelText: 'API Key（如 sk-...）',
+              hintText: (user?.hasCustomLlm ?? false)
+                  ? '同渠道留空自动复用已保存 Key，换新 Key 直接填写'
+                  : '请输入上游 API Key',
+              isDense: true,
+              suffixIcon: IconButton(
+                tooltip: _llmObscureKey ? '显示密钥' : '隐藏密钥',
+                icon: Icon(
+                  _llmObscureKey
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  size: 18,
+                ),
+                onPressed: () =>
+                    setState(() => _llmObscureKey = !_llmObscureKey),
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 42,
+            child: OutlinedButton.icon(
+              key: const Key('llm_query_btn'),
+              onPressed: _llmQuerying ? null : _queryLlmModels,
+              icon: _llmQuerying
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.manage_search_rounded, size: 18),
+              label: Text(_llmQuerying ? '正在拉取该 Key 下的模型…' : '查询该 Key 下的可用模型'),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('llm_manual_model_field'),
+                  controller: _llmManualModelCtrl,
+                  onSubmitted: (_) => _addManualLlmCandidate(),
+                  style: TextStyle(fontSize: 13, color: tokens.primaryText),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: '手动输入模型名加入勾选（如 deepseek-chat，可逗号分隔）',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                key: const Key('llm_add_manual_btn'),
+                onPressed: _addManualLlmCandidate,
+                child: const Text('加入勾选'),
+              ),
+            ],
+          ),
+          if (_llmQueryNotice != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              decoration: BoxDecoration(
+                color: tokens.accent.withOpacityCompat(0.10),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: tokens.accent.withOpacityCompat(0.28),
+                ),
+              ),
+              child: Text(
+                _llmQueryNotice!,
+                style: TextStyle(fontSize: 12, color: tokens.primaryText),
+              ),
+            ),
+          ],
+          if (_llmCandidateModels.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '勾选要保存的模型（已选 ${_llmSelectedIds.length} 个）',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      for (final m in filtered.take(30)) {
+                        _llmSelectedIds.add(m.id);
+                      }
+                    });
+                  },
+                  child: const Text('勾选当前', style: TextStyle(fontSize: 12)),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: _llmSelectedIds.isEmpty
+                      ? null
+                      : () => setState(() => _llmSelectedIds.clear()),
+                  child: const Text('清空', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+            if (_llmCandidateModels.length > 5) ...[
+              const SizedBox(height: 6),
+              TextField(
+                controller: _llmSearchCtrl,
+                onChanged: (_) => setState(() {}),
+                style: TextStyle(fontSize: 12.5, color: tokens.primaryText),
+                decoration: InputDecoration(
+                  isDense: true,
+                  prefixIcon: const Icon(Icons.search_rounded, size: 17),
+                  hintText: '搜索筛选模型（如 claude / gemini / deepseek / gpt）…',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 280),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: tokens.surfaceGlass.withOpacityCompat(
+                    tokens.isDark ? 0.45 : 0.65,
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: tokens.glassBorder),
+                ),
+                child: filtered.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          '没有匹配「${_llmSearchCtrl.text.trim()}」的模型',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      )
+                    : ListView.separated(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        itemCount: filtered.length,
+                        separatorBuilder: (_, __) => Divider(
+                          height: 1,
+                          color: tokens.glassBorder.withOpacityCompat(0.55),
+                        ),
+                        itemBuilder: (context, index) {
+                          final opt = filtered[index];
+                          final checked = _llmSelectedIds.contains(opt.id);
+                          final alreadySaved = savedSet
+                              .contains('$currentUrlKey|${opt.id}');
+                          return Material(
+                            color: checked
+                                ? tokens.accent.withOpacityCompat(0.10)
+                                : Colors.transparent,
+                            child: InkWell(
+                              onTap: () {
+                                setState(() {
+                                  if (checked) {
+                                    _llmSelectedIds.remove(opt.id);
+                                  } else {
+                                    _llmSelectedIds.add(opt.id);
+                                  }
+                                });
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                child: Row(
+                                  children: [
+                                    SizedBox(
+                                      width: 24,
+                                      height: 24,
+                                      child: Checkbox(
+                                        value: checked,
+                                        materialTapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        onChanged: (v) {
+                                          setState(() {
+                                            if (v == true) {
+                                              _llmSelectedIds.add(opt.id);
+                                            } else {
+                                              _llmSelectedIds.remove(opt.id);
+                                            }
+                                          });
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        opt.id,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: checked
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                          color: tokens.primaryText,
+                                        ),
+                                      ),
+                                    ),
+                                    if (alreadySaved) ...[
+                                      const SizedBox(width: 6),
+                                      _buildBadge(
+                                        tokens,
+                                        '已保存',
+                                        fg: Colors.tealAccent.shade400,
+                                        bg: Colors.teal.withOpacityCompat(0.18),
+                                      ),
+                                    ],
+                                    const SizedBox(width: 6),
+                                    _buildBadge(
+                                      tokens,
+                                      opt.contextBadge,
+                                      fg: tokens.accent,
+                                      bg: tokens.accent.withOpacityCompat(0.14),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 44,
+              child: FilledButton.icon(
+                key: const Key('llm_batch_save_btn'),
+                onPressed: _llmSaving || _llmSelectedIds.isEmpty
+                    ? null
+                    : _batchSaveSelectedLlmModels,
+                icon: _llmSaving
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.playlist_add_check_rounded, size: 19),
+                label: Text(
+                  _llmSelectedIds.isEmpty
+                      ? '请先勾选至少 1 个模型保存'
+                      : '保存已勾选的 ${_llmSelectedIds.length} 个模型（默认启用）',
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSavedLlmListPanel(
+    TavernThemeTokens tokens,
+    TavernUser? user,
+  ) {
+    final savedModels = user?.savedLlmModels ?? const <SavedLlmModelItem>[];
+    final enabledCount = savedModels.where((m) => m.enabled).length;
+
+    return _buildSectionPanel(
+      tokens,
+      title: '我保存的对话大模型（$enabledCount / ${savedModels.length} 启用）',
+      subtitle: '每条模型独立显示且默认启用，可随时切换当前使用、单独关闭或删除；关闭后自动从聊天室模型列表隐藏',
+      child: savedModels.isEmpty
+          ? Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 28),
+              decoration: BoxDecoration(
+                color: tokens.surfaceGlass.withOpacityCompat(0.42),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: tokens.glassBorder.withOpacityCompat(0.75),
+                ),
+              ),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.auto_awesome_outlined,
+                    size: 32,
+                    color: tokens.accent.withOpacityCompat(0.75),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '还没有保存的对话大模型',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    '填写你的 API 接口地址与 Key 后点击「查询该 Key 下的可用模型」，勾选 1~多个喜欢的模型保存即可独立管理。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.5,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : Column(
+              children: savedModels.map((item) {
+                final isCurrentActive =
+                    user?.llmChannelMode != 'official' &&
+                    item.enabled &&
+                    (item.isActive || item.id == user?.activeSavedLlmId);
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _buildSavedLlmCard(
+                    tokens,
+                    item: item,
+                    isCurrentActive: isCurrentActive,
+                  ),
+                );
+              }).toList(),
+            ),
+    );
+  }
+
+  Widget _buildSavedLlmCard(
+    TavernThemeTokens tokens, {
+    required SavedLlmModelItem item,
+    required bool isCurrentActive,
+  }) {
+    final cardBorder = isCurrentActive
+        ? tokens.accent.withOpacityCompat(0.78)
+        : (item.enabled
+            ? tokens.glassBorder
+            : tokens.glassBorder.withOpacityCompat(0.45));
+    final cardBg = isCurrentActive
+        ? tokens.accent.withOpacityCompat(tokens.isDark ? 0.14 : 0.09)
+        : tokens.surfaceGlass.withOpacityCompat(
+            item.enabled
+                ? (tokens.isDark ? 0.56 : 0.78)
+                : (tokens.isDark ? 0.28 : 0.42),
+          );
+
+    return AnimatedOpacity(
+      duration: const Duration(milliseconds: 180),
+      opacity: item.enabled ? 1.0 : 0.68,
+      child: Material(
+        color: cardBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: cardBorder, width: isCurrentActive ? 1.3 : 1),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    isCurrentActive
+                        ? Icons.check_circle_rounded
+                        : (item.enabled
+                            ? Icons.auto_awesome_rounded
+                            : Icons.pause_circle_outline_rounded),
+                    size: 18,
+                    color: isCurrentActive
+                        ? tokens.accent
+                        : (item.enabled
+                            ? tokens.secondaryAccent
+                            : tokens.secondaryText),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      item.model,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildBadge(
+                    tokens,
+                    isCurrentActive
+                        ? '当前使用'
+                        : (item.enabled ? '已启用' : '已关闭'),
+                    fg: isCurrentActive
+                        ? tokens.accent
+                        : (item.enabled
+                            ? Colors.green.shade400
+                            : tokens.secondaryText),
+                    bg: isCurrentActive
+                        ? tokens.accent.withOpacityCompat(0.18)
+                        : (item.enabled
+                            ? Colors.green.withOpacityCompat(0.16)
+                            : tokens.glassBorder.withOpacityCompat(0.35)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    item.hostSummary,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                  if (item.apiKeyMasked.isNotEmpty)
+                    Text(
+                      'Key: ${item.apiKeyMasked}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  _buildBadge(
+                    tokens,
+                    item.contextBadge,
+                    fg: tokens.accent,
+                    bg: tokens.accent.withOpacityCompat(0.12),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: !isCurrentActive
+                          ? OutlinedButton.icon(
+                              key: Key('llm_activate_${item.id}'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
+                                ),
+                              ),
+                              onPressed: () => _activateSavedLlm(item),
+                              icon: const Icon(Icons.bolt_rounded, size: 15),
+                              label: const Text(
+                                '设为当前',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            )
+                          : Text(
+                              '聊天室正在使用',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.accent,
+                              ),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    item.enabled ? '启用' : '关闭',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Switch.adaptive(
+                    key: Key('llm_switch_${item.id}'),
+                    value: item.enabled,
+                    onChanged: (v) => _toggleSavedLlmEnabled(item, v),
+                  ),
+                  IconButton(
+                    key: Key('llm_delete_${item.id}'),
+                    tooltip: '删除此模型',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.delete_outline_rounded,
+                      size: 19,
+                      color: Colors.redAccent.withOpacityCompat(0.85),
+                    ),
+                    onPressed: () => _deleteSavedLlm(item),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // Tab 1：角色配音大模型接口面板
+  // ═══════════════════════════════════════════════════════════
+
+  Widget _buildTtsConnectPanel(
+    TavernThemeTokens tokens,
+    CharacterVoicePlaybackState voice,
+  ) {
+    final savedModels = voice.savedTtsModels;
+    final savedSet = savedModels
+        .map((e) => '${e.provider}|${e.baseUrl.toLowerCase()}|${e.model}')
+        .toSet();
+    final currentUrlKey = _ttsBaseUrlCtrl.text
+        .trim()
+        .replaceAll(RegExp(r'/+$'), '')
+        .toLowerCase();
+    final q = _ttsSearchCtrl.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? _ttsCandidateModels
+        : _ttsCandidateModels
+            .where(
+              (m) =>
+                  m.id.toLowerCase().contains(q) ||
+                  m.label.toLowerCase().contains(q),
+            )
+            .toList();
+
+    return _buildSectionPanel(
+      tokens,
+      title: '连接配音大模型接口并勾选保存',
+      subtitle: '支持 OpenAI 兼容 TTS、Gemini 情感演艺配音与 Fish Audio，一个 Key 可勾选多个配音模型独立保存',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'openai', label: Text('OpenAI 兼容')),
+              ButtonSegment(value: 'gemini', label: Text('Gemini 演艺')),
+              ButtonSegment(value: 'fish', label: Text('Fish Audio')),
+            ],
+            selected: {_ttsProvider},
+            onSelectionChanged: (set) {
+              if (set.isNotEmpty) _switchTtsProvider(set.first);
+            },
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('tts_base_url_field'),
+            controller: _ttsBaseUrlCtrl,
+            style: TextStyle(fontSize: 13.5, color: tokens.primaryText),
+            decoration: InputDecoration(
+              labelText: '配音接口地址 (Base URL)',
+              hintText: _ttsDefaultBaseUrls[_ttsProvider],
+              isDense: true,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const Key('tts_api_key_field'),
+            controller: _ttsApiKeyCtrl,
+            obscureText: _ttsObscureKey,
+            style: TextStyle(fontSize: 13.5, color: tokens.primaryText),
+            decoration: InputDecoration(
+              labelText: '配音 API Key',
+              hintText: voice.userTtsConfig.hasApiKey
+                  ? '同渠道留空自动复用已保存 Key（${voice.userTtsConfig.apiKeyMasked}）'
+                  : '请输入该配音渠道的 API Key',
+              isDense: true,
+              suffixIcon: IconButton(
+                tooltip: _ttsObscureKey ? '显示密钥' : '隐藏密钥',
+                icon: Icon(
+                  _ttsObscureKey
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  size: 18,
+                ),
+                onPressed: () =>
+                    setState(() => _ttsObscureKey = !_ttsObscureKey),
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _ttsDefaultVoiceCtrl,
+            style: TextStyle(fontSize: 13, color: tokens.primaryText),
+            decoration: InputDecoration(
+              labelText: '默认音色 / Reference ID（选填）',
+              hintText: _ttsProvider == 'fish'
+                  ? '如 Fish Audio reference_id（留空按角色声线自动匹配）'
+                  : '如 nova / Aoede / Kore（留空按角色贴脸声线自动映射）',
+              isDense: true,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '上游配音异常时自动回退免费微软神经语音保底',
+                  style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                ),
+              ),
+              Switch.adaptive(
+                value: _ttsFallbackToEdge,
+                onChanged: (v) => setState(() => _ttsFallbackToEdge = v),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 42,
+            child: OutlinedButton.icon(
+              key: const Key('tts_query_btn'),
+              onPressed: _ttsQuerying ? null : _queryTtsModels,
+              icon: _ttsQuerying
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.manage_search_rounded, size: 18),
+              label: Text(
+                _ttsQuerying ? '正在拉取配音模型列表…' : '查询该 Key 下的可用配音模型',
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('tts_manual_model_field'),
+                  controller: _ttsManualModelCtrl,
+                  onSubmitted: (_) => _addManualTtsCandidate(),
+                  style: TextStyle(fontSize: 13, color: tokens.primaryText),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: '手动输入配音模型名加入勾选（如 gpt-4o-mini-tts）',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(
+                key: const Key('tts_add_manual_btn'),
+                onPressed: _addManualTtsCandidate,
+                child: const Text('加入勾选'),
+              ),
+            ],
+          ),
+          if (_ttsQueryNotice != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              decoration: BoxDecoration(
+                color: tokens.accent.withOpacityCompat(0.10),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: tokens.accent.withOpacityCompat(0.28),
+                ),
+              ),
+              child: Text(
+                _ttsQueryNotice!,
+                style: TextStyle(fontSize: 12, color: tokens.primaryText),
+              ),
+            ),
+          ],
+          if (_ttsCandidateModels.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '勾选要保存的配音模型（已选 ${_ttsSelectedIds.length} 个）',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: _ttsSelectedIds.isEmpty
+                      ? null
+                      : () => setState(() => _ttsSelectedIds.clear()),
+                  child: const Text('清空', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+            if (_ttsCandidateModels.length > 5) ...[
+              const SizedBox(height: 6),
+              TextField(
+                controller: _ttsSearchCtrl,
+                onChanged: (_) => setState(() {}),
+                style: TextStyle(fontSize: 12.5, color: tokens.primaryText),
+                decoration: InputDecoration(
+                  isDense: true,
+                  prefixIcon: const Icon(Icons.search_rounded, size: 17),
+                  hintText: '筛选配音模型（如 tts / cosyvoice / gemini / speech）…',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 260),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: tokens.surfaceGlass.withOpacityCompat(
+                    tokens.isDark ? 0.45 : 0.65,
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: tokens.glassBorder),
+                ),
+                child: filtered.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          '没有匹配「${_ttsSearchCtrl.text.trim()}」的配音模型',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      )
+                    : ListView.separated(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        itemCount: filtered.length,
+                        separatorBuilder: (_, __) => Divider(
+                          height: 1,
+                          color: tokens.glassBorder.withOpacityCompat(0.55),
+                        ),
+                        itemBuilder: (context, index) {
+                          final opt = filtered[index];
+                          final checked = _ttsSelectedIds.contains(opt.id);
+                          final alreadySaved = savedSet.contains(
+                            '$_ttsProvider|$currentUrlKey|${opt.id}',
+                          );
+                          return Material(
+                            color: checked
+                                ? tokens.accent.withOpacityCompat(0.10)
+                                : Colors.transparent,
+                            child: InkWell(
+                              onTap: () {
+                                setState(() {
+                                  if (checked) {
+                                    _ttsSelectedIds.remove(opt.id);
+                                  } else {
+                                    _ttsSelectedIds.add(opt.id);
+                                  }
+                                });
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                child: Row(
+                                  children: [
+                                    SizedBox(
+                                      width: 24,
+                                      height: 24,
+                                      child: Checkbox(
+                                        value: checked,
+                                        materialTapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        onChanged: (v) {
+                                          setState(() {
+                                            if (v == true) {
+                                              _ttsSelectedIds.add(opt.id);
+                                            } else {
+                                              _ttsSelectedIds.remove(opt.id);
+                                            }
+                                          });
+                                        },
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            opt.id,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: checked
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                              color: tokens.primaryText,
+                                            ),
+                                          ),
+                                          if (opt.label.isNotEmpty &&
+                                              opt.label != opt.id)
+                                            Text(
+                                              opt.label,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: tokens.secondaryText,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (alreadySaved) ...[
+                                      const SizedBox(width: 6),
+                                      _buildBadge(
+                                        tokens,
+                                        '已保存',
+                                        fg: Colors.tealAccent.shade400,
+                                        bg: Colors.teal.withOpacityCompat(0.18),
+                                      ),
+                                    ] else if (opt.recommended) ...[
+                                      const SizedBox(width: 6),
+                                      _buildBadge(
+                                        tokens,
+                                        '语音推荐',
+                                        fg: tokens.accent,
+                                        bg: tokens.accent
+                                            .withOpacityCompat(0.14),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 44,
+              child: FilledButton.icon(
+                key: const Key('tts_batch_save_btn'),
+                onPressed: _ttsSaving || _ttsSelectedIds.isEmpty
+                    ? null
+                    : _batchSaveSelectedTtsModels,
+                icon: _ttsSaving
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.playlist_add_check_rounded, size: 19),
+                label: Text(
+                  _ttsSelectedIds.isEmpty
+                      ? '请先勾选至少 1 个配音模型保存'
+                      : '保存已勾选的 ${_ttsSelectedIds.length} 个配音模型（默认启用）',
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSavedTtsListPanel(
+    TavernThemeTokens tokens,
+    CharacterVoicePlaybackState voice,
+  ) {
+    final savedModels = voice.savedTtsModels;
+    final enabledCount = savedModels.where((m) => m.enabled).length;
+
+    return _buildSectionPanel(
+      tokens,
+      title: '我保存的配音大模型（$enabledCount / ${savedModels.length} 启用）',
+      subtitle: '每条配音模型独立保存且默认启用，全部关闭时自动回退站长官方或内置免费微软神经语音',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: tokens.accent.withOpacityCompat(0.11),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: tokens.accent.withOpacityCompat(0.32),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.graphic_eq_rounded,
+                  size: 17,
+                  color: tokens.accent,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '当前实际发声引擎：${voice.activeEngineDisplayName}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (savedModels.isEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 26),
+              decoration: BoxDecoration(
+                color: tokens.surfaceGlass.withOpacityCompat(0.42),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: tokens.glassBorder.withOpacityCompat(0.75),
+                ),
+              ),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.record_voice_over_outlined,
+                    size: 32,
+                    color: tokens.accent.withOpacityCompat(0.75),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '尚未保存个人私有配音模型',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    '默认已为你开启站长官方 / 内置免费微软神经语音。若想使用自己的 OpenAI TTS、Gemini 演艺配音或 Fish Audio，可在左侧查询并勾选保存。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.5,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            ...savedModels.map(
+              (item) => Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _buildSavedTtsCard(
+                  tokens,
+                  item: item,
+                  isCurrentActive:
+                      item.enabled &&
+                      (item.isActive || item.id == voice.activeTtsModelId),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSavedTtsCard(
+    TavernThemeTokens tokens, {
+    required SavedTtsModelItem item,
+    required bool isCurrentActive,
+  }) {
+    final cardBorder = isCurrentActive
+        ? tokens.accent.withOpacityCompat(0.78)
+        : (item.enabled
+            ? tokens.glassBorder
+            : tokens.glassBorder.withOpacityCompat(0.45));
+    final cardBg = isCurrentActive
+        ? tokens.accent.withOpacityCompat(tokens.isDark ? 0.14 : 0.09)
+        : tokens.surfaceGlass.withOpacityCompat(
+            item.enabled
+                ? (tokens.isDark ? 0.56 : 0.78)
+                : (tokens.isDark ? 0.28 : 0.42),
+          );
+
+    return AnimatedOpacity(
+      duration: const Duration(milliseconds: 180),
+      opacity: item.enabled ? 1.0 : 0.68,
+      child: Material(
+        color: cardBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: cardBorder, width: isCurrentActive ? 1.3 : 1),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    isCurrentActive
+                        ? Icons.record_voice_over_rounded
+                        : (item.enabled
+                            ? Icons.graphic_eq_rounded
+                            : Icons.voice_over_off_outlined),
+                    size: 18,
+                    color: isCurrentActive
+                        ? tokens.accent
+                        : (item.enabled
+                            ? tokens.secondaryAccent
+                            : tokens.secondaryText),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      item.model,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildBadge(
+                    tokens,
+                    isCurrentActive
+                        ? '当前使用'
+                        : (item.enabled ? '已启用' : '已关闭'),
+                    fg: isCurrentActive
+                        ? tokens.accent
+                        : (item.enabled
+                            ? Colors.green.shade400
+                            : tokens.secondaryText),
+                    bg: isCurrentActive
+                        ? tokens.accent.withOpacityCompat(0.18)
+                        : (item.enabled
+                            ? Colors.green.withOpacityCompat(0.16)
+                            : tokens.glassBorder.withOpacityCompat(0.35)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _buildBadge(
+                    tokens,
+                    item.providerDisplayName,
+                    fg: tokens.accent,
+                    bg: tokens.accent.withOpacityCompat(0.12),
+                  ),
+                  Text(
+                    item.hostSummary,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                  if (item.apiKeyMasked.isNotEmpty)
+                    Text(
+                      'Key: ${item.apiKeyMasked}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  if (item.defaultVoice.isNotEmpty)
+                    Text(
+                      '默认音色: ${item.defaultVoice}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: !isCurrentActive
+                          ? OutlinedButton.icon(
+                              key: Key('tts_activate_${item.id}'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
+                                ),
+                              ),
+                              onPressed: () => _activateSavedTts(item),
+                              icon: const Icon(Icons.bolt_rounded, size: 15),
+                              label: const Text(
+                                '设为当前',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            )
+                          : Text(
+                              '当前配音生效中',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.accent,
+                              ),
+                            ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '试听该配音引擎',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.play_circle_outline_rounded,
+                      size: 19,
+                      color: tokens.accent,
+                    ),
+                    onPressed: () => _auditionSavedTts(item),
+                  ),
+                  Text(
+                    item.enabled ? '启用' : '关闭',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Switch.adaptive(
+                    key: Key('tts_switch_${item.id}'),
+                    value: item.enabled,
+                    onChanged: (v) => _toggleSavedTtsEnabled(item, v),
+                  ),
+                  IconButton(
+                    key: Key('tts_delete_${item.id}'),
+                    tooltip: '删除此配音模型',
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.delete_outline_rounded,
+                      size: 19,
+                      color: Colors.redAccent.withOpacityCompat(0.85),
+                    ),
+                    onPressed: () => _deleteSavedTts(item),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildGuestNoticeBanner(TavernThemeTokens tokens) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: tokens.accent.withOpacityCompat(0.11),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: tokens.accent.withOpacityCompat(0.32)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.cloud_off_rounded, size: 17, color: tokens.accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '当前为游客本地体验模式，所保存的模型仅在本次会话生效；登录正式账号后所有模型与密钥将加密同步到云端，多端漫游共用。',
+              style: TextStyle(
+                fontSize: 12,
+                color: tokens.primaryText,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final desktop = isDesktopTavernLayout(context);
+    final user = ref.watch(authControllerProvider).user;
+    final voice = ref.watch(characterVoiceProvider);
+
+    final llmTotal = user?.savedLlmModels.length ?? 0;
+    final llmEnabled = user?.enabledSavedLlmModels.length ?? 0;
+    final ttsTotal = voice.savedTtsModels.length;
+    final ttsEnabled = voice.enabledSavedTtsModels.length;
+
+    final tabBar = _buildTabBar(
+      tokens,
+      llmEnabledCount: llmEnabled,
+      llmTotalCount: llmTotal,
+      ttsEnabledCount: ttsEnabled,
+      ttsTotalCount: ttsTotal,
+    );
+
+    final leftPanel = _activeTab == 0
+        ? _buildLlmConnectPanel(tokens, user)
+        : _buildTtsConnectPanel(tokens, voice);
+    final rightPanel = _activeTab == 0
+        ? _buildSavedLlmListPanel(tokens, user)
+        : _buildSavedTtsListPanel(tokens, voice);
+
+    final bodyContent = SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        desktop ? 22 : 14,
+        desktop ? 16 : 12,
+        desktop ? 22 : 14,
+        28,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          tabBar,
+          if (user == null || user.isGuest) ...[
+            const SizedBox(height: 12),
+            _buildGuestNoticeBanner(tokens),
+          ],
+          const SizedBox(height: 14),
+          if (desktop)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(flex: 5, child: leftPanel),
+                const SizedBox(width: 16),
+                Expanded(flex: 6, child: rightPanel),
+              ],
+            )
+          else ...[
+            leftPanel,
+            const SizedBox(height: 14),
+            rightPanel,
+          ],
+        ],
+      ),
+    );
+
+    if (desktop) {
+      return Scaffold(
+        backgroundColor: tokens.scaffoldBg,
+        body: DesktopPageStageWrapper(
+          maxWidth: 1240,
+          stageKey: const Key('desktop_model_hub_stage'),
+          title: '模型与语音接口',
+          subtitle: '对话大模型 API 密钥与角色配音模型独立管理 · 多选勾选保存 · 单条启停与删除',
+          glyph: TavernVectorGlyph.modelHub,
+          child: bodyContent,
+        ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: tokens.scaffoldBg,
+      appBar: AppBar(
+        backgroundColor: tokens.scaffoldBg,
+        foregroundColor: tokens.primaryText,
+        title: const Text(
+          '模型与语音接口',
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+        ),
+      ),
+      body: bodyContent,
+    );
+  }
+}

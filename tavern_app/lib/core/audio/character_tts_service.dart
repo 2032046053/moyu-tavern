@@ -314,6 +314,124 @@ class UserTtsConfigSummary {
   }
 }
 
+/// 查询上游配音接口后返回的可勾选配音模型候选项
+@immutable
+class TtsModelQueryOption {
+  const TtsModelQueryOption({
+    required this.id,
+    this.label = '',
+    this.recommended = false,
+    this.defaultVoice = '',
+  });
+
+  final String id;
+  final String label;
+  final bool recommended;
+  final String defaultVoice;
+
+  String get displayLabel => label.trim().isEmpty ? id : label.trim();
+
+  factory TtsModelQueryOption.fromJson(Map<String, dynamic> j) {
+    final id = (j['id'] ?? '').toString().trim();
+    return TtsModelQueryOption(
+      id: id,
+      label: (j['label'] ?? id).toString().trim(),
+      recommended: j['recommended'] == true,
+      defaultVoice: (j['defaultVoice'] ?? '').toString().trim(),
+    );
+  }
+}
+
+/// 玩家已保存的个人配音大模型条目（支持独立启用/关闭、一键切换与删除）
+@immutable
+class SavedTtsModelItem {
+  const SavedTtsModelItem({
+    required this.id,
+    required this.label,
+    required this.provider,
+    required this.baseUrl,
+    required this.model,
+    this.defaultVoice = '',
+    this.fallbackToEdge = true,
+    this.hasApiKey = false,
+    this.apiKeyMasked = '',
+    this.enabled = true,
+    this.isActive = false,
+  });
+
+  final String id;
+  final String label;
+  final String provider;
+  final String baseUrl;
+  final String model;
+  final String defaultVoice;
+  final bool fallbackToEdge;
+  final bool hasApiKey;
+  final String apiKeyMasked;
+  final bool enabled;
+  final bool isActive;
+
+  String get providerDisplayName => switch (provider) {
+        'gemini' => 'Gemini 情感配音',
+        'openai' => 'OpenAI 兼容 TTS',
+        'fish' => 'Fish Audio 声优',
+        _ => '微软神经语音',
+      };
+
+  String get hostSummary {
+    final clean = baseUrl.trim();
+    if (clean.isEmpty) return providerDisplayName;
+    final uri = Uri.tryParse(clean);
+    if (uri != null && uri.host.isNotEmpty) return uri.host;
+    return clean;
+  }
+
+  factory SavedTtsModelItem.fromJson(Map<String, dynamic> j) {
+    final model = (j['model'] ?? '').toString().trim();
+    final label = (j['label'] ?? model).toString().trim();
+    return SavedTtsModelItem(
+      id: (j['id'] ?? '').toString().trim(),
+      label: label.isEmpty ? model : label,
+      provider: (j['provider'] ?? 'openai').toString().trim().toLowerCase(),
+      baseUrl: (j['baseUrl'] ?? '').toString().trim(),
+      model: model,
+      defaultVoice: (j['defaultVoice'] ?? '').toString().trim(),
+      fallbackToEdge: j['fallbackToEdge'] != false,
+      hasApiKey: j['hasApiKey'] == true,
+      apiKeyMasked: (j['apiKeyMasked'] ?? '').toString().trim(),
+      enabled: j['enabled'] != false,
+      isActive: j['isActive'] == true,
+    );
+  }
+
+  SavedTtsModelItem copyWith({
+    String? label,
+    String? provider,
+    String? baseUrl,
+    String? model,
+    String? defaultVoice,
+    bool? fallbackToEdge,
+    bool? hasApiKey,
+    String? apiKeyMasked,
+    bool? enabled,
+    bool? isActive,
+  }) {
+    return SavedTtsModelItem(
+      id: id,
+      label: label ?? this.label,
+      provider: provider ?? this.provider,
+      baseUrl: baseUrl ?? this.baseUrl,
+      model: model ?? this.model,
+      defaultVoice: defaultVoice ?? this.defaultVoice,
+      fallbackToEdge: fallbackToEdge ?? this.fallbackToEdge,
+      hasApiKey: hasApiKey ?? this.hasApiKey,
+      apiKeyMasked: apiKeyMasked ?? this.apiKeyMasked,
+      enabled: enabled ?? this.enabled,
+      isActive: isActive ?? this.isActive,
+    );
+  }
+}
+
 /// 全局角色有声演绎播放与配置状态
 @immutable
 class CharacterVoicePlaybackState {
@@ -332,8 +450,12 @@ class CharacterVoicePlaybackState {
     this.preferredReadMode = VoiceReadMode.dialogueOnly,
     this.presets = VoicePresetOption.defaults,
     this.activeEngineProvider = 'edge',
+    this.activeEngineModel = 'edge-neural',
+    this.configSource = 'edge',
     this.officialEngineProvider = 'edge',
     this.userTtsConfig = const UserTtsConfigSummary(),
+    this.savedTtsModels = const [],
+    this.activeTtsModelId = '',
   });
 
   final String? activeMessageId;
@@ -350,8 +472,24 @@ class CharacterVoicePlaybackState {
   final VoiceReadMode preferredReadMode;
   final List<VoicePresetOption> presets;
   final String activeEngineProvider;
+  final String activeEngineModel;
+  final String configSource;
   final String officialEngineProvider;
   final UserTtsConfigSummary userTtsConfig;
+  final List<SavedTtsModelItem> savedTtsModels;
+  final String activeTtsModelId;
+
+  List<SavedTtsModelItem> get enabledSavedTtsModels =>
+      savedTtsModels.where((m) => m.enabled).toList(growable: false);
+
+  SavedTtsModelItem? get activeSavedTtsModel {
+    for (final m in savedTtsModels) {
+      if (m.enabled && (m.isActive || m.id == activeTtsModelId)) {
+        return m;
+      }
+    }
+    return null;
+  }
 
   bool isBusyFor(String messageId) =>
       activeMessageId == messageId && (isSynthesizing || isPlaying);
@@ -362,12 +500,18 @@ class CharacterVoicePlaybackState {
   bool isSynthesizingMessage(String messageId) =>
       activeMessageId == messageId && isSynthesizing;
 
-  String get activeEngineDisplayName => switch (activeEngineProvider) {
-        'gemini' => 'Gemini 3.8 情感演艺 TTS',
-        'openai' => '云端情感 TTS（OpenAI 兼容）',
-        'fish' => 'Fish Audio 二次元声优',
-        _ => '内置微软神经语音（免费开箱）',
-      };
+  String get activeEngineDisplayName {
+    final activeSaved = activeSavedTtsModel;
+    if (activeSaved != null) {
+      return '个人配音 · ${activeSaved.model}';
+    }
+    return switch (activeEngineProvider) {
+      'gemini' => 'Gemini 3.8 情感演艺 TTS',
+      'openai' => '云端情感 TTS（OpenAI 兼容）',
+      'fish' => 'Fish Audio 二次元声优',
+      _ => '内置微软神经语音（免费开箱）',
+    };
+  }
 
   CharacterVoicePlaybackState copyWith({
     String? activeMessageId,
@@ -385,8 +529,12 @@ class CharacterVoicePlaybackState {
     VoiceReadMode? preferredReadMode,
     List<VoicePresetOption>? presets,
     String? activeEngineProvider,
+    String? activeEngineModel,
+    String? configSource,
     String? officialEngineProvider,
     UserTtsConfigSummary? userTtsConfig,
+    List<SavedTtsModelItem>? savedTtsModels,
+    String? activeTtsModelId,
   }) {
     return CharacterVoicePlaybackState(
       activeMessageId: clearActiveMessage
@@ -407,9 +555,13 @@ class CharacterVoicePlaybackState {
       preferredReadMode: preferredReadMode ?? this.preferredReadMode,
       presets: presets ?? this.presets,
       activeEngineProvider: activeEngineProvider ?? this.activeEngineProvider,
+      activeEngineModel: activeEngineModel ?? this.activeEngineModel,
+      configSource: configSource ?? this.configSource,
       officialEngineProvider:
           officialEngineProvider ?? this.officialEngineProvider,
       userTtsConfig: userTtsConfig ?? this.userTtsConfig,
+      savedTtsModels: savedTtsModels ?? this.savedTtsModels,
+      activeTtsModelId: activeTtsModelId ?? this.activeTtsModelId,
     );
   }
 }
@@ -462,32 +614,428 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
     } catch (_) {}
   }
 
-  /// 从服务器同步 10 套声线原型列表与当前有效 TTS 引擎状态
+  void _applyServerStatusPayload(Map<String, dynamic> res) {
+    if (_disposed) return;
+    final rawPresets = res['presets'];
+    final parsedPresets = rawPresets is List && rawPresets.isNotEmpty
+        ? rawPresets
+            .whereType<Map<String, dynamic>>()
+            .map(VoicePresetOption.fromJson)
+            .toList()
+        : state.presets;
+    final rawUserCfg = res['userConfig'] is Map<String, dynamic>
+        ? res['userConfig'] as Map<String, dynamic>
+        : null;
+    final rawSaved = res['savedTtsModels'];
+    final parsedSaved = rawSaved is List
+        ? rawSaved
+            .whereType<Map<String, dynamic>>()
+            .map(SavedTtsModelItem.fromJson)
+            .where((e) => e.id.isNotEmpty && e.model.isNotEmpty)
+            .toList()
+        : state.savedTtsModels;
+    state = state.copyWith(
+      presets: parsedPresets,
+      activeEngineProvider:
+          (res['activeProvider'] ?? state.activeEngineProvider).toString(),
+      activeEngineModel:
+          (res['activeModel'] ?? state.activeEngineModel).toString(),
+      configSource: (res['configSource'] ?? state.configSource).toString(),
+      officialEngineProvider:
+          (res['officialProvider'] ?? state.officialEngineProvider).toString(),
+      userTtsConfig: rawUserCfg != null
+          ? UserTtsConfigSummary.fromJson(rawUserCfg)
+          : state.userTtsConfig,
+      savedTtsModels: parsedSaved,
+      activeTtsModelId:
+          (res['activeTtsModelId'] ?? state.activeTtsModelId).toString().trim(),
+    );
+  }
+
+  static List<TtsModelQueryOption> suggestedModelsForProvider(String provider) {
+    return switch (provider.trim().toLowerCase()) {
+      'gemini' => const [
+          TtsModelQueryOption(
+            id: 'gemini-3.8-flash-preview-tts',
+            label: 'Gemini 3.8 Flash 情感演艺配音（推荐）',
+            recommended: true,
+            defaultVoice: 'Aoede',
+          ),
+          TtsModelQueryOption(
+            id: 'gemini-3.8-pro-preview-tts',
+            label: 'Gemini 3.8 Pro 电影级配音',
+            recommended: true,
+            defaultVoice: 'Kore',
+          ),
+          TtsModelQueryOption(
+            id: 'gemini-2.5-flash-preview-tts',
+            label: 'Gemini 2.5 Flash 情感配音',
+            recommended: true,
+            defaultVoice: 'Aoede',
+          ),
+        ],
+      'fish' => const [
+          TtsModelQueryOption(
+            id: 'speech-1.6',
+            label: 'Fish Audio Speech 1.6（二次元声优）',
+            recommended: true,
+          ),
+          TtsModelQueryOption(
+            id: 'speech-1.5',
+            label: 'Fish Audio Speech 1.5',
+            recommended: true,
+          ),
+          TtsModelQueryOption(
+            id: 's1',
+            label: 'Fish Audio S1 旗舰情感模型',
+            recommended: true,
+          ),
+        ],
+      _ => const [
+          TtsModelQueryOption(
+            id: 'gpt-4o-mini-tts',
+            label: 'GPT-4o Mini TTS（情感指令演艺）',
+            recommended: true,
+            defaultVoice: 'nova',
+          ),
+          TtsModelQueryOption(
+            id: 'tts-1-hd',
+            label: 'OpenAI TTS-1 HD 高清人声',
+            recommended: true,
+            defaultVoice: 'shimmer',
+          ),
+          TtsModelQueryOption(
+            id: 'tts-1',
+            label: 'OpenAI TTS-1 极速流式',
+            recommended: true,
+            defaultVoice: 'alloy',
+          ),
+          TtsModelQueryOption(
+            id: 'FunAudioLLM/CosyVoice2-0.5B',
+            label: 'SiliconFlow CosyVoice2 二次元人声',
+            recommended: true,
+          ),
+        ],
+    };
+  }
+
+  static String _maskKeyLocal(String raw) {
+    final k = raw.trim();
+    if (k.length >= 10) return '${k.substring(0, 4)}…${k.substring(k.length - 4)}';
+    return k.isEmpty ? '' : '已配置';
+  }
+
+  void _reconcileLocalSavedTts(
+    List<SavedTtsModelItem> nextList, {
+    String? preferredActiveId,
+  }) {
+    final enabledList = nextList.where((m) => m.enabled).toList();
+    SavedTtsModelItem? active;
+    final targetId = preferredActiveId ?? state.activeTtsModelId;
+    for (final m in enabledList) {
+      if (m.id == targetId) {
+        active = m;
+        break;
+      }
+    }
+    active ??= enabledList.isNotEmpty ? enabledList.first : null;
+    final normalized = nextList
+        .map(
+          (m) => m.copyWith(
+            isActive: active != null && m.enabled && m.id == active.id,
+          ),
+        )
+        .toList();
+    state = state.copyWith(
+      savedTtsModels: normalized,
+      activeTtsModelId: active?.id ?? '',
+      activeEngineProvider: active?.provider ?? state.officialEngineProvider,
+      activeEngineModel: active?.model ?? 'edge-neural',
+      configSource: active != null ? 'user_custom' : 'edge_free',
+      userTtsConfig: active != null
+          ? UserTtsConfigSummary(
+              enabled: true,
+              provider: active.provider,
+              baseUrl: active.baseUrl,
+              model: active.model,
+              defaultVoice: active.defaultVoice,
+              fallbackToEdge: active.fallbackToEdge,
+              hasApiKey: active.hasApiKey,
+              apiKeyMasked: active.apiKeyMasked,
+            )
+          : const UserTtsConfigSummary(),
+    );
+  }
+
+  /// 从服务器同步 10 套声线原型列表、当前有效 TTS 引擎状态与用户已保存的配音模型库
   Future<void> refreshEngineStatus() async {
     if (!TavernApiClient.instance.hasToken) return;
     try {
       final res = await TavernApiClient.instance.getJson('/api/tts/presets');
-      final rawPresets = res['presets'];
-      final parsedPresets = rawPresets is List && rawPresets.isNotEmpty
-          ? rawPresets
-              .whereType<Map<String, dynamic>>()
-              .map(VoicePresetOption.fromJson)
-              .toList()
-          : VoicePresetOption.defaults;
-      final rawUserCfg = res['userConfig'] is Map<String, dynamic>
-          ? res['userConfig'] as Map<String, dynamic>
-          : null;
-      if (_disposed) return;
-      state = state.copyWith(
-        presets: parsedPresets,
-        activeEngineProvider: (res['activeProvider'] ?? 'edge').toString(),
-        officialEngineProvider: (res['officialProvider'] ?? 'edge').toString(),
-        userTtsConfig: UserTtsConfigSummary.fromJson(rawUserCfg),
-      );
+      _applyServerStatusPayload(res);
     } catch (_) {}
   }
 
-  /// 保存用户个人私有 TTS 渠道配置
+  /// 查询某个配音接口地址 + API Key 下可勾选保存的配音模型列表
+  Future<
+      ({
+        List<TtsModelQueryOption> models,
+        String? baseUrl,
+        String? notice,
+        String? error,
+      })> queryUserTtsModels({
+    required String provider,
+    required String baseUrl,
+    required String apiKey,
+  }) async {
+    final cleanProvider = provider.trim().toLowerCase();
+    if (!TavernApiClient.instance.hasToken) {
+      return (
+        models: suggestedModelsForProvider(cleanProvider),
+        baseUrl: baseUrl.trim(),
+        notice: '当前为离线预览模式，已列出精选配音模型；登录正式账号后可实时拉取上游 Key 全量模型。',
+        error: null,
+      );
+    }
+    try {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/tts/user-models/query',
+        {
+          'provider': cleanProvider,
+          'baseUrl': baseUrl.trim(),
+          'apiKey': apiKey.trim(),
+        },
+        timeout: const Duration(seconds: 25),
+      );
+      final raw = res['models'];
+      final list = raw is List
+          ? raw
+              .whereType<Map<String, dynamic>>()
+              .map(TtsModelQueryOption.fromJson)
+              .where((m) => m.id.isNotEmpty)
+              .toList()
+          : const <TtsModelQueryOption>[];
+      return (
+        models: list,
+        baseUrl: res['baseUrl']?.toString(),
+        notice: res['notice']?.toString(),
+        error: null,
+      );
+    } on ApiException catch (e) {
+      return (
+        models: const <TtsModelQueryOption>[],
+        baseUrl: null,
+        notice: null,
+        error: e.message,
+      );
+    } catch (e) {
+      return (
+        models: const <TtsModelQueryOption>[],
+        baseUrl: null,
+        notice: null,
+        error: '查询配音模型失败：$e',
+      );
+    }
+  }
+
+  /// 批量勾选保存 1~N 个喜欢的配音大模型（默认全部启用）
+  Future<({int addedCount, int updatedCount, String? error})>
+      batchSaveUserTtsModels({
+    required String provider,
+    required String baseUrl,
+    required String apiKey,
+    String defaultVoice = '',
+    bool fallbackToEdge = true,
+    required List<TtsModelQueryOption> models,
+    bool activateFirst = true,
+  }) async {
+    if (models.isEmpty) {
+      return (addedCount: 0, updatedCount: 0, error: '请先勾选至少 1 个配音模型');
+    }
+    final cleanProvider = provider.trim().toLowerCase();
+    final cleanUrl = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final cleanKey = apiKey.trim();
+
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance.postJson(
+          '/api/tts/user-models/batch',
+          {
+            'provider': cleanProvider,
+            'baseUrl': cleanUrl,
+            'apiKey': cleanKey,
+            'defaultVoice': defaultVoice.trim(),
+            'fallbackToEdge': fallbackToEdge,
+            'models': models
+                .map(
+                  (m) => {
+                    'id': m.id.trim(),
+                    'label': m.displayLabel,
+                    'defaultVoice': m.defaultVoice.isNotEmpty
+                        ? m.defaultVoice
+                        : defaultVoice.trim(),
+                  },
+                )
+                .toList(),
+            'activateFirst': activateFirst,
+          },
+        );
+        _applyServerStatusPayload(res);
+        return (
+          addedCount: (res['addedCount'] as num?)?.toInt() ?? 0,
+          updatedCount: (res['updatedCount'] as num?)?.toInt() ?? 0,
+          error: null,
+        );
+      } on ApiException catch (e) {
+        return (addedCount: 0, updatedCount: 0, error: e.message);
+      } catch (e) {
+        return (addedCount: 0, updatedCount: 0, error: '保存配音模型失败：$e');
+      }
+    }
+
+    // 游客/离线预览本地状态写入
+    final nextList = [...state.savedTtsModels];
+    var added = 0;
+    var updated = 0;
+    String? firstId;
+    for (var i = 0; i < models.length; i++) {
+      final m = models[i];
+      final mid = m.id.trim();
+      if (mid.isEmpty) continue;
+      final existIdx = nextList.indexWhere(
+        (x) =>
+            x.provider == cleanProvider &&
+            x.baseUrl.toLowerCase() == cleanUrl.toLowerCase() &&
+            x.model == mid,
+      );
+      final resolvedVoice = m.defaultVoice.isNotEmpty
+          ? m.defaultVoice
+          : defaultVoice.trim();
+      if (existIdx >= 0) {
+        final old = nextList[existIdx];
+        final merged = old.copyWith(
+          label: m.displayLabel,
+          defaultVoice:
+              resolvedVoice.isNotEmpty ? resolvedVoice : old.defaultVoice,
+          fallbackToEdge: fallbackToEdge,
+          hasApiKey: cleanKey.isNotEmpty || old.hasApiKey,
+          apiKeyMasked: cleanKey.isNotEmpty
+              ? _maskKeyLocal(cleanKey)
+              : old.apiKeyMasked,
+          enabled: true,
+        );
+        nextList[existIdx] = merged;
+        firstId ??= merged.id;
+        updated++;
+      } else {
+        final newId = 'ut_local_${DateTime.now().microsecondsSinceEpoch}_$i';
+        nextList.add(
+          SavedTtsModelItem(
+            id: newId,
+            label: m.displayLabel,
+            provider: cleanProvider,
+            baseUrl: cleanUrl,
+            model: mid,
+            defaultVoice: resolvedVoice,
+            fallbackToEdge: fallbackToEdge,
+            hasApiKey: cleanKey.isNotEmpty,
+            apiKeyMasked: _maskKeyLocal(cleanKey),
+            enabled: true,
+          ),
+        );
+        firstId ??= newId;
+        added++;
+      }
+    }
+    _reconcileLocalSavedTts(
+      nextList,
+      preferredActiveId: activateFirst ? firstId : null,
+    );
+    return (addedCount: added, updatedCount: updated, error: null);
+  }
+
+  /// 更新单条已保存的配音模型（单独启用/关闭、一键激活或修改默认音色）
+  Future<String?> updateSavedTtsModel(
+    String itemId, {
+    bool? enabled,
+    bool? activate,
+    String? label,
+    String? defaultVoice,
+  }) async {
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance.patchJson(
+          '/api/tts/user-models/$itemId',
+          {
+            if (enabled != null) 'enabled': enabled,
+            if (activate != null) 'activate': activate,
+            if (label != null) 'label': label.trim(),
+            if (defaultVoice != null) 'defaultVoice': defaultVoice.trim(),
+          },
+        );
+        _applyServerStatusPayload(res);
+        return null;
+      } on ApiException catch (e) {
+        return e.message;
+      } catch (e) {
+        return '更新配音模型失败：$e';
+      }
+    }
+
+    final idx = state.savedTtsModels.indexWhere((x) => x.id == itemId);
+    if (idx < 0) return '未找到对应的已保存配音模型';
+    final nextList = [...state.savedTtsModels];
+    var target = nextList[idx];
+    if (label != null && label.trim().isNotEmpty) {
+      target = target.copyWith(label: label.trim());
+    }
+    if (defaultVoice != null) {
+      target = target.copyWith(defaultVoice: defaultVoice.trim());
+    }
+    if (enabled != null) {
+      target = target.copyWith(enabled: enabled);
+    }
+    if (activate == true) {
+      target = target.copyWith(enabled: true);
+    }
+    nextList[idx] = target;
+    _reconcileLocalSavedTts(
+      nextList,
+      preferredActiveId: activate == true
+          ? itemId
+          : (enabled == false && state.activeTtsModelId == itemId
+              ? ''
+              : state.activeTtsModelId),
+    );
+    return null;
+  }
+
+  /// 删除单条已保存的配音模型
+  Future<String?> deleteSavedTtsModel(String itemId) async {
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance
+            .deleteJson('/api/tts/user-models/$itemId');
+        _applyServerStatusPayload(res);
+        return null;
+      } on ApiException catch (e) {
+        return e.message;
+      } catch (e) {
+        return '删除配音模型失败：$e';
+      }
+    }
+
+    final nextList =
+        state.savedTtsModels.where((x) => x.id != itemId).toList();
+    _reconcileLocalSavedTts(
+      nextList,
+      preferredActiveId:
+          state.activeTtsModelId == itemId ? '' : state.activeTtsModelId,
+    );
+    return null;
+  }
+
+  /// 保存用户个人私有 TTS 渠道配置（保留向后兼容）
   Future<String?> saveUserTtsConfig({
     required bool enabled,
     required String provider,
@@ -510,14 +1058,7 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
         'defaultVoice': defaultVoice.trim(),
         'fallbackToEdge': fallbackToEdge,
       });
-      final rawUserCfg = res['userConfig'] is Map<String, dynamic>
-          ? res['userConfig'] as Map<String, dynamic>
-          : null;
-      state = state.copyWith(
-        activeEngineProvider:
-            (res['activeProvider'] ?? state.activeEngineProvider).toString(),
-        userTtsConfig: UserTtsConfigSummary.fromJson(rawUserCfg),
-      );
+      _applyServerStatusPayload(res);
       return null;
     } on ApiException catch (e) {
       return e.message;

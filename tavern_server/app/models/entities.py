@@ -34,6 +34,8 @@ class User(Base):
     custom_llm_api_key: Mapped[str] = mapped_column(String(256), default="")
     custom_llm_model: Mapped[str] = mapped_column(String(120), default="")
     custom_llm_models_json: Mapped[str] = mapped_column(Text, default="[]")
+    saved_llm_models_json: Mapped[str] = mapped_column(Text, default="[]")
+    active_saved_llm_id: Mapped[str] = mapped_column(String(48), default="")
     custom_tts_config_json: Mapped[str] = mapped_column(Text, default="{}")
     hidden_character_ids_json: Mapped[str] = mapped_column(Text, default="[]")
 

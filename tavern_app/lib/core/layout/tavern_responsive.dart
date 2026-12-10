@@ -127,6 +127,7 @@ enum TavernVectorGlyph {
   workshop,
   preset,
   wallet,
+  modelHub,
   settings,
   guide,
   community,
@@ -591,6 +592,54 @@ class _TavernVectorIconPainter extends CustomPainter {
           ..lineTo(w * 0.78, h * 0.50)
           ..lineTo(w * 0.54, h * 0.74);
         canvas.drawPath(head, stroke);
+        break;
+
+      case TavernVectorGlyph.modelHub:
+        // 双核密钥接口与声波芯片（模型与语音接口中心）
+        final chip = RRect.fromRectAndRadius(
+          Rect.fromLTWH(w * 0.26, h * 0.26, w * 0.48, h * 0.48),
+          Radius.circular(w * 0.11),
+        );
+        canvas.drawRRect(chip, stroke);
+        // 内部三柱声波/算力纹
+        canvas.drawLine(
+          Offset(w * 0.40, h * 0.45),
+          Offset(w * 0.40, h * 0.55),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.50, h * 0.38),
+          Offset(w * 0.50, h * 0.62),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.60, h * 0.43),
+          Offset(w * 0.60, h * 0.57),
+          stroke,
+        );
+        // 四周接口引脚
+        for (final pos in [0.39, 0.61]) {
+          canvas.drawLine(
+            Offset(w * pos, h * 0.13),
+            Offset(w * pos, h * 0.26),
+            stroke,
+          );
+          canvas.drawLine(
+            Offset(w * pos, h * 0.74),
+            Offset(w * pos, h * 0.87),
+            stroke,
+          );
+          canvas.drawLine(
+            Offset(w * 0.13, h * pos),
+            Offset(w * 0.26, h * pos),
+            stroke,
+          );
+          canvas.drawLine(
+            Offset(w * 0.74, h * pos),
+            Offset(w * 0.87, h * pos),
+            stroke,
+          );
+        }
         break;
     }
   }
