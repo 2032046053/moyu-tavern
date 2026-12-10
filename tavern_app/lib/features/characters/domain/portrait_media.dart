@@ -137,9 +137,11 @@ const String kLegacyStarlightWideVideo =
 const String kOfficialStarlightPortraitPoster =
     'assets/portraits/starlight_oracle_portrait.jpg';
 const String kOfficialStarlightWidePoster =
-    'assets/wallpapers/starlight_oracle_wide_2k.jpg';
+    'assets/wallpapers/starlight_oracle_wide_v3.jpg';
 const String kLegacyStarlightWidePoster =
     'assets/wallpapers/starlight_oracle_wide.jpg';
+const String kLegacyStarlightWidePosterV2 =
+    'assets/wallpapers/starlight_oracle_wide_2k.jpg';
 
 /// 官方男生旗舰「星穹幻喵 · 异瞳星魅」双比例媒体常量（竖版无损原片 MP4 + 桌面真 2K 16:9 横版星穹大背景）
 const String kOfficialAstralNekoPortraitVideo =
@@ -165,7 +167,8 @@ String? inferPairedWideMediaUrl(String? rawUrl) {
       _matchesMediaSuffix(rawUrl, kLegacyStarlightWideVideo) ||
       _matchesMediaSuffix(rawUrl, kOfficialStarlightPortraitPoster) ||
       _matchesMediaSuffix(rawUrl, kOfficialStarlightWidePoster) ||
-      _matchesMediaSuffix(rawUrl, kLegacyStarlightWidePoster)) {
+      _matchesMediaSuffix(rawUrl, kLegacyStarlightWidePoster) ||
+      _matchesMediaSuffix(rawUrl, kLegacyStarlightWidePosterV2)) {
     return kOfficialStarlightWideVideo;
   }
   if (_matchesMediaSuffix(rawUrl, kOfficialAstralNekoPortraitVideo) ||
@@ -194,7 +197,8 @@ String? inferPairedPortraitMediaUrl(String? rawUrl) {
   if (_matchesMediaSuffix(rawUrl, kOfficialStarlightWideVideo) ||
       _matchesMediaSuffix(rawUrl, kLegacyStarlightWideVideo) ||
       _matchesMediaSuffix(rawUrl, kOfficialStarlightWidePoster) ||
-      _matchesMediaSuffix(rawUrl, kLegacyStarlightWidePoster)) {
+      _matchesMediaSuffix(rawUrl, kLegacyStarlightWidePoster) ||
+      _matchesMediaSuffix(rawUrl, kLegacyStarlightWidePosterV2)) {
     return kOfficialStarlightPortraitVideo;
   }
   if (_matchesMediaSuffix(rawUrl, kOfficialAstralNekoWideWallpaper)) {

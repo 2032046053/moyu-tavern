@@ -133,6 +133,11 @@ enum TavernVectorGlyph {
   back,
   shield,
   logout,
+  volumeOff,
+  volumeUp,
+  effectsSpark,
+  themeStars,
+  arrowForward,
 }
 
 /// 墨屿酒馆自绘高分屏矢量线性图标组件（纯 Canvas Path 绘制，发丝级锐利且 100% 永不丢字形）
@@ -479,6 +484,113 @@ class _TavernVectorIconPainter extends CustomPainter {
           ..lineTo(w * 0.84, h * 0.50)
           ..lineTo(w * 0.68, h * 0.66);
         canvas.drawPath(arrow, stroke);
+        break;
+
+      case TavernVectorGlyph.volumeOff:
+        // 精致喇叭轮廓 + 清晰静音斜杠
+        final speakerOff = Path()
+          ..moveTo(w * 0.14, h * 0.38)
+          ..lineTo(w * 0.32, h * 0.38)
+          ..lineTo(w * 0.54, h * 0.20)
+          ..lineTo(w * 0.54, h * 0.80)
+          ..lineTo(w * 0.32, h * 0.62)
+          ..lineTo(w * 0.14, h * 0.62)
+          ..close();
+        canvas.drawPath(speakerOff, stroke);
+        canvas.drawLine(
+          Offset(w * 0.68, h * 0.36),
+          Offset(w * 0.88, h * 0.64),
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * 0.88, h * 0.36),
+          Offset(w * 0.68, h * 0.64),
+          stroke,
+        );
+        break;
+
+      case TavernVectorGlyph.volumeUp:
+        // 精致喇叭轮廓 + 双层声波弧
+        final speakerOn = Path()
+          ..moveTo(w * 0.12, h * 0.38)
+          ..lineTo(w * 0.30, h * 0.38)
+          ..lineTo(w * 0.52, h * 0.20)
+          ..lineTo(w * 0.52, h * 0.80)
+          ..lineTo(w * 0.30, h * 0.62)
+          ..lineTo(w * 0.12, h * 0.62)
+          ..close();
+        canvas.drawPath(speakerOn, stroke);
+        canvas.drawArc(
+          Rect.fromCenter(
+            center: Offset(w * 0.54, h * 0.50),
+            width: w * 0.36,
+            height: h * 0.40,
+          ),
+          -0.78,
+          1.56,
+          false,
+          stroke,
+        );
+        canvas.drawArc(
+          Rect.fromCenter(
+            center: Offset(w * 0.54, h * 0.50),
+            width: w * 0.64,
+            height: h * 0.68,
+          ),
+          -0.82,
+          1.64,
+          false,
+          stroke,
+        );
+        break;
+
+      case TavernVectorGlyph.effectsSpark:
+        // 星尘特效：中心星辉 + 环绕微光点
+        final star = Path()
+          ..moveTo(w * 0.50, h * 0.14)
+          ..quadraticBezierTo(w * 0.52, h * 0.46, w * 0.86, h * 0.50)
+          ..quadraticBezierTo(w * 0.52, h * 0.54, w * 0.50, h * 0.86)
+          ..quadraticBezierTo(w * 0.48, h * 0.54, w * 0.14, h * 0.50)
+          ..quadraticBezierTo(w * 0.48, h * 0.46, w * 0.50, h * 0.14)
+          ..close();
+        canvas.drawPath(star, fill);
+        canvas.drawCircle(Offset(w * 0.22, h * 0.24), w * 0.065, fill);
+        canvas.drawCircle(Offset(w * 0.80, h * 0.24), w * 0.055, fill);
+        canvas.drawCircle(Offset(w * 0.24, h * 0.78), w * 0.050, fill);
+        canvas.drawCircle(Offset(w * 0.78, h * 0.78), w * 0.065, fill);
+        break;
+
+      case TavernVectorGlyph.themeStars:
+        // 双晶星芒主题图标
+        final bigStar = Path()
+          ..moveTo(w * 0.42, h * 0.14)
+          ..quadraticBezierTo(w * 0.44, h * 0.44, w * 0.72, h * 0.48)
+          ..quadraticBezierTo(w * 0.44, h * 0.52, w * 0.42, h * 0.84)
+          ..quadraticBezierTo(w * 0.40, h * 0.52, w * 0.12, h * 0.48)
+          ..quadraticBezierTo(w * 0.40, h * 0.44, w * 0.42, h * 0.14)
+          ..close();
+        canvas.drawPath(bigStar, fill);
+        final smallStar = Path()
+          ..moveTo(w * 0.76, h * 0.18)
+          ..quadraticBezierTo(w * 0.77, h * 0.30, w * 0.90, h * 0.32)
+          ..quadraticBezierTo(w * 0.77, h * 0.34, w * 0.76, h * 0.46)
+          ..quadraticBezierTo(w * 0.75, h * 0.34, w * 0.62, h * 0.32)
+          ..quadraticBezierTo(w * 0.75, h * 0.30, w * 0.76, h * 0.18)
+          ..close();
+        canvas.drawPath(smallStar, fill);
+        break;
+
+      case TavernVectorGlyph.arrowForward:
+        canvas.drawLine(
+          Offset(w * 0.20, h * 0.50),
+          Offset(w * 0.78, h * 0.50),
+          stroke,
+        );
+        final head = Path()
+          ..moveTo(w * 0.54, h * 0.26)
+          ..lineTo(w * 0.78, h * 0.50)
+          ..lineTo(w * 0.54, h * 0.74);
+        canvas.drawPath(head, stroke);
         break;
     }
   }

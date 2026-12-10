@@ -430,16 +430,17 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(
+                                    TavernVectorIcon(
                                       _stageVideoMuted
-                                          ? Icons.volume_off_rounded
-                                          : Icons.volume_up_rounded,
-                                      size: 13.5,
+                                          ? TavernVectorGlyph.volumeOff
+                                          : TavernVectorGlyph.volumeUp,
+                                      key: const Key('auth_top_mute_icon'),
+                                      size: 14,
                                       color: _stageVideoMuted
                                           ? Colors.white
                                           : scene.secondaryColor,
                                     ),
-                                    const SizedBox(width: 4),
+                                    const SizedBox(width: 4.5),
                                     Text(
                                       _stageVideoMuted ? '静音' : '原声',
                                       style: const TextStyle(
@@ -485,12 +486,13 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(
-                                  Icons.blur_on_rounded,
-                                  size: 13.5,
+                                TavernVectorIcon(
+                                  TavernVectorGlyph.effectsSpark,
+                                  key: const Key('auth_top_effect_icon'),
+                                  size: 14,
                                   color: scene.accentColor,
                                 ),
-                                const SizedBox(width: 4),
+                                const SizedBox(width: 4.5),
                                 Text(
                                   '特效:${prefs.effectLevel.label}',
                                   style: const TextStyle(
@@ -548,9 +550,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(
-                                    Icons.auto_awesome_rounded,
-                                    size: 13,
+                                  TavernVectorIcon(
+                                    TavernVectorGlyph.themeStars,
+                                    key: const Key('auth_top_theme_icon'),
+                                    size: 14,
                                     color: scene.accentColor,
                                   ),
                                   const SizedBox(width: 4.5),
@@ -1907,12 +1910,30 @@ class _DesktopSceneThumbState extends State<_DesktopSceneThumb> {
           child: Stack(
             fit: StackFit.expand,
             children: [
+              // 底层先以极速本地静态立绘垫底，上层异常回退透明以便无缝透出立绘，杜绝深紫空白块
+              if (s.thumbAsset != null && s.thumbAsset != s.avatarAsset)
+                TavernPortraitImage(
+                  source: s.avatarAsset,
+                  enableAnimation: false,
+                  enableVideo: false,
+                  maxDecodeWidth: 320,
+                  alignment: const Alignment(0, -0.35),
+                ),
               TavernPortraitImage(
+                key: Key('auth_scene_thumb_${s.id}'),
                 source: s.thumbAsset ?? (s.isDynamic ? s.avatarAsset : s.assetPath),
                 enableAnimation: false,
                 enableVideo: false,
                 maxDecodeWidth: 480,
                 alignment: s.alignment,
+                fallbackColors:
+                    (s.thumbAsset != null && s.thumbAsset != s.avatarAsset)
+                        ? const [Colors.transparent, Colors.transparent]
+                        : const [
+                            Color(0xFF1F163D),
+                            Color(0xFF392363),
+                            Color(0xFF12182D),
+                          ],
               ),
               DecoratedBox(
                 decoration: BoxDecoration(
@@ -2064,9 +2085,9 @@ class _ShimmerActionButton extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(width: 6),
-                          const Icon(
-                            Icons.arrow_forward_rounded,
-                            size: 17,
+                          const TavernVectorIcon(
+                            TavernVectorGlyph.arrowForward,
+                            size: 16.5,
                             color: Colors.white,
                           ),
                         ],

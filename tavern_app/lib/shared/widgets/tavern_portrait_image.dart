@@ -229,7 +229,8 @@ class TavernPortraitImage extends StatelessWidget {
         cleanPath.endsWith(kLegacyStarlightWideVideo)) {
       return starlightOracleWideVideo;
     }
-    if (cleanPath == kLegacyStarlightWidePoster) {
+    if (cleanPath == kLegacyStarlightWidePoster ||
+        cleanPath == kLegacyStarlightWidePosterV2) {
       return starlightOracleWidePoster;
     }
     return clean;
@@ -259,7 +260,8 @@ class TavernPortraitImage extends StatelessWidget {
         cleanPath == kLegacyStarlightWideVideo ||
         cleanPath.endsWith(kLegacyStarlightWideVideo) ||
         cleanPath == starlightOracleWidePoster ||
-        cleanPath == kLegacyStarlightWidePoster) {
+        cleanPath == kLegacyStarlightWidePoster ||
+        cleanPath == kLegacyStarlightWidePosterV2) {
       return starlightOracleWidePoster;
     }
     if (cleanPath == astralNekoPortraitVideo ||

@@ -893,5 +893,69 @@ void main() {
           tester.getSize(find.byKey(const Key('community_contact_modal_card')));
       expect(communityCardSize.width, lessThanOrEqualTo(460.5));
     });
+
+    testWidgets('登录页右上角静音/特效/主题胶囊全部使用零字体矢量图标，左下角星海圣咏使用新路径2K封面并带立绘垫底',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(home: AuthScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+
+      final muteIcon = tester.widget<TavernVectorIcon>(
+        find.byKey(const Key('auth_top_mute_icon')),
+      );
+      expect(muteIcon.glyph, TavernVectorGlyph.volumeOff);
+      expect(
+        tester
+            .widget<TavernVectorIcon>(
+              find.byKey(const Key('auth_top_effect_icon')),
+            )
+            .glyph,
+        TavernVectorGlyph.effectsSpark,
+      );
+      expect(
+        tester
+            .widget<TavernVectorIcon>(
+              find.byKey(const Key('auth_top_theme_icon')),
+            )
+            .glyph,
+        TavernVectorGlyph.themeStars,
+      );
+
+      // 点击「静音」应切换为「原声」矢量图标
+      await tester.tap(find.text('静音'));
+      await tester.pump();
+      expect(
+        tester
+            .widget<TavernVectorIcon>(
+              find.byKey(const Key('auth_top_mute_icon')),
+            )
+            .glyph,
+        TavernVectorGlyph.volumeUp,
+      );
+
+      // 左下角「星海圣咏」缩略卡使用新路径标准 Baseline 2K 封面并启用透明回退以透出底层立绘
+      final starlightThumb = tester.widget<TavernPortraitImage>(
+        find.byKey(const Key('auth_scene_thumb_starlight_oracle')),
+      );
+      expect(starlightThumb.source, 'assets/wallpapers/starlight_oracle_wide_v3.jpg');
+      expect(starlightThumb.fallbackColors.first, Colors.transparent);
+      // 历史旧路径自动无损迁移到新路径
+      expect(
+        TavernPortraitImage.normalizeBuiltInAsset(
+          'assets/wallpapers/starlight_oracle_wide_2k.jpg',
+        ),
+        'assets/wallpapers/starlight_oracle_wide_v3.jpg',
+      );
+    });
   });
 }

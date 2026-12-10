@@ -509,8 +509,8 @@ def create_app() -> FastAPI:
             _CachedStaticFiles(
                 directory=str(web_dist / "assets"),
                 cache_control="public, max-age=604800",
-                short_cache_prefixes=("wallpapers/", "fonts/"),
-                no_cache_keywords=("AssetManifest", "FontManifest", "NOTICES"),
+                short_cache_prefixes=("wallpapers/",),
+                no_cache_keywords=("AssetManifest", "FontManifest", "NOTICES", "fonts/"),
             ),
             name="web_assets",
         )
