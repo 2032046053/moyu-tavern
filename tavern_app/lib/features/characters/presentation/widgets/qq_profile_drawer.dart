@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/layout/tavern_responsive.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../../shared/widgets/theme_ambient_effects.dart';
@@ -85,10 +86,19 @@ class QqProfileSideDrawer extends ConsumerWidget {
                         portraitMeta: PortraitMediaMeta.fromJson(
                           prefs.backgroundMetaByKey['drawer'],
                         ),
-                        enableVideo: true,
-                        enableLive2d: true,
+                        enableVideo: isSafeForInlineWebVideo(
+                          context,
+                          isPrimaryStage: false,
+                        ),
+                        enableLive2d: isSafeForInlineWebVideo(
+                          context,
+                          isPrimaryStage: false,
+                        ),
                         interactive: false,
-                        maxDecodeWidth: 1280,
+                        maxDecodeWidth: recommendedCardDecodeWidth(
+                          context,
+                          desktopWidth: 1280,
+                        ),
                         alignment: const Alignment(0, -0.45),
                       ),
                     )
@@ -102,10 +112,19 @@ class QqProfileSideDrawer extends ConsumerWidget {
                       maxOffsetY: 2.5,
                       child: TavernPortraitImage(
                         source: prefs.preset.drawerBannerAsset,
-                        enableVideo: true,
-                        enableLive2d: true,
+                        enableVideo: isSafeForInlineWebVideo(
+                          context,
+                          isPrimaryStage: false,
+                        ),
+                        enableLive2d: isSafeForInlineWebVideo(
+                          context,
+                          isPrimaryStage: false,
+                        ),
                         interactive: false,
-                        maxDecodeWidth: 1280,
+                        maxDecodeWidth: recommendedCardDecodeWidth(
+                          context,
+                          desktopWidth: 1280,
+                        ),
                         alignment: const Alignment(0, -0.32),
                       ),
                     )

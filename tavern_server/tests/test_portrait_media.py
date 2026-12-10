@@ -363,6 +363,7 @@ async def test_official_mp4_media_endpoints_support_range_streaming():
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         for fname in (
             "starlight_oracle_portrait.mp4",
+            "starlight_oracle_portrait_mobile.mp4",
             "starlight_oracle_wide_2k.mp4",
             "starlight_oracle_wide.mp4",
         ):

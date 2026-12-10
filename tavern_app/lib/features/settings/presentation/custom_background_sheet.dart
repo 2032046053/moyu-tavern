@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/domain/portrait_media.dart';
 import '../../characters/presentation/widgets/portrait_import_sheet.dart';
@@ -675,9 +676,9 @@ class _CustomBackgroundSheetState
 
                 const SizedBox(height: 4),
 
-                // 内置 1080P 高清二次元场景壁纸快选
+                // 内置 2K 超清二次元场景壁纸快选
                 Text(
-                  '1080P 高清二次元场景壁纸（一键直用）',
+                  '2K 超清二次元场景壁纸（一键直用）',
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
@@ -685,13 +686,12 @@ class _CustomBackgroundSheetState
                   ),
                 ),
                 const SizedBox(height: 8),
-                SizedBox(
+                TavernHorizontalGallery(
+                  key: const Key('custom_bg_wallpapers_gallery'),
                   height: 86,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: TavernPortraitImage.builtInWallpapers.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 10),
-                    itemBuilder: (context, index) {
+                  separatorWidth: 10,
+                  itemCount: TavernPortraitImage.builtInWallpapers.length,
+                  itemBuilder: (context, index) {
                       final item = TavernPortraitImage.builtInWallpapers[index];
                       final itemType =
                           PortraitMediaTypeExt.inferFromUrl(item.assetPath);
@@ -755,8 +755,8 @@ class _CustomBackgroundSheetState
                                   ),
                                   child: Text(
                                     itemType == PortraitMediaType.video
-                                        ? '动态 MP4'
-                                        : (itemType.isDynamic ? '动态' : '1080P'),
+                                        ? '2K MP4'
+                                        : (itemType.isDynamic ? '动态' : '2K'),
                                     style: const TextStyle(
                                       fontSize: 9,
                                       fontWeight: FontWeight.w800,
@@ -792,8 +792,7 @@ class _CustomBackgroundSheetState
                           ),
                         ),
                       );
-                    },
-                  ),
+                  },
                 ),
 
                 const SizedBox(height: 12),
@@ -808,13 +807,12 @@ class _CustomBackgroundSheetState
                   ),
                 ),
                 const SizedBox(height: 8),
-                SizedBox(
+                TavernHorizontalGallery(
+                  key: const Key('custom_bg_portraits_gallery'),
                   height: 82,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: TavernPortraitImage.builtInPortraits.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 10),
-                    itemBuilder: (context, index) {
+                  separatorWidth: 10,
+                  itemCount: TavernPortraitImage.builtInPortraits.length,
+                  itemBuilder: (context, index) {
                       final item = TavernPortraitImage.builtInPortraits[index];
                       final itemType =
                           PortraitMediaTypeExt.inferFromUrl(item.assetPath);
@@ -911,8 +909,7 @@ class _CustomBackgroundSheetState
                           ),
                         ),
                       );
-                    },
-                  ),
+                  },
                 ),
               ],
             ),

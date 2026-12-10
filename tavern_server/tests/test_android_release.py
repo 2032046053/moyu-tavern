@@ -8,7 +8,12 @@ import pytest
 from app.api.android_update_routes import router
 from app.core.config import get_settings
 from app.services import android_release
-from app.services.android_release import publish_release, read_release
+from app.services.android_release import (
+    AndroidReleaseNotes,
+    load_release_notes_file,
+    publish_release,
+    read_release,
+)
 
 
 @pytest.fixture
@@ -41,7 +46,7 @@ def test_manifest_download_head_and_range(delivery):
     release = _publish(directory, 43, content)
     assert release.sha256 == hashlib.sha256(content).hexdigest()
     manifest = client.get("/api/app/android/latest")
-    assert manifest.json() == release.model_dump()
+    assert manifest.json() == release.model_dump(exclude_none=True)
     assert manifest.headers["cache-control"] == "no-store"
     urls = ["/downloads/moyu-tavern-latest.apk",
             f"/api/app/android/releases/43/{release.sha256}.apk"]
@@ -65,7 +70,7 @@ def test_new_release_keeps_previous_download_available(delivery):
     client, directory = delivery
     old = _publish(directory, 43, b"old apk")
     latest = _publish(directory, 44, b"new apk")
-    assert client.get("/api/app/android/latest").json() == latest.model_dump()
+    assert client.get("/api/app/android/latest").json() == latest.model_dump(exclude_none=True)
     assert client.get(f"/api/app/android/releases/43/{old.sha256}.apk").content == b"old apk"
     assert client.get("/downloads/moyu-tavern-latest.apk").content == b"new apk"
     assert client.get(f"/api/app/android/releases/44/{old.sha256}.apk").status_code == 404
@@ -116,3 +121,36 @@ def test_invalid_paths_and_corrupt_manifest(delivery):
     assert client.get("/api/app/android/releases/0/invalid.apk").status_code == 422
     (directory / "latest.json").write_text("{}", encoding="utf-8")
     assert client.get("/api/app/android/latest").status_code == 503
+
+
+def test_publish_release_with_structured_announcement(delivery, tmp_path):
+    client, directory = delivery
+    notes_file = tmp_path / "release_notes.json"
+    notes_file.write_text(
+        '{"title":"手机端大升级","summary":"后台无打扰下载更新","added":["新增后台通知栏下载进度与网速",""],"optimized":["修复更新弹窗卡住界面问题"]}',
+        encoding="utf-8",
+    )
+    loaded = load_release_notes_file(notes_file)
+    assert isinstance(loaded, AndroidReleaseNotes)
+    assert loaded.added == ["新增后台通知栏下载进度与网速"]
+    assert loaded.optimized == ["修复更新弹窗卡住界面问题"]
+
+    source = directory.parent / "source_with_notes.apk"
+    source.write_bytes(b"PK\x03\x04android-apk-bytes")
+    published = publish_release(source, 70, directory, notes=loaded)
+    assert published.notes == loaded
+
+    resp = client.get("/api/app/android/latest")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["build"] == 70
+    assert data["notes"]["title"] == "手机端大升级"
+    assert data["notes"]["added"] == ["新增后台通知栏下载进度与网速"]
+    assert data["notes"]["optimized"] == ["修复更新弹窗卡住界面问题"]
+
+    # 同时验证仓库内置的 tavern_app/release_notes.json 结构合法可读
+    repo_notes = Path(__file__).resolve().parents[2] / "tavern_app" / "release_notes.json"
+    repo_loaded = load_release_notes_file(repo_notes)
+    assert repo_loaded is not None
+    assert len(repo_loaded.added) >= 1
+    assert len(repo_loaded.optimized) >= 1

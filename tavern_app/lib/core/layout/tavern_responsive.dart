@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../platform/web_env_helper.dart';
 import '../theme/tavern_theme.dart';
 import '../../shared/widgets/tavern_portrait_image.dart';
 import '../../shared/widgets/theme_ambient_effects.dart';
@@ -20,6 +22,61 @@ bool isDesktopTavernLayout(BuildContext context) {
 /// 判断当前窗口是否属于超宽屏桌面（>= 1320px）
 bool isUltraWideTavernDesktop(BuildContext context) {
   return MediaQuery.sizeOf(context).width >= kUltraWideDesktopBreakpoint;
+}
+
+/// 测试期可强制开启手机网页护航模式，用于验证微信/移动浏览器防 OOM 逻辑
+bool? debugForceMobileWebMode;
+
+/// 判断当前是否运行在「手机网页端 / 内置 WebView」（内存与 WebGL 显存受限环境）
+/// - 电脑网页端（>= 960 且非移动 UA）与原生 Android App（!kIsWeb）均返回 false，零降级保留满血 2K 画质与毛玻璃
+bool isMobileWebViewport(BuildContext context) {
+  if (debugForceMobileWebMode != null) return debugForceMobileWebMode!;
+  if (!kIsWeb) return false;
+  final mq = MediaQuery.maybeOf(context);
+  if (mq != null && mq.size.width < kDesktopTavernBreakpoint) return true;
+  return isMobileUserAgent || isConstrainedInAppWebView;
+}
+
+/// 判断当前界面是否安全允许挂载原生 `<video>` HtmlElementView
+/// - 原生 Android App / 电脑桌面网页：全部放行
+/// - 微信 XWeb / QQ / 微博内置 WebView：禁止挂载 `<video>` HtmlElementView（避免 CanvasKit 双 WebGL 表面分裂导致渲染进程崩溃，自动走高清静态封面 + 2.5D 微呼吸 + 粒子特效）
+/// - 手机系统浏览器（Chrome / Safari）：仅放行全屏主舞台单个轻流视频，列表卡片与头像保持高清静态封面防并发解码器 OOM
+bool isSafeForInlineWebVideo(
+  BuildContext context, {
+  bool isPrimaryStage = false,
+}) {
+  if (!isMobileWebViewport(context)) return true;
+  if (isConstrainedInAppWebView) return false;
+  return isPrimaryStage;
+}
+
+/// 全屏背景/立绘推荐解码像素宽度：
+/// - 手机网页端收敛至 768~960px（2.2× 手机视网膜清晰度，单图内存由 14.7MB 骤降至 ~2.5MB）
+/// - 电脑桌面端与原生 App 保持 1280~2560px 真 2K 满血画质
+int recommendedBackdropDecodeWidth(
+  BuildContext context, {
+  int desktopMin = 1280,
+  int desktopMax = 2560,
+}) {
+  if (isMobileWebViewport(context)) {
+    return isConstrainedInAppWebView ? 768 : 960;
+  }
+  final mq = MediaQuery.maybeOf(context);
+  if (mq == null) return desktopMax;
+  return (mq.size.width * mq.devicePixelRatio)
+      .round()
+      .clamp(desktopMin, desktopMax);
+}
+
+/// 书架卡片 / 装扮列表卡片推荐解码像素宽度（杜绝手机网页在 360px 卡片里硬解 1920px 大图）
+int recommendedCardDecodeWidth(
+  BuildContext context, {
+  int desktopWidth = 1080,
+}) {
+  if (isMobileWebViewport(context)) {
+    return isConstrainedInAppWebView ? 420 : 540;
+  }
+  return desktopWidth;
 }
 
 /// 桌面端二级页面剧场舞台包装器（设置、钱包、角色工坊、提示词预设等）

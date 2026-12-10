@@ -171,7 +171,7 @@ void main() {
       await tester.tap(find.text('首页背景'));
       await tester.pumpAndSettle();
 
-      expect(find.text('1080P 高清二次元场景壁纸（一键直用）'), findsOneWidget);
+      expect(find.text('2K 超清二次元场景壁纸（一键直用）'), findsOneWidget);
       await tester.ensureVisible(find.text('月夜彩窗'));
       await tester.tap(find.text('月夜彩窗'));
       await tester.pumpAndSettle();

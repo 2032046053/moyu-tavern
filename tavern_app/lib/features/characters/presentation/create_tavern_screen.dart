@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../data/mock_character_repository.dart';
 import '../domain/character.dart';
@@ -680,15 +681,12 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                             ),
                           ),
                           const SizedBox(height: 10),
-                          SizedBox(
+                          TavernHorizontalGallery(
                             height: 98,
-                            child: ListView.separated(
-                              scrollDirection: Axis.horizontal,
-                              itemCount:
-                                  TavernPortraitImage.builtInPortraits.length,
-                              separatorBuilder: (_, __) =>
-                                  const SizedBox(width: 10),
-                              itemBuilder: (context, index) {
+                            separatorWidth: 10,
+                            itemCount:
+                                TavernPortraitImage.builtInPortraits.length,
+                            itemBuilder: (context, index) {
                                 final item =
                                     TavernPortraitImage.builtInPortraits[index];
                                 final itemType = PortraitMediaTypeExt.inferFromUrl(
@@ -801,8 +799,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                     ),
                                   ),
                                 );
-                              },
-                            ),
+                            },
                           ),
                           const SizedBox(height: 12),
                           SizedBox(

@@ -31,9 +31,17 @@ class CharacterShelfScreen extends ConsumerStatefulWidget {
 
 class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
   int _activeTabIndex = 0; // 0: 酒馆书架, 1: 世界书库, 2: 个性装扮
+  final Set<int> _mountedTabs = <int>{0};
   String _selectedTag = '全部';
   String _searchQuery = '';
   final TextEditingController _searchCtrl = TextEditingController();
+
+  void _selectTab(int idx) {
+    setState(() {
+      _activeTabIndex = idx;
+      _mountedTabs.add(idx);
+    });
+  }
 
   @override
   void dispose() {
@@ -241,7 +249,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
     return Scaffold(
       backgroundColor: tokens.scaffoldBg,
       drawer: QqProfileSideDrawer(
-        onSelectHomeTab: (tabIdx) => setState(() => _activeTabIndex = tabIdx),
+        onSelectHomeTab: _selectTab,
       ),
       bottomNavigationBar: _ThemedBottomNavBar(
         currentIndex: _activeTabIndex,
@@ -249,7 +257,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
         onTap: (idx) {
           if (idx == _activeTabIndex) return;
           HapticFeedback.selectionClick();
-          setState(() => _activeTabIndex = idx);
+          _selectTab(idx);
         },
       ),
       body: Stack(
@@ -349,7 +357,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                           const SizedBox(width: 8),
                           // 点击编号铭牌直接进入「装扮」中心
                           GestureDetector(
-                            onTap: () => setState(() => _activeTabIndex = 2),
+                            onTap: () => _selectTab(2),
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 132),
                               child: FittedBox(
@@ -372,24 +380,42 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                 // 仅在 iOS 浏览器（尚未添加到主屏幕）时展示轻量安装引导条
                 const IosPwaInstallBanner(),
 
-                // 子页面主体切换（保留各 Tab 滚动位置，并暂停离屏 Tab 的粒子/动图 Ticker 显著降低 GPU 与电量消耗）
+                // 子页面按需懒挂载：进入首页时绝不提前后台挂载「世界书库」与「装扮中心」22 套皮肤大图/视频，
+                // 手机网页端切离副 Tab 后自动释放离屏重资源，彻底消除首帧内存暴涨崩溃
                 Expanded(
-                  child: IndexedStack(
-                    index: _activeTabIndex,
-                    children: [
-                      _TabKeepAliveSlot(
-                        active: _activeTabIndex == 0,
-                        child: _buildShelfTabBody(context, prefs),
-                      ),
-                      _TabKeepAliveSlot(
-                        active: _activeTabIndex == 1,
-                        child: const WorldbookLibraryView(),
-                      ),
-                      _TabKeepAliveSlot(
-                        active: _activeTabIndex == 2,
-                        child: const ThemeGarbStoreView(),
-                      ),
-                    ],
+                  child: Builder(
+                    builder: (tabCtx) {
+                      final mobileWeb = isMobileWebViewport(tabCtx);
+                      final showWorldbook = mobileWeb
+                          ? _activeTabIndex == 1
+                          : _mountedTabs.contains(1);
+                      final showGarb = mobileWeb
+                          ? _activeTabIndex == 2
+                          : _mountedTabs.contains(2);
+                      return IndexedStack(
+                        index: _activeTabIndex,
+                        children: [
+                          _TabKeepAliveSlot(
+                            active: _activeTabIndex == 0,
+                            child: _buildShelfTabBody(context, prefs),
+                          ),
+                          if (showWorldbook)
+                            _TabKeepAliveSlot(
+                              active: _activeTabIndex == 1,
+                              child: const WorldbookLibraryView(),
+                            )
+                          else
+                            const SizedBox.shrink(),
+                          if (showGarb)
+                            _TabKeepAliveSlot(
+                              active: _activeTabIndex == 2,
+                              child: const ThemeGarbStoreView(),
+                            )
+                          else
+                            const SizedBox.shrink(),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ],
@@ -427,7 +453,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
-      cacheExtent: 640,
+      cacheExtent: isMobileWebViewport(context) ? 240 : 640,
       slivers: [
         // 搜索框
         SliverToBoxAdapter(
@@ -572,10 +598,10 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    final mq = MediaQuery.maybeOf(context);
-    final decodeW = mq == null
-        ? 1920
-        : (mq.size.width * mq.devicePixelRatio).round().clamp(1280, 2560);
+    final mobileWeb = isMobileWebViewport(context);
+    final decodeW = recommendedBackdropDecodeWidth(context);
+    final allowStageVideo =
+        isSafeForInlineWebVideo(context, isPrimaryStage: true);
 
     final cleanCustom = customBackgroundUrl?.trim();
     if (cleanCustom != null && cleanCustom.isNotEmpty) {
@@ -584,7 +610,9 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
           ? PortraitMediaMeta.fromJson(customBackgroundMeta)
           : PortraitMediaMeta(mediaUrl: cleanCustom);
       final customType = PortraitMediaTypeExt.inferFromUrl(cleanCustom);
-      final shouldBreathe = enableBreathing && !customType.isDynamic;
+      final actuallyDynamic = customType == PortraitMediaType.animatedImage ||
+          (customType.isDynamic && allowStageVideo);
+      final shouldBreathe = enableBreathing && !actuallyDynamic;
       final veilBase = tokens.isDark ? Colors.black : tokens.scaffoldBg;
       final topAlpha = tokens.isDark
           ? (dimOpacity + 0.06).clamp(0.14, 0.86)
@@ -596,8 +624,8 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
       Widget customImg = TavernPortraitImage(
         source: cleanCustom,
         portraitMeta: meta,
-        enableVideo: true,
-        enableLive2d: true,
+        enableVideo: allowStageVideo,
+        enableLive2d: allowStageVideo,
         interactive: false,
         maxDecodeWidth: decodeW,
         alignment: Alignment.center,
@@ -635,7 +663,7 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
               effectType: preset.ambientEffect,
               primaryColor: tokens.accent,
               secondaryColor: tokens.secondaryAccent,
-              particleCount: 16,
+              particleCount: mobileWeb ? 10 : 16,
               isDark: tokens.isDark,
               level: effectLevel,
             ),
@@ -648,14 +676,15 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
     }
 
     final wallpaperPath = preset.wallpaperAsset;
-    final isDynamicWall =
-        PortraitMediaTypeExt.inferFromUrl(wallpaperPath).isDynamic;
-    final shouldBreathe = enableBreathing && !isDynamicWall;
+    final wallType = PortraitMediaTypeExt.inferFromUrl(wallpaperPath);
+    final actuallyDynamicWall = wallType == PortraitMediaType.animatedImage ||
+        (wallType.isDynamic && allowStageVideo);
+    final shouldBreathe = enableBreathing && !actuallyDynamicWall;
 
     Widget wallWidget = TavernPortraitImage(
       source: wallpaperPath,
-      enableVideo: true,
-      enableLive2d: true,
+      enableVideo: allowStageVideo,
+      enableLive2d: allowStageVideo,
       interactive: false,
       maxDecodeWidth: decodeW,
       alignment: preset.wallpaperAlignment,
@@ -760,7 +789,7 @@ class _HomeSpecializedBackdrop extends StatelessWidget {
             effectType: preset.ambientEffect,
             primaryColor: tokens.accent,
             secondaryColor: tokens.secondaryAccent,
-            particleCount: 22,
+            particleCount: mobileWeb ? 12 : 22,
             isDark: tokens.isDark,
             level: effectLevel,
           ),
@@ -953,9 +982,10 @@ class _CharacterPortraitCard extends StatelessWidget {
                   TavernPortraitImage.seraphinaPortrait,
               portraitType: character.effectivePortraitType,
               portraitMeta: character.portraitMeta,
-              enableVideo: true,
+              enableVideo:
+                  isSafeForInlineWebVideo(context, isPrimaryStage: false),
               enableLive2d: false,
-              maxDecodeWidth: 1080,
+              maxDecodeWidth: recommendedCardDecodeWidth(context),
               alignment: const Alignment(0, -0.45),
               fallbackColors: character.themeColors,
             ),

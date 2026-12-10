@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
@@ -380,7 +381,11 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (scene.isVideoScene) ...[
+                        if (scene.isVideoScene &&
+                            isSafeForInlineWebVideo(
+                              context,
+                              isPrimaryStage: true,
+                            )) ...[
                           TavernPressScale(
                             pressedScale: 0.94,
                             child: GestureDetector(
@@ -1470,18 +1475,23 @@ class _CinemaStageBackdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mq = MediaQuery.maybeOf(context);
-    final decodeW = mq == null
-        ? 2560
-        : (mq.size.width * mq.devicePixelRatio).round().clamp(1440, 2560);
+    final mobileWeb = isMobileWebViewport(context);
+    final decodeW = recommendedBackdropDecodeWidth(
+      context,
+      desktopMin: 1440,
+      desktopMax: 2560,
+    );
     final resolvedAsset = scene.resolveStageAsset(isWideWeb: isWideWeb);
-    final isDynamic =
-        scene.isDynamic || PortraitMediaTypeExt.inferFromUrl(resolvedAsset).isDynamic;
+    final allowStageVideo =
+        isSafeForInlineWebVideo(context, isPrimaryStage: true);
+    final stageMediaType = PortraitMediaTypeExt.inferFromUrl(resolvedAsset);
+    final isDynamic = stageMediaType == PortraitMediaType.animatedImage ||
+        (stageMediaType.isDynamic && allowStageVideo);
     final useWideDynamicStage =
         isWideWeb && TavernPortraitImage.isBuiltInPortraitDynamic(resolvedAsset);
 
     Widget stageMedia = AnimatedSwitcher(
-      duration: const Duration(milliseconds: 700),
+      duration: Duration(milliseconds: mobileWeb ? 360 : 700),
       switchInCurve: Curves.easeOutCubic,
       switchOutCurve: Curves.easeInCubic,
       child: SizedBox.expand(
@@ -1497,7 +1507,7 @@ class _CinemaStageBackdrop extends StatelessWidget {
               )
             : TavernPortraitImage(
                 source: resolvedAsset,
-                enableVideo: true,
+                enableVideo: allowStageVideo,
                 muted: videoMuted,
                 maxDecodeWidth: isDynamic ? null : decodeW,
                 alignment: scene.alignment,
@@ -1616,13 +1626,13 @@ class _CinemaStageBackdrop extends StatelessWidget {
           ),
         ),
 
-        // 4. 8 系电影级动态氛围粒子特效（登录页默认拉满高级沉浸氛围）
+        // 4. 8 系电影级动态氛围粒子特效（登录页默认拉满高级沉浸氛围，手机网页端精简粒子数兼顾流畅与省电）
         if (effectLevel != AmbientEffectLevel.minimal)
           ThemeAmbientOverlay(
             effectType: scene.effect,
             primaryColor: scene.accentColor,
             secondaryColor: scene.secondaryColor,
-            particleCount: isWideWeb ? 30 : 20,
+            particleCount: isWideWeb ? 30 : (mobileWeb ? 10 : 18),
             isDark: true,
             level: effectLevel,
           ),

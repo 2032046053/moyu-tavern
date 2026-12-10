@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../shared/widgets/theme_ambient_effects.dart';
+import '../layout/tavern_responsive.dart';
 import '../platform/app_icon_helper.dart';
 
 /// 可选应用图标样式（支持在设置中一键切换少女款 / 金发二次元帅哥款）
@@ -1573,10 +1574,16 @@ class GlassSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    final effectiveColor = color ?? tokens.surfaceGlass;
+    final mobileWeb = isMobileWebViewport(context);
+    final rawColor = color ?? tokens.surfaceGlass;
     final effectiveSigma = blur.clamp(0.0, 16.0);
+    // 手机网页端（尤其微信 XWeb / iOS Safari CanvasKit）跳过高耗离屏 BackdropFilter 模糊 FBO，
+    // 自动适度提升半透明琉璃浓度并保留顶部高光渐变，消除显存峰值崩溃；桌面网页端与原生 App 保持满血真毛玻璃
     final shouldBlur =
-        enableBlur && effectiveSigma > 0.5 && effectiveColor.a < 0.94;
+        !mobileWeb && enableBlur && effectiveSigma > 0.5 && rawColor.a < 0.94;
+    final effectiveColor = (mobileWeb && enableBlur && rawColor.a < 0.90)
+        ? rawColor.withOpacityCompat((rawColor.a + 0.12).clamp(0.0, 0.93))
+        : rawColor;
 
     final inner = Container(
       padding: padding,

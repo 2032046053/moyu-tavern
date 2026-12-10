@@ -1,9 +1,24 @@
 import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../../core/theme/tavern_theme.dart';
 import '../../features/characters/domain/portrait_media.dart';
 import 'tavern_portrait_image.dart';
 import 'theme_ambient_effects.dart';
+
+/// 全站统一滚动交互：在桌面网页端额外放行鼠标左键拖拽，让所有横向/纵向列表在电脑端也可像手机触屏一样丝滑拖动
+class TavernScrollBehavior extends MaterialScrollBehavior {
+  const TavernScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.invertedStylus,
+      };
+}
 
 bool _isInWidgetTest() =>
     WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -2117,4 +2132,403 @@ void _drawFourPointStar(Canvas canvas, Offset center, double r, Color color) {
     ..quadraticBezierTo(center.dx, center.dy, center.dx, center.dy - r)
     ..close();
   canvas.drawPath(path, Paint()..color = color);
+}
+
+/// 桌面与移动端全适配的横向画廊容器（用于立绘选择、背景选择、世界书封面选择）
+/// - 电脑端支持 3 重丝滑横滑：鼠标滚轮直接横向滚动（无需按 Shift）+ 鼠标左键按住拖拽 + 左右悬浮琉璃翻页箭头按钮
+/// - 底部自带极简滚动进度细条，直观提示后方还有更多立绘/壁纸可选
+class TavernHorizontalGallery extends StatefulWidget {
+  const TavernHorizontalGallery({
+    super.key,
+    required this.height,
+    required this.itemCount,
+    required this.itemBuilder,
+    this.separatorWidth = 9.0,
+    this.scrollStep = 260.0,
+    this.padding,
+  });
+
+  final double height;
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+  final double separatorWidth;
+  final double scrollStep;
+  final EdgeInsetsGeometry? padding;
+
+  @override
+  State<TavernHorizontalGallery> createState() =>
+      _TavernHorizontalGalleryState();
+}
+
+class _TavernHorizontalGalleryState extends State<TavernHorizontalGallery> {
+  final ScrollController _scrollCtrl = ScrollController();
+  bool _canScrollLeft = false;
+  bool _canScrollRight = false;
+  double _scrollRatio = 0.0;
+  double _viewportRatio = 1.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollCtrl.addListener(_syncScrollMetrics);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncScrollMetrics());
+  }
+
+  @override
+  void didUpdateWidget(covariant TavernHorizontalGallery oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.itemCount != widget.itemCount) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _syncScrollMetrics());
+    }
+  }
+
+  void _syncScrollMetrics() {
+    if (!mounted || !_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    final max = pos.maxScrollExtent;
+    final left = pos.pixels > 2.0;
+    final right = max > 2.0 && pos.pixels < max - 2.0;
+    final ratio = max > 0 ? (pos.pixels / max).clamp(0.0, 1.0) : 0.0;
+    final total = pos.viewportDimension + max;
+    final vpRatio =
+        total > 0 ? (pos.viewportDimension / total).clamp(0.14, 1.0) : 1.0;
+    if (left != _canScrollLeft ||
+        right != _canScrollRight ||
+        (ratio - _scrollRatio).abs() > 0.015 ||
+        (vpRatio - _viewportRatio).abs() > 0.015) {
+      setState(() {
+        _canScrollLeft = left;
+        _canScrollRight = right;
+        _scrollRatio = ratio;
+        _viewportRatio = vpRatio;
+      });
+    }
+  }
+
+  void _scrollBy(double delta) {
+    if (!_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    final target = (pos.pixels + delta).clamp(0.0, pos.maxScrollExtent);
+    if ((target - pos.pixels).abs() < 0.5) return;
+    _scrollCtrl.animateTo(
+      target,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || !_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    if (pos.maxScrollExtent <= 0) return;
+    // 支持鼠标垂直滚轮直接驱动横向滚动（也兼容触控板水平滑动），并通过 Resolver 接管避免误触发外层竖向弹窗滚动
+    final rawDelta = event.scrollDelta.dx.abs() > event.scrollDelta.dy.abs()
+        ? event.scrollDelta.dx
+        : event.scrollDelta.dy;
+    if (rawDelta == 0) return;
+    final next = (pos.pixels + rawDelta).clamp(0.0, pos.maxScrollExtent);
+    if ((next - pos.pixels).abs() >= 0.5) {
+      GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+        if (_scrollCtrl.hasClients) {
+          final clamped = (_scrollCtrl.position.pixels + rawDelta)
+              .clamp(0.0, _scrollCtrl.position.maxScrollExtent);
+          _scrollCtrl.jumpTo(clamped);
+        }
+      });
+    }
+  }
+
+  void _scrubToTrackX(double localDx, double trackW) {
+    if (!_scrollCtrl.hasClients || trackW <= 0) return;
+    final max = _scrollCtrl.position.maxScrollExtent;
+    if (max <= 0) return;
+    final ratio = (localDx / trackW).clamp(0.0, 1.0);
+    _scrollCtrl.jumpTo(max * ratio);
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.removeListener(_syncScrollMetrics);
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final hasOverflow = _canScrollLeft || _canScrollRight;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: widget.height,
+          child: MouseRegion(
+            cursor: hasOverflow
+                ? SystemMouseCursors.grab
+                : SystemMouseCursors.basic,
+            child: Listener(
+              onPointerSignal: _handlePointerSignal,
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: (_) {
+                  _syncScrollMetrics();
+                  return false;
+                },
+                child: Stack(
+                  children: [
+                    ScrollConfiguration(
+                      behavior: const TavernScrollBehavior(),
+                      child: ListView.separated(
+                        controller: _scrollCtrl,
+                        scrollDirection: Axis.horizontal,
+                        physics: const BouncingScrollPhysics(
+                          parent: AlwaysScrollableScrollPhysics(),
+                        ),
+                        padding: widget.padding,
+                        itemCount: widget.itemCount,
+                        separatorBuilder: (_, __) =>
+                            SizedBox(width: widget.separatorWidth),
+                        itemBuilder: widget.itemBuilder,
+                      ),
+                    ),
+                    // 左侧柔和羽化（透传指针，不影响边缘拖拽）与悬浮翻页箭头
+                    if (_canScrollLeft) ...[
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 34,
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.centerLeft,
+                                end: Alignment.centerRight,
+                                colors: [
+                                  tokens.surfaceElevated
+                                      .withOpacityCompat(0.88),
+                                  Colors.transparent,
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        left: 2,
+                        top: 0,
+                        bottom: 0,
+                        child: Center(
+                          child: _GalleryArrowButton(
+                            isNext: false,
+                            accent: tokens.accent,
+                            onTap: () => _scrollBy(-widget.scrollStep),
+                          ),
+                        ),
+                      ),
+                    ],
+                    // 右侧柔和羽化（透传指针，不影响边缘拖拽）与悬浮翻页箭头
+                    if (_canScrollRight) ...[
+                      Positioned(
+                        right: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 36,
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.centerRight,
+                                end: Alignment.centerLeft,
+                                colors: [
+                                  tokens.surfaceElevated
+                                      .withOpacityCompat(0.88),
+                                  Colors.transparent,
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        right: 2,
+                        top: 0,
+                        bottom: 0,
+                        child: Center(
+                          child: _GalleryArrowButton(
+                            isNext: true,
+                            accent: tokens.accent,
+                            onTap: () => _scrollBy(widget.scrollStep),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        // 有剩余项目时在底部呈现可点击/拖拽的极简滚动滑槽，提醒并可视化当前浏览进度
+        if (hasOverflow) ...[
+          const SizedBox(height: 2),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final trackW = constraints.maxWidth;
+              final thumbW = (trackW * _viewportRatio).clamp(28.0, trackW);
+              final left = (trackW - thumbW) * _scrollRatio;
+              return MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: (d) => _scrubToTrackX(d.localPosition.dx, trackW),
+                  onHorizontalDragUpdate: (d) =>
+                      _scrubToTrackX(d.localPosition.dx, trackW),
+                  child: SizedBox(
+                    height: 12,
+                    width: trackW,
+                    child: Center(
+                      child: Container(
+                        height: 4,
+                        width: trackW,
+                        decoration: BoxDecoration(
+                          color: tokens.glassBorder.withOpacityCompat(0.55),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Stack(
+                          children: [
+                            Positioned(
+                              left: left,
+                              top: 0,
+                              bottom: 0,
+                              width: thumbW,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    colors: [
+                                      tokens.accent,
+                                      tokens.secondaryAccent,
+                                    ],
+                                  ),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _GalleryArrowButton extends StatefulWidget {
+  const _GalleryArrowButton({
+    required this.isNext,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final bool isNext;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  State<_GalleryArrowButton> createState() => _GalleryArrowButtonState();
+}
+
+class _GalleryArrowButtonState extends State<_GalleryArrowButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: widget.isNext ? '向右查看更多（也可鼠标拖拽或滚轮滚动）' : '向左返回查看',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            width: 26,
+            height: 26,
+            margin: EdgeInsets.only(
+              left: widget.isNext ? 0 : 2,
+              right: widget.isNext ? 2 : 0,
+            ),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _hovered
+                  ? widget.accent
+                  : Colors.black.withOpacityCompat(0.62),
+              border: Border.all(
+                color: Colors.white.withOpacityCompat(_hovered ? 0.85 : 0.35),
+                width: 1.0,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacityCompat(0.28),
+                  blurRadius: 8,
+                ),
+              ],
+            ),
+            alignment: Alignment.center,
+            child: CustomPaint(
+              size: const Size(10, 10),
+              painter: _ChevronArrowPainter(
+                pointingRight: widget.isNext,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChevronArrowPainter extends CustomPainter {
+  const _ChevronArrowPainter({
+    required this.pointingRight,
+    required this.color,
+  });
+
+  final bool pointingRight;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final path = Path();
+    if (pointingRight) {
+      path
+        ..moveTo(size.width * 0.34, size.height * 0.16)
+        ..lineTo(size.width * 0.72, size.height * 0.5)
+        ..lineTo(size.width * 0.34, size.height * 0.84);
+    } else {
+      path
+        ..moveTo(size.width * 0.66, size.height * 0.16)
+        ..lineTo(size.width * 0.28, size.height * 0.5)
+        ..lineTo(size.width * 0.66, size.height * 0.84);
+    }
+    canvas.drawPath(path, p);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ChevronArrowPainter oldDelegate) =>
+      oldDelegate.pointingRight != pointingRight || oldDelegate.color != color;
 }

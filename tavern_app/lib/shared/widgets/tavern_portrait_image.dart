@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import '../../core/layout/tavern_responsive.dart';
 import '../../core/network/tavern_api_client.dart';
+import '../../core/platform/web_env_helper.dart';
 import '../../core/portrait_cache.dart';
 import '../../core/theme/tavern_theme.dart';
 import '../../features/characters/domain/portrait_media.dart';
@@ -195,6 +197,8 @@ class TavernPortraitImage extends StatelessWidget {
   static const String sakuraBanner = 'assets/portraits/sakura_banner_hd.jpg';
   static const String sakuraBannerAnimated =
       'assets/portraits/sakura_banner_hd.webp';
+  static const String sakuraBannerAnimatedMobile =
+      'assets/portraits/sakura_banner_mobile.webp';
 
   // 官方双端原生循环 MP4 动态立绘与本地零延迟真 2K 高清静态首帧封面
   static const String starlightOraclePortraitVideo =
@@ -229,6 +233,7 @@ class TavernPortraitImage extends StatelessWidget {
     final clean = raw.trim();
     if (clean == sakuraBanner ||
         clean == sakuraBannerAnimated ||
+        clean == sakuraBannerAnimatedMobile ||
         clean == _legacySakuraBanner ||
         clean == _legacySakuraBannerAnimated) {
       return sakuraBanner;
@@ -236,6 +241,8 @@ class TavernPortraitImage extends StatelessWidget {
     final cleanPath = clean.split('?').first.split('#').first;
     if (cleanPath == starlightOraclePortraitVideo ||
         cleanPath.endsWith(starlightOraclePortraitVideo) ||
+        cleanPath == kOfficialStarlightPortraitMobileVideo ||
+        cleanPath.endsWith(kOfficialStarlightPortraitMobileVideo) ||
         cleanPath == starlightOraclePortraitPoster) {
       return starlightOraclePortraitPoster;
     }
@@ -248,6 +255,17 @@ class TavernPortraitImage extends StatelessWidget {
       return starlightOracleWidePoster;
     }
     return null;
+  }
+
+  /// 手机网页端轻量化动态资源路由：
+  /// - 樱粉 1080×1558×42 帧（269.6MB RGBA）自动切至 480×692×21 帧手机动态版（26.6MB RGBA，省 90% 内存且保留流畅动画）
+  /// - 官方 9.3MB/22.5MB MP4 自动切至 2.0MB 540×960 轻流版
+  static String adaptAssetForMobileWeb(String raw) {
+    final clean = raw.trim();
+    if (clean == sakuraBannerAnimated || clean == _legacySakuraBannerAnimated) {
+      return sakuraBannerAnimatedMobile;
+    }
+    return resolveMobileWebVideoVariant(clean);
   }
 
   /// 为官方内置动态立绘构造标准 PortraitMediaMeta（含静态封面、循环参数及双比例横版大背景自动配对）
@@ -274,6 +292,7 @@ class TavernPortraitImage extends StatelessWidget {
   static bool isBuiltInPortraitDynamic(String raw) {
     final clean = raw.trim();
     return clean == sakuraBannerAnimated ||
+        clean == sakuraBannerAnimatedMobile ||
         clean == _legacySakuraBannerAnimated ||
         clean == sakuraBanner ||
         clean == _legacySakuraBanner;
@@ -363,6 +382,14 @@ class TavernPortraitImage extends StatelessWidget {
         ? portraitType!
         : PortraitMediaTypeExt.inferFromUrl(effectiveCandidate);
 
+    final mobileWeb = isMobileWebViewport(context);
+    final mobileDecodeCap = isConstrainedInAppWebView ? 768 : 960;
+    final effectiveMaxDecodeWidth = mobileWeb
+        ? (maxDecodeWidth == null
+            ? mobileDecodeCap
+            : maxDecodeWidth!.clamp(96, mobileDecodeCap))
+        : maxDecodeWidth;
+
     final clampedOpacity = opacity.clamp(0.0, 1.0);
     final opacityAnim =
         clampedOpacity < 0.999 ? AlwaysStoppedAnimation<double>(clampedOpacity) : null;
@@ -376,7 +403,7 @@ class TavernPortraitImage extends StatelessWidget {
             path: posterPath,
             fit: fit,
             alignment: alignment,
-            cacheWidth: maxDecodeWidth,
+            cacheWidth: effectiveMaxDecodeWidth,
             opacity: opacityAnim,
             fallback: gradientFallback,
           )
@@ -385,9 +412,16 @@ class TavernPortraitImage extends StatelessWidget {
     if (resolvedType == PortraitMediaType.video) {
       final rawVideoSrc =
           meta.mediaUrl.trim().isNotEmpty ? meta.mediaUrl.trim() : path;
-      final videoUrl =
-          resolveTavernMediaUrl(normalizeBuiltInAsset(rawVideoSrc));
-      if (enableVideo && videoUrl.isNotEmpty) {
+      final normalizedVideo = normalizeBuiltInAsset(rawVideoSrc);
+      final routedVideo = mobileWeb
+          ? adaptAssetForMobileWeb(normalizedVideo)
+          : normalizedVideo;
+      final videoUrl = resolveTavernMediaUrl(routedVideo);
+      // 微信 XWeb / QQ / 微博等内置浏览器禁止在 CanvasKit WebGL 下叠挂 `<video>` HtmlElementView，
+      // 自动平滑回退高清静态封面，彻底避免渲染进程被系统杀崩
+      final canRenderVideo =
+          enableVideo && (!mobileWeb || !isConstrainedInAppWebView);
+      if (canRenderVideo && videoUrl.isNotEmpty) {
         return PlatformLoopingVideoView(
           url: videoUrl,
           alignment: alignment,
@@ -430,7 +464,7 @@ class TavernPortraitImage extends StatelessWidget {
               ],
             );
 
-      if (enableLive2d) {
+      if (enableLive2d && (!mobileWeb || !isConstrainedInAppWebView)) {
         final playerId =
             'l2d_${Object.hash(path, meta.modelJsonUrl, meta.bundleId)}';
         final playerUrl = meta.buildLive2dPlayerUrl(
@@ -452,14 +486,18 @@ class TavernPortraitImage extends StatelessWidget {
     }
 
     // 静态图片与循环动图（WebP / GIF / APNG）由 Flutter Image 原生解码并自动循环播放
-    final imagePath = path.isNotEmpty ? path : mediaUrl;
+    // 手机网页端自动把超重动态 WebP 路由到 480×692 手机轻盈动态版，避免 270MB 帧缓冲 OOM
+    final rawImagePath = path.isNotEmpty ? path : mediaUrl;
+    final imagePath = (mobileWeb && enableAnimation)
+        ? adaptAssetForMobileWeb(rawImagePath)
+        : rawImagePath;
     Widget imageWidget = _buildFlexibleImage(
       path: imagePath,
       fit: fit,
       alignment: alignment,
       cacheWidth: resolvedType == PortraitMediaType.animatedImage
           ? null
-          : maxDecodeWidth,
+          : effectiveMaxDecodeWidth,
       opacity: opacityAnim,
       fallback: gradientFallback,
     );
@@ -570,11 +608,15 @@ class TavernUserAvatar extends StatelessWidget {
           )
         : letterFallback;
 
+    final mobileWeb = isMobileWebViewport(context);
+    // 手机网页端小圆头像统一使用高清静态首帧裁切，绝不为 40px 头像额外开辟 <video>/Live2D WebGL 表面或整包解码动图
+    final effectiveDynamic = enableDynamicMedia && !mobileWeb;
+
     Widget avatarMedia;
     if (resolvedType == PortraitMediaType.video && effectiveCandidate.isNotEmpty) {
       final hasPoster =
           posterPath.isNotEmpty && isRenderableImageUrl(posterPath);
-      if (enableDynamicMedia || !hasPoster) {
+      if (effectiveDynamic || (!hasPoster && !mobileWeb)) {
         final resolvedVideoUrl = resolveTavernMediaUrl(effectiveCandidate);
         avatarMedia = SizedBox(
           width: size,
@@ -583,7 +625,7 @@ class TavernUserAvatar extends StatelessWidget {
             url: resolvedVideoUrl,
             alignment: alignment,
             muted: true,
-            autoplay: enableDynamicMedia,
+            autoplay: effectiveDynamic,
             circular: true,
             fallback: posterOrFallback,
           ),
@@ -593,7 +635,7 @@ class TavernUserAvatar extends StatelessWidget {
       }
     } else if (resolvedType == PortraitMediaType.live2d &&
         effectiveCandidate.isNotEmpty) {
-      if (enableDynamicMedia) {
+      if (effectiveDynamic) {
         final playerId =
             'l2d_av_${Object.hash(effectiveCandidate, meta.modelJsonUrl, meta.bundleId)}';
         final playerUrl = meta.buildLive2dPlayerUrl(
@@ -620,7 +662,7 @@ class TavernUserAvatar extends StatelessWidget {
     } else {
       final imageCandidate = effectiveCandidate.isNotEmpty &&
               isRenderableImageUrl(effectiveCandidate)
-          ? (enableDynamicMedia
+          ? (effectiveDynamic
               ? TavernPortraitImage.normalizeBuiltInAsset(effectiveCandidate)
               : (TavernPortraitImage.staticPosterForBuiltInAsset(
                       effectiveCandidate) ??
@@ -637,7 +679,7 @@ class TavernUserAvatar extends StatelessWidget {
         final imgType = PortraitMediaTypeExt.inferFromUrl(imageCandidate);
         final isAnim = (resolvedType == PortraitMediaType.animatedImage ||
                 imgType == PortraitMediaType.animatedImage) &&
-            enableDynamicMedia;
+            effectiveDynamic;
         Widget img = _buildFlexibleImage(
           path: imageCandidate,
           width: size,

@@ -2,6 +2,7 @@ import 'dart:js_interop';
 import 'dart:ui_web' as ui_web;
 import 'package:flutter/material.dart';
 import 'package:web/web.dart' as web;
+import '../../core/platform/web_env_helper.dart';
 import '../../features/characters/domain/portrait_media.dart';
 
 int _webPortraitViewCounter = 0;
@@ -52,9 +53,17 @@ class _PlatformLoopingVideoViewState extends State<PlatformLoopingVideoView> {
         ..muted = widget.muted
         ..defaultMuted = widget.muted
         ..playsInline = true
-        ..preload = 'auto';
+        ..preload = isMobileUserAgent ? 'metadata' : 'auto';
+      // 补齐微信 XWeb / TBS / iOS Safari 全量内联播放属性，防止移动内核劫持原生播放器层触发 CanvasKit 崩溃
       el.setAttribute('playsinline', '');
-      el.setAttribute('webkit-playsinline', '');
+      el.setAttribute('webkit-playsinline', 'true');
+      el.setAttribute('x5-playsinline', 'true');
+      el.setAttribute('x5-video-player-type', 'h5-page');
+      el.setAttribute('x5-video-player-fullscreen', 'false');
+      el.setAttribute('x5-video-orientation', 'portrait');
+      el.setAttribute('disablepictureinpicture', '');
+      el.setAttribute('disableremoteplayback', '');
+      el.setAttribute('controlslist', 'nodownload nofullscreen noremoteplayback');
       if (widget.muted) {
         el.setAttribute('muted', '');
       }
@@ -131,8 +140,10 @@ class _PlatformLoopingVideoViewState extends State<PlatformLoopingVideoView> {
   @override
   void dispose() {
     try {
+      // Chromium/WebKit 必须在移除 src 后显式调用 load()，才会立即归还硬件视频解码器与显存帧缓冲，防止切换页面累积 OOM
       _videoEl?.pause();
       _videoEl?.removeAttribute('src');
+      _videoEl?.load();
     } catch (_) {}
     _videoEl = null;
     super.dispose();

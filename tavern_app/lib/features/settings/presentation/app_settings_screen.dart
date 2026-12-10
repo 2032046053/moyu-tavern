@@ -157,33 +157,92 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
               blur: prefs.glassBlur,
               children: [
                 if (supportsApkUpdate)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    leading: Icon(
-                      Icons.system_update_rounded,
-                      color: tokens.accent,
-                    ),
-                    title: Text(
-                      '检查应用更新',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: tokens.primaryText,
-                      ),
-                    ),
-                    subtitle: Text(
-                      '检测酒馆官方最新签名 APK 版本',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: tokens.secondaryText,
-                      ),
-                    ),
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      color: tokens.secondaryText,
-                    ),
-                    onTap: () => checkApkUpdate(manual: true),
+                  ValueListenableBuilder<ApkUpdateProgress>(
+                    valueListenable: apkUpdateProgress,
+                    builder: (context, progress, _) {
+                      final isDownloading = progress.isActiveDownload;
+                      final isReady =
+                          progress.stage == ApkUpdateStage.readyToInstall;
+                      final titleText = isReady
+                          ? '新版本 Build #${progress.release?.build ?? ''} 已就绪'
+                          : (isDownloading
+                              ? '后台下载更新中 · Build #${progress.release?.build ?? ''}'
+                              : '检查应用更新');
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            leading: Icon(
+                              isReady
+                                  ? Icons.install_mobile_rounded
+                                  : (isDownloading
+                                      ? Icons.downloading_rounded
+                                      : Icons.system_update_rounded),
+                              color: tokens.accent,
+                            ),
+                            title: Text(
+                              titleText,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: isReady
+                                    ? tokens.accent
+                                    : tokens.primaryText,
+                              ),
+                            ),
+                            subtitle: Text(
+                              progress.progressSummary,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                            trailing: isReady
+                                ? Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: tokens.accent,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: const Text(
+                                      '安装',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  )
+                                : Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: tokens.secondaryText,
+                                  ),
+                            onTap: isReady
+                                ? promptInstallDownloadedApk
+                                : () => checkApkUpdate(manual: true),
+                          ),
+                          if (isDownloading)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(999),
+                                child: LinearProgressIndicator(
+                                  minHeight: 3.5,
+                                  value: progress.fraction,
+                                  color: tokens.accent,
+                                  backgroundColor:
+                                      tokens.glassBorder.withOpacityCompat(0.45),
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 if (supportsApkUpdate && supportsPortraitCache)
                   const Divider(height: 12),

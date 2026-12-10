@@ -84,17 +84,24 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
                             final widePreview = MediaQuery.sizeOf(ctx).width >= 820;
                             final previewSource =
                                 preset.wallpaperAssetFor(isWide: widePreview);
+                            final allowPreviewVideo = isSafeForInlineWebVideo(
+                              ctx,
+                              isPrimaryStage: true,
+                            );
+                            final previewType =
+                                PortraitMediaTypeExt.inferFromUrl(previewSource);
+                            final actuallyDynamic =
+                                previewType == PortraitMediaType.animatedImage ||
+                                    (previewType.isDynamic && allowPreviewVideo);
                             return LivingPortraitMotion(
-                              enabled: prefs.portraitBreathing &&
-                                  !PortraitMediaTypeExt.inferFromUrl(
-                                          previewSource)
-                                      .isDynamic,
+                              enabled: prefs.portraitBreathing && !actuallyDynamic,
                               maxScale: 1.036,
                               maxOffsetY: 3.5,
                               child: TavernPortraitImage(
                                 source: previewSource,
-                                enableVideo: true,
-                                maxDecodeWidth: 2560,
+                                enableVideo: allowPreviewVideo,
+                                maxDecodeWidth:
+                                    recommendedBackdropDecodeWidth(ctx),
                                 alignment: preset.wallpaperAlignment,
                                 fit: BoxFit.cover,
                               ),
@@ -524,116 +531,124 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
       );
     }
 
-    return ListView(
+    final isMobileWeb = isMobileWebViewport(context);
+    // 移动端改为真正按需懒加载的 ListView.builder，避免一次性实例化全部 22 套主题卡片导致手机网页内存暴涨
+    return ListView.builder(
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
-      cacheExtent: 640,
+      cacheExtent: isMobileWeb ? 180 : 520,
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 28),
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Row(
-            children: [
-              Icon(
-                Icons.auto_awesome_rounded,
-                size: 16,
-                color: activeTokens.accent,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  gender == 'female'
-                      ? '已为你甄选「心动男神」· 点封面可沉浸试穿 1080P 实景'
-                      : gender == 'male'
-                          ? '已为你甄选「少女 / 经典」· 点封面可沉浸试穿 1080P 实景'
-                          : '二次元高定装扮 · 8 系特效 + 1080P 壁纸 · 点封面全屏试穿',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: activeTokens.secondaryText,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        // 自定义背景 + 特效画质精调一体化卡片
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: _CustomBackgroundBannerCard(
-            prefs: prefs,
-            onTapHome: () => showCustomBackgroundSheet(
-              context,
-              initialScope: CustomBackgroundScope.home,
-            ),
-            onTapDrawer: () => showCustomBackgroundSheet(
-              context,
-              initialScope: CustomBackgroundScope.drawerBanner,
-            ),
-            onTapChat: () => showCustomBackgroundSheet(
-              context,
-              initialScope: CustomBackgroundScope.globalChat,
-            ),
-            onSelectEffectLevel: (lv) {
-              HapticFeedback.selectionClick();
-              prefsNotifier.setEffectLevel(lv);
-            },
-            onToggleBreathing: () {
-              HapticFeedback.selectionClick();
-              prefsNotifier.setPortraitBreathing(!prefs.portraitBreathing);
-            },
-          ),
-        ),
-        // 单行紧凑分类筛选胶囊（与酒馆书架筛选栏风格统一，避免换行占用过多纵向空间）
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: SingleChildScrollView(
-            key: const Key('theme_category_filter_bar'),
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
+      itemCount: 3 + filteredPresets.length,
+      itemBuilder: (context, index) {
+        if (index == 0) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
             child: Row(
               children: [
-                for (var i = 0; i < categoryItems.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 8),
-                  TavernFilterPill(
-                    label: categoryItems[i].label,
-                    selected: activeCategory == categoryItems[i].key,
-                    accent: activeTokens.accent,
-                    onTap: () => setState(
-                      () => _manualCategory = categoryItems[i].key,
+                Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 16,
+                  color: activeTokens.accent,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    gender == 'female'
+                        ? '已为你甄选「心动男神」· 点封面可沉浸试穿 2K 实景'
+                        : gender == 'male'
+                            ? '已为你甄选「少女 / 经典」· 点封面可沉浸试穿 2K 实景'
+                            : '二次元高定装扮 · 8 系特效 + 2K 壁纸 · 点封面全屏试穿',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: activeTokens.secondaryText,
                     ),
                   ),
-                ],
+                ),
               ],
             ),
-          ),
-        ),
-        ...filteredPresets.map((preset) {
-          final isEquipped = prefs.preset == preset;
-          final previewTokens = tokensForPreset(preset);
+          );
+        }
+        if (index == 1) {
+          // 自定义背景 + 特效画质精调一体化卡片
           return Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: _GarbSkinCard(
-              preset: preset,
-              previewTokens: previewTokens,
-              userAvatar: user?.avatarUrl,
-              userNickname: user?.nickname ?? '旅人',
-              isEquipped: isEquipped,
-              effectLevel: prefs.effectLevel,
-              blur: prefs.glassBlur,
-              onPreview: () => _showThemeImmersivePreview(
-                preset,
-                userAvatar: user?.avatarUrl,
-                userNickname: user?.nickname ?? '旅人',
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _CustomBackgroundBannerCard(
+              prefs: prefs,
+              onTapHome: () => showCustomBackgroundSheet(
+                context,
+                initialScope: CustomBackgroundScope.home,
               ),
-              onEquip: () => _equipPreset(preset),
+              onTapDrawer: () => showCustomBackgroundSheet(
+                context,
+                initialScope: CustomBackgroundScope.drawerBanner,
+              ),
+              onTapChat: () => showCustomBackgroundSheet(
+                context,
+                initialScope: CustomBackgroundScope.globalChat,
+              ),
+              onSelectEffectLevel: (lv) {
+                HapticFeedback.selectionClick();
+                prefsNotifier.setEffectLevel(lv);
+              },
+              onToggleBreathing: () {
+                HapticFeedback.selectionClick();
+                prefsNotifier.setPortraitBreathing(!prefs.portraitBreathing);
+              },
             ),
           );
-        }),
-      ],
+        }
+        if (index == 2) {
+          // 单行紧凑分类筛选胶囊（与酒馆书架筛选栏风格统一，避免换行占用过多纵向空间）
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: SingleChildScrollView(
+              key: const Key('theme_category_filter_bar'),
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              child: Row(
+                children: [
+                  for (var i = 0; i < categoryItems.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    TavernFilterPill(
+                      label: categoryItems[i].label,
+                      selected: activeCategory == categoryItems[i].key,
+                      accent: activeTokens.accent,
+                      onTap: () => setState(
+                        () => _manualCategory = categoryItems[i].key,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }
+        final preset = filteredPresets[index - 3];
+        final isEquipped = prefs.preset == preset;
+        final previewTokens = tokensForPreset(preset);
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: _GarbSkinCard(
+            preset: preset,
+            previewTokens: previewTokens,
+            userAvatar: user?.avatarUrl,
+            userNickname: user?.nickname ?? '旅人',
+            isEquipped: isEquipped,
+            effectLevel: prefs.effectLevel,
+            blur: prefs.glassBlur,
+            onPreview: () => _showThemeImmersivePreview(
+              preset,
+              userAvatar: user?.avatarUrl,
+              userNickname: user?.nickname ?? '旅人',
+            ),
+            onEquip: () => _equipPreset(preset),
+          ),
+        );
+      },
     );
   }
 }
@@ -706,8 +721,14 @@ class _GarbSkinCard extends StatelessWidget {
                       if (previewTokens.hasHomeHeroBanner)
                         TavernPortraitImage(
                           source: preset.bannerAsset,
-                          enableVideo: true,
-                          maxDecodeWidth: 1920,
+                          enableVideo: isSafeForInlineWebVideo(
+                            context,
+                            isPrimaryStage: false,
+                          ),
+                          maxDecodeWidth: recommendedCardDecodeWidth(
+                            context,
+                            desktopWidth: 1080,
+                          ),
                           alignment: preset.isScenicWallpaperTheme ||
                                   bannerMediaType == PortraitMediaType.video
                               ? const Alignment(0, -0.18)

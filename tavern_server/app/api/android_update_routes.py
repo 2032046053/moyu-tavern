@@ -25,7 +25,10 @@ def _release(build: int | None = None):
 @router.get("/api/app/android/latest")
 def latest_android_release():
     _, release = _release()
-    return JSONResponse(release.model_dump(), headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        release.model_dump(exclude_none=True),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.api_route("/downloads/moyu-tavern-latest.apk", methods=["GET", "HEAD"])

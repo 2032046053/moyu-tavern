@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/domain/character.dart';
@@ -262,15 +263,12 @@ class _PublishWorldbookScreenState
                         ),
                       ),
                       const SizedBox(height: 12),
-                      SizedBox(
+                      TavernHorizontalGallery(
                         height: 92,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount:
-                              TavernPortraitImage.builtInPortraits.length,
-                          separatorBuilder: (_, __) =>
-                              const SizedBox(width: 10),
-                          itemBuilder: (_, idx) {
+                        separatorWidth: 10,
+                        itemCount:
+                            TavernPortraitImage.builtInPortraits.length,
+                        itemBuilder: (_, idx) {
                             final item =
                                 TavernPortraitImage.builtInPortraits[idx];
                             final selected = _selectedCover == item.assetPath;
@@ -337,8 +335,7 @@ class _PublishWorldbookScreenState
                                 ),
                               ),
                             );
-                          },
-                        ),
+                        },
                       ),
                       const SizedBox(height: 12),
                       _SimpleInput(

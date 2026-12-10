@@ -1,30 +1,56 @@
 package icu.moyubooks.tavern.icon
 
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * 动态切换 Android 桌面启动图标（通过 AndroidManifest.xml 中的两个 activity-alias）。
- * - .MainActivityDefault: 默认少女图标
- * - .MainActivityPrince: 金发二次元帅哥图标
+ * 动态切换 Android 桌面启动图标（通过 AndroidManifest.xml 中的两个 activity-alias）
+ * 并承载应用后台静默更新与系统通知栏进度推送通道。
  */
-class AndroidDynamicIconPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
+class AndroidDynamicIconPlugin :
+    FlutterPlugin,
+    ActivityAware,
+    MethodChannel.MethodCallHandler {
     private lateinit var channel: MethodChannel
     private lateinit var updateChannel: MethodChannel
     private lateinit var updater: ApkUpdate
     private var appContext: Context? = null
+    private var currentActivity: Activity? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         appContext = binding.applicationContext
         channel = MethodChannel(binding.binaryMessenger, "icu.moyubooks.tavern/app_icon")
         channel.setMethodCallHandler(this)
-        updater = ApkUpdate(binding.applicationContext)
         updateChannel = MethodChannel(binding.binaryMessenger, "icu.moyubooks.tavern/update")
+        updater = ApkUpdate(
+            context = binding.applicationContext,
+            channel = updateChannel,
+            activityProvider = { currentActivity },
+        )
         updateChannel.setMethodCallHandler { call, result -> updater.handle(call, result) }
+    }
+
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        currentActivity = binding.activity
+    }
+
+    override fun onDetachedFromActivityForConfigChanges() {
+        currentActivity = null
+    }
+
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
+        currentActivity = binding.activity
+    }
+
+    override fun onDetachedFromActivity() {
+        currentActivity = null
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -82,5 +108,6 @@ class AndroidDynamicIconPlugin : FlutterPlugin, MethodChannel.MethodCallHandler 
         updateChannel.setMethodCallHandler(null)
         updater.close()
         appContext = null
+        currentActivity = null
     }
 }

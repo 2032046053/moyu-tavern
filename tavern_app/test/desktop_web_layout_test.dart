@@ -1,16 +1,24 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tavern_app/core/layout/tavern_responsive.dart';
+import 'package:tavern_app/core/platform/web_env_helper.dart';
 import 'package:tavern_app/core/theme/tavern_theme.dart';
 import 'package:tavern_app/features/auth/presentation/auth_screen.dart';
 import 'package:tavern_app/features/characters/data/mock_character_repository.dart';
 import 'package:tavern_app/features/characters/domain/portrait_media.dart';
 import 'package:tavern_app/features/characters/presentation/character_shelf_screen.dart';
+import 'package:tavern_app/features/characters/presentation/widgets/portrait_import_sheet.dart';
 import 'package:tavern_app/features/chat/presentation/chat_screen.dart';
 import 'package:tavern_app/features/settings/presentation/app_settings_screen.dart';
+import 'package:tavern_app/features/settings/presentation/custom_background_sheet.dart';
+import 'package:tavern_app/features/settings/presentation/theme_garb_store_view.dart';
 import 'package:tavern_app/features/wallet/presentation/wallet_screen.dart';
+import 'package:tavern_app/features/worldbook/presentation/worldbook_library_view.dart';
 import 'package:tavern_app/shared/widgets/desktop_cinema_fx.dart';
+import 'package:tavern_app/shared/widgets/dynamic_portrait_platform.dart';
 import 'package:tavern_app/shared/widgets/tavern_portrait_image.dart';
 
 void main() {
@@ -466,6 +474,243 @@ void main() {
       await tester.tap(find.byKey(const Key('desktop_pure_toggle_wide_btn')));
       await tester.pumpAndSettle();
       expect(find.text('切16:9横版'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        '桌面端选立绘与换剧场背景横向画廊支持鼠标左键拖拽与右侧翻页箭头，可顺畅滑选后排立绘与2K壁纸',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      // 1. 选立绘弹窗：使用真实鼠标设备左键向左拖拽，顺畅滑出并选中末尾的「绯夜暗伞」
+      PortraitImportResult? pickedPortrait;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            scrollBehavior: const TavernScrollBehavior(),
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => Center(
+                  child: FilledButton(
+                    onPressed: () async {
+                      pickedPortrait = await showPortraitImportSheet(ctx);
+                    },
+                    child: const Text('打开换立绘'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开换立绘'));
+      await tester.pumpAndSettle();
+
+      final portraitGallery = find.byKey(const Key('sheet_official_portraits_list'));
+      expect(portraitGallery, findsOneWidget);
+      final portraitScrollable = find.descendant(
+        of: portraitGallery,
+        matching: find.byType(Scrollable),
+      );
+      double portraitPixels() =>
+          tester.state<ScrollableState>(portraitScrollable).position.pixels;
+
+      // 1a. 模拟电脑鼠标左键多步拖拽横向滚动（验证 PointerDeviceKind.mouse 拖拽生效）
+      expect(portraitPixels(), 0.0);
+      final mouseDrag = await tester.startGesture(
+        tester.getCenter(portraitScrollable),
+        kind: PointerDeviceKind.mouse,
+      );
+      for (var i = 0; i < 8; i++) {
+        await mouseDrag.moveBy(const Offset(-45, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await mouseDrag.up();
+      await tester.pumpAndSettle();
+      final afterDragPixels = portraitPixels();
+      expect(afterDragPixels, greaterThan(220.0));
+
+      // 1b. 点击右侧悬浮翻页箭头，验证平滑向右翻页
+      final rightArrow = find.descendant(
+        of: portraitGallery,
+        matching: find.byTooltip('向右查看更多（也可鼠标拖拽或滚轮滚动）'),
+      );
+      expect(rightArrow, findsOneWidget);
+      await tester.tap(rightArrow);
+      await tester.pumpAndSettle();
+      final afterArrowPixels = portraitPixels();
+      expect(afterArrowPixels, greaterThan(afterDragPixels + 180.0));
+
+      // 1c. 发送鼠标垂直滚轮事件，验证直接驱动横向画廊滚到最末尾并点选「绯夜暗伞」
+      final wheelCenter = tester.getCenter(portraitScrollable);
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: wheelCenter,
+          scrollDelta: const Offset(0, 600),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(portraitPixels(), greaterThan(afterArrowPixels + 100.0));
+
+      expect(find.text('绯夜暗伞'), findsOneWidget);
+      await tester.tap(find.text('绯夜暗伞'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('确认应用立绘'));
+      await tester.tap(find.text('确认应用立绘'));
+      await tester.pumpAndSettle();
+      expect(pickedPortrait?.portraitUrl, TavernPortraitImage.crimsonPortrait);
+
+      // 2. 换剧场背景弹窗：鼠标拖拽 + 滚轮滑动 2K 场景壁纸横排，滑出并点选末尾「星尘铁塔」
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            scrollBehavior: const TavernScrollBehavior(),
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => Center(
+                  child: FilledButton(
+                    onPressed: () => showCustomBackgroundSheet(
+                      ctx,
+                      initialScope: CustomBackgroundScope.home,
+                    ),
+                    child: const Text('打开换背景'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('打开换背景'));
+      await tester.pumpAndSettle();
+
+      final wallGallery = find.byKey(const Key('custom_bg_wallpapers_gallery'));
+      expect(wallGallery, findsOneWidget);
+      final wallScrollable = find.descendant(
+        of: wallGallery,
+        matching: find.byType(Scrollable),
+      );
+      final bgDrag = await tester.startGesture(
+        tester.getCenter(wallScrollable),
+        kind: PointerDeviceKind.mouse,
+      );
+      for (var i = 0; i < 10; i++) {
+        await bgDrag.moveBy(const Offset(-48, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await bgDrag.up();
+      await tester.pumpAndSettle();
+      // 再用滚轮推进到底部确保最末项「星尘铁塔」完全入镜
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: tester.getCenter(wallScrollable),
+          scrollDelta: const Offset(0, 600),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('星尘铁塔'), findsOneWidget);
+      await tester.tap(find.text('星尘铁塔'));
+      await tester.pumpAndSettle();
+      expect(
+        container.read(uiPreferencesProvider).customHomeBackgroundUrl,
+        TavernPortraitImage.starryTowerWallpaper,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        '手机网页端与微信内置浏览器防崩溃护航：自动跳过高耗毛玻璃、禁用微信内嵌视频叠层、懒挂载首页Tab并切换轻量动态素材',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      // 模拟主流手机 390×844 逻辑屏（3× 物理像素 1170×2532）
+      tester.view.physicalSize = const Size(1170, 2532);
+      tester.view.devicePixelRatio = 3.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // 模拟微信 Android XWeb 手机浏览器环境
+      debugForceMobileWebMode = true;
+      debugSetWebEnvOverride(
+        mobileUserAgent: true,
+        constrainedInAppWebView: true,
+      );
+      addTearDown(() {
+        debugForceMobileWebMode = null;
+        debugSetWebEnvOverride(
+          mobileUserAgent: null,
+          constrainedInAppWebView: null,
+        );
+      });
+
+      // 1. 校验手机网页端轻量素材路由（270MB 动图切 26.6MB 手机版；22.5MB/9.3MB MP4 切 2.0MB 轻流版）
+      expect(
+        TavernPortraitImage.adaptAssetForMobileWeb(
+          TavernPortraitImage.sakuraBannerAnimated,
+        ),
+        TavernPortraitImage.sakuraBannerAnimatedMobile,
+      );
+      expect(
+        TavernPortraitImage.adaptAssetForMobileWeb(
+          TavernPortraitImage.starlightOracleWideVideo,
+        ),
+        kOfficialStarlightPortraitMobileVideo,
+      );
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      // 2. 登录页：微信 XWeb 下零 BackdropFilter、零 PlatformLoopingVideoView，平滑回退高清封面 + 微呼吸
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+            home: const AuthScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.byType(PlatformLoopingVideoView), findsNothing);
+      expect(find.text('墨屿酒馆'), findsOneWidget);
+
+      // 3. 首页书架：首帧绝不提前挂载隐藏的「世界书库」与「装扮中心」22套皮肤，消除启动 OOM
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+            home: const CharacterShelfScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.byType(PlatformLoopingVideoView), findsNothing);
+      expect(find.byType(ThemeGarbStoreView), findsNothing);
+      expect(find.byType(WorldbookLibraryView), findsNothing);
+
+      // 点击「装扮」Tab 才按需挂载装扮中心，切回「酒馆」后立即释放离屏装扮视图内存
+      await tester.tap(find.text('装扮'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThemeGarbStoreView), findsOneWidget);
+      expect(find.byType(PlatformLoopingVideoView), findsNothing);
+
+      await tester.tap(find.text('酒馆'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThemeGarbStoreView), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

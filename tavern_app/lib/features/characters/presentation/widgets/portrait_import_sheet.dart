@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/theme/tavern_theme.dart';
+import '../../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../domain/portrait_media.dart';
 
@@ -643,14 +644,12 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  SizedBox(
+                  TavernHorizontalGallery(
                     key: const Key('sheet_official_portraits_list'),
                     height: 96,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: TavernPortraitImage.builtInPortraits.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 9),
-                      itemBuilder: (context, index) {
+                    separatorWidth: 9,
+                    itemCount: TavernPortraitImage.builtInPortraits.length,
+                    itemBuilder: (context, index) {
                         final item =
                             TavernPortraitImage.builtInPortraits[index];
                         final itemType =
@@ -759,8 +758,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                             ),
                           ),
                         );
-                      },
-                    ),
+                    },
                   ),
                   const SizedBox(height: 12),
                   Text(
@@ -873,7 +871,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                             Row(
                               children: [
                                 Icon(
-                                  Icons.panorama_wide_angle_select_rounded,
+                                  Icons.wallpaper_rounded,
                                   size: 16,
                                   color: tokens.accent,
                                 ),

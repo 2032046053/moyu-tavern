@@ -128,6 +128,8 @@ bool isRenderableImageUrl(String? rawUrl) {
 /// 官方内置横竖双比例动态立绘常量（左侧/手机端自动竖版 9:16，桌面宽屏大背景自动联动真 2K 横版 16:9）
 const String kOfficialStarlightPortraitVideo =
     '/official-media/starlight_oracle_portrait.mp4';
+const String kOfficialStarlightPortraitMobileVideo =
+    '/official-media/starlight_oracle_portrait_mobile.mp4';
 const String kOfficialStarlightWideVideo =
     '/official-media/starlight_oracle_wide_2k.mp4';
 const String kLegacyStarlightWideVideo =
@@ -148,6 +150,7 @@ bool _matchesMediaSuffix(String? rawUrl, String suffix) {
 /// 若立绘属于官方双比例资源，自动推导其配对的桌面端真 2K 16:9 横版大背景地址
 String? inferPairedWideMediaUrl(String? rawUrl) {
   if (_matchesMediaSuffix(rawUrl, kOfficialStarlightPortraitVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialStarlightPortraitMobileVideo) ||
       _matchesMediaSuffix(rawUrl, kOfficialStarlightWideVideo) ||
       _matchesMediaSuffix(rawUrl, kLegacyStarlightWideVideo) ||
       _matchesMediaSuffix(rawUrl, kOfficialStarlightPortraitPoster) ||
@@ -175,6 +178,16 @@ String? inferPairedPortraitMediaUrl(String? rawUrl) {
     return kOfficialStarlightPortraitVideo;
   }
   return null;
+}
+
+/// 手机网页端轻流视频路由：将 9.3MB/22.5MB 的官方高清 MP4 自动切换为 2.0MB 540×960 轻流版，防止移动端解码 OOM
+String resolveMobileWebVideoVariant(String rawUrl) {
+  if (_matchesMediaSuffix(rawUrl, kOfficialStarlightPortraitVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialStarlightWideVideo) ||
+      _matchesMediaSuffix(rawUrl, kLegacyStarlightWideVideo)) {
+    return kOfficialStarlightPortraitMobileVideo;
+  }
+  return rawUrl;
 }
 
 /// 动态立绘与 Live2D 元数据配置（支持双比例立绘配对：竖版立绘 + 桌面端 16:9 横版大背景）

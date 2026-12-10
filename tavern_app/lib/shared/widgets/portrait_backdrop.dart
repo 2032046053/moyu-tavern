@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/layout/tavern_responsive.dart';
 import '../../core/theme/tavern_theme.dart';
 import '../../features/characters/domain/character.dart';
 import '../../features/characters/domain/portrait_media.dart';
@@ -59,16 +60,22 @@ class PortraitBackdrop extends StatelessWidget {
             : PortraitMediaMeta(mediaUrl: imageSource))
         : character.verticalPortraitMeta;
 
-    // 按当前屏宽与像素密度动态决定高清解码宽度（手机 3x 与桌面端皆享发丝级细腻画质）
-    final mq = MediaQuery.maybeOf(context);
-    final targetDecodeW = mq == null
-        ? 2560
-        : (mq.size.width * mq.devicePixelRatio).round().clamp(1280, 2560);
+    // 按当前设备与平台动态决定高清解码宽度：手机网页端收敛至 768~960px 防 OOM，桌面与原生 App 保持 1280~2560px 真 2K
+    final targetDecodeW = recommendedBackdropDecodeWidth(context);
+    final allowStageVideo =
+        isSafeForInlineWebVideo(context, isPrimaryStage: true);
+    final resolvedType = activeType != PortraitMediaType.image
+        ? activeType
+        : PortraitMediaTypeExt.inferFromUrl(imageSource);
+    final actuallyPlayingDynamic = switch (resolvedType) {
+      PortraitMediaType.image => false,
+      PortraitMediaType.animatedImage => true,
+      PortraitMediaType.video => allowStageVideo,
+      PortraitMediaType.live2d => allowStageVideo,
+    };
 
-    // 仅对静态立绘/静态壁纸施加 2.5D 微呼吸律动（动态 WebP/MP4/Live2D 本身已具动态表现）
-    final shouldBreathe = enableBreathing &&
-        !activeType.isDynamic &&
-        !PortraitMediaTypeExt.inferFromUrl(imageSource).isDynamic;
+    // 对静态图以及在微信浏览器中安全降级为高清封面的视频背景施加 2.5D 微呼吸律动，始终保有灵动生机
+    final shouldBreathe = enableBreathing && !actuallyPlayingDynamic;
 
     // 浅色主题下使用与主题底色融合的柔雾遮罩，暗黑主题下使用深色压暗渐变，确保对话文字清晰可读
     final overlayBase = tokens.isDark ? Colors.black : tokens.scaffoldBg;
@@ -89,8 +96,8 @@ class PortraitBackdrop extends StatelessWidget {
       source: imageSource,
       portraitType: activeType,
       portraitMeta: activeMeta,
-      enableVideo: true,
-      enableLive2d: true,
+      enableVideo: allowStageVideo,
+      enableLive2d: allowStageVideo,
       interactive: activeMeta.interactive,
       maxDecodeWidth: targetDecodeW,
       live2dController: live2dController,

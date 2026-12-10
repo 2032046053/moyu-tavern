@@ -136,19 +136,21 @@ class _SafeGZipMiddleware:
 
 
 class _CachedStaticFiles(StaticFiles):
-    """附带缓存策略的静态资源挂载器，支持别名映射与按目录精细控缓。"""
+    """附带缓存策略的静态资源挂载器，支持别名映射、零缓存清单与按目录精细控缓。"""
 
     def __init__(
         self,
         *args,
         cache_control: str,
         short_cache_prefixes: tuple[str, ...] = (),
+        no_cache_keywords: tuple[str, ...] = (),
         path_aliases: dict[str, str] | None = None,
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._cache_control = cache_control
         self._short_cache_prefixes = short_cache_prefixes
+        self._no_cache_keywords = no_cache_keywords
         self._path_aliases = path_aliases or {}
 
     async def get_response(self, path: str, scope: Scope):
@@ -158,7 +160,9 @@ class _CachedStaticFiles(StaticFiles):
             norm = path.lstrip("/")
         response = await super().get_response(path, scope)
         if response.status_code in (200, 206) and "cache-control" not in response.headers:
-            if any(p in norm for p in self._short_cache_prefixes):
+            if any(k in norm for k in self._no_cache_keywords):
+                response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            elif any(p in norm for p in self._short_cache_prefixes):
                 response.headers["Cache-Control"] = "public, max-age=300, must-revalidate"
             else:
                 response.headers["Cache-Control"] = self._cache_control
@@ -501,6 +505,7 @@ def create_app() -> FastAPI:
                 directory=str(web_dist / "assets"),
                 cache_control="public, max-age=604800",
                 short_cache_prefixes=("wallpapers/", "fonts/"),
+                no_cache_keywords=("AssetManifest", "FontManifest", "NOTICES"),
             ),
             name="web_assets",
         )
