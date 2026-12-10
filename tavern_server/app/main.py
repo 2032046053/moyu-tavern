@@ -20,6 +20,7 @@ from .api.character_routes import router as character_router
 from .api.chat_routes import router as chat_router
 from .api.portrait_routes import router as portrait_router
 from .api.preset_routes import router as preset_router
+from .api.tts_routes import router as tts_router
 from .api.wallet_routes import router as wallet_router
 from .api.worldbook_routes import router as worldbook_router
 from .core.config import get_settings
@@ -65,6 +66,7 @@ class _SafeGZipMiddleware:
         # SSE 流式订阅与二进制媒体目录直通，零额外内存缓冲
         if (
             path.startswith("/api/tasks/")
+            or path.startswith("/api/tts/audio/")
             or path.startswith("/uploads/")
             or path.startswith("/official-media/")
             or path.startswith("/admin/themes/")
@@ -319,6 +321,8 @@ def create_app() -> FastAPI:
     mimetypes.add_type("video/webm", ".webm")
     mimetypes.add_type("application/octet-stream", ".moc3")
     mimetypes.add_type("application/json", ".json")
+    mimetypes.add_type("audio/mpeg", ".mp3")
+    mimetypes.add_type("audio/wav", ".wav")
 
     settings = get_settings()
     app = FastAPI(
@@ -373,6 +377,7 @@ def create_app() -> FastAPI:
     app.include_router(worldbook_router)
     app.include_router(chat_router)
     app.include_router(preset_router)
+    app.include_router(tts_router)
     app.include_router(wallet_router)
     app.include_router(admin_router)
 

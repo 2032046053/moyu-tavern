@@ -8,6 +8,7 @@ import android.graphics.Outline
 import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -32,7 +33,10 @@ import io.flutter.plugin.platform.PlatformViewFactory
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.FilterInputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.ExecutorService
 
@@ -43,6 +47,10 @@ import java.util.concurrent.ExecutorService
  */
 class TavernPortraitHostPlugin : FlutterPlugin {
     private var cacheChannel: MethodChannel? = null
+    private var ttsChannel: MethodChannel? = null
+    private var ttsPlayer: MediaPlayer? = null
+    private var ttsPlaySerial: Long = 0L
+    private val ttsLock = Any()
 
     companion object {
         private var sharedCache: PortraitMediaCache? = null
@@ -86,9 +94,144 @@ class TavernPortraitHostPlugin : FlutterPlugin {
             "icu.moyubooks.tavern/portrait_live2d",
             TavernLive2dWebViewFactory(messenger, cache),
         )
+        val appContext = binding.applicationContext
+        ttsChannel = MethodChannel(messenger, "icu.moyubooks.tavern/tts_audio").apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "playUrl" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        val speed = (call.argument<Double>("speed") ?: 1.0).toFloat().coerceIn(0.6f, 1.8f)
+                        if (url.isBlank()) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        val mySerial = synchronized(ttsLock) {
+                            releaseTtsPlayerLocked()
+                            ttsPlaySerial += 1
+                            ttsPlaySerial
+                        }
+                        workers.execute {
+                            try {
+                                val ttsDir = File(appContext.cacheDir, "tts_audio").apply { mkdirs() }
+                                val ext = if (url.contains(".wav", ignoreCase = true)) ".wav" else ".mp3"
+                                val localFile = File(ttsDir, "play_${url.hashCode().toUInt()}$ext")
+                                if (!localFile.isFile || localFile.length() < 128) {
+                                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                                        connectTimeout = 12000
+                                        readTimeout = 30000
+                                        instanceFollowRedirects = true
+                                    }
+                                    try {
+                                        if (conn.responseCode !in 200..299) {
+                                            throw RuntimeException("HTTP ${conn.responseCode}")
+                                        }
+                                        val tmp = File(ttsDir, ".tmp_${System.nanoTime()}$ext")
+                                        conn.inputStream.use { input ->
+                                            FileOutputStream(tmp).use { out -> input.copyTo(out) }
+                                        }
+                                        tmp.renameTo(localFile)
+                                    } finally {
+                                        conn.disconnect()
+                                    }
+                                }
+                                // 保持缓存目录精简（最多 40 条）
+                                ttsDir.listFiles()?.filter { it.isFile && !it.name.startsWith(".") }?.let { list ->
+                                    if (list.size > 40) {
+                                        list.sortedBy { it.lastModified() }.take(list.size - 40).forEach { runCatching { it.delete() } }
+                                    }
+                                }
+                                main.post {
+                                    val started = synchronized(ttsLock) {
+                                        if (mySerial != ttsPlaySerial) {
+                                            false
+                                        } else {
+                                            try {
+                                                val mp = MediaPlayer().apply {
+                                                    setAudioAttributes(
+                                                        AudioAttributes.Builder()
+                                                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                                                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                                            .build()
+                                                    )
+                                                    setDataSource(localFile.absolutePath)
+                                                    prepare()
+                                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && speed != 1.0f) {
+                                                        runCatching {
+                                                            playbackParams = playbackParams.setSpeed(speed)
+                                                        }
+                                                    }
+                                                    setOnCompletionListener {
+                                                        synchronized(ttsLock) {
+                                                            if (ttsPlayer === it) {
+                                                                releaseTtsPlayerLocked()
+                                                            }
+                                                        }
+                                                        main.post {
+                                                            ttsChannel?.invokeMethod("onCompleted", mapOf("serial" to mySerial))
+                                                        }
+                                                    }
+                                                    setOnErrorListener { player, _, _ ->
+                                                        synchronized(ttsLock) {
+                                                            if (ttsPlayer === player) {
+                                                                releaseTtsPlayerLocked()
+                                                            }
+                                                        }
+                                                        main.post {
+                                                            ttsChannel?.invokeMethod("onCompleted", mapOf("serial" to mySerial, "error" to true))
+                                                        }
+                                                        true
+                                                    }
+                                                    start()
+                                                }
+                                                ttsPlayer = mp
+                                                true
+                                            } catch (_: Exception) {
+                                                releaseTtsPlayerLocked()
+                                                false
+                                            }
+                                        }
+                                    }
+                                    result.success(started)
+                                }
+                            } catch (e: Exception) {
+                                main.post {
+                                    result.error("tts_play", "音频加载失败：${e.message}", null)
+                                }
+                            }
+                        }
+                    }
+                    "stop" -> {
+                        synchronized(ttsLock) {
+                            ttsPlaySerial += 1
+                            releaseTtsPlayerLocked()
+                        }
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    private fun releaseTtsPlayerLocked() {
+        val current = ttsPlayer
+        ttsPlayer = null
+        if (current != null) {
+            runCatching {
+                if (current.isPlaying) current.stop()
+            }
+            runCatching { current.reset() }
+            runCatching { current.release() }
+        }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        synchronized(ttsLock) {
+            ttsPlaySerial += 1
+            releaseTtsPlayerLocked()
+        }
+        ttsChannel?.setMethodCallHandler(null)
+        ttsChannel = null
         cacheChannel?.setMethodCallHandler(null)
         cacheChannel = null
         // PlatformView 实例各自通过 dispose() 释放资源

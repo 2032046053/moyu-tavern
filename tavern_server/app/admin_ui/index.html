@@ -2103,7 +2103,7 @@
           </div>
         </div>
 
-        <div class="table-card" style="padding: 24px; max-width: 680px;">
+        <div class="table-card" style="padding: 24px; max-width: 760px;">
           <form onsubmit="saveSystemLlm(event)">
             <div class="form-group">
               <label>OpenAI 兼容接口地址 (LLM_BASE_URL)</label>
@@ -2121,6 +2121,66 @@
               <button type="submit" class="btn btn-primary">保存并写入服务器配置</button>
               <button type="button" class="btn btn-danger" onclick="clearSystemLlmKey()">清空已存密钥</button>
             </div>
+          </form>
+        </div>
+
+        <div class="page-header" style="margin-top:26px;">
+          <div>
+            <h2>🎙️ 角色情感语音演绎 (TTS) 官方引擎配置</h2>
+            <p>配置全站角色念台词的语音引擎：支持 Gemini 3.8 Flash TTS（顶级导演级情感演艺）、OpenAI / 硅基流动 CosyVoice / MiniMax、Fish Audio，以及免费开箱保底的微软神经网络语音</p>
+          </div>
+        </div>
+
+        <div class="table-card" style="padding: 24px; max-width: 760px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="fillTtsTemplate('edge')">🆓 免费微软神经语音</button>
+            <button type="button" class="btn btn-accent btn-sm" onclick="fillTtsTemplate('gemini')">✨ Gemini 3.8 Flash TTS（推荐演艺）</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="fillTtsTemplate('siliconflow')">🎧 硅基流动 CosyVoice2</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="fillTtsTemplate('openai')">🤖 OpenAI gpt-4o-mini-tts</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="fillTtsTemplate('fish')">🐟 Fish Audio 二次元声优</button>
+          </div>
+          <form onsubmit="saveAdminTtsConfig(event)">
+            <div class="grid-2">
+              <div class="form-group">
+                <label>语音引擎协议 (Provider)</label>
+                <select id="tts-provider" class="select">
+                  <option value="edge">免费微软神经语音 (Edge-TTS · 零成本开箱)</option>
+                  <option value="gemini">Google Gemini 3.8 Flash TTS（情感导演 + 呼吸/轻笑标签）</option>
+                  <option value="openai">OpenAI 兼容 /audio/speech（gpt-4o-mini-tts / 硅基流动 / MiniMax）</option>
+                  <option value="fish">Fish Audio /v1/tts（社区二次元声优库）</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>语音模型名称 (Model)</label>
+                <input id="tts-model" class="input" type="text" placeholder="如 gemini-3.8-flash-tts / gpt-4o-mini-tts / FunAudioLLM/CosyVoice2-0.5B" />
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="form-group">
+                <label>TTS 接口地址 (Base URL)</label>
+                <input id="tts-base-url" class="input" type="text" placeholder="如 https://generativelanguage.googleapis.com 或 https://api.siliconflow.cn/v1" />
+              </div>
+              <div class="form-group">
+                <label>默认音色 / Reference ID（选填）</label>
+                <input id="tts-default-voice" class="input" type="text" placeholder="留空按 10 套角色声线原型自动匹配" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label>TTS API 密钥 <span id="tts-key-mask" style="color:var(--primary); margin-left:6px;"></span></label>
+              <input id="tts-api-key" class="input" type="password" placeholder="免费 Edge-TTS 无需填写；收费引擎留空保持原密钥" />
+            </div>
+            <div style="margin: 8px 0 16px;">
+              <label class="switch-row">
+                <input type="checkbox" id="tts-fallback-edge" checked />
+                <span>当收费云端 TTS 暂时限流或不可用时，自动降级为内置免费微软神经语音，保证角色绝不“哑巴”</span>
+              </label>
+            </div>
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+              <button type="submit" class="btn btn-primary">保存官方语音引擎</button>
+              <button type="button" id="tts-test-btn" class="btn btn-accent" onclick="testAdminTtsConfig()">🔊 保存前一键试听表演</button>
+              <span id="tts-test-status" style="font-size:12.5px; color:var(--text-sub);"></span>
+            </div>
+            <audio id="tts-test-audio" controls class="hidden" style="width:100%; margin-top:14px;"></audio>
           </form>
         </div>
       </section>
@@ -2779,7 +2839,7 @@
       if (tab === 'finance') loadFinance();
       if (tab === 'vouchers') loadVouchers();
       if (tab === 'official-models') loadOfficialModels();
-      if (tab === 'llm') loadSystemLlm();
+      if (tab === 'llm') { loadSystemLlm(); loadAdminTtsConfig(); }
       if (tab === 'community') loadCommunityContact();
     }
 
@@ -4395,6 +4455,94 @@
     }
 
     /* ─────────────── 8. 站长 QQ 与官方 QQ 群配置 ─────────────── */
+    function fillTtsTemplate(kind) {
+      const pEl = document.getElementById('tts-provider');
+      const uEl = document.getElementById('tts-base-url');
+      const mEl = document.getElementById('tts-model');
+      const vEl = document.getElementById('tts-default-voice');
+      if (kind === 'edge') {
+        pEl.value = 'edge'; uEl.value = ''; mEl.value = ''; vEl.value = '';
+      } else if (kind === 'gemini') {
+        pEl.value = 'gemini'; uEl.value = 'https://generativelanguage.googleapis.com'; mEl.value = 'gemini-3.8-flash-tts'; vEl.value = '';
+      } else if (kind === 'siliconflow') {
+        pEl.value = 'openai'; uEl.value = 'https://api.siliconflow.cn/v1'; mEl.value = 'FunAudioLLM/CosyVoice2-0.5B'; vEl.value = 'FunAudioLLM/CosyVoice2-0.5B:anna';
+      } else if (kind === 'openai') {
+        pEl.value = 'openai'; uEl.value = 'https://api.openai.com/v1'; mEl.value = 'gpt-4o-mini-tts'; vEl.value = '';
+      } else if (kind === 'fish') {
+        pEl.value = 'fish'; uEl.value = 'https://api.fish.audio'; mEl.value = 'speech-1.6'; vEl.value = '';
+      }
+      toast('已套用语音引擎模板，填好密钥后即可保存或试听');
+    }
+
+    async function loadAdminTtsConfig() {
+      try {
+        const res = await api('/api/admin/tts-config');
+        const c = res.config || {};
+        document.getElementById('tts-provider').value = c.provider || 'edge';
+        document.getElementById('tts-base-url').value = c.baseUrl || '';
+        document.getElementById('tts-model').value = c.model || '';
+        document.getElementById('tts-default-voice').value = c.defaultVoice || '';
+        document.getElementById('tts-api-key').value = '';
+        document.getElementById('tts-fallback-edge').checked = c.fallbackToEdge !== false;
+        document.getElementById('tts-key-mask').textContent = c.hasApiKey ? `（已保存：${c.apiKeyMasked}）` : '（当前未配置付费密钥）';
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function saveAdminTtsConfig(event) {
+      event.preventDefault();
+      const payload = {
+        provider: document.getElementById('tts-provider').value,
+        baseUrl: document.getElementById('tts-base-url').value.trim(),
+        model: document.getElementById('tts-model').value.trim(),
+        defaultVoice: document.getElementById('tts-default-voice').value.trim(),
+        apiKey: document.getElementById('tts-api-key').value.trim(),
+        fallbackToEdge: document.getElementById('tts-fallback-edge').checked,
+      };
+      try {
+        const res = await api('/api/admin/tts-config', {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        const c = res.config || {};
+        document.getElementById('tts-api-key').value = '';
+        document.getElementById('tts-key-mask').textContent = c.hasApiKey ? `（已保存：${c.apiKeyMasked}）` : '（当前使用免费内置语音）';
+        toast('官方角色语音演绎 (TTS) 配置已保存生效');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function testAdminTtsConfig() {
+      const btn = document.getElementById('tts-test-btn');
+      const statusEl = document.getElementById('tts-test-status');
+      const audioEl = document.getElementById('tts-test-audio');
+      btn.disabled = true;
+      statusEl.textContent = '正在合成试听台词…';
+      try {
+        const res = await api('/api/admin/tts-config/test', {
+          method: 'POST',
+          body: JSON.stringify({
+            provider: document.getElementById('tts-provider').value,
+            baseUrl: document.getElementById('tts-base-url').value.trim(),
+            model: document.getElementById('tts-model').value.trim(),
+            defaultVoice: document.getElementById('tts-default-voice').value.trim(),
+            apiKey: document.getElementById('tts-api-key').value.trim(),
+          }),
+        });
+        const r = res.result || {};
+        statusEl.textContent = `✅ 合成成功（${r.provider} · ${r.emotionLabel || ''}）`;
+        audioEl.src = r.audioUrl;
+        audioEl.classList.remove('hidden');
+        audioEl.play().catch(() => {});
+      } catch (err) {
+        statusEl.textContent = '';
+        toast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    }
     async function loadCommunityContact() {
       try {
         const res = await api('/api/admin/community-contact');

@@ -2,6 +2,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
@@ -39,8 +40,10 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
   final _personaCtrl = TextEditingController();
   final _openingCtrl = TextEditingController();
   final _customTagCtrl = TextEditingController();
+  final _voiceActingStyleCtrl = TextEditingController();
 
   String _selectedBuiltInPortrait = TavernPortraitImage.crimsonPortrait;
+  String _selectedVoicePresetId = 'sakura_genki';
   PortraitMediaType _portraitType = PortraitMediaType.image;
   PortraitMediaMeta _portraitMeta = PortraitMediaMeta.empty;
   final TavernLive2dController _live2dPreviewCtrl = TavernLive2dController();
@@ -96,6 +99,9 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
           ..addAll(existing.tags);
         _portraitType = existing.effectivePortraitType;
         _portraitMeta = existing.portraitMeta;
+        final effVoice = existing.effectiveVoiceConfig;
+        _selectedVoicePresetId = effVoice.voicePresetId;
+        _voiceActingStyleCtrl.text = effVoice.actingStyle;
         final portrait = (existing.portraitAssetOrUrl ?? '').trim();
         final mediaCandidate = existing.portraitMeta.modelJsonUrl.isNotEmpty
             ? existing.portraitMeta.modelJsonUrl
@@ -162,6 +168,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
 
   @override
   void dispose() {
+    _voiceActingStyleCtrl.dispose();
     _live2dPreviewCtrl.dispose();
     for (final ctrl in [
       _nameCtrl,
@@ -552,6 +559,10 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       portraitAssetOrUrl: _effectivePortraitSource,
       portraitType: _portraitType,
       portraitMeta: _portraitMeta,
+      voiceConfig: CharacterVoiceConfig(
+        voicePresetId: _selectedVoicePresetId,
+        actingStyle: _voiceActingStyleCtrl.text.trim(),
+      ),
     );
 
     if (_isEditing) {
@@ -1159,6 +1170,73 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                 child: const Text('添加'),
               ),
             ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '专属配音声线与演戏风格（对话可富有感情念出台词）',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: _selectedPalette.accentColor,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: () async {
+                  final err = await ref
+                      .read(characterVoiceProvider.notifier)
+                      .auditionVoice(
+                        voiceConfig: CharacterVoiceConfig(
+                          voicePresetId: _selectedVoicePresetId,
+                          actingStyle: _voiceActingStyleCtrl.text.trim(),
+                        ),
+                      );
+                  if (err != null && mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(err)),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.volume_up_rounded, size: 15),
+                label: const Text('试听', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 7,
+            runSpacing: 7,
+            children: VoicePresetOption.defaults.map((opt) {
+              final selected = _selectedVoicePresetId == opt.id;
+              return ChoiceChip(
+                label: Text('${opt.label} · ${opt.badge}'),
+                selected: selected,
+                selectedColor:
+                    _selectedPalette.accentColor.withOpacityCompat(0.28),
+                labelStyle: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? tokens.primaryText : tokens.secondaryText,
+                ),
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) =>
+                    setState(() => _selectedVoicePresetId = opt.id),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 8),
+          _LabeledInput(
+            label: '角色表演气质补充（选填，例如：慵懒轻笑、低声耳语、娇嗔撒娇）',
+            hint: '留空将根据角色每句台词上下文动作自动导演情绪…',
+            controller: _voiceActingStyleCtrl,
           ),
         ],
       ),

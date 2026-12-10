@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/portrait_backdrop.dart';
@@ -32,9 +33,17 @@ class ChatScreen extends ConsumerStatefulWidget {
 
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   final TavernLive2dController _live2dController = TavernLive2dController();
+  CharacterVoiceController? _voiceCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _voiceCtrl = ref.read(characterVoiceProvider.notifier);
+  }
 
   @override
   void dispose() {
+    _voiceCtrl?.stopOnLeaveRoom();
     _live2dController.dispose();
     super.dispose();
   }
@@ -84,6 +93,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final currentUser = ref.watch(authControllerProvider).user;
     final session = ref.watch(chatSessionProvider(characterId));
     final controller = ref.read(chatSessionProvider(characterId).notifier);
+    final voiceState = ref.watch(characterVoiceProvider);
+    final voiceCtrl = ref.read(characterVoiceProvider.notifier);
+
+    // 监听新剧情回复完成：若玩家开启「自动朗读」，自动提取台词与情绪深情念出
+    ref.listen<ChatSessionState>(chatSessionProvider(characterId), (prev, next) {
+      if (prev?.isGenerating == true && !next.isGenerating) {
+        final msgs = next.messages;
+        if (msgs.isNotEmpty &&
+            msgs.last.role == MessageRole.assistant &&
+            !msgs.last.isStreaming &&
+            msgs.last.content.trim().isNotEmpty) {
+          voiceCtrl.autoSpeakIfEnabled(
+            messageId: msgs.last.id,
+            rawText: msgs.last.content,
+            character: activeChar,
+          );
+        }
+      }
+    });
+    ref.listen<CharacterVoicePlaybackState>(characterVoiceProvider, (prev, next) {
+      if (next.lastError.isNotEmpty && next.lastError != prev?.lastError) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(next.lastError)),
+        );
+      }
+    });
 
     final messages = session.messages;
     final latestAssistantId =
@@ -412,6 +447,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       onEdit: (newText) =>
                           controller.editMessage(msg.id, newText),
                       onDelete: () => controller.deleteMessage(msg.id),
+                      onPlayVoice: msg.role == MessageRole.assistant
+                          ? () => voiceCtrl.toggleSpeakMessage(
+                                messageId: msg.id,
+                                rawText: msg.content,
+                                character: activeChar,
+                              )
+                          : null,
+                      isVoiceLoading: voiceState.isSynthesizingMessage(msg.id),
+                      isVoicePlaying: voiceState.isPlayingMessage(msg.id),
+                      voiceEmotionLabel: voiceState.isPlayingMessage(msg.id)
+                          ? voiceState.emotionLabel
+                          : '',
                     );
                   },
                 ),

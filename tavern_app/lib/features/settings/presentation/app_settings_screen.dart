@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/android_update.dart';
+import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/portrait_cache.dart';
 import '../../../core/network/tavern_api_client.dart';
@@ -29,6 +30,13 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
   late final TextEditingController _baseUrlCtrl;
   late final TextEditingController _apiKeyCtrl;
   late final TextEditingController _modelCtrl;
+  late final TextEditingController _ttsBaseUrlCtrl;
+  late final TextEditingController _ttsApiKeyCtrl;
+  late final TextEditingController _ttsModelCtrl;
+  late final TextEditingController _ttsVoiceCtrl;
+  bool _ttsCustomEnabled = false;
+  String _ttsProvider = 'gemini';
+  bool _savingTts = false;
   List<LlmModelOption> _fetchedModels = [];
   bool _queryingModels = false;
   bool _savingLlm = false;
@@ -48,6 +56,33 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           ? user!.customLlmModel
           : 'deepseek-chat',
     );
+    final initTts = ref.read(characterVoiceProvider).userTtsConfig;
+    _ttsCustomEnabled = initTts.enabled;
+    _ttsProvider = initTts.provider == 'edge' ? 'gemini' : initTts.provider;
+    _ttsBaseUrlCtrl = TextEditingController(
+      text: initTts.baseUrl.isNotEmpty
+          ? initTts.baseUrl
+          : 'https://generativelanguage.googleapis.com',
+    );
+    _ttsApiKeyCtrl = TextEditingController();
+    _ttsModelCtrl = TextEditingController(
+      text: initTts.model.isNotEmpty ? initTts.model : 'gemini-3.8-flash-tts',
+    );
+    _ttsVoiceCtrl = TextEditingController(text: initTts.defaultVoice);
+    Future.microtask(() async {
+      await ref.read(characterVoiceProvider.notifier).refreshEngineStatus();
+      if (!mounted) return;
+      final latest = ref.read(characterVoiceProvider).userTtsConfig;
+      setState(() {
+        _ttsCustomEnabled = latest.enabled;
+        if (latest.provider.isNotEmpty) _ttsProvider = latest.provider;
+        if (latest.baseUrl.isNotEmpty) _ttsBaseUrlCtrl.text = latest.baseUrl;
+        if (latest.model.isNotEmpty) _ttsModelCtrl.text = latest.model;
+        if (latest.defaultVoice.isNotEmpty) {
+          _ttsVoiceCtrl.text = latest.defaultVoice;
+        }
+      });
+    });
     if (user != null && user.availableLlmModels.isNotEmpty) {
       _fetchedModels = user.availableLlmModels
           .map((id) => LlmModelOption(id: id, contextTokens: 131072))
@@ -60,7 +95,51 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
     _baseUrlCtrl.dispose();
     _apiKeyCtrl.dispose();
     _modelCtrl.dispose();
+    _ttsBaseUrlCtrl.dispose();
+    _ttsApiKeyCtrl.dispose();
+    _ttsModelCtrl.dispose();
+    _ttsVoiceCtrl.dispose();
     super.dispose();
+  }
+
+  void _applyTtsProviderPreset(String provider) {
+    setState(() {
+      _ttsProvider = provider;
+      if (provider == 'gemini') {
+        _ttsBaseUrlCtrl.text = 'https://generativelanguage.googleapis.com';
+        _ttsModelCtrl.text = 'gemini-3.8-flash-tts';
+      } else if (provider == 'openai') {
+        _ttsBaseUrlCtrl.text = 'https://api.openai.com/v1';
+        _ttsModelCtrl.text = 'gpt-4o-mini-tts';
+      } else if (provider == 'fish') {
+        _ttsBaseUrlCtrl.text = 'https://api.fish.audio';
+        _ttsModelCtrl.text = 'speech-1.6';
+      } else {
+        _ttsBaseUrlCtrl.clear();
+        _ttsModelCtrl.clear();
+      }
+    });
+  }
+
+  Future<void> _saveUserTtsConfig() async {
+    if (_savingTts) return;
+    setState(() => _savingTts = true);
+    final err = await ref.read(characterVoiceProvider.notifier).saveUserTtsConfig(
+          enabled: _ttsCustomEnabled,
+          provider: _ttsProvider,
+          baseUrl: _ttsBaseUrlCtrl.text,
+          apiKey: _ttsApiKeyCtrl.text,
+          model: _ttsModelCtrl.text,
+          defaultVoice: _ttsVoiceCtrl.text,
+        );
+    if (!mounted) return;
+    setState(() => _savingTts = false);
+    if (err == null) {
+      _ttsApiKeyCtrl.clear();
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(err ?? '角色情感配音 (TTS) 引擎设置已同步至云端')),
+    );
   }
 
   Future<void> _queryModels() async {
@@ -916,6 +995,209 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
     );
   }
 
+  Widget _buildCharacterVoiceTtsCard(
+    TavernThemeTokens tokens,
+    UiPreferences prefs,
+  ) {
+    final voiceState = ref.watch(characterVoiceProvider);
+    final voiceCtrl = ref.read(characterVoiceProvider.notifier);
+
+    return _SettingsGroupCard(
+      title: '角色情感配音 (TTS) 与朗读偏好',
+      blur: prefs.glassBlur,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+          decoration: BoxDecoration(
+            color: tokens.accent.withOpacityCompat(0.10),
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: tokens.accent.withOpacityCompat(0.26)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.record_voice_over_rounded, size: 17, color: tokens.accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '当前生效引擎：${voiceState.activeEngineDisplayName}',
+                  style: TextStyle(
+                    fontSize: 12.2,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          activeThumbColor: tokens.accent,
+          title: Text(
+            '剧情写完后自动朗读角色台词',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: tokens.primaryText,
+            ),
+          ),
+          subtitle: Text(
+            '开启后角色每次回复结束自动结合动作情绪开口演播',
+            style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+          ),
+          value: voiceState.autoSpeakReplies,
+          onChanged: voiceCtrl.setAutoSpeakReplies,
+        ),
+        const SizedBox(height: 6),
+        SegmentedButton<VoiceReadMode>(
+          showSelectedIcon: false,
+          style: const ButtonStyle(
+            visualDensity: VisualDensity.compact,
+            padding: WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 6),
+            ),
+          ),
+          segments: const [
+            ButtonSegment(
+              value: VoiceReadMode.dialogueOnly,
+              label: Text(
+                '仅演台词',
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+            ButtonSegment(
+              value: VoiceReadMode.fullStory,
+              label: Text(
+                '旁白+台词全文',
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+          ],
+          selected: {voiceState.preferredReadMode},
+          onSelectionChanged: (s) => voiceCtrl.setPreferredReadMode(s.first),
+        ),
+        const Divider(height: 18),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          activeThumbColor: tokens.accent,
+          title: Text(
+            '覆盖使用我的个人私有 TTS 渠道（可选）',
+            style: TextStyle(
+              fontSize: 13.2,
+              fontWeight: FontWeight.w600,
+              color: tokens.primaryText,
+            ),
+          ),
+          subtitle: Text(
+            '关闭时自动使用站长官方配音引擎或内置免费微软神经语音',
+            style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+          ),
+          value: _ttsCustomEnabled,
+          onChanged: (v) => setState(() => _ttsCustomEnabled = v),
+        ),
+        if (_ttsCustomEnabled) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 7,
+            runSpacing: 6,
+            children: [
+              for (final item in const [
+                ('gemini', 'Gemini 3.8 TTS'),
+                ('openai', 'OpenAI / CosyVoice'),
+                ('fish', 'Fish Audio'),
+                ('edge', '免费神经语音'),
+              ])
+                ChoiceChip(
+                  label: Text(item.$2, style: const TextStyle(fontSize: 11.5)),
+                  selected: _ttsProvider == item.$1,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => _applyTtsProviderPreset(item.$1),
+                ),
+            ],
+          ),
+          if (_ttsProvider != 'edge') ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: _ttsBaseUrlCtrl,
+              style: TextStyle(fontSize: 13, color: tokens.primaryText),
+              decoration: InputDecoration(
+                isDense: true,
+                labelText: 'TTS 接口地址 (Base URL)',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(11),
+                ),
+              ),
+            ),
+            const SizedBox(height: 9),
+            TextField(
+              controller: _ttsModelCtrl,
+              style: TextStyle(fontSize: 13, color: tokens.primaryText),
+              decoration: InputDecoration(
+                isDense: true,
+                labelText: '语音模型名称 (Model)',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(11),
+                ),
+              ),
+            ),
+            const SizedBox(height: 9),
+            TextField(
+              controller: _ttsApiKeyCtrl,
+              obscureText: true,
+              style: TextStyle(fontSize: 13, color: tokens.primaryText),
+              decoration: InputDecoration(
+                isDense: true,
+                labelText: voiceState.userTtsConfig.hasApiKey
+                    ? 'TTS API Key（已配置 ${voiceState.userTtsConfig.apiKeyMasked}，留空保持不变）'
+                    : 'TTS API Key',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(11),
+                ),
+              ),
+            ),
+            const SizedBox(height: 9),
+            TextField(
+              controller: _ttsVoiceCtrl,
+              style: TextStyle(fontSize: 13, color: tokens.primaryText),
+              decoration: InputDecoration(
+                isDense: true,
+                labelText: '默认音色 / Reference ID（选填）',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(11),
+                ),
+              ),
+            ),
+          ],
+        ],
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: tokens.accent,
+              side: BorderSide(color: tokens.accent.withOpacityCompat(0.5)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(11),
+              ),
+            ),
+            onPressed: _savingTts ? null : _saveUserTtsConfig,
+            icon: const Icon(Icons.save_outlined, size: 17),
+            label: Text(_savingTts ? '保存中…' : '保存语音演绎引擎配置'),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildAccountSecurityCard(
     BuildContext context,
     TavernThemeTokens tokens,
@@ -1062,6 +1344,8 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                       ],
                       _buildLlmApiCard(tokens, prefs, user),
                       const SizedBox(height: 16),
+                      _buildCharacterVoiceTtsCard(tokens, prefs),
+                      const SizedBox(height: 16),
                       _buildAccountSecurityCard(context, tokens, prefs, user),
                     ],
                   ),
@@ -1120,6 +1404,8 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
             const SizedBox(height: 16),
           ],
           _buildLlmApiCard(tokens, prefs, user),
+          const SizedBox(height: 16),
+          _buildCharacterVoiceTtsCard(tokens, prefs),
           const SizedBox(height: 16),
           _buildThemePreferenceCard(
             context,

@@ -26,6 +26,7 @@ from ..services.storage_manager import (
     extract_character_upload_urls,
     save_deduplicated_upload,
 )
+from ..services.tts_service import normalize_voice_config
 
 router = APIRouter(prefix="/api/characters", tags=["characters"])
 
@@ -47,6 +48,7 @@ class CreateCharacterRequest(BaseModel):
     portraitUrl: Optional[str] = None
     portraitType: Optional[str] = None
     portraitMeta: Optional[Dict[str, Any]] = None
+    voiceConfig: Optional[Dict[str, Any]] = None
 
 
 class UpdateCharacterRequest(BaseModel):
@@ -64,6 +66,7 @@ class UpdateCharacterRequest(BaseModel):
     portraitUrl: Optional[str] = None
     portraitType: Optional[str] = None
     portraitMeta: Optional[Dict[str, Any]] = None
+    voiceConfig: Optional[Dict[str, Any]] = None
 
 
 class UpdateCharacterPortraitRequest(BaseModel):
@@ -82,7 +85,11 @@ def _get_hidden_char_ids(user: User) -> set[str]:
     return set()
 
 
-def serialize_character(c: Character, current_user_id: str) -> dict:
+def serialize_character(
+    c: Character,
+    current_user_id: str,
+    voice_override: Optional[Dict[str, Any]] = None,
+) -> dict:
     try:
         tags = json.loads(c.tags_json)
     except Exception:
@@ -102,6 +109,22 @@ def serialize_character(c: Character, current_user_id: str) -> dict:
             raw_portrait_meta = {}
     except Exception:
         raw_portrait_meta = {}
+    try:
+        raw_voice = json.loads(getattr(c, "voice_config_json", "") or "{}")
+        if not isinstance(raw_voice, dict):
+            raw_voice = {}
+    except Exception:
+        raw_voice = {}
+    if isinstance(voice_override, dict):
+        raw_voice = {**raw_voice, **{k: v for k, v in voice_override.items() if v is not None}}
+
+    voice_config = normalize_voice_config(
+        raw_voice,
+        name=c.name,
+        title=c.title,
+        tags=tags if isinstance(tags, list) else [],
+        persona=c.system_persona,
+    )
 
     portrait_url, portrait_type, portrait_meta = normalize_portrait_fields(
         c.portrait_url,
@@ -125,6 +148,7 @@ def serialize_character(c: Character, current_user_id: str) -> dict:
         "portraitUrl": portrait_url,
         "portraitType": portrait_type,
         "portraitMeta": portrait_meta,
+        "voiceConfig": voice_config,
         "lorebookCount": max(lore_count, 2 if c.is_official else lore_count),
         "isCustom": not c.is_official and c.owner_id == current_user_id,
     }
@@ -150,8 +174,26 @@ def list_characters(
     rows = db.scalars(stmt).all()
     hidden_ids = _get_hidden_char_ids(current_user)
     visible = [c for c in rows if c.id not in hidden_ids]
+    # 一次性查出当前用户对各角色的会话声线覆盖，避免 N+1 查询
+    override_map: Dict[str, Dict[str, Any]] = {}
+    session_rows = db.execute(
+        select(ChatSession.character_id, ChatSession.voice_override_json).where(
+            ChatSession.user_id == current_user.id
+        )
+    ).all()
+    for cid, raw_v in session_rows:
+        if raw_v and raw_v != "{}":
+            try:
+                parsed_v = json.loads(raw_v)
+                if isinstance(parsed_v, dict) and parsed_v:
+                    override_map[cid] = parsed_v
+            except Exception:
+                pass
     return {
-        "characters": [serialize_character(c, current_user.id) for c in visible]
+        "characters": [
+            serialize_character(c, current_user.id, voice_override=override_map.get(c.id))
+            for c in visible
+        ]
     }
 
 
@@ -171,6 +213,13 @@ def create_custom_character(
     norm_url, norm_type, norm_meta = normalize_portrait_fields(
         req.portraitUrl, req.portraitType, req.portraitMeta
     )
+    norm_voice = normalize_voice_config(
+        req.voiceConfig,
+        name=clean_name,
+        title=req.title.strip() or "专属酒馆主理人",
+        tags=req.tags or ["自建"],
+        persona=req.systemPersona.strip(),
+    )
     new_char = Character(
         owner_id=current_user.id,
         name=clean_name,
@@ -187,6 +236,7 @@ def create_custom_character(
         portrait_url=norm_url,
         portrait_type=norm_type,
         portrait_meta_json=json.dumps(norm_meta, ensure_ascii=False),
+        voice_config_json=json.dumps(norm_voice, ensure_ascii=False),
         is_official=False,
     )
     db.add(new_char)
@@ -381,6 +431,14 @@ def update_custom_character(
         char.portrait_url = norm_url
         char.portrait_type = norm_type
         char.portrait_meta_json = json.dumps(norm_meta, ensure_ascii=False)
+    if req.voiceConfig is not None:
+        norm_voice = normalize_voice_config(
+            req.voiceConfig,
+            name=char.name,
+            title=char.title,
+            persona=char.system_persona,
+        )
+        char.voice_config_json = json.dumps(norm_voice, ensure_ascii=False)
 
     db.commit()
     db.refresh(char)

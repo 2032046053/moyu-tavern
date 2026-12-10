@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/audio/character_tts_service.dart';
 import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/portrait_cache.dart';
 import '../../../../core/theme/tavern_theme.dart';
@@ -21,6 +22,7 @@ import '../../../worldbook/domain/worldbook_package.dart';
 import '../../../worldbook/presentation/worldbook_controller.dart';
 import '../../domain/chat_message.dart';
 import '../chat_controller.dart';
+import 'character_voice_sheet.dart';
 
 /// 右侧边缘呼出的毛玻璃「当前会话控制抽屉」
 /// 无需退出聊天即可实时调整：视觉风格、立绘遮罩、毛玻璃强度、阅读模式、字号、
@@ -619,6 +621,117 @@ class SessionControlDrawer extends ConsumerWidget {
               ),
 
               const SizedBox(height: 14),
+
+              // 角色情感配音与专属声线工坊（支持自动朗读开关、10 大二次元声线原型与演戏风格调校）
+              Consumer(
+                builder: (context, innerRef, _) {
+                  final voiceState = innerRef.watch(characterVoiceProvider);
+                  final voiceCtrl =
+                      innerRef.read(characterVoiceProvider.notifier);
+                  final effVoice = character.effectiveVoiceConfig;
+                  final presetLabel =
+                      VoicePresetOption.byId(effVoice.voicePresetId).label;
+                  return Container(
+                    key: const Key('drawer_character_voice_card'),
+                    padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceGlass,
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(
+                        color: voiceState.autoSpeakReplies
+                            ? character.accentColor.withOpacityCompat(0.55)
+                            : tokens.glassBorder,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () {
+                            if (!embedded) Navigator.pop(context);
+                            showCharacterVoiceStudioSheet(
+                              context,
+                              innerRef,
+                              character: character,
+                            );
+                          },
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.record_voice_over_rounded,
+                                size: 18,
+                                color: character.accentColor,
+                              ),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '角色情感配音与声线',
+                                      style: TextStyle(
+                                        fontSize: 13.2,
+                                        fontWeight: FontWeight.w600,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                    Text(
+                                      '$presetLabel · ${voiceState.preferredReadMode.shortLabel}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: tokens.secondaryText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: tokens.secondaryText,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Divider(
+                          height: 1,
+                          color: tokens.glassBorder.withOpacityCompat(0.65),
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '回复完自动朗读台词',
+                                style: TextStyle(
+                                  fontSize: 11.8,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.secondaryText,
+                                ),
+                              ),
+                            ),
+                            Transform.scale(
+                              scale: 0.82,
+                              alignment: Alignment.centerRight,
+                              child: Switch.adaptive(
+                                value: voiceState.autoSpeakReplies,
+                                activeThumbColor: character.accentColor,
+                                onChanged: voiceCtrl.setAutoSpeakReplies,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+
+              const SizedBox(height: 10),
 
               // 自定义聊天背景入口（支持静态图 / 动态 WebP / GIF / MP4 / Live2D）
               InkWell(

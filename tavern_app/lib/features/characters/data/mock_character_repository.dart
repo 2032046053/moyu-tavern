@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/audio/character_tts_service.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../domain/character.dart';
@@ -174,6 +175,11 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
       portraitAssetOrUrl: portrait,
       portraitType: portraitType,
       portraitMeta: portraitMeta,
+      voiceConfig: CharacterVoiceConfig.fromJson(
+        j['voiceConfig'] is Map<String, dynamic>
+            ? j['voiceConfig'] as Map<String, dynamic>
+            : null,
+      ),
     );
   }
 
@@ -231,6 +237,7 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
           'portraitUrl': card.portraitAssetOrUrl ?? '',
           'portraitType': card.effectivePortraitType.apiValue,
           'portraitMeta': card.portraitMeta.toJson(),
+          'voiceConfig': card.effectiveVoiceConfig.toJson(),
         });
         final serverChar = res['character'];
         if (serverChar is Map<String, dynamic>) {
@@ -265,6 +272,7 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
             'portraitUrl': card.portraitAssetOrUrl ?? '',
             'portraitType': card.effectivePortraitType.apiValue,
             'portraitMeta': card.portraitMeta.toJson(),
+            'voiceConfig': card.effectiveVoiceConfig.toJson(),
           },
         );
         final serverChar = res['character'];
@@ -278,6 +286,18 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
 
     state = state.map((c) => c.id == card.id ? card : c).toList();
     return card;
+  }
+
+  /// 即时更新本地角色卡的声线配置（供聊天室声线设置保存后瞬间生效）
+  void updateCharacterVoiceLocal(
+    String characterId,
+    CharacterVoiceConfig voiceConfig,
+  ) {
+    state = state
+        .map(
+          (c) => c.id == characterId ? c.copyWith(voiceConfig: voiceConfig) : c,
+        )
+        .toList();
   }
 
   /// 快速更新指定角色的立绘（静态 / 动态 WebP / GIF / MP4 / Live2D）并同步云端

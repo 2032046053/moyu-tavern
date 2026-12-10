@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/audio/character_tts_service.dart';
 import 'portrait_media.dart';
 
 /// 预置二次元立绘氛围色盘（供自定义创建酒馆时一键选用）
@@ -79,6 +80,7 @@ class CharacterCardModel {
     this.portraitAssetOrUrl,
     this.portraitType = PortraitMediaType.image,
     this.portraitMeta = PortraitMediaMeta.empty,
+    this.voiceConfig = CharacterVoiceConfig.empty,
   });
 
   final String id;
@@ -100,6 +102,20 @@ class CharacterCardModel {
   final String? portraitAssetOrUrl;
   final PortraitMediaType portraitType; // 立绘类型（静态 / 动态 WebP / GIF / MP4 / Live2D）
   final PortraitMediaMeta portraitMeta; // 立绘媒体与 Live2D 元数据
+  final CharacterVoiceConfig voiceConfig; // 角色专属配音声线与演戏表演配置
+
+  /// 实际生效的角色声线配置（若尚未手动指定声线原型，自动按人设/标签贴脸推断）
+  CharacterVoiceConfig get effectiveVoiceConfig {
+    if (voiceConfig.voicePresetId.trim().isNotEmpty) return voiceConfig;
+    return voiceConfig.copyWith(
+      voicePresetId: VoicePresetOption.inferPresetId(
+        name: name,
+        title: title,
+        tags: tags,
+        persona: systemPersona,
+      ),
+    );
+  }
 
   /// 实际生效的立绘媒体类型（同时兼容仅填 URL 的场景）
   PortraitMediaType get effectivePortraitType {
@@ -197,6 +213,7 @@ class CharacterCardModel {
     String? portraitAssetOrUrl,
     PortraitMediaType? portraitType,
     PortraitMediaMeta? portraitMeta,
+    CharacterVoiceConfig? voiceConfig,
   }) {
     return CharacterCardModel(
       id: id ?? this.id,
@@ -218,6 +235,7 @@ class CharacterCardModel {
       portraitAssetOrUrl: portraitAssetOrUrl ?? this.portraitAssetOrUrl,
       portraitType: portraitType ?? this.portraitType,
       portraitMeta: portraitMeta ?? this.portraitMeta,
+      voiceConfig: voiceConfig ?? this.voiceConfig,
     );
   }
 }

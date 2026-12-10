@@ -5,10 +5,11 @@ import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../characters/domain/portrait_media.dart';
 import '../../domain/chat_message.dart';
+import 'character_voice_sheet.dart';
 import 'rich_rp_text.dart';
 import 'status_bar_card.dart';
 
-/// 单条聊天消息组件（同时支持 RP 富文本与可播放动态声波语音气泡）
+/// 单条聊天消息组件（同时支持 RP 富文本、可播放动态声波语音气泡与角色情感台词有声演绎）
 class ChatMessageItem extends StatelessWidget {
   const ChatMessageItem({
     super.key,
@@ -27,6 +28,10 @@ class ChatMessageItem extends StatelessWidget {
     required this.onRegenerate,
     required this.onEdit,
     required this.onDelete,
+    this.onPlayVoice,
+    this.isVoiceLoading = false,
+    this.isVoicePlaying = false,
+    this.voiceEmotionLabel = '',
   });
 
   final ChatMessage message;
@@ -44,6 +49,10 @@ class ChatMessageItem extends StatelessWidget {
   final VoidCallback onRegenerate;
   final ValueChanged<String> onEdit;
   final VoidCallback onDelete;
+  final VoidCallback? onPlayVoice;
+  final bool isVoiceLoading;
+  final bool isVoicePlaying;
+  final String voiceEmotionLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -164,6 +173,20 @@ class ChatMessageItem extends StatelessWidget {
                   ),
                 ),
               ),
+              if (!message.isStreaming &&
+                  !message.isVoice &&
+                  message.content.trim().isNotEmpty &&
+                  onPlayVoice != null) ...[
+                CharacterVoicePlayPill(
+                  key: Key('message_voice_play_${message.id}'),
+                  accentColor: accentColor,
+                  isLoading: isVoiceLoading,
+                  isPlaying: isVoicePlaying,
+                  emotionLabel: voiceEmotionLabel,
+                  onTap: onPlayVoice!,
+                ),
+                if (isLatestAssistant) const SizedBox(width: 6),
+              ],
               if (isLatestAssistant && !message.isStreaming)
                 _BranchIndicator(
                   activeIndex: message.activeBranchIndex,
@@ -304,21 +327,41 @@ class ChatMessageItem extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (isLatestAssistant && !message.isStreaming)
+                if (!isUser && !message.isStreaming)
                   Padding(
                     padding: const EdgeInsets.only(top: 5, left: 4),
-                    child: _BranchIndicator(
-                      activeIndex: message.activeBranchIndex,
-                      total: message.branchCount,
-                      onPrev: () => onSwipeBranch(-1),
-                      onNext: () {
-                        if (message.activeBranchIndex <
-                            message.branchCount - 1) {
-                          onSwipeBranch(1);
-                        } else {
-                          onRegenerate();
-                        }
-                      },
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (!message.isVoice &&
+                            message.content.trim().isNotEmpty &&
+                            onPlayVoice != null)
+                          CharacterVoicePlayPill(
+                            key: Key('message_voice_play_${message.id}'),
+                            accentColor: accentColor,
+                            isLoading: isVoiceLoading,
+                            isPlaying: isVoicePlaying,
+                            emotionLabel: voiceEmotionLabel,
+                            onTap: onPlayVoice!,
+                            compact: true,
+                          ),
+                        if (isLatestAssistant)
+                          _BranchIndicator(
+                            activeIndex: message.activeBranchIndex,
+                            total: message.branchCount,
+                            onPrev: () => onSwipeBranch(-1),
+                            onNext: () {
+                              if (message.activeBranchIndex <
+                                  message.branchCount - 1) {
+                                onSwipeBranch(1);
+                              } else {
+                                onRegenerate();
+                              }
+                            },
+                          ),
+                      ],
                     ),
                   ),
               ],
@@ -372,6 +415,20 @@ class ChatMessageItem extends StatelessWidget {
                       borderRadius: BorderRadius.circular(999),
                     ),
                   ),
+                  if (message.role == MessageRole.assistant &&
+                      !message.isStreaming &&
+                      !message.isVoice &&
+                      onPlayVoice != null)
+                    _ActionTile(
+                      icon: isVoicePlaying
+                          ? Icons.stop_circle_outlined
+                          : Icons.record_voice_over_rounded,
+                      label: isVoicePlaying ? '停止角色配音' : '情感配音演绎此条台词',
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        onPlayVoice!();
+                      },
+                    ),
                   if (!message.isVoice)
                     _ActionTile(
                       icon: Icons.copy_rounded,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/desktop_cinema_fx.dart';
@@ -16,6 +17,7 @@ import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
 import 'chat_controller.dart';
+import 'widgets/character_voice_sheet.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
@@ -49,6 +51,20 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
+
+  CharacterVoiceController? _voiceCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _voiceCtrl = ref.read(characterVoiceProvider.notifier);
+  }
+
+  @override
+  void dispose() {
+    _voiceCtrl?.stopOnLeaveRoom();
+    super.dispose();
+  }
 
   void _toggleCrystalBackdropMode() {
     HapticFeedback.selectionClick();
@@ -148,6 +164,34 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     final allCharacters = ref.watch(characterListProvider);
     final session = ref.watch(chatSessionProvider(activeChar.id));
     final controller = ref.read(chatSessionProvider(activeChar.id).notifier);
+    final voiceState = ref.watch(characterVoiceProvider);
+    final voiceCtrl = ref.read(characterVoiceProvider.notifier);
+
+    // 监听新剧情回复完成：若玩家开启「自动朗读」，自动提取台词与情绪深情念出
+    ref.listen<ChatSessionState>(chatSessionProvider(activeChar.id),
+        (prev, next) {
+      if (prev?.isGenerating == true && !next.isGenerating) {
+        final msgs = next.messages;
+        if (msgs.isNotEmpty &&
+            msgs.last.role == MessageRole.assistant &&
+            !msgs.last.isStreaming &&
+            msgs.last.content.trim().isNotEmpty) {
+          voiceCtrl.autoSpeakIfEnabled(
+            messageId: msgs.last.id,
+            rawText: msgs.last.content,
+            character: activeChar,
+          );
+        }
+      }
+    });
+    ref.listen<CharacterVoicePlaybackState>(characterVoiceProvider,
+        (prev, next) {
+      if (next.lastError.isNotEmpty && next.lastError != prev?.lastError) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(next.lastError)),
+        );
+      }
+    });
 
     final messages = session.messages;
     final latestAssistantId =
@@ -341,6 +385,22 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                 characterName: activeChar.name,
                                 initialScope:
                                     CustomBackgroundScope.characterChat,
+                              ),
+                              voiceLabel: VoicePresetOption.byId(
+                                activeChar.effectiveVoiceConfig.voicePresetId,
+                              ).label,
+                              autoSpeakEnabled: voiceState.autoSpeakReplies,
+                              isVoiceSpeaking: voiceState.isPlaying &&
+                                  voiceState.activeCharacterId == activeChar.id,
+                              activeVoiceEmotion:
+                                  voiceState.activeCharacterId == activeChar.id
+                                      ? voiceState.emotionLabel
+                                      : '',
+                              onOpenVoiceStudio: () =>
+                                  showCharacterVoiceStudioSheet(
+                                context,
+                                ref,
+                                character: activeChar,
                               ),
                               onCollapseWing: () {
                                 HapticFeedback.selectionClick();
@@ -622,6 +682,22 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         ),
                                         onDelete: () =>
                                             controller.deleteMessage(msg.id),
+                                        onPlayVoice: msg.role ==
+                                                MessageRole.assistant
+                                            ? () => voiceCtrl.toggleSpeakMessage(
+                                                  messageId: msg.id,
+                                                  rawText: msg.content,
+                                                  character: activeChar,
+                                                )
+                                            : null,
+                                        isVoiceLoading: voiceState
+                                            .isSynthesizingMessage(msg.id),
+                                        isVoicePlaying: voiceState
+                                            .isPlayingMessage(msg.id),
+                                        voiceEmotionLabel: voiceState
+                                                .isPlayingMessage(msg.id)
+                                            ? voiceState.emotionLabel
+                                            : '',
                                       );
                                     },
                                   ),
@@ -1119,6 +1195,11 @@ class _DesktopPortraitTheaterWing extends StatefulWidget {
     required this.onSwitchCharacter,
     required this.onImportPortrait,
     required this.onCustomBackground,
+    required this.onOpenVoiceStudio,
+    required this.voiceLabel,
+    required this.autoSpeakEnabled,
+    required this.isVoiceSpeaking,
+    required this.activeVoiceEmotion,
     required this.onCollapseWing,
   });
 
@@ -1134,6 +1215,11 @@ class _DesktopPortraitTheaterWing extends StatefulWidget {
   final ValueChanged<String> onSwitchCharacter;
   final VoidCallback onImportPortrait;
   final VoidCallback onCustomBackground;
+  final VoidCallback onOpenVoiceStudio;
+  final String voiceLabel;
+  final bool autoSpeakEnabled;
+  final bool isVoiceSpeaking;
+  final String activeVoiceEmotion;
   final VoidCallback onCollapseWing;
 
   @override
@@ -1706,6 +1792,79 @@ class _DesktopPortraitTheaterWingState
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton(
+                    key: const Key('desktop_wing_voice_studio_btn'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      backgroundColor: widget.isVoiceSpeaking
+                          ? character.accentColor.withOpacityCompat(0.28)
+                          : Colors.black.withOpacityCompat(0.42),
+                      side: BorderSide(
+                        color: widget.isVoiceSpeaking || widget.autoSpeakEnabled
+                            ? character.accentColor.withOpacityCompat(0.75)
+                            : Colors.white.withOpacityCompat(0.22),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 8,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                    ),
+                    onPressed: widget.onOpenVoiceStudio,
+                    child: Row(
+                      children: [
+                        Icon(
+                          widget.isVoiceSpeaking
+                              ? Icons.graphic_eq_rounded
+                              : Icons.record_voice_over_rounded,
+                          size: 14.5,
+                          color: character.accentColor,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            widget.isVoiceSpeaking
+                                ? '正在演绎 · ${widget.activeVoiceEmotion.isNotEmpty ? widget.activeVoiceEmotion : widget.voiceLabel}'
+                                : '配音声线 · ${widget.voiceLabel}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.3,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: widget.autoSpeakEnabled
+                                ? character.accentColor.withOpacityCompat(0.86)
+                                : Colors.white.withOpacityCompat(0.14),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            widget.autoSpeakEnabled ? '自动朗读' : '声线设置',
+                            style: const TextStyle(
+                              fontSize: 9.8,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),

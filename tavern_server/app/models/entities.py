@@ -34,6 +34,7 @@ class User(Base):
     custom_llm_api_key: Mapped[str] = mapped_column(String(256), default="")
     custom_llm_model: Mapped[str] = mapped_column(String(120), default="")
     custom_llm_models_json: Mapped[str] = mapped_column(Text, default="[]")
+    custom_tts_config_json: Mapped[str] = mapped_column(Text, default="{}")
     hidden_character_ids_json: Mapped[str] = mapped_column(Text, default="[]")
 
     # 钱包余额与官方自带模型通道选择
@@ -68,6 +69,7 @@ class Character(Base):
     portrait_url: Mapped[str] = mapped_column(String(512), default="")
     portrait_type: Mapped[str] = mapped_column(String(24), default="image")  # image | animated_image | video | live2d
     portrait_meta_json: Mapped[str] = mapped_column(Text, default="{}")
+    voice_config_json: Mapped[str] = mapped_column(Text, default="{}")
     embedded_lorebook_json: Mapped[str] = mapped_column(Text, default="[]")
     raw_card_json: Mapped[str] = mapped_column(Text, default="{}")
     is_official: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
@@ -143,6 +145,7 @@ class ChatSession(Base):
     memory_note: Mapped[str] = mapped_column(Text, default="")
     memory_version: Mapped[int] = mapped_column(Integer, default=0)
     bound_worldbooks_json: Mapped[str] = mapped_column(Text, default="[]")
+    voice_override_json: Mapped[str] = mapped_column(Text, default="{}")
     preset_id: Mapped[str] = mapped_column(String(48), default="")  # "" = 使用默认官方预设
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 

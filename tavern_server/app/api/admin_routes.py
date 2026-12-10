@@ -39,6 +39,13 @@ from ..services.storage_manager import (
     save_deduplicated_upload,
 )
 from ..services.upstream_models import query_upstream_models
+from ..services.tts_service import (
+    list_voice_presets,
+    mask_tts_config_for_client,
+    normalize_tts_provider_config,
+    synthesize_character_speech,
+)
+from .tts_routes import OFFICIAL_TTS_SETTING_KEY, get_official_tts_config
 from .wallet_routes import serialize_wallet_tx
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -1539,3 +1546,100 @@ def admin_storage_cleanup(
         orphan_grace_hours=req.graceHours,
     )
     return {"cleanup": result, "summary": summary}
+
+
+# ───────────────────────── 10. 官方角色情感语音 (TTS) 引擎配置 ─────────────────────────
+
+
+class AdminTtsConfigRequest(BaseModel):
+    provider: str = "edge"  # edge | gemini | openai | fish
+    baseUrl: str = ""
+    apiKey: str = ""  # 留空保留原有密钥
+    model: str = ""
+    defaultVoice: str = ""
+    fallbackToEdge: bool = True
+
+
+class AdminTtsTestRequest(BaseModel):
+    provider: Optional[str] = None
+    baseUrl: Optional[str] = None
+    apiKey: Optional[str] = None
+    model: Optional[str] = None
+    defaultVoice: Optional[str] = None
+    voicePresetId: str = "velvet_queen"
+    sampleText: str = "*她轻摇着酒杯，眉眼弯弯带笑* 「欢迎回到墨屿酒馆，今晚的故事……要从哪里开始讲起呢？」"
+
+
+@router.get("/tts-config")
+def admin_get_tts_config(
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    cfg = get_official_tts_config(db)
+    return {
+        "config": mask_tts_config_for_client(cfg),
+        "presets": list_voice_presets(),
+    }
+
+
+@router.put("/tts-config")
+def admin_update_tts_config(
+    req: AdminTtsConfigRequest,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    prev = get_official_tts_config(db)
+    final_key = req.apiKey.strip() if req.apiKey.strip() else prev.get("apiKey", "")
+    normalized = normalize_tts_provider_config(
+        {
+            "provider": req.provider,
+            "baseUrl": req.baseUrl,
+            "apiKey": final_key,
+            "model": req.model,
+            "defaultVoice": req.defaultVoice,
+            "fallbackToEdge": req.fallbackToEdge,
+        }
+    )
+    row = db.get(SiteSetting, OFFICIAL_TTS_SETTING_KEY)
+    if not row:
+        row = SiteSetting(
+            key=OFFICIAL_TTS_SETTING_KEY,
+            value_json=json.dumps(normalized, ensure_ascii=False),
+        )
+        db.add(row)
+    else:
+        row.value_json = json.dumps(normalized, ensure_ascii=False)
+    db.commit()
+    return {"config": mask_tts_config_for_client(normalized)}
+
+
+@router.post("/tts-config/test")
+async def admin_test_tts_config(
+    req: AdminTtsTestRequest,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    saved = get_official_tts_config(db)
+    merged = {
+        "provider": req.provider or saved.get("provider", "edge"),
+        "baseUrl": req.baseUrl if req.baseUrl is not None else saved.get("baseUrl", ""),
+        "apiKey": (req.apiKey or "").strip() or saved.get("apiKey", ""),
+        "model": req.model if req.model is not None else saved.get("model", ""),
+        "defaultVoice": req.defaultVoice if req.defaultVoice is not None else saved.get("defaultVoice", ""),
+        "fallbackToEdge": False,  # 测试接口关闭静默降级，以便管理员准确排查密钥/端点是否通畅
+    }
+    test_cfg = normalize_tts_provider_config(merged)
+    if test_cfg["provider"] != "edge" and not test_cfg["apiKey"]:
+        raise HTTPException(status_code=400, detail="请先填写对应引擎的 API Key 再试听测试")
+    try:
+        res = await synthesize_character_speech(
+            raw_text=req.sampleText,
+            character_name="墨屿试听角色",
+            voice_config={"voicePresetId": req.voicePresetId},
+            read_mode="dialogue_only",
+            official_tts_cfg=test_cfg,
+            user_tts_cfg=None,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"result": res}
