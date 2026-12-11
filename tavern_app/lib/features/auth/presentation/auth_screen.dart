@@ -535,7 +535,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                           ),
                           const SizedBox(width: 7),
                         ],
-                        if (isWideWeb) ...[
+                        if (isWideWeb || isTabletTavernLayout(context)) ...[
                           TavernPressScale(
                             pressedScale: 0.94,
                             child: GestureDetector(
@@ -732,7 +732,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     );
   }
 
-  /// ───────────────── 电脑网页端专属布局（宽屏双栏剧场画廊） ─────────────────
+  /// ───────────────── 电脑网页与横屏平板专属布局（宽屏双栏剧场画廊） ─────────────────
   Widget _buildDesktopWebLayout(
     BuildContext context, {
     required TavernThemeTokens tokens,
@@ -740,246 +740,288 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     required AuthState authState,
     required _HeroScene scene,
   }) {
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final horizontalPad = (screenWidth * 0.045).clamp(28.0, 76.0);
+    final screenSize = MediaQuery.sizeOf(context);
+    final screenWidth = screenSize.width;
+    final screenHeight = screenSize.height;
+    final isCompactWidth = screenWidth < 1140;
+    final isCompactHeight = screenHeight <= 780;
+    final horizontalPad = isCompactWidth
+        ? (screenWidth * 0.028).clamp(20.0, 36.0)
+        : (screenWidth * 0.045).clamp(28.0, 76.0);
+    final verticalPad = isCompactHeight ? 16.0 : 26.0;
 
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1380),
         child: Padding(
-          padding: EdgeInsets.fromLTRB(horizontalPad, 28, horizontalPad, 26),
+          padding: EdgeInsets.fromLTRB(
+            horizontalPad,
+            verticalPad,
+            horizontalPad,
+            verticalPad,
+          ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // 左侧 58%：高定二次元故事剧场与沉浸导览
+              // 左侧 58%：高定二次元故事剧场与沉浸导览（矮横屏自动紧凑防溢出）
               Expanded(
                 flex: 12,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // 顶部发光品牌标识与实时氛围灯
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
+                child: LayoutBuilder(
+                  builder: (context, leftBox) {
+                    final tightH = leftBox.maxHeight < 650;
+                    final leftColumn = Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize:
+                          tightH ? MainAxisSize.min : MainAxisSize.max,
                       children: [
-                        _BrandEmblem(
-                          imageAsset: _resolveBrandIconAsset(prefs),
-                          accent: scene.accentColor,
-                          size: 46,
-                          radius: 14,
-                        ),
-                        const SizedBox(width: 12),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        // 顶部发光品牌标识与实时氛围灯
+                        Row(
                           children: [
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Text(
-                                  '墨屿酒馆',
-                                  style: TextStyle(
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w800,
-                                    color: Colors.white,
-                                    letterSpacing: 1.4,
-                                    shadows: [
-                                      Shadow(
-                                        blurRadius: 14,
-                                        color: Color(0xB3000000),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 9),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 2.5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      colors: [
-                                        scene.accentColor,
-                                        scene.secondaryColor,
-                                      ],
-                                    ),
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: const Text(
-                                    'MOYU TAVERN',
-                                    style: TextStyle(
-                                      fontSize: 9.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: Colors.white,
-                                      letterSpacing: 1.0,
-                                    ),
-                                  ),
-                                ),
-                              ],
+                            _BrandEmblem(
+                              imageAsset: _resolveBrandIconAsset(prefs),
+                              accent: scene.accentColor,
+                              size: tightH ? 40 : 46,
+                              radius: 14,
                             ),
-                            const SizedBox(height: 3),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 7,
-                                  height: 7,
-                                  decoration: const BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: Color(0xFF4ADE80),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: Color(0xAA4ADE80),
-                                        blurRadius: 8,
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Text(
+                                        '墨屿酒馆',
+                                        style: TextStyle(
+                                          fontSize: 22,
+                                          fontWeight: FontWeight.w800,
+                                          color: Colors.white,
+                                          letterSpacing: 1.4,
+                                          shadows: [
+                                            Shadow(
+                                              blurRadius: 14,
+                                              color: Color(0xB3000000),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 9),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 2.5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          gradient: LinearGradient(
+                                            colors: [
+                                              scene.accentColor,
+                                              scene.secondaryColor,
+                                            ],
+                                          ),
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                        ),
+                                        child: const Text(
+                                          'MOYU TAVERN',
+                                          style: TextStyle(
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: Colors.white,
+                                            letterSpacing: 1.0,
+                                          ),
+                                        ),
                                       ),
                                     ],
                                   ),
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  '${_greetingText()} · 推开木门，今夜的故事由你执笔',
-                                  style: TextStyle(
-                                    fontSize: 12.2,
-                                    color: Colors.white.withOpacityCompat(0.84),
-                                    fontWeight: FontWeight.w500,
+                                  const SizedBox(height: 3),
+                                  Row(
+                                    children: [
+                                      Container(
+                                        width: 7,
+                                        height: 7,
+                                        decoration: const BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: Color(0xFF4ADE80),
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: Color(0xAA4ADE80),
+                                              blurRadius: 8,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          '${_greetingText()} · 推开木门，今夜的故事由你执笔',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12.2,
+                                            color: Colors.white
+                                                .withOpacityCompat(0.84),
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ],
                         ),
-                      ],
-                    ),
 
-                    const Spacer(flex: 3),
+                        if (tightH)
+                          const SizedBox(height: 20)
+                        else
+                          const Spacer(flex: 3),
 
-                    // 中部主视觉标语与当前值班角色剧场信息
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 420),
-                      switchInCurve: Curves.easeOutCubic,
-                      child: Column(
-                        key: ValueKey('hero_copy_${scene.id}'),
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 11,
-                              vertical: 4.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacityCompat(0.46),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: scene.accentColor.withOpacityCompat(0.65),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  scene.isDynamic
-                                      ? Icons.auto_awesome_motion_rounded
-                                      : Icons.hd_rounded,
-                                  size: 13.5,
-                                  color: scene.accentColor,
+                        // 中部主视觉标语与当前值班角色剧场信息
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 420),
+                          switchInCurve: Curves.easeOutCubic,
+                          child: Column(
+                            key: ValueKey('hero_copy_${scene.id}'),
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 11,
+                                  vertical: 4.5,
                                 ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  '${scene.tag} · ${scene.roleTitle}',
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: Colors.white,
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withOpacityCompat(0.46),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: scene.accentColor
+                                        .withOpacityCompat(0.65),
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            scene.name,
-                            style: const TextStyle(
-                              fontSize: 38,
-                              fontWeight: FontWeight.w900,
-                              color: Colors.white,
-                              height: 1.15,
-                              letterSpacing: 1.2,
-                              shadows: [
-                                Shadow(
-                                  blurRadius: 22,
-                                  color: Color(0xCC000000),
-                                  offset: Offset(0, 4),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      scene.isDynamic
+                                          ? Icons.auto_awesome_motion_rounded
+                                          : Icons.hd_rounded,
+                                      size: 13.5,
+                                      color: scene.accentColor,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      '${scene.tag} · ${scene.roleTitle}',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
+                              ),
+                              SizedBox(height: tightH ? 8 : 12),
+                              Text(
+                                scene.name,
+                                style: TextStyle(
+                                  fontSize: tightH ? 30 : 38,
+                                  fontWeight: FontWeight.w900,
+                                  color: Colors.white,
+                                  height: 1.15,
+                                  letterSpacing: 1.2,
+                                  shadows: const [
+                                    Shadow(
+                                      blurRadius: 22,
+                                      color: Color(0xCC000000),
+                                      offset: Offset(0, 4),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              SizedBox(height: tightH ? 10 : 14),
+                              // 诱人实时角色开场白毛玻璃对话气泡
+                              ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 520),
+                                child: _FloatingQuoteBubble(
+                                  scene: scene,
+                                  compact: tightH,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 14),
-                          // 诱人实时角色开场白毛玻璃对话气泡
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 520),
-                            child: _FloatingQuoteBubble(
-                              scene: scene,
-                              compact: false,
+                        ),
+
+                        SizedBox(height: tightH ? 12 : 18),
+
+                        // 核心特色微光标签组
+                        Wrap(
+                          spacing: 9,
+                          runSpacing: 8,
+                          children: [
+                            _FeaturePill(
+                              icon: Icons.auto_awesome_motion_rounded,
+                              label: 'Live2D 与动态立绘',
+                              accent: scene.accentColor,
                             ),
+                            _FeaturePill(
+                              icon: Icons.auto_stories_rounded,
+                              label: '无限世界书与长期记忆',
+                              accent: scene.secondaryColor,
+                            ),
+                            _FeaturePill(
+                              icon: Icons.palette_rounded,
+                              label: '23 套二次元高定装扮',
+                              accent: scene.accentColor,
+                            ),
+                          ],
+                        ),
+
+                        if (tightH)
+                          const SizedBox(height: 18)
+                        else
+                          const Spacer(flex: 2),
+
+                        // 底部 5 幕胶片画廊选择器（鼠标悬浮发光，点击无缝换全屏壁纸与特效）
+                        SizedBox(
+                          height: tightH ? 68 : 82,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: _kHeroScenes.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(width: 10),
+                            itemBuilder: (context, idx) {
+                              final item = _kHeroScenes[idx];
+                              final active = idx == _sceneIndex;
+                              return _DesktopSceneThumb(
+                                scene: item,
+                                active: active,
+                                onTap: () => _selectScene(idx),
+                              );
+                            },
                           ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 18),
-
-                    // 核心特色微光标签组
-                    Wrap(
-                      spacing: 9,
-                      runSpacing: 8,
-                      children: [
-                        _FeaturePill(
-                          icon: Icons.auto_awesome_motion_rounded,
-                          label: 'Live2D 与动态立绘',
-                          accent: scene.accentColor,
-                        ),
-                        _FeaturePill(
-                          icon: Icons.auto_stories_rounded,
-                          label: '无限世界书与长期记忆',
-                          accent: scene.secondaryColor,
-                        ),
-                        _FeaturePill(
-                          icon: Icons.palette_rounded,
-                          label: '23 套二次元高定装扮',
-                          accent: scene.accentColor,
                         ),
                       ],
-                    ),
+                    );
 
-                    const Spacer(flex: 2),
-
-                    // 底部 5 幕胶片画廊选择器（鼠标悬浮发光，点击无缝换全屏壁纸与特效）
-                    SizedBox(
-                      height: 82,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: _kHeroScenes.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 10),
-                        itemBuilder: (context, idx) {
-                          final item = _kHeroScenes[idx];
-                          final active = idx == _sceneIndex;
-                          return _DesktopSceneThumb(
-                            scene: item,
-                            active: active,
-                            onTap: () => _selectScene(idx),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
+                    if (!tightH) return leftColumn;
+                    return SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      child: leftColumn,
+                    );
+                  },
                 ),
               ),
 
-              const SizedBox(width: 36),
+              SizedBox(width: isCompactWidth ? 22 : 36),
 
               // 右侧 42%：悬浮流光琉璃登录岛（桌面端独享棱镜星轨流光边 + 居中自适应，不遮挡左侧大片立绘）
               Center(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 428),
+                  constraints: BoxConstraints(
+                    maxWidth: isCompactWidth ? 396 : 428,
+                  ),
                   child: SingleChildScrollView(
                     physics: const BouncingScrollPhysics(),
                     child: DesktopPrismaticRim(
@@ -1017,6 +1059,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     final screenH = MediaQuery.sizeOf(context).height;
     final screenW = MediaQuery.sizeOf(context).width;
     final isUltraCompact = screenW <= 345 || screenH <= 690;
+    final isTabletPortrait = screenW >= kTabletTavernBreakpoint;
+    final heroStageH = isTabletPortrait
+        ? (screenH * 0.24).clamp(232.0, 300.0)
+        : (isUltraCompact ? 148.0 : 206.0);
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -1034,20 +1080,22 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
           parent: AlwaysScrollableScrollPhysics(),
         ),
         padding: EdgeInsets.fromLTRB(
-          isUltraCompact ? 14 : 18,
-          isUltraCompact ? 42 : 48,
-          isUltraCompact ? 14 : 18,
-          24,
+          isTabletPortrait ? 28 : (isUltraCompact ? 14 : 18),
+          isTabletPortrait ? 64 : (isUltraCompact ? 42 : 48),
+          isTabletPortrait ? 28 : (isUltraCompact ? 14 : 18),
+          isTabletPortrait ? 36 : 24,
         ),
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 460),
+            constraints: BoxConstraints(
+              maxWidth: isTabletPortrait ? 516 : 460,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // 1. 手机端顶部通透剧场展台（完整留白呈现动态 WebP / 1080P 角色立绘）
+                // 1. 手机/平板竖屏顶部通透剧场展台（完整留白呈现动态 WebP / 1080P 角色立绘）
                 SizedBox(
-                  height: isUltraCompact ? 148 : 206,
+                  height: heroStageH,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [

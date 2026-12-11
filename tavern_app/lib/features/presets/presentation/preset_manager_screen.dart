@@ -143,7 +143,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
       context: context,
       desktopMaxWidth: 580,
       builder: (sheetCtx) {
-        final isDesktopModal = isDesktopTavernLayout(sheetCtx);
+        final isDesktopModal = isTabletOrDesktopLayout(sheetCtx);
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             final tokens = ctx.tavernTokens;
@@ -422,7 +422,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
       context: context,
       desktopMaxWidth: 580,
       builder: (sheetCtx) {
-        final isDesktopModal = isDesktopTavernLayout(sheetCtx);
+        final isDesktopModal = isTabletOrDesktopLayout(sheetCtx);
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             final tokens = ctx.tavernTokens;
@@ -757,7 +757,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
       context: context,
       desktopMaxWidth: 600,
       builder: (sheetCtx) {
-        final isDesktopModal = isDesktopTavernLayout(sheetCtx);
+        final isDesktopModal = isTabletOrDesktopLayout(sheetCtx);
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             final tokens = ctx.tavernTokens;
@@ -1472,7 +1472,10 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
       ),
       body: current == null
           ? const Center(child: CircularProgressIndicator())
-          : Column(
+          : TavernTabletContentConstraint(
+              maxWidth: 760,
+              horizontalPadding: 12,
+              child: Column(
               children: [
                 // 顶部预设选择器条
                 Container(
@@ -1617,6 +1620,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                   ),
                 ),
               ],
+            ),
             ),
     );
   }

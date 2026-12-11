@@ -302,7 +302,7 @@ class _CharacterVoiceStudioSheetState
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    final isDesktop = isDesktopTavernLayout(context);
+    final isDesktop = isTabletOrDesktopLayout(context);
     final voiceState = ref.watch(characterVoiceProvider);
     final voiceCtrl = ref.read(characterVoiceProvider.notifier);
     final presets = voiceState.presets.where((p) {

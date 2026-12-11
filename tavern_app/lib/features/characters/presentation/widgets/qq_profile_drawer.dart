@@ -37,7 +37,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
     final enabledTtsCount = voiceState.enabledSavedTtsModels.length;
 
     return Drawer(
-      width: MediaQuery.sizeOf(context).width * 0.86,
+      width: (MediaQuery.sizeOf(context).width * 0.86).clamp(280.0, 392.0),
       backgroundColor: Colors.transparent,
       elevation: 0,
       child: GlassSurface(

@@ -17,23 +17,31 @@ import 'shared/widgets/desktop_cinema_fx.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   ensureDesktopMediaInitialized();
-  // 限制全局图片内存纹理池上限：手机网页/微信内置 WebView 严格收敛至 24MB 防 OOM 崩溃，
-  // 电脑网页保持 64MB，原生 Android App 保持 80MB，Windows 原生桌面客户端放宽至 160MB 发挥高清缓存优势
+  // 限制全局图片内存纹理池上限：
+  // - 手机网页 / 微信内置 WebView 严格收敛至 24MB 防 OOM 崩溃
+  // - iPad / 安卓平板系统浏览器放宽至 72MB 匹配 Retina 大屏清晰度
+  // - 电脑网页保持 64MB，原生 Android App / 平板 App 保持 96MB，Windows 原生桌面端放宽至 160MB
+  final isTabletWeb = kIsWeb && isTabletUserAgent && !isConstrainedInAppWebView;
   final isCompactWeb = kIsWeb &&
+      !isTabletWeb &&
       (isMobileUserAgent ||
           isConstrainedInAppWebView ||
-          (webInitialViewportWidth > 0 && webInitialViewportWidth < 960));
+          (webInitialViewportWidth > 0 && webInitialViewportWidth < 600));
   final isWindowsDesktop =
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
   final imageCache = PaintingBinding.instance.imageCache;
   imageCache.maximumSize = isCompactWeb
       ? 32
-      : (isWindowsDesktop ? 160 : (kIsWeb ? 80 : 100));
+      : (isWindowsDesktop
+          ? 160
+          : (isTabletWeb ? 88 : (kIsWeb ? 80 : 110)));
   imageCache.maximumSizeBytes = isCompactWeb
       ? 24 * 1024 * 1024
       : (isWindowsDesktop
           ? 160 * 1024 * 1024
-          : (kIsWeb ? 64 * 1024 * 1024 : 80 * 1024 * 1024));
+          : (isTabletWeb
+              ? 72 * 1024 * 1024
+              : (kIsWeb ? 64 * 1024 * 1024 : 96 * 1024 * 1024)));
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(

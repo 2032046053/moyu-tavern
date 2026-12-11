@@ -577,9 +577,9 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // 左翼：372px 钱包主卡 + 兑换券核销 + 计费小贴士
+                      // 左翼：钱包主卡 + 兑换券核销 + 计费小贴士（平板横屏自适应收窄防挤压右侧）
                       SizedBox(
-                        width: 372,
+                        width: isCompactDesktopLayout(context) ? 312 : 372,
                         child: ListView(
                           physics: const BouncingScrollPhysics(),
                           children: [
@@ -778,86 +778,90 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
           ),
         ],
       ),
-      body: user == null || user.isGuest
-          ? _buildGuestNotice(tokens)
-          : RefreshIndicator(
-              onRefresh: _loadSummary,
-              child: ListView(
-                physics: const BouncingScrollPhysics(
-                  parent: AlwaysScrollableScrollPhysics(),
-                ),
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 36),
-                children: [
-                  _buildBalanceCard(tokens),
-                  const SizedBox(height: 16),
-                  _buildRedeemCard(tokens),
-                  const SizedBox(height: 18),
-                  Text(
-                    '官方自带模型（按实际 Token 扣减钱包余额）',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: tokens.primaryText,
-                    ),
+      body: TavernTabletContentConstraint(
+        maxWidth: 740,
+        horizontalPadding: 16,
+        child: user == null || user.isGuest
+            ? _buildGuestNotice(tokens)
+            : RefreshIndicator(
+                onRefresh: _loadSummary,
+                child: ListView(
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
                   ),
-                  const SizedBox(height: 8),
-                  if (_loading)
-                    const Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(20),
-                        child: CircularProgressIndicator(),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 36),
+                  children: [
+                    _buildBalanceCard(tokens),
+                    const SizedBox(height: 16),
+                    _buildRedeemCard(tokens),
+                    const SizedBox(height: 18),
+                    Text(
+                      '官方自带模型（按实际 Token 扣减钱包余额）',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: tokens.primaryText,
                       ),
-                    )
-                  else if (_officialModels.isEmpty)
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: tokens.surfaceElevated,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: tokens.glassBorder),
-                      ),
-                      child: Text(
-                        '管理员尚未上架官方自带模型，你也可以在「外观与全局设置」中绑定自己的 API Key。',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: tokens.secondaryText,
+                    ),
+                    const SizedBox(height: 8),
+                    if (_loading)
+                      const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(20),
+                          child: CircularProgressIndicator(),
                         ),
-                      ),
-                    )
-                  else
-                    ..._officialModels.map(
-                      (m) => Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: _buildOfficialModelTile(tokens, m),
-                      ),
-                    ),
-                  const SizedBox(height: 18),
-                  Text(
-                    '收支与调用扣费明细 (${_transactions.length})',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: tokens.primaryText,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  if (_transactions.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 24),
-                      child: Center(
+                      )
+                    else if (_officialModels.isEmpty)
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: tokens.surfaceElevated,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: tokens.glassBorder),
+                        ),
                         child: Text(
-                          '暂无钱包流水记录',
-                          style: TextStyle(color: tokens.secondaryText),
+                          '管理员尚未上架官方自带模型，你也可以在「外观与全局设置」中绑定自己的 API Key。',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      )
+                    else
+                      ..._officialModels.map(
+                        (m) => Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: _buildOfficialModelTile(tokens, m),
                         ),
                       ),
-                    )
-                  else
-                    ..._transactions.map(
-                      (tx) => _buildTransactionTile(tokens, tx),
+                    const SizedBox(height: 18),
+                    Text(
+                      '收支与调用扣费明细 (${_transactions.length})',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: tokens.primaryText,
+                      ),
                     ),
-                ],
+                    const SizedBox(height: 8),
+                    if (_transactions.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Center(
+                          child: Text(
+                            '暂无钱包流水记录',
+                            style: TextStyle(color: tokens.secondaryText),
+                          ),
+                        ),
+                      )
+                    else
+                      ..._transactions.map(
+                        (tx) => _buildTransactionTile(tokens, tx),
+                      ),
+                  ],
+                ),
               ),
-            ),
+      ),
     );
   }
 }

@@ -12,7 +12,7 @@ const String _kGithubReleaseBase =
 
 /// 墨屿酒馆全平台客户端下载中心（Windows 桌面原生端 + Android 签名 APK）
 Future<void> showClientDownloadSheet(BuildContext context) async {
-  final isWide = MediaQuery.sizeOf(context).width >= 720;
+  final isWide = isTabletOrDesktopLayout(context);
   if (isWide) {
     await showDialog<void>(
       context: context,

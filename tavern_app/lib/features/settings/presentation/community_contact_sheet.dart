@@ -165,7 +165,7 @@ class _CommunityContactSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = context.tavernTokens;
     final asyncContact = ref.watch(communityContactProvider);
-    final isDesktop = isDesktopTavernLayout(context);
+    final isDesktop = isTabletOrDesktopLayout(context);
 
     return Container(
       key: const Key('community_contact_modal_card'),

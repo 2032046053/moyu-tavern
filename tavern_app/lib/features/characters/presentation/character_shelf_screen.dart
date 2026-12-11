@@ -245,6 +245,8 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
     final currentUser = ref.watch(authControllerProvider).user;
+    final isTablet = isTabletTavernLayout(context);
+    final hPad = isTablet ? 22.0 : 16.0;
 
     return Scaffold(
       backgroundColor: tokens.scaffoldBg,
@@ -280,7 +282,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
               children: [
                 // 顶栏：左侧带装扮挂件的头像 + 昵称/在线状态 + 右侧 B站风装扮编号铭牌
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                  padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 8),
                   child: Builder(
                     builder: (scaffoldCtx) => GlassSurface(
                       blur: 14,
@@ -449,6 +451,9 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
           c.tags.any((t) => t.toLowerCase().contains(query));
     }).toList();
 
+    final isTablet = isTabletTavernLayout(context);
+    final hPad = isTablet ? 22.0 : 18.0;
+
     return CustomScrollView(
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
@@ -458,7 +463,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
         // 搜索框
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 4, 18, 10),
+            padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 10),
             child: GlassSurface(
               blur: 14,
               borderRadius: BorderRadius.circular(14),
@@ -517,7 +522,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
           child: SizedBox(
             height: 34,
             child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 18),
+              padding: EdgeInsets.symmetric(horizontal: hPad),
               scrollDirection: Axis.horizontal,
               physics: const BouncingScrollPhysics(),
               itemCount: allTags.length,
@@ -548,6 +553,34 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                     color: tokens.secondaryText,
                   ),
                 ),
+              ),
+            ),
+          )
+        else if (isTablet)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 28),
+            sliver: SliverGrid(
+              key: const Key('tablet_character_grid'),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                mainAxisSpacing: 16,
+                crossAxisSpacing: 16,
+                mainAxisExtent: 288,
+              ),
+              delegate: SliverChildBuilderDelegate(
+                (context, index) {
+                  final character = filtered[index];
+                  return _CharacterPortraitCard(
+                    character: character,
+                    blur: prefs.glassBlur,
+                    height: 288,
+                    onTap: () => context.push('/chat/${character.id}'),
+                    onLongPress: () => _showCharacterActions(character),
+                    onMoreTap: () => _showCharacterActions(character),
+                  );
+                },
+                childCount: filtered.length,
+                addAutomaticKeepAlives: false,
               ),
             ),
           )
@@ -821,41 +854,47 @@ class _ThemedBottomNavBar extends StatelessWidget {
       ),
       child: SafeArea(
         top: false,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 58),
-          child: Row(
-            children: [
-              Expanded(
-                child: _NavItem(
-                  icon: Icons.local_bar_outlined,
-                  activeIcon: Icons.local_bar_rounded,
-                  label: '酒馆',
-                  selected: currentIndex == 0,
-                  accent: tokens.accent,
-                  onTap: () => onTap(0),
+        child: Center(
+          heightFactor: 1.0,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: 58,
+              maxWidth: isTabletTavernLayout(context) ? 520 : double.infinity,
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _NavItem(
+                    icon: Icons.local_bar_outlined,
+                    activeIcon: Icons.local_bar_rounded,
+                    label: '酒馆',
+                    selected: currentIndex == 0,
+                    accent: tokens.accent,
+                    onTap: () => onTap(0),
+                  ),
                 ),
-              ),
-              Expanded(
-                child: _NavItem(
-                  icon: Icons.auto_stories_outlined,
-                  activeIcon: Icons.auto_stories_rounded,
-                  label: '世界书库',
-                  selected: currentIndex == 1,
-                  accent: tokens.accent,
-                  onTap: () => onTap(1),
+                Expanded(
+                  child: _NavItem(
+                    icon: Icons.auto_stories_outlined,
+                    activeIcon: Icons.auto_stories_rounded,
+                    label: '世界书库',
+                    selected: currentIndex == 1,
+                    accent: tokens.accent,
+                    onTap: () => onTap(1),
+                  ),
                 ),
-              ),
-              Expanded(
-                child: _NavItem(
-                  icon: Icons.style_outlined,
-                  activeIcon: Icons.style_rounded,
-                  label: '装扮',
-                  selected: currentIndex == 2,
-                  accent: tokens.accent,
-                  onTap: () => onTap(2),
+                Expanded(
+                  child: _NavItem(
+                    icon: Icons.style_outlined,
+                    activeIcon: Icons.style_rounded,
+                    label: '装扮',
+                    selected: currentIndex == 2,
+                    accent: tokens.accent,
+                    onTap: () => onTap(2),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -929,12 +968,14 @@ class _CharacterPortraitCard extends StatelessWidget {
     required this.character,
     required this.blur,
     required this.onTap,
+    this.height = 258,
     this.onLongPress,
     this.onMoreTap,
   });
 
   final CharacterCardModel character;
   final double blur;
+  final double height;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
   final VoidCallback? onMoreTap;
@@ -950,7 +991,7 @@ class _CharacterPortraitCard extends StatelessWidget {
           onTap: onTap,
           onLongPress: onLongPress,
           child: Container(
-            height: 258,
+            height: height,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(24),
           border: Border.all(

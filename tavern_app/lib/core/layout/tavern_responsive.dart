@@ -8,22 +8,90 @@ import '../theme/tavern_theme.dart';
 import '../../shared/widgets/tavern_portrait_image.dart';
 import '../../shared/widgets/theme_ambient_effects.dart';
 
-/// 墨屿酒馆桌面端 / 移动端分界断点
-/// - 宽度 < 960：手机端（含手机打开网页端与 Android APK），100% 加载 App 移动端布局
-/// - 宽度 >= 960：桌面端网页剧场版，启用悬浮导航侧栏、多列立绘画廊与三栏 Galgame 剧场聊天室
+/// 墨屿酒馆三档自适应布局断点（手机 / 平板竖屏与分屏 / 平板横屏与桌面剧场）
+/// - 宽度 < 600（phone）：手机端全宽单列布局与贴底弹窗
+/// - 600 <= 宽度 < 960（tablet）：iPad / 安卓平板竖屏与分屏专属布局（2 列精装海报网格、居中黄金阅读列、受限宽度抽屉、居中弹窗）
+/// - 宽度 >= 960（desktop）：iPad / 安卓平板横屏与电脑桌面端剧场版（960~1179 为紧凑横屏平板模式，自动折叠左翼轨防挤压；>= 1180 完整展开；>= 1320 超宽三栏常驻）
+const double kTabletTavernBreakpoint = 600.0;
 const double kDesktopTavernBreakpoint = 960.0;
-
-/// 超宽桌面断点（自动常驻展开右侧角色聚光台与聊天室右翼控制面板）
+const double kCompactDesktopBreakpoint = 1180.0;
 const double kUltraWideDesktopBreakpoint = 1320.0;
 
-/// 判断当前窗口是否应启用桌面端华丽剧场布局
+enum TavernLayoutClass { phone, tablet, desktop }
+
+/// 获取当前视口所属的三档设备布局形态
+TavernLayoutClass tavernLayoutClassOf(BuildContext context) {
+  final w = MediaQuery.sizeOf(context).width;
+  if (w >= kDesktopTavernBreakpoint) return TavernLayoutClass.desktop;
+  if (w >= kTabletTavernBreakpoint) return TavernLayoutClass.tablet;
+  return TavernLayoutClass.phone;
+}
+
+/// 判断当前是否处于平板竖屏 / 分屏专属区间（600 <= width < 960）
+bool isTabletTavernLayout(BuildContext context) {
+  final w = MediaQuery.sizeOf(context).width;
+  return w >= kTabletTavernBreakpoint && w < kDesktopTavernBreakpoint;
+}
+
+/// 判断当前是否为平板及以上大屏（width >= 600，含竖屏/横屏平板与桌面端）
+bool isTabletOrDesktopLayout(BuildContext context) {
+  return MediaQuery.sizeOf(context).width >= kTabletTavernBreakpoint;
+}
+
+/// 判断当前窗口是否应启用桌面/横屏平板剧场布局（>= 960px）
 bool isDesktopTavernLayout(BuildContext context) {
   return MediaQuery.sizeOf(context).width >= kDesktopTavernBreakpoint;
+}
+
+/// 判断当前是否为紧凑横屏平板区间（960 <= width < 1180，如 iPad 10.9"/11" 横屏、安卓平板横屏）
+bool isCompactDesktopLayout(BuildContext context) {
+  final w = MediaQuery.sizeOf(context).width;
+  return w >= kDesktopTavernBreakpoint && w < kCompactDesktopBreakpoint;
 }
 
 /// 判断当前窗口是否属于超宽屏桌面（>= 1320px）
 bool isUltraWideTavernDesktop(BuildContext context) {
   return MediaQuery.sizeOf(context).width >= kUltraWideDesktopBreakpoint;
+}
+
+/// 平板竖屏居中黄金列宽约束容器：
+/// - 手机（< 600）：透传子组件，保持 100% 原始边缘与全宽
+/// - 平板竖屏 / 分屏（600~959）：使用 LayoutBuilder 计算居中黄金列宽并保持垂直完整约束，
+///   确保内部的 Column / Expanded / TabBarView / ListView 均稳定获得确定尺寸而不塌陷或拉扁
+class TavernTabletContentConstraint extends StatelessWidget {
+  const TavernTabletContentConstraint({
+    super.key,
+    required this.child,
+    this.maxWidth = 740,
+    this.horizontalPadding = 20,
+  });
+
+  final Widget child;
+  final double maxWidth;
+  final double horizontalPadding;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!isTabletTavernLayout(context)) return child;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availW = constraints.maxWidth.isFinite
+            ? math.max(0.0, constraints.maxWidth - horizontalPadding * 2)
+            : maxWidth;
+        final targetW = math.min(maxWidth, availW);
+        return Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            width: targetW,
+            height: constraints.maxHeight.isFinite
+                ? constraints.maxHeight
+                : null,
+            child: child,
+          ),
+        );
+      },
+    );
+  }
 }
 
 /// 测试期可强制开启手机网页护航模式，用于验证微信/移动浏览器防 OOM 逻辑
@@ -54,6 +122,7 @@ bool isSafeForInlineWebVideo(
 
 /// 全屏背景/立绘推荐解码像素宽度：
 /// - 手机网页端收敛至 768~960px（2.2× 手机视网膜清晰度，单图内存由 14.7MB 骤降至 ~2.5MB）
+/// - iPad / 安卓平板系统浏览器提供 1600~2048px Retina 高清画质（受限 WebView 仍走防 OOM 档）
 /// - 电脑桌面端与原生 App 保持 1280~2560px 真 2K 满血画质
 int recommendedBackdropDecodeWidth(
   BuildContext context, {
@@ -64,13 +133,19 @@ int recommendedBackdropDecodeWidth(
     return isConstrainedInAppWebView ? 768 : 960;
   }
   final mq = MediaQuery.maybeOf(context);
+  if (kIsWeb && isTabletUserAgent && !isConstrainedInAppWebView) {
+    if (mq == null) return 1920;
+    return (mq.size.width * mq.devicePixelRatio)
+        .round()
+        .clamp(1440, 2048);
+  }
   if (mq == null) return desktopMax;
   return (mq.size.width * mq.devicePixelRatio)
       .round()
       .clamp(desktopMin, desktopMax);
 }
 
-/// 书架卡片 / 装扮列表卡片推荐解码像素宽度（杜绝手机网页在 360px 卡片里硬解 1920px 大图）
+/// 书架卡片 / 装扮列表卡片推荐解码像素宽度（杜绝手机网页在 360px 卡片里硬解 1920px 大图，平板 Retina 保持清晰）
 int recommendedCardDecodeWidth(
   BuildContext context, {
   int desktopWidth = 1080,
@@ -78,19 +153,22 @@ int recommendedCardDecodeWidth(
   if (isMobileWebViewport(context)) {
     return isConstrainedInAppWebView ? 420 : 540;
   }
+  if (kIsWeb && isTabletUserAgent && !isConstrainedInAppWebView) {
+    return desktopWidth.clamp(680, 900);
+  }
   return desktopWidth;
 }
 
-/// 桌面端 / 手机端自适应弹窗容器：
-/// - 手机端（< 960）：保持原生贴底抽屉 `showModalBottomSheet`
-/// - 桌面端（>= 960）：弹出优雅居中的悬浮琉璃对话框，彻底告别 1920px 横贯屏幕底部的拉宽底栏
+/// 桌面端 / 平板端 / 手机端自适应弹窗容器：
+/// - 手机端（< 600）：保持原生贴底抽屉 `showModalBottomSheet`
+/// - 平板端与桌面端（>= 600）：弹出优雅居中的悬浮琉璃对话框，彻底告别平板/宽屏横贯底部的拉宽底栏
 Future<T?> showTavernAdaptiveModal<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   double desktopMaxWidth = 540,
   double desktopMaxHeightFactor = 0.86,
 }) {
-  if (!isDesktopTavernLayout(context)) {
+  if (!isTabletOrDesktopLayout(context)) {
     return showModalBottomSheet<T>(
       context: context,
       isScrollControlled: true,
@@ -102,15 +180,22 @@ Future<T?> showTavernAdaptiveModal<T>({
     context: context,
     barrierColor: Colors.black.withOpacityCompat(0.46),
     builder: (dialogCtx) {
-      final h = MediaQuery.sizeOf(dialogCtx).height;
+      final sz = MediaQuery.sizeOf(dialogCtx);
+      final isTablet = sz.width < kDesktopTavernBreakpoint;
+      final resolvedMaxW = isTablet
+          ? math.min(desktopMaxWidth, sz.width - 48)
+          : desktopMaxWidth;
       return Dialog(
         backgroundColor: Colors.transparent,
         elevation: 0,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        insetPadding: EdgeInsets.symmetric(
+          horizontal: isTablet ? 22 : 28,
+          vertical: isTablet ? 20 : 24,
+        ),
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: desktopMaxWidth,
-            maxHeight: h * desktopMaxHeightFactor,
+            maxWidth: resolvedMaxW,
+            maxHeight: sz.height * desktopMaxHeightFactor,
           ),
           child: builder(dialogCtx),
         ),
@@ -744,7 +829,11 @@ class DesktopPageStageWrapper extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (!isDesktopTavernLayout(context)) {
-      return child;
+      return TavernTabletContentConstraint(
+        maxWidth: 760,
+        horizontalPadding: 16,
+        child: child,
+      );
     }
 
     final tokens = context.tavernTokens;
@@ -792,7 +881,12 @@ class DesktopPageStageWrapper extends ConsumerWidget {
         SafeArea(
           child: Center(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(26, 16, 26, 18),
+              padding: EdgeInsets.fromLTRB(
+                isCompactDesktopLayout(context) ? 14 : 26,
+                isCompactDesktopLayout(context) ? 12 : 16,
+                isCompactDesktopLayout(context) ? 14 : 26,
+                isCompactDesktopLayout(context) ? 12 : 18,
+              ),
               child: ConstrainedBox(
                 key: stageKey ?? const Key('desktop_stage_container'),
                 constraints: BoxConstraints(maxWidth: maxWidth),

@@ -420,8 +420,10 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
               ];
 
     final isDesktop = isDesktopTavernLayout(context);
+    final isTablet = isTabletTavernLayout(context);
 
-    if (isDesktop) {
+    if (isDesktop || isTablet) {
+      final hPad = isTablet ? 20.0 : 0.0;
       return CustomScrollView(
         physics: const BouncingScrollPhysics(
           parent: AlwaysScrollableScrollPhysics(),
@@ -429,7 +431,7 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
         slivers: [
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.only(bottom: 12),
+              padding: EdgeInsets.fromLTRB(hPad, isTablet ? 4 : 0, hPad, 12),
               child: _CustomBackgroundBannerCard(
                 prefs: prefs,
                 onTapHome: () => showCustomBackgroundSheet(
@@ -457,7 +459,7 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
           ),
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.only(bottom: 14),
+              padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 14),
               child: SingleChildScrollView(
                 key: const Key('theme_category_filter_bar'),
                 scrollDirection: Axis.horizontal,
@@ -482,46 +484,50 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
           ),
           SliverLayoutBuilder(
             builder: (ctx, sliverConstraints) {
-              final w = sliverConstraints.crossAxisExtent;
+              final w = sliverConstraints.crossAxisExtent - hPad * 2;
               final cols = w >= 1060 ? 3 : 2;
               return SliverPadding(
-                padding: const EdgeInsets.only(bottom: 24),
+                padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
                 sliver: SliverGrid(
+                  key: const Key('garb_multi_grid'),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: cols,
                     mainAxisSpacing: 16,
                     crossAxisSpacing: 16,
-                    mainAxisExtent: 262,
+                    mainAxisExtent: isDesktop ? 262 : 254,
                   ),
                   delegate: SliverChildBuilderDelegate(
                     (context, index) {
                       final preset = filteredPresets[index];
                       final isEquipped = prefs.preset == preset;
                       final previewTokens = tokensForPreset(preset);
+                      final card = _GarbSkinCard(
+                        preset: preset,
+                        previewTokens: previewTokens,
+                        userAvatar: user?.avatarUrl,
+                        userNickname: user?.nickname ?? '旅人',
+                        isEquipped: isEquipped,
+                        effectLevel: prefs.effectLevel,
+                        blur: prefs.glassBlur,
+                        onPreview: () => _showThemeImmersivePreview(
+                          preset,
+                          userAvatar: user?.avatarUrl,
+                          userNickname: user?.nickname ?? '旅人',
+                        ),
+                        onEquip: () => _equipPreset(preset),
+                      );
+                      if (!isDesktop) return card;
                       return DesktopHoloTiltCard(
                         accentColor: previewTokens.accent,
                         secondaryColor: previewTokens.secondaryAccent,
                         borderRadius: BorderRadius.circular(22),
                         maxTiltDeg: 3.8,
                         hoverElevationY: -4.5,
-                        child: _GarbSkinCard(
-                          preset: preset,
-                          previewTokens: previewTokens,
-                          userAvatar: user?.avatarUrl,
-                          userNickname: user?.nickname ?? '旅人',
-                          isEquipped: isEquipped,
-                          effectLevel: prefs.effectLevel,
-                          blur: prefs.glassBlur,
-                          onPreview: () => _showThemeImmersivePreview(
-                            preset,
-                            userAvatar: user?.avatarUrl,
-                            userNickname: user?.nickname ?? '旅人',
-                          ),
-                          onEquip: () => _equipPreset(preset),
-                        ),
+                        child: card,
                       );
                     },
                     childCount: filteredPresets.length,
+                    addAutomaticKeepAlives: false,
                   ),
                 ),
               );

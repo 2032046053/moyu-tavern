@@ -377,22 +377,26 @@ class NewPlayerGuideScreen extends ConsumerWidget {
           style: TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700),
         ),
       ),
-      body: ListView(
-        physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
-        children: [
-          welcomeBanner,
-          const SizedBox(height: 16),
-          section1,
-          const SizedBox(height: 14),
-          section2,
-          const SizedBox(height: 14),
-          section3,
-          const SizedBox(height: 14),
-          section4,
-          const SizedBox(height: 14),
-          section5,
-        ],
+      body: TavernTabletContentConstraint(
+        maxWidth: 740,
+        horizontalPadding: 16,
+        child: ListView(
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
+          children: [
+            welcomeBanner,
+            const SizedBox(height: 16),
+            section1,
+            const SizedBox(height: 14),
+            section2,
+            const SizedBox(height: 14),
+            section3,
+            const SizedBox(height: 14),
+            section4,
+            const SizedBox(height: 14),
+            section5,
+          ],
+        ),
       ),
     );
   }

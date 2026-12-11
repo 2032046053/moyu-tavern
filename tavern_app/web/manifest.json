@@ -6,7 +6,7 @@
     "background_color": "#111018",
     "theme_color": "#111018",
     "description": "墨屿酒馆 - 二次元立绘氛围风独立酒馆",
-    "orientation": "portrait-primary",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {

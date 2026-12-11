@@ -2635,7 +2635,11 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
           style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
         ),
       ),
-      body: bodyContent,
+      body: TavernTabletContentConstraint(
+        maxWidth: 760,
+        horizontalPadding: 16,
+        child: bodyContent,
+      ),
     );
   }
 }

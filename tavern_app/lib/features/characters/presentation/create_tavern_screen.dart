@@ -1448,9 +1448,9 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // 左翼：368px 固定沉浸竖版海报舞台 + 摘要状态条 + 压轴 CTA
+                // 左翼：沉浸竖版海报舞台 + 摘要状态条 + 压轴 CTA（平板横屏自适应收敛宽度）
                 SizedBox(
-                  width: 368,
+                  width: isCompactDesktopLayout(context) ? 306 : 368,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -1562,7 +1562,10 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
             ),
 
           SafeArea(
-            child: Column(
+            child: TavernTabletContentConstraint(
+              maxWidth: 740,
+              horizontalPadding: 16,
+              child: Column(
               children: [
                 // 顶栏
                 Padding(
@@ -1636,6 +1639,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                   child: _buildSubmitCta(),
                 ),
               ],
+            ),
             ),
           ),
         ],

@@ -41,7 +41,7 @@ class DesktopTavernShell extends ConsumerStatefulWidget {
 }
 
 class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
-  bool _sidebarCollapsed = false;
+  bool? _manualSidebarCollapsed;
   String _selectedTag = '全部';
   String _searchQuery = '';
   String? _spotlightCharId;
@@ -111,6 +111,10 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     final libState = ref.watch(worldbookLibraryProvider);
     final ownedBooks = libState.booksForUser(user?.id ?? 'u_guest').length;
     final size = MediaQuery.sizeOf(context);
+    final isCompactDesktop = isCompactDesktopLayout(context);
+    final effectiveSidebarCollapsed =
+        _manualSidebarCollapsed ?? isCompactDesktop;
+    final shellPad = isCompactDesktop ? 10.0 : 14.0;
     final showSpotlight =
         widget.activeTabIndex == 0 && size.width >= 1260 && characters.isNotEmpty;
 
@@ -144,7 +148,9 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
         },
         const SingleActivator(LogicalKeyboardKey.keyB, alt: true): () {
           HapticFeedback.selectionClick();
-          setState(() => _sidebarCollapsed = !_sidebarCollapsed);
+          setState(
+            () => _manualSidebarCollapsed = !effectiveSidebarCollapsed,
+          );
         },
         const SingleActivator(LogicalKeyboardKey.digit1, alt: true): () =>
             widget.onSelectTab(0),
@@ -190,23 +196,25 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                 parallax: _pointerParallax,
               ),
 
-              // 2. 悬浮四区玻璃桌面舞台
+              // 2. 悬浮四区玻璃桌面舞台（960~1179px 平板横屏自动紧凑留白并默认折叠左翼轨）
               SafeArea(
                 child: Padding(
-                  padding: const EdgeInsets.all(14),
+                  padding: EdgeInsets.all(shellPad),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       // 左翼：悬浮琉璃导航侧栏（可折叠为 76px 极简图标栏）
                       _DesktopNavRail(
-                        collapsed: _sidebarCollapsed,
+                        collapsed: effectiveSidebarCollapsed,
                         activeTabIndex: widget.activeTabIndex,
                         user: user,
                         prefs: prefs,
                         onToggleCollapse: () {
                           HapticFeedback.selectionClick();
                           setState(
-                              () => _sidebarCollapsed = !_sidebarCollapsed);
+                            () => _manualSidebarCollapsed =
+                                !effectiveSidebarCollapsed,
+                          );
                         },
                         onSelectTab: (idx) {
                           HapticFeedback.selectionClick();
@@ -223,7 +231,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                             ref.read(authControllerProvider.notifier).logout(),
                       ),
 
-                      const SizedBox(width: 14),
+                      SizedBox(width: shellPad),
 
                       // 右侧主工作舞台（顶部指挥控制栏 + 主视图）
                       Expanded(
@@ -274,7 +282,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                                   context.push('/create-tavern'),
                             ),
 
-                            const SizedBox(height: 14),
+                            SizedBox(height: shellPad),
 
                             // 主内容区（保活三栏 + 仅活跃 Tab 驱动 Ticker）
                             Expanded(
@@ -746,7 +754,11 @@ class _DesktopNavRail extends StatelessWidget {
             offset: const Offset(0, 10),
           ),
         ],
-        child: Column(
+        child: LayoutBuilder(
+          builder: (context, railBox) {
+            // 在 78px <-> 238px 动画插值过渡帧中，宽度未到 192px 时保持紧凑图标态，彻底消除侧栏展开瞬态溢出
+            final collapsed = this.collapsed || railBox.maxWidth < 192;
+            return Column(
           children: [
             // 1. 顶部品牌标与折叠按钮
             Padding(
@@ -1269,6 +1281,8 @@ class _DesktopNavRail extends StatelessWidget {
                     ),
             ),
           ],
+        );
+          },
         ),
       ),
       ),
@@ -1479,166 +1493,222 @@ class _DesktopTopCommandBar extends StatelessWidget {
           offset: const Offset(0, 6),
         ),
       ],
-      child: Row(
-        children: [
-          // 左侧模块大标题
-          Expanded(
-            flex: 4,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 17.5,
-                    fontWeight: FontWeight.w900,
-                    color: tokens.primaryText,
-                    letterSpacing: 0.3,
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  sub,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: tokens.secondaryText,
-                  ),
-                ),
-              ],
-            ),
-          ),
+      child: LayoutBuilder(
+        builder: (context, barBox) {
+          final barW = barBox.maxWidth;
+          final isTight = barW < 920;
+          final isUltraTight = barW < 760;
+          final searchMaxW = isUltraTight ? 132.0 : (isTight ? 182.0 : 270.0);
 
-          // 中部搜索栏（仅酒馆大厅直出，世界书库自带搜索栏）
-          if (activeTabIndex == 0) ...[
-            const SizedBox(width: 14),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 270),
-              child: Container(
-                height: 38,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  color: tokens.scaffoldBg.withOpacityCompat(
-                    tokens.isDark ? 0.55 : 0.75,
-                  ),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: tokens.glassBorder),
-                ),
-                child: Row(
+          return Row(
+            children: [
+              // 左侧模块大标题
+              Expanded(
+                flex: isTight ? 3 : 4,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      Icons.search_rounded,
-                      size: 16.5,
-                      color: tokens.secondaryText,
-                    ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: TextField(
-                        controller: searchController,
-                        onChanged: onSearchChanged,
-                        style: TextStyle(
-                          fontSize: 12.8,
-                          color: tokens.primaryText,
-                        ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText: '搜索角色、场景或标签…',
-                          hintStyle: TextStyle(
-                            fontSize: 12.2,
-                            color: tokens.secondaryText.withOpacityCompat(0.75),
-                          ),
-                          border: InputBorder.none,
-                        ),
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: isTight ? 15.8 : 17.5,
+                        fontWeight: FontWeight.w900,
+                        color: tokens.primaryText,
+                        letterSpacing: 0.3,
                       ),
                     ),
-                    if (searchQuery.isNotEmpty)
-                      GestureDetector(
-                        onTap: onClearSearch,
-                        child: Icon(
-                          Icons.cancel_rounded,
-                          size: 15,
-                          color: tokens.secondaryText,
-                        ),
+                    const SizedBox(height: 1),
+                    Text(
+                      sub,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.2,
+                        color: tokens.secondaryText,
                       ),
+                    ),
                   ],
                 ),
               ),
-            ),
-          ],
 
-          const SizedBox(width: 12),
-
-          // 右侧高定控制按钮组
-          _TopQuickPill(
-            icon: Icons.blur_on_rounded,
-            label: '特效:${prefs.effectLevel.label}',
-            onTap: onCycleEffect,
-          ),
-          const SizedBox(width: 7),
-          _TopQuickPill(
-            icon: Icons.wallpaper_rounded,
-            label: '背景',
-            onTap: onOpenCustomBg,
-          ),
-          const SizedBox(width: 7),
-          _TopQuickPill(
-            icon: Icons.auto_awesome_rounded,
-            label: prefs.preset.label,
-            highlighted: true,
-            onTap: onCycleTheme,
-          ),
-          const SizedBox(width: 9),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: tokens.primaryText,
-              side: BorderSide(color: tokens.glassBorder),
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            onPressed: importingCard ? null : onImportCard,
-            icon: importingCard
-                ? SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: tokens.accent,
+              // 中部搜索栏（仅酒馆大厅直出，世界书库自带搜索栏）
+              if (activeTabIndex == 0) ...[
+                SizedBox(width: isTight ? 8 : 14),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: searchMaxW),
+                  child: Container(
+                    height: 36,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isTight ? 9 : 12,
                     ),
-                  )
-                : Icon(
-                    Icons.file_upload_outlined,
-                    size: 16,
-                    color: tokens.accent,
+                    decoration: BoxDecoration(
+                      color: tokens.scaffoldBg.withOpacityCompat(
+                        tokens.isDark ? 0.55 : 0.75,
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: tokens.glassBorder),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.search_rounded,
+                          size: 16,
+                          color: tokens.secondaryText,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: TextField(
+                            controller: searchController,
+                            onChanged: onSearchChanged,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: tokens.primaryText,
+                            ),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: isTight ? '搜索角色…' : '搜索角色、场景或标签…',
+                              hintStyle: TextStyle(
+                                fontSize: 12,
+                                color: tokens.secondaryText
+                                    .withOpacityCompat(0.75),
+                              ),
+                              border: InputBorder.none,
+                            ),
+                          ),
+                        ),
+                        if (searchQuery.isNotEmpty)
+                          GestureDetector(
+                            onTap: onClearSearch,
+                            child: Icon(
+                              Icons.cancel_rounded,
+                              size: 15,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-            label: const Text(
-              '导入卡',
-              style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700),
-            ),
-          ),
-          const SizedBox(width: 8),
-          FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: tokens.accent,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+                ),
+              ],
+
+              SizedBox(width: isTight ? 8 : 12),
+
+              // 右侧高定控制按钮组（平板横屏自动紧凑防溢出）
+              _TopQuickPill(
+                icon: Icons.blur_on_rounded,
+                label: '特效:${prefs.effectLevel.label}',
+                compactIconOnly: isTight,
+                onTap: onCycleEffect,
               ),
-            ),
-            onPressed: onCreateCharacter,
-            icon: const Icon(Icons.add_rounded, size: 17),
-            label: const Text(
-              '新建角色',
-              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-            ),
-          ),
-        ],
+              const SizedBox(width: 6),
+              _TopQuickPill(
+                icon: Icons.wallpaper_rounded,
+                label: '背景',
+                compactIconOnly: isTight,
+                onTap: onOpenCustomBg,
+              ),
+              const SizedBox(width: 6),
+              _TopQuickPill(
+                icon: Icons.auto_awesome_rounded,
+                label: prefs.preset.label,
+                compactIconOnly: isUltraTight,
+                maxLabelWidth: isTight ? 68 : 116,
+                highlighted: true,
+                onTap: onCycleTheme,
+              ),
+              SizedBox(width: isTight ? 6 : 9),
+              if (isUltraTight)
+                Tooltip(
+                  message: '导入角色卡 (PNG / JSON)',
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: tokens.primaryText,
+                      side: BorderSide(color: tokens.glassBorder),
+                      minimumSize: const Size(38, 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: importingCard ? null : onImportCard,
+                    child: importingCard
+                        ? SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: tokens.accent,
+                            ),
+                          )
+                        : Icon(
+                            Icons.file_upload_outlined,
+                            size: 16,
+                            color: tokens.accent,
+                          ),
+                  ),
+                )
+              else
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: tokens.primaryText,
+                    side: BorderSide(color: tokens.glassBorder),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isTight ? 9 : 11,
+                      vertical: 10,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: importingCard ? null : onImportCard,
+                  icon: importingCard
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: tokens.accent,
+                          ),
+                        )
+                      : Icon(
+                          Icons.file_upload_outlined,
+                          size: 16,
+                          color: tokens.accent,
+                        ),
+                  label: const Text(
+                    '导入卡',
+                    style: TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              const SizedBox(width: 6),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: tokens.accent,
+                  foregroundColor: Colors.white,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isTight ? 10 : 14,
+                    vertical: 10,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: onCreateCharacter,
+                icon: const Icon(Icons.add_rounded, size: 17),
+                label: Text(
+                  isUltraTight ? '新建' : '新建角色',
+                  style: const TextStyle(
+                    fontSize: 12.2,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     ),
     );
@@ -1651,12 +1721,16 @@ class _TopQuickPill extends StatefulWidget {
     required this.label,
     required this.onTap,
     this.highlighted = false,
+    this.compactIconOnly = false,
+    this.maxLabelWidth = 116,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
   final bool highlighted;
+  final bool compactIconOnly;
+  final double maxLabelWidth;
 
   @override
   State<_TopQuickPill> createState() => _TopQuickPillState();
@@ -1669,56 +1743,68 @@ class _TopQuickPillState extends State<_TopQuickPill> {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final active = widget.highlighted || _hovered;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: TavernPressScale(
-        pressedScale: 0.95,
-        child: GestureDetector(
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            transform: Matrix4.identity()
-              ..translateByDouble(0.0, _hovered ? -1.4 : 0.0, 0.0, 1.0),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: BoxDecoration(
-              color: active
-                  ? tokens.accent.withOpacityCompat(_hovered ? 0.22 : 0.15)
-                  : tokens.surfaceGlass,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: active
-                    ? tokens.accent.withOpacityCompat(_hovered ? 0.68 : 0.45)
-                    : tokens.glassBorder,
+    return Tooltip(
+      message: widget.compactIconOnly ? widget.label : '',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: TavernPressScale(
+          pressedScale: 0.95,
+          child: GestureDetector(
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOutCubic,
+              transform: Matrix4.identity()
+                ..translateByDouble(0.0, _hovered ? -1.4 : 0.0, 0.0, 1.0),
+              padding: EdgeInsets.symmetric(
+                horizontal: widget.compactIconOnly ? 9 : 10,
+                vertical: 7,
               ),
-              boxShadow: _hovered
-                  ? [
-                      BoxShadow(
-                        color: tokens.accent.withOpacityCompat(0.24),
-                        blurRadius: 12,
-                        offset: const Offset(0, 3),
-                      ),
-                    ]
-                  : null,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(widget.icon, size: 14.5, color: tokens.accent),
-                const SizedBox(width: 5),
-                Text(
-                  widget.label,
-                  maxLines: 1,
-                  softWrap: false,
-                  style: TextStyle(
-                    fontSize: 11.8,
-                    fontWeight: FontWeight.w700,
-                    color: tokens.primaryText,
-                  ),
+              decoration: BoxDecoration(
+                color: active
+                    ? tokens.accent.withOpacityCompat(_hovered ? 0.22 : 0.15)
+                    : tokens.surfaceGlass,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: active
+                      ? tokens.accent.withOpacityCompat(_hovered ? 0.68 : 0.45)
+                      : tokens.glassBorder,
                 ),
-              ],
+                boxShadow: _hovered
+                    ? [
+                        BoxShadow(
+                          color: tokens.accent.withOpacityCompat(0.24),
+                          blurRadius: 12,
+                          offset: const Offset(0, 3),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(widget.icon, size: 14.5, color: tokens.accent),
+                  if (!widget.compactIconOnly) ...[
+                    const SizedBox(width: 5),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: widget.maxLabelWidth),
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.8,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ),
@@ -1832,12 +1918,16 @@ class _DesktopHeroBanner extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(width: 8),
-                          Text(
-                            '旅伴 $characterCount · 世界书 $ownedBookCount · 余额 ¥${walletBalance.toStringAsFixed(2)}',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: Colors.white.withOpacityCompat(0.80),
-                              fontWeight: FontWeight.w600,
+                          Expanded(
+                            child: Text(
+                              '旅伴 $characterCount · 世界书 $ownedBookCount · 余额 ¥${walletBalance.toStringAsFixed(2)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: Colors.white.withOpacityCompat(0.80),
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ],

@@ -106,7 +106,8 @@ class ChatMessageItem extends StatelessWidget {
         alignment: Alignment.centerRight,
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(context).width * 0.80,
+            maxWidth:
+                (MediaQuery.sizeOf(context).width * 0.80).clamp(240.0, 560.0),
           ),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),

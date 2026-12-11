@@ -400,6 +400,11 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
             ? '男生书库 (${sectionBooks.length})'
             : '全部书库 (${sectionBooks.length})';
 
+    final isDesktop = isDesktopTavernLayout(context);
+    final isTablet = isTabletTavernLayout(context);
+    final useGrid = isTabletOrDesktopLayout(context);
+    final hPad = isDesktop ? 4.0 : (isTablet ? 22.0 : 18.0);
+
     return CustomScrollView(
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
@@ -409,7 +414,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
         // 顶部书库筛选栏（与酒馆书架、装扮中心统一为单行紧凑圆角胶囊，防窄屏溢出）
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 4, 18, 10),
+            padding: EdgeInsets.fromLTRB(isDesktop ? 18 : hPad, 4, isDesktop ? 18 : hPad, 10),
             child: SingleChildScrollView(
               key: const Key('worldbook_filter_bar'),
               scrollDirection: Axis.horizontal,
@@ -436,7 +441,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
         // 搜索栏
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+            padding: EdgeInsets.fromLTRB(isDesktop ? 18 : hPad, 0, isDesktop ? 18 : hPad, 12),
             child: GlassSurface(
               blur: 12,
               borderRadius: BorderRadius.circular(14),
@@ -529,23 +534,19 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
           )
         else
           SliverPadding(
-            padding: EdgeInsets.fromLTRB(
-              isDesktopTavernLayout(context) ? 4 : 18,
-              0,
-              isDesktopTavernLayout(context) ? 4 : 18,
-              28,
-            ),
-            sliver: isDesktopTavernLayout(context)
+            padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 28),
+            sliver: useGrid
                 ? SliverLayoutBuilder(
                     builder: (ctx, sliverConstraints) {
                       final w = sliverConstraints.crossAxisExtent;
                       final cols = w >= 1060 ? 3 : 2;
                       return SliverGrid(
+                        key: const Key('worldbook_multi_grid'),
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: cols,
                           mainAxisSpacing: 16,
                           crossAxisSpacing: 16,
-                          mainAxisExtent: 184,
+                          mainAxisExtent: isTablet ? 192 : 184,
                         ),
                         delegate: SliverChildBuilderDelegate(
                           (context, index) {

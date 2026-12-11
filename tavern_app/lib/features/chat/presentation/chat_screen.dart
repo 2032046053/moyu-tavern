@@ -126,6 +126,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ? messages.last.id
             : null;
 
+    final isTablet = isTabletTavernLayout(context);
+
     return Scaffold(
       resizeToAvoidBottomInset: true,
       backgroundColor: tokens.scaffoldBg,
@@ -142,25 +144,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         effectLevel: prefs.effectLevel,
         enableBreathing: prefs.portraitBreathing,
         live2dController: _live2dController,
-        child: Column(
-          children: [
-            // 顶部极简毛玻璃导航栏（窄屏下收紧按钮宽度，优先保障角色名与头衔完整可读）
-            SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-                child: GlassSurface(
-                  blur: prefs.glassBlur,
-                  borderRadius: BorderRadius.circular(20),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 5,
-                  ),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final modelPillMaxW =
-                          (constraints.maxWidth * 0.28).clamp(68.0, 118.0);
-                      return Row(
+        child: Center(
+          child: ConstrainedBox(
+            key: isTablet ? const Key('tablet_chat_center_column') : null,
+            constraints: BoxConstraints(
+              maxWidth: isTablet ? 740 : double.infinity,
+            ),
+            child: Column(
+              children: [
+                // 顶部极简毛玻璃导航栏（窄屏下收紧按钮宽度，优先保障角色名与头衔完整可读）
+                SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      isTablet ? 20 : 12,
+                      isTablet ? 10 : 8,
+                      isTablet ? 20 : 12,
+                      6,
+                    ),
+                    child: GlassSurface(
+                      blur: prefs.glassBlur,
+                      borderRadius: BorderRadius.circular(20),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 5,
+                      ),
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final modelPillMaxW = (constraints.maxWidth * 0.28)
+                              .clamp(68.0, isTablet ? 168.0 : 118.0);
+                          return Row(
                         children: [
                           IconButton(
                             visualDensity: VisualDensity.compact,
@@ -478,6 +491,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               onStop: controller.stopGeneration,
             ),
           ],
+        ),
+        ),
         ),
       ),
     );

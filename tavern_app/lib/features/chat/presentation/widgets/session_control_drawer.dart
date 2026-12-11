@@ -1386,7 +1386,7 @@ class SessionControlDrawer extends ConsumerWidget {
       );
     if (embedded) return panel;
     return Drawer(
-      width: MediaQuery.sizeOf(context).width * 0.84,
+      width: (MediaQuery.sizeOf(context).width * 0.84).clamp(288.0, 396.0),
       backgroundColor: Colors.transparent,
       elevation: 0,
       child: panel,
