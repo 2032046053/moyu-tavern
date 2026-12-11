@@ -131,6 +131,50 @@ void main() {
       expect(sakuraMeta.wideMediaUrl, TavernPortraitImage.sakuraStarlightWideVideo);
       expect(sakuraMeta.widePosterUrl, TavernPortraitImage.sakuraStarlightWidePoster);
 
+      // 校验「绯月狐巫·双版」与「苍渊龙君·双版」原生双比例 MP4 映射与轻流路由
+      for (final item in [
+        (
+          label: '绯月狐巫·双版',
+          portrait: TavernPortraitImage.crimsonKitsunePortraitVideo,
+          mobile: kOfficialCrimsonKitsunePortraitMobileVideo,
+          wide: TavernPortraitImage.crimsonKitsuneWideVideo,
+          pPoster: TavernPortraitImage.crimsonKitsunePortraitPoster,
+          wPoster: TavernPortraitImage.crimsonKitsuneWidePoster,
+        ),
+        (
+          label: '苍渊龙君·双版',
+          portrait: TavernPortraitImage.abyssDragonPortraitVideo,
+          mobile: kOfficialAbyssDragonPortraitMobileVideo,
+          wide: TavernPortraitImage.abyssDragonWideVideo,
+          pPoster: TavernPortraitImage.abyssDragonPortraitPoster,
+          wPoster: TavernPortraitImage.abyssDragonWidePoster,
+        ),
+      ]) {
+        expect(
+          TavernPortraitImage.builtInPortraits.any(
+            (p) => p.label == item.label && p.assetPath == item.portrait,
+          ),
+          isTrue,
+        );
+        expect(
+          TavernPortraitImage.staticPosterForBuiltInAsset(item.portrait),
+          item.pPoster,
+        );
+        expect(
+          TavernPortraitImage.staticPosterForBuiltInAsset(item.wide),
+          item.wPoster,
+        );
+        expect(inferPairedWideMediaUrl(item.portrait), item.wide);
+        expect(inferPairedWidePosterUrl(item.portrait), item.wPoster);
+        expect(inferPairedPortraitMediaUrl(item.wide), item.portrait);
+        expect(resolveMobileWebVideoVariant(item.portrait), item.mobile);
+        final meta = TavernPortraitImage.buildBuiltInMeta(item.portrait);
+        expect(meta.mediaUrl, item.portrait);
+        expect(meta.posterUrl, item.pPoster);
+        expect(meta.wideMediaUrl, item.wide);
+        expect(meta.widePosterUrl, item.wPoster);
+      }
+
       // 确认全部 8 种电影级动态特效 + 极简无特效均已覆盖
       expect(usedEffects.length, ThemeAmbientEffectType.values.length);
       expect(TavernPortraitImage.builtInWallpapers.length, 10);

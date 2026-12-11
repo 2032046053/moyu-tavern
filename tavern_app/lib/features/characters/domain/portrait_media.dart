@@ -165,6 +165,30 @@ const String kOfficialSakuraStarlightPortraitPoster =
 const String kOfficialSakuraStarlightWidePoster =
     'assets/wallpapers/sakura_starlight_wide.jpg';
 
+/// 官方女角色「绯月狐巫 · 雪夜神社」双比例媒体常量（720x1280 竖版 MP4 + 1280x720 16:9 横版 MP4 + 真 2K 静态封面）
+const String kOfficialCrimsonKitsunePortraitVideo =
+    '/official-media/crimson_kitsune_portrait.mp4';
+const String kOfficialCrimsonKitsunePortraitMobileVideo =
+    '/official-media/crimson_kitsune_portrait_mobile.mp4';
+const String kOfficialCrimsonKitsuneWideVideo =
+    '/official-media/crimson_kitsune_wide.mp4';
+const String kOfficialCrimsonKitsunePortraitPoster =
+    'assets/portraits/crimson_kitsune_portrait.jpg';
+const String kOfficialCrimsonKitsuneWidePoster =
+    'assets/wallpapers/crimson_kitsune_wide.jpg';
+
+/// 官方男角色「苍渊龙君 · 星渊古殿」双比例媒体常量（720x1280 竖版 MP4 + 1280x720 16:9 横版 MP4 + 真 2K 静态封面）
+const String kOfficialAbyssDragonPortraitVideo =
+    '/official-media/abyss_dragon_portrait.mp4';
+const String kOfficialAbyssDragonPortraitMobileVideo =
+    '/official-media/abyss_dragon_portrait_mobile.mp4';
+const String kOfficialAbyssDragonWideVideo =
+    '/official-media/abyss_dragon_wide.mp4';
+const String kOfficialAbyssDragonPortraitPoster =
+    'assets/portraits/abyss_dragon_portrait.jpg';
+const String kOfficialAbyssDragonWidePoster =
+    'assets/wallpapers/abyss_dragon_wide.jpg';
+
 bool _matchesMediaSuffix(String? rawUrl, String suffix) {
   final clean = (rawUrl ?? '').trim().split('?').first.split('#').first;
   if (clean.isEmpty) return false;
@@ -196,6 +220,20 @@ String? inferPairedWideMediaUrl(String? rawUrl) {
       _matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightWidePoster)) {
     return kOfficialSakuraStarlightWideVideo;
   }
+  if (_matchesMediaSuffix(rawUrl, kOfficialCrimsonKitsunePortraitVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialCrimsonKitsunePortraitMobileVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialCrimsonKitsuneWideVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialCrimsonKitsunePortraitPoster) ||
+      _matchesMediaSuffix(rawUrl, kOfficialCrimsonKitsuneWidePoster)) {
+    return kOfficialCrimsonKitsuneWideVideo;
+  }
+  if (_matchesMediaSuffix(rawUrl, kOfficialAbyssDragonPortraitVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialAbyssDragonPortraitMobileVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialAbyssDragonWideVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialAbyssDragonPortraitPoster) ||
+      _matchesMediaSuffix(rawUrl, kOfficialAbyssDragonWidePoster)) {
+    return kOfficialAbyssDragonWideVideo;
+  }
   return null;
 }
 
@@ -210,6 +248,12 @@ String? inferPairedWidePosterUrl(String? rawUrl) {
   }
   if (wide == kOfficialSakuraStarlightWideVideo) {
     return kOfficialSakuraStarlightWidePoster;
+  }
+  if (wide == kOfficialCrimsonKitsuneWideVideo) {
+    return kOfficialCrimsonKitsuneWidePoster;
+  }
+  if (wide == kOfficialAbyssDragonWideVideo) {
+    return kOfficialAbyssDragonWidePoster;
   }
   return null;
 }
@@ -230,6 +274,14 @@ String? inferPairedPortraitMediaUrl(String? rawUrl) {
       _matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightWidePoster)) {
     return kOfficialSakuraStarlightPortraitVideo;
   }
+  if (_matchesMediaSuffix(rawUrl, kOfficialCrimsonKitsuneWideVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialCrimsonKitsuneWidePoster)) {
+    return kOfficialCrimsonKitsunePortraitVideo;
+  }
+  if (_matchesMediaSuffix(rawUrl, kOfficialAbyssDragonWideVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialAbyssDragonWidePoster)) {
+    return kOfficialAbyssDragonPortraitVideo;
+  }
   return null;
 }
 
@@ -246,6 +298,14 @@ String resolveMobileWebVideoVariant(String rawUrl) {
   if (_matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightPortraitVideo) ||
       _matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightWideVideo)) {
     return kOfficialSakuraStarlightPortraitMobileVideo;
+  }
+  if (_matchesMediaSuffix(rawUrl, kOfficialCrimsonKitsunePortraitVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialCrimsonKitsuneWideVideo)) {
+    return kOfficialCrimsonKitsunePortraitMobileVideo;
+  }
+  if (_matchesMediaSuffix(rawUrl, kOfficialAbyssDragonPortraitVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialAbyssDragonWideVideo)) {
+    return kOfficialAbyssDragonPortraitMobileVideo;
   }
   return rawUrl;
 }

@@ -229,6 +229,26 @@ class TavernPortraitImage extends StatelessWidget {
   static const String sakuraStarlightWidePoster =
       kOfficialSakuraStarlightWidePoster;
 
+  // 官方女角色「绯月狐巫 · 雪夜神社」原生 9:16 竖版 MP4 + 16:9 横版 MP4 + 2K 封面
+  static const String crimsonKitsunePortraitVideo =
+      kOfficialCrimsonKitsunePortraitVideo;
+  static const String crimsonKitsuneWideVideo =
+      kOfficialCrimsonKitsuneWideVideo;
+  static const String crimsonKitsunePortraitPoster =
+      kOfficialCrimsonKitsunePortraitPoster;
+  static const String crimsonKitsuneWidePoster =
+      kOfficialCrimsonKitsuneWidePoster;
+
+  // 官方男角色「苍渊龙君 · 星渊古殿」原生 9:16 竖版 MP4 + 16:9 横版 MP4 + 2K 封面
+  static const String abyssDragonPortraitVideo =
+      kOfficialAbyssDragonPortraitVideo;
+  static const String abyssDragonWideVideo =
+      kOfficialAbyssDragonWideVideo;
+  static const String abyssDragonPortraitPoster =
+      kOfficialAbyssDragonPortraitPoster;
+  static const String abyssDragonWidePoster =
+      kOfficialAbyssDragonWidePoster;
+
   /// 将已升级为 2K 超清动态 WebP / 真 2K 横版 MP4 的历史内置资源路径自动迁移至新版破缓存路径
   static String normalizeBuiltInAsset(String raw) {
     final clean = raw.trim();
@@ -298,6 +318,30 @@ class TavernPortraitImage extends StatelessWidget {
         cleanPath.endsWith(sakuraStarlightWideVideo) ||
         cleanPath == sakuraStarlightWidePoster) {
       return sakuraStarlightWidePoster;
+    }
+    if (cleanPath == crimsonKitsunePortraitVideo ||
+        cleanPath.endsWith(crimsonKitsunePortraitVideo) ||
+        cleanPath == kOfficialCrimsonKitsunePortraitMobileVideo ||
+        cleanPath.endsWith(kOfficialCrimsonKitsunePortraitMobileVideo) ||
+        cleanPath == crimsonKitsunePortraitPoster) {
+      return crimsonKitsunePortraitPoster;
+    }
+    if (cleanPath == crimsonKitsuneWideVideo ||
+        cleanPath.endsWith(crimsonKitsuneWideVideo) ||
+        cleanPath == crimsonKitsuneWidePoster) {
+      return crimsonKitsuneWidePoster;
+    }
+    if (cleanPath == abyssDragonPortraitVideo ||
+        cleanPath.endsWith(abyssDragonPortraitVideo) ||
+        cleanPath == kOfficialAbyssDragonPortraitMobileVideo ||
+        cleanPath.endsWith(kOfficialAbyssDragonPortraitMobileVideo) ||
+        cleanPath == abyssDragonPortraitPoster) {
+      return abyssDragonPortraitPoster;
+    }
+    if (cleanPath == abyssDragonWideVideo ||
+        cleanPath.endsWith(abyssDragonWideVideo) ||
+        cleanPath == abyssDragonWidePoster) {
+      return abyssDragonWidePoster;
     }
     return null;
   }
@@ -381,6 +425,8 @@ class TavernPortraitImage extends StatelessWidget {
     (label: '星海圣咏·双版', assetPath: starlightOraclePortraitVideo),
     (label: '星穹幻喵·双版', assetPath: astralNekoPortraitVideo),
     (label: '星樱织梦·双版', assetPath: sakuraStarlightPortraitVideo),
+    (label: '绯月狐巫·双版', assetPath: crimsonKitsunePortraitVideo),
+    (label: '苍渊龙君·双版', assetPath: abyssDragonPortraitVideo),
     (label: '音律樱粉', assetPath: sakuraBannerAnimated),
     (label: '银曜执事', assetPath: silverButlerPortrait),
     (label: '绯夜公爵', assetPath: crimsonDukePortrait),

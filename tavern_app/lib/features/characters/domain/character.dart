@@ -191,6 +191,32 @@ class CharacterCardModel {
             : kOfficialSakuraStarlightWidePoster,
       );
     }
+    if (vertical == kOfficialCrimsonKitsunePortraitVideo &&
+        portraitMeta.mediaUrl != kOfficialCrimsonKitsunePortraitVideo) {
+      return portraitMeta.copyWith(
+        mediaUrl: kOfficialCrimsonKitsunePortraitVideo,
+        posterUrl: kOfficialCrimsonKitsunePortraitPoster,
+        wideMediaUrl: portraitMeta.wideMediaUrl.isNotEmpty
+            ? portraitMeta.wideMediaUrl
+            : kOfficialCrimsonKitsuneWideVideo,
+        widePosterUrl: portraitMeta.widePosterUrl.isNotEmpty
+            ? portraitMeta.widePosterUrl
+            : kOfficialCrimsonKitsuneWidePoster,
+      );
+    }
+    if (vertical == kOfficialAbyssDragonPortraitVideo &&
+        portraitMeta.mediaUrl != kOfficialAbyssDragonPortraitVideo) {
+      return portraitMeta.copyWith(
+        mediaUrl: kOfficialAbyssDragonPortraitVideo,
+        posterUrl: kOfficialAbyssDragonPortraitPoster,
+        wideMediaUrl: portraitMeta.wideMediaUrl.isNotEmpty
+            ? portraitMeta.wideMediaUrl
+            : kOfficialAbyssDragonWideVideo,
+        widePosterUrl: portraitMeta.widePosterUrl.isNotEmpty
+            ? portraitMeta.widePosterUrl
+            : kOfficialAbyssDragonWidePoster,
+      );
+    }
     return portraitMeta;
   }
 

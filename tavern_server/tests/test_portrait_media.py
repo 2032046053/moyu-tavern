@@ -371,6 +371,12 @@ async def test_official_mp4_media_endpoints_support_range_streaming():
             "sakura_starlight_portrait.mp4",
             "sakura_starlight_portrait_mobile.mp4",
             "sakura_starlight_wide.mp4",
+            "crimson_kitsune_portrait.mp4",
+            "crimson_kitsune_portrait_mobile.mp4",
+            "crimson_kitsune_wide.mp4",
+            "abyss_dragon_portrait.mp4",
+            "abyss_dragon_portrait_mobile.mp4",
+            "abyss_dragon_wide.mp4",
         ):
             url = f"/official-media/{fname}"
             r_head = await client.head(url)
