@@ -38,6 +38,7 @@ class User(Base):
     active_saved_llm_id: Mapped[str] = mapped_column(String(48), default="")
     custom_tts_config_json: Mapped[str] = mapped_column(Text, default="{}")
     hidden_character_ids_json: Mapped[str] = mapped_column(Text, default="[]")
+    desktop_prefs_json: Mapped[str] = mapped_column(Text, default="{}")
 
     # 钱包余额与官方自带模型通道选择
     wallet_balance: Mapped[float] = mapped_column(Float, default=0.0)

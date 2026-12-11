@@ -7,7 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/android_update.dart';
 import 'core/platform/desktop_media_init.dart';
+import 'core/platform/desktop_palette_launcher.dart';
+import 'core/platform/desktop_window_chrome.dart';
 import 'core/platform/desktop_window_helper.dart';
+import 'core/platform/desktop_workspace_prefs.dart';
 import 'core/platform/web_env_helper.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/tavern_theme.dart';
@@ -90,10 +93,30 @@ class _TavernAppState extends ConsumerState<TavernApp> {
       scrollBehavior: const TavernScrollBehavior(),
       theme: buildTavernTheme(prefs.preset),
       routerConfig: router,
-      builder: (_, child) => DesktopShortcutScope(
-        router: router,
-        child: UpdateObserver(child: child!),
-      ),
+      builder: (builderContext, child) {
+        void triggerPalette() {
+          final navCtx = updateNavigatorKey.currentContext ?? builderContext;
+          openGlobalDesktopCommandPalette(
+            context: navCtx,
+            ref: ref,
+            router: router,
+          );
+        }
+
+        desktopCommandPaletteTrigger = triggerPalette;
+        return DesktopShortcutScope(
+          router: router,
+          child: DesktopWindowChromeShell(
+            onOpenCommandPalette: triggerPalette,
+            onAlwaysOnTopChanged: (pinned) {
+              ref
+                  .read(desktopWorkspacePrefsProvider.notifier)
+                  .setWindowAlwaysOnTopPref(pinned);
+            },
+            child: UpdateObserver(child: child!),
+          ),
+        );
+      },
     );
   }
 }

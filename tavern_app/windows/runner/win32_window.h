@@ -60,10 +60,21 @@ class Win32Window {
   bool SetFullscreen(bool fullscreen);
   bool IsFullscreen() const { return is_fullscreen_; }
 
+  // Native custom-titlebar window controls (frameless immersive window).
+  bool StartDragging();
+  void Minimize();
+  bool ToggleMaximize();
+  bool IsMaximized() const;
+  void CloseWindow();
+  bool SetAlwaysOnTop(bool on_top);
+  bool IsAlwaysOnTop() const { return is_always_on_top_; }
+
   // Restore saved window bounds and maximized flag from registry if valid.
   void RestoreSavedPlacement();
 
  protected:
+  // Called whenever maximized / fullscreen / always-on-top window state changes.
+  virtual void OnWindowStateChanged() {}
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
   // inheriting classes can handle.
@@ -98,6 +109,15 @@ class Win32Window {
   // Update the window frame's theme to match the system theme.
   static void UpdateTheme(HWND const window);
 
+  static LRESULT CALLBACK ChildHitTestSubclassProc(
+      HWND const window,
+      UINT const message,
+      WPARAM const wparam,
+      LPARAM const lparam) noexcept;
+
+  // Hit-test resize border around the frameless window.
+  LRESULT HitTestResizeBorder(HWND hwnd, POINT screen_pt) const noexcept;
+
   bool quit_on_close_ = false;
 
   // window handle for top level window.
@@ -105,8 +125,10 @@ class Win32Window {
 
   // window handle for hosted content.
   HWND child_content_ = nullptr;
+  WNDPROC original_child_wndproc_ = nullptr;
 
   bool is_fullscreen_ = false;
+  bool is_always_on_top_ = false;
   bool start_maximized_ = false;
   LONG saved_style_ = 0;
   LONG saved_ex_style_ = 0;

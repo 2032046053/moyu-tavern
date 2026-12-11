@@ -6,6 +6,7 @@ import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/platform/desktop_window_helper.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/desktop_cinema_fx.dart';
+import '../../../shared/widgets/desktop_studio_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../characters/domain/portrait_media.dart';
@@ -445,6 +446,17 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
               effectLevel: prefs.effectLevel,
               videoMuted: _stageVideoMuted,
             ),
+
+            // 1.5 Windows 原生桌面端登录幕布三层星尘鼠标视差舞台
+            if (isWindowsDesktopApp &&
+                prefs.effectLevel != AmbientEffectLevel.minimal)
+              DesktopAmbientStardustStage(
+                primaryColor: scene.accentColor,
+                secondaryColor: scene.secondaryColor,
+                isDark: true,
+                parallax: _pointerParallax,
+                density: 26,
+              ),
 
             // 2. 分端专属布局主体（电脑网页宽屏分栏画廊 vs 手机竖屏沉浸剧场）
             SafeArea(

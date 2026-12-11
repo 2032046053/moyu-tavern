@@ -4,8 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
+import '../../../core/platform/desktop_window_helper.dart';
+import '../../../core/platform/desktop_workspace_prefs.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/desktop_cinema_fx.dart';
+import '../../../shared/widgets/desktop_studio_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -161,7 +164,14 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     final activeChar = widget.character;
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
+    final desktopPrefs = ref.watch(desktopWorkspacePrefsProvider);
+    final desktopPrefsCtrl = ref.read(desktopWorkspacePrefsProvider.notifier);
     final currentUser = ref.watch(authControllerProvider).user;
+    final stardustDensity = switch (desktopPrefs.fxProfile) {
+      DesktopFxProfile.cinematic => 26,
+      DesktopFxProfile.balanced => 12,
+      DesktopFxProfile.calm => 0,
+    };
     final allCharacters = ref.watch(characterListProvider);
     final session = ref.watch(chatSessionProvider(activeChar.id));
     final controller = ref.read(chatSessionProvider(activeChar.id).notifier);
@@ -335,6 +345,16 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                   parallax: _pointerParallax,
                 ),
 
+                // 1.5 Windows 原生桌面端专属 GPU 三层景深星尘视差舞台
+                if (isWindowsDesktopApp && stardustDensity > 0)
+                  DesktopAmbientStardustStage(
+                    primaryColor: activeChar.accentColor,
+                    secondaryColor: tokens.secondaryAccent,
+                    isDark: tokens.isDark,
+                    parallax: _pointerParallax,
+                    density: stardustDensity,
+                  ),
+
                 // 2. 桌面独占「纯享立绘写真模式」或「三栏 Galgame 电影级清透剧场布局」
                 if (_purePortraitShowcase)
                   SafeArea(
@@ -446,12 +466,14 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                           ),
                         ],
 
-                        // 中枢：黄金阅读宽度水晶清透剧场主舞台（顶部棱镜折光线 + 生成态星轨流光边 + 清透背景透视）
+                        // 中枢：黄金阅读宽度水晶清透剧场主舞台（Windows 桌面端放开至 900~960px 宽幅剧场流）
                         Expanded(
                           child: Center(
                             child: ConstrainedBox(
                               constraints: BoxConstraints(
-                                maxWidth: _cinemaFocusMode ? 840 : 780,
+                                maxWidth: isWindowsDesktopApp
+                                    ? (_cinemaFocusMode ? 960 : 900)
+                                    : (_cinemaFocusMode ? 840 : 780),
                               ),
                               child: DesktopPrismaticRim(
                                 primaryColor: activeChar.accentColor,
@@ -487,6 +509,14 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                   ],
                                   child: Column(
                                     children: [
+                                      if (isWindowsDesktopApp)
+                                        DesktopAuroraBorderLine(
+                                          primaryColor: activeChar.accentColor,
+                                          secondaryColor:
+                                              tokens.secondaryAccent,
+                                          height: 1.5,
+                                          opacity: 0.85,
+                                        ),
                                       // 中枢剧场顶栏
                                       _DesktopChatHeaderBar(
                                         character: activeChar,
@@ -497,6 +527,13 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         cinemaFocusMode: _cinemaFocusMode,
                                         crystalBackdropMode:
                                             _crystalBackdropMode,
+                                        isPinned: desktopPrefs
+                                            .isPinned(activeChar.id),
+                                        onTogglePin: isWindowsDesktopApp
+                                            ? () => desktopPrefsCtrl
+                                                .togglePinCharacter(
+                                                    activeChar.id)
+                                            : null,
                                         onBackHome: () {
                                           if (context.canPop()) {
                                             context.pop();
@@ -1910,6 +1947,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     required this.showInspector,
     required this.cinemaFocusMode,
     required this.crystalBackdropMode,
+    this.isPinned = false,
+    this.onTogglePin,
     required this.onBackHome,
     required this.onTogglePortraitWing,
     required this.onToggleCrystalMode,
@@ -1928,6 +1967,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final bool showInspector;
   final bool cinemaFocusMode;
   final bool crystalBackdropMode;
+  final bool isPinned;
+  final VoidCallback? onTogglePin;
   final VoidCallback onBackHome;
   final VoidCallback onTogglePortraitWing;
   final VoidCallback onToggleCrystalMode;
@@ -2009,6 +2050,49 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                   ),
                 ),
               ),
+              if (onTogglePin != null) ...[
+                const SizedBox(width: 6),
+                Tooltip(
+                  message: isPinned ? '取消星标置顶' : '星标置顶到桌面大厅',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      key: const Key('desktop_chat_pin_btn'),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        onTogglePin?.call();
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        width: 30,
+                        height: 30,
+                        decoration: BoxDecoration(
+                          color: isPinned
+                              ? const Color(0xFFF59E0B).withValues(alpha: 0.22)
+                              : tokens.surfaceGlass.withOpacityCompat(0.55),
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: isPinned
+                                ? const Color(0xFFF59E0B)
+                                    .withValues(alpha: 0.72)
+                                : tokens.glassBorder,
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          isPinned
+                              ? Icons.star_rounded
+                              : Icons.star_border_rounded,
+                          size: 16,
+                          color: isPinned
+                              ? const Color(0xFFF59E0B)
+                              : tokens.secondaryText,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(width: 8),
               Expanded(
                 child: Column(

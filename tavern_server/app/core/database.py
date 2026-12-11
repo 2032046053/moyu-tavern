@@ -83,6 +83,7 @@ def run_lightweight_migrations() -> None:
                 "custom_tts_config_json": "TEXT NOT NULL DEFAULT '{}'",
                 "saved_llm_models_json": "TEXT NOT NULL DEFAULT '[]'",
                 "active_saved_llm_id": "VARCHAR(48) NOT NULL DEFAULT ''",
+                "desktop_prefs_json": "TEXT NOT NULL DEFAULT '{}'",
             },
             "characters": {
                 "portrait_type": "VARCHAR(24) NOT NULL DEFAULT 'image'",

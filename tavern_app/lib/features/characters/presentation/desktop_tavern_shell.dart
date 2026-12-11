@@ -5,8 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/platform/desktop_window_helper.dart';
+import '../../../core/platform/desktop_workspace_prefs.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/desktop_cinema_fx.dart';
+import '../../../shared/widgets/desktop_studio_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -21,6 +23,7 @@ import '../../worldbook/presentation/worldbook_library_view.dart';
 import '../data/mock_character_repository.dart';
 import '../domain/character.dart';
 import '../domain/portrait_media.dart';
+import 'desktop_studio_modules.dart';
 
 /// 墨屿酒馆 · 电脑桌面端华丽剧场版控制台外壳（宽度 >= 960 自动启用）
 /// 与手机 App 端 100% 共享账号、角色、世界书、对话记录、钱包与装扮偏好数据。
@@ -43,6 +46,7 @@ class DesktopTavernShell extends ConsumerStatefulWidget {
 class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
   bool? _manualSidebarCollapsed;
   String _selectedTag = '全部';
+  bool _onlyPinnedFilter = false;
   String _searchQuery = '';
   String? _spotlightCharId;
   bool _importingCard = false;
@@ -106,17 +110,26 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
     final prefsNotifier = ref.read(uiPreferencesProvider.notifier);
+    final desktopPrefs = ref.watch(desktopWorkspacePrefsProvider);
+    final desktopPrefsCtrl = ref.read(desktopWorkspacePrefsProvider.notifier);
     final user = ref.watch(authControllerProvider).user;
     final characters = ref.watch(characterListProvider);
     final libState = ref.watch(worldbookLibraryProvider);
     final ownedBooks = libState.booksForUser(user?.id ?? 'u_guest').length;
     final size = MediaQuery.sizeOf(context);
     final isCompactDesktop = isCompactDesktopLayout(context);
-    final effectiveSidebarCollapsed =
-        _manualSidebarCollapsed ?? isCompactDesktop;
-    final shellPad = isCompactDesktop ? 10.0 : 14.0;
-    final showSpotlight =
-        widget.activeTabIndex == 0 && size.width >= 1260 && characters.isNotEmpty;
+    final effectiveSidebarCollapsed = _manualSidebarCollapsed ??
+        (isWindowsDesktopApp ? desktopPrefs.railCollapsed : isCompactDesktop);
+    final shellPad = isCompactDesktop ? 10.0 : (isWindowsDesktopApp ? 12.0 : 14.0);
+    final canShowSpotlight =
+        widget.activeTabIndex == 0 && size.width >= 1220 && characters.isNotEmpty;
+    final showSpotlight = canShowSpotlight &&
+        (!isWindowsDesktopApp || desktopPrefs.spotlightOpen);
+    final stardustDensity = switch (desktopPrefs.fxProfile) {
+      DesktopFxProfile.cinematic => 32,
+      DesktopFxProfile.balanced => 16,
+      DesktopFxProfile.calm => 0,
+    };
 
     // 计算当前聚焦角色，用于双比例立绘联动：卡片/聚光台播 9:16 正常竖版，背后桌面大厅自动联动切 16:9 横版大背景
     CharacterCardModel? activeSpotlightChar;
@@ -196,6 +209,17 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                 parallax: _pointerParallax,
               ),
 
+              // 1.5 Windows 原生桌面端专属 GPU 三层景深星尘与四芒星鼠标视差舞台
+              if (isWindowsDesktopApp && stardustDensity > 0)
+                DesktopAmbientStardustStage(
+                  primaryColor: tokens.accent,
+                  secondaryColor: tokens.secondaryAccent,
+                  isDark: tokens.isDark,
+                  parallax: _pointerParallax,
+                  density: stardustDensity,
+                  enabled: true,
+                ),
+
               // 2. 悬浮四区玻璃桌面舞台（960~1179px 平板横屏自动紧凑留白并默认折叠左翼轨）
               SafeArea(
                 child: Padding(
@@ -211,10 +235,11 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                         prefs: prefs,
                         onToggleCollapse: () {
                           HapticFeedback.selectionClick();
-                          setState(
-                            () => _manualSidebarCollapsed =
-                                !effectiveSidebarCollapsed,
-                          );
+                          final next = !effectiveSidebarCollapsed;
+                          setState(() => _manualSidebarCollapsed = next);
+                          if (isWindowsDesktopApp) {
+                            desktopPrefsCtrl.setRailCollapsed(next);
+                          }
                         },
                         onSelectTab: (idx) {
                           HapticFeedback.selectionClick();
@@ -297,7 +322,10 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                                       ownedBooks: ownedBooks,
                                       walletBalance: user?.walletBalance ?? 0.0,
                                       prefs: prefs,
+                                      desktopPrefs: desktopPrefs,
+                                      desktopPrefsCtrl: desktopPrefsCtrl,
                                       showSpotlight: showSpotlight,
+                                      canShowSpotlight: canShowSpotlight,
                                     ),
                                   ),
                                   TickerMode(
@@ -332,27 +360,53 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     );
   }
 
-  /// 桌面端「酒馆大厅」主舞台：左侧迎宾横幅 + 多列精装立绘海报网格，右侧悬浮高清角色聚光台
+  /// 桌面端「酒馆大厅」主舞台：左侧迎宾横幅/电影主舞台 + 多维标签筛选控制台 + 多列 3D 流光海报网格，右侧可自由开关的角色聚光档案台
   Widget _buildDesktopHallStage(
     BuildContext context, {
     required List<CharacterCardModel> characters,
     required int ownedBooks,
     required double walletBalance,
     required UiPreferences prefs,
+    required DesktopWorkspacePrefs desktopPrefs,
+    required DesktopWorkspacePrefsController desktopPrefsCtrl,
     required bool showSpotlight,
+    required bool canShowSpotlight,
   }) {
     final tokens = context.tavernTokens;
 
-    final allTags = <String>{'全部'};
+    final allTagsSet = <String>{'全部'};
+    final tagCounts = <String, int>{'全部': characters.length};
+    int dynamicTotal = 0;
+    int pinnedTotal = 0;
     for (final c in characters) {
-      allTags.addAll(c.tags);
+      if (c.effectivePortraitType.isDynamic) dynamicTotal++;
+      if (desktopPrefs.isPinned(c.id)) pinnedTotal++;
+      for (final t in c.tags) {
+        allTagsSet.add(t);
+        tagCounts[t] = (tagCounts[t] ?? 0) + 1;
+      }
     }
-    if (!allTags.contains(_selectedTag)) {
+    final allTags = allTagsSet.toList();
+    if (!allTagsSet.contains(_selectedTag)) {
       _selectedTag = '全部';
     }
 
     final q = _searchQuery.trim().toLowerCase();
     final filtered = characters.where((c) {
+      if (isWindowsDesktopApp && _onlyPinnedFilter && !desktopPrefs.isPinned(c.id)) {
+        return false;
+      }
+      if (isWindowsDesktopApp) {
+        final isDyn = c.effectivePortraitType.isDynamic;
+        if (desktopPrefs.mediaFilter == DesktopMediaFilter.dynamicOnly &&
+            !isDyn) {
+          return false;
+        }
+        if (desktopPrefs.mediaFilter == DesktopMediaFilter.staticOnly &&
+            isDyn) {
+          return false;
+        }
+      }
       final matchesTag = _selectedTag == '全部' || c.tags.contains(_selectedTag);
       if (!matchesTag) return false;
       if (q.isEmpty) return true;
@@ -361,6 +415,36 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
           c.tagline.toLowerCase().contains(q) ||
           c.tags.any((t) => t.toLowerCase().contains(q));
     }).toList();
+
+    // Windows 桌面端支持按「星标与最近 / 最新入驻 / 名称排序」智能排序
+    if (isWindowsDesktopApp) {
+      switch (desktopPrefs.hallSortMode) {
+        case DesktopHallSortMode.pinnedRecent:
+          filtered.sort((a, b) {
+            final pa = desktopPrefs.isPinned(a.id) ? 0 : 1;
+            final pb = desktopPrefs.isPinned(b.id) ? 0 : 1;
+            if (pa != pb) return pa.compareTo(pb);
+            final ra = desktopPrefs.recentCharacterIds.indexOf(a.id);
+            final rb = desktopPrefs.recentCharacterIds.indexOf(b.id);
+            if (ra != -1 || rb != -1) {
+              if (ra == -1) return 1;
+              if (rb == -1) return -1;
+              return ra.compareTo(rb);
+            }
+            return 0;
+          });
+        case DesktopHallSortMode.newest:
+          // 保持倒序优先展示最新创建/导入的角色卡
+          filtered.sort((a, b) {
+            final ca = a.isCustom ? 0 : 1;
+            final cb = b.isCustom ? 0 : 1;
+            if (ca != cb) return ca.compareTo(cb);
+            return b.id.compareTo(a.id);
+          });
+        case DesktopHallSortMode.name:
+          filtered.sort((a, b) => a.name.compareTo(b.name));
+      }
+    }
 
     CharacterCardModel? spotlightChar;
     if (filtered.isNotEmpty) {
@@ -372,83 +456,169 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
       spotlightChar = characters.first;
     }
 
+    void enterChat(CharacterCardModel target) {
+      if (isWindowsDesktopApp) {
+        desktopPrefsCtrl.recordRecentCharacter(target.id);
+      }
+      context.push('/chat/${target.id}');
+    }
+
+    final useStudioCardFx = isWindowsDesktopApp &&
+        desktopPrefs.fxProfile != DesktopFxProfile.calm;
+
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 左侧主体：迎宾横幅 + 标签筛选 + 多列二次元海报网格
+        // 左侧主体：电影主舞台 + 多维标签筛选控制台 + 多列 3D 流光海报网格
         Expanded(
           child: LayoutBuilder(
             builder: (ctx, constraints) {
               final w = constraints.maxWidth;
-              final crossAxisCount = w >= 1060
-                  ? 4
-                  : (w >= 720 ? 3 : 2);
+              final int crossAxisCount;
+              final double cardAspectRatio;
+              final double gridGap;
+              if (isWindowsDesktopApp) {
+                switch (desktopPrefs.hallViewMode) {
+                  case DesktopHallViewMode.cinema:
+                    crossAxisCount = w >= 1220 ? 4 : (w >= 820 ? 3 : 2);
+                    cardAspectRatio = 0.76;
+                    gridGap = 18;
+                  case DesktopHallViewMode.poster:
+                    crossAxisCount =
+                        w >= 1320 ? 5 : (w >= 980 ? 4 : (w >= 680 ? 3 : 2));
+                    cardAspectRatio = 0.72;
+                    gridGap = 15;
+                  case DesktopHallViewMode.compact:
+                    crossAxisCount =
+                        w >= 1280 ? 6 : (w >= 960 ? 5 : (w >= 680 ? 4 : 3));
+                    cardAspectRatio = 0.69;
+                    gridGap = 12;
+                }
+              } else {
+                crossAxisCount = w >= 1060 ? 4 : (w >= 720 ? 3 : 2);
+                cardAspectRatio = 0.72;
+                gridGap = 16;
+              }
+              final showHero = spotlightChar != null &&
+                  (!isWindowsDesktopApp ||
+                      desktopPrefs.hallViewMode !=
+                          DesktopHallViewMode.compact);
+
               return CustomScrollView(
                 physics: const BouncingScrollPhysics(
                   parent: AlwaysScrollableScrollPhysics(),
                 ),
                 slivers: [
-                  // 顶部电影级迎宾横幅（展示当前聚焦/最近角色与一键继续对话）
-                  if (spotlightChar != null)
+                  // 顶部电影级迎宾主舞台（Windows 桌面端启用 2.0 胶片快切通透主舞台）
+                  if (showHero)
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: const EdgeInsets.only(bottom: 14),
-                        child: _DesktopHeroBanner(
-                          featured: spotlightChar,
-                          characterCount: characters.length,
-                          ownedBookCount: ownedBooks,
-                          walletBalance: walletBalance,
-                          preset: prefs.preset,
-                          onResumeChat: () =>
-                              context.push('/chat/${spotlightChar!.id}'),
-                          onImportCard: _importCharacterCardFromDesktop,
-                          onOpenThemeStore: () => widget.onSelectTab(2),
-                        ),
+                        child: isWindowsDesktopApp
+                            ? DesktopStudioHeroStage(
+                                featured: spotlightChar,
+                                reelCharacters: filtered.isNotEmpty
+                                    ? filtered
+                                    : characters,
+                                isPinned:
+                                    desktopPrefs.isPinned(spotlightChar.id),
+                                characterCount: characters.length,
+                                pinnedCount: pinnedTotal,
+                                ownedBookCount: ownedBooks,
+                                walletBalance: walletBalance,
+                                preset: prefs.preset,
+                                onResumeChat: () => enterChat(spotlightChar!),
+                                onTogglePin: () => desktopPrefsCtrl
+                                    .togglePinCharacter(spotlightChar!.id),
+                                onSelectReelCharacter: (item) {
+                                  if (_spotlightCharId != item.id) {
+                                    setState(() => _spotlightCharId = item.id);
+                                  }
+                                },
+                                onImportCard: _importCharacterCardFromDesktop,
+                                onOpenThemeStore: () => widget.onSelectTab(2),
+                              )
+                            : _DesktopHeroBanner(
+                                featured: spotlightChar,
+                                characterCount: characters.length,
+                                ownedBookCount: ownedBooks,
+                                walletBalance: walletBalance,
+                                preset: prefs.preset,
+                                onResumeChat: () => enterChat(spotlightChar!),
+                                onImportCard: _importCharacterCardFromDesktop,
+                                onOpenThemeStore: () => widget.onSelectTab(2),
+                              ),
                       ),
                     ),
 
-                  // 标签筛选与排序提示栏
+                  // 标签筛选与多维控制台（Windows 桌面端启用 2.0 全新琉璃控制台）
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: SizedBox(
-                              height: 34,
-                              child: ListView.separated(
-                                scrollDirection: Axis.horizontal,
-                                physics: const BouncingScrollPhysics(),
-                                itemCount: allTags.length,
-                                separatorBuilder: (_, __) =>
-                                    const SizedBox(width: 8),
-                                itemBuilder: (context, index) {
-                                  final tag = allTags.elementAt(index);
-                                  return TavernFilterPill(
-                                    label: tag,
-                                    selected: tag == _selectedTag,
-                                    onTap: () =>
-                                        setState(() => _selectedTag = tag),
-                                  );
-                                },
-                              ),
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: isWindowsDesktopApp
+                          ? DesktopStudioFilterConsole(
+                              allTags: allTags,
+                              tagCounts: tagCounts,
+                              selectedTag: _selectedTag,
+                              onlyPinned: _onlyPinnedFilter,
+                              pinnedCount: pinnedTotal,
+                              dynamicCount: dynamicTotal,
+                              totalFilteredCount: filtered.length,
+                              mediaFilter: desktopPrefs.mediaFilter,
+                              sortMode: desktopPrefs.hallSortMode,
+                              viewMode: desktopPrefs.hallViewMode,
+                              spotlightOpen: desktopPrefs.spotlightOpen,
+                              canShowSpotlight: canShowSpotlight,
+                              onSelectTag: (t) =>
+                                  setState(() => _selectedTag = t),
+                              onSelectPinnedOnly: (v) =>
+                                  setState(() => _onlyPinnedFilter = v),
+                              onSelectMediaFilter:
+                                  desktopPrefsCtrl.setMediaFilter,
+                              onSelectSortMode: desktopPrefsCtrl.setHallSortMode,
+                              onSelectViewMode: desktopPrefsCtrl.setHallViewMode,
+                              onToggleSpotlight: () => desktopPrefsCtrl
+                                  .setSpotlightOpen(!desktopPrefs.spotlightOpen),
+                            )
+                          : Row(
+                              children: [
+                                Expanded(
+                                  child: SizedBox(
+                                    height: 34,
+                                    child: ListView.separated(
+                                      scrollDirection: Axis.horizontal,
+                                      physics: const BouncingScrollPhysics(),
+                                      itemCount: allTags.length,
+                                      separatorBuilder: (_, __) =>
+                                          const SizedBox(width: 8),
+                                      itemBuilder: (context, index) {
+                                        final tag = allTags[index];
+                                        return TavernFilterPill(
+                                          label: tag,
+                                          selected: tag == _selectedTag,
+                                          onTap: () => setState(
+                                            () => _selectedTag = tag,
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Text(
+                                  '共 ${filtered.length} 位酒馆旅伴',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
-                          const SizedBox(width: 12),
-                          Text(
-                            '共 ${filtered.length} 位酒馆旅伴',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.secondaryText,
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                   ),
 
-                  // 空态或多列 3:4 精装角色海报网格
+                  // 空态或多列精装角色海报网格
                   if (filtered.isEmpty)
                     SliverToBoxAdapter(
                       child: Padding(
@@ -465,12 +635,31 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                               ),
                               const SizedBox(height: 10),
                               Text(
-                                '没有找到匹配的酒馆角色，试试切换标签或清空搜索词',
+                                _onlyPinnedFilter
+                                    ? '还没有星标置顶的角色，点击任意角色卡右上角 ★ 即可快速收藏'
+                                    : '没有找到匹配的酒馆角色，试试切换标签或清空搜索词',
                                 style: TextStyle(
                                   fontSize: 14,
                                   color: tokens.secondaryText,
                                 ),
                               ),
+                              if (_onlyPinnedFilter ||
+                                  desktopPrefs.mediaFilter !=
+                                      DesktopMediaFilter.all ||
+                                  _selectedTag != '全部') ...[
+                                const SizedBox(height: 12),
+                                OutlinedButton(
+                                  onPressed: () {
+                                    setState(() {
+                                      _onlyPinnedFilter = false;
+                                      _selectedTag = '全部';
+                                    });
+                                    desktopPrefsCtrl
+                                        .setMediaFilter(DesktopMediaFilter.all);
+                                  },
+                                  child: const Text('重置全部筛选条件'),
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -482,9 +671,9 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                       sliver: SliverGrid(
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: crossAxisCount,
-                          mainAxisSpacing: 16,
-                          crossAxisSpacing: 16,
-                          childAspectRatio: 0.72,
+                          mainAxisSpacing: gridGap,
+                          crossAxisSpacing: gridGap,
+                          childAspectRatio: cardAspectRatio,
                         ),
                         delegate: SliverChildBuilderDelegate(
                           (context, index) {
@@ -493,12 +682,18 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                             return _DesktopCharacterPosterCard(
                               character: card,
                               focused: focused && showSpotlight,
+                              pinned: desktopPrefs.isPinned(card.id),
+                              useStudioTiltFx: useStudioCardFx,
                               onHover: () {
                                 if (_spotlightCharId != card.id) {
                                   setState(() => _spotlightCharId = card.id);
                                 }
                               },
-                              onTap: () => context.push('/chat/${card.id}'),
+                              onTap: () => enterChat(card),
+                              onTogglePin: isWindowsDesktopApp
+                                  ? () => desktopPrefsCtrl
+                                      .togglePinCharacter(card.id)
+                                  : null,
                               onMoreTap: () =>
                                   widget.onShowCharacterActions(card),
                             );
@@ -513,7 +708,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
           ),
         ),
 
-        // 右侧常驻悬浮「角色立绘聚光预览台」（超宽屏自动展示，悬停网格即丝滑切换！）
+        // 右侧常驻悬浮「角色立绘聚光档案台」（超宽屏自动展示，支持一键展开/收起与星标）
         if (showSpotlight && spotlightChar != null) ...[
           const SizedBox(width: 16),
           SizedBox(
@@ -522,7 +717,14 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
               character: spotlightChar,
               enableBreathing: prefs.portraitBreathing,
               blur: prefs.glassBlur,
-              onEnterChat: () => context.push('/chat/${spotlightChar!.id}'),
+              isPinned: desktopPrefs.isPinned(spotlightChar.id),
+              onTogglePin: isWindowsDesktopApp
+                  ? () => desktopPrefsCtrl.togglePinCharacter(spotlightChar!.id)
+                  : null,
+              onClosePanel: isWindowsDesktopApp
+                  ? () => desktopPrefsCtrl.setSpotlightOpen(false)
+                  : null,
+              onEnterChat: () => enterChat(spotlightChar!),
               onMoreActions: () =>
                   widget.onShowCharacterActions(spotlightChar!),
             ),
@@ -989,17 +1191,23 @@ class _DesktopNavRail extends StatelessWidget {
 
             const SizedBox(height: 12),
 
-            // 3. 主导航列表（全部采用零字体依赖的 TavernVectorIcon，杜绝 Web 字体裁剪或缓存偏移导致图标隐形）
+            // 3. 主导航列表（全部采用零字体依赖的 TavernVectorIcon；Windows 桌面原生端启用三大分组舰桥）
             Expanded(
               child: ListView(
                 padding: EdgeInsets.symmetric(horizontal: collapsed ? 8 : 10),
                 children: [
+                  if (isWindowsDesktopApp)
+                    DesktopRailSectionHeader(
+                      eyebrow: 'THEATER',
+                      label: '剧场',
+                      collapsed: collapsed,
+                    ),
                   _RailNavButton(
                     key: const Key('desktop_rail_nav_hall'),
                     glyph: TavernVectorGlyph.hall,
                     iconKey: const Key('desktop_rail_icon_hall'),
                     label: '酒馆大厅',
-                    badge: 'HALL',
+                    badge: isWindowsDesktopApp ? 'Alt+1' : 'HALL',
                     selected: activeTabIndex == 0,
                     collapsed: collapsed,
                     onTap: () => onSelectTab(0),
@@ -1009,6 +1217,7 @@ class _DesktopNavRail extends StatelessWidget {
                     glyph: TavernVectorGlyph.worldbook,
                     iconKey: const Key('desktop_rail_icon_worldbook'),
                     label: '世界书库',
+                    badge: isWindowsDesktopApp ? 'Alt+2' : null,
                     selected: activeTabIndex == 1,
                     collapsed: collapsed,
                     onTap: () => onSelectTab(1),
@@ -1023,16 +1232,23 @@ class _DesktopNavRail extends StatelessWidget {
                     collapsed: collapsed,
                     onTap: () => onSelectTab(2),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 8,
-                      horizontal: 6,
+                  if (isWindowsDesktopApp)
+                    DesktopRailSectionHeader(
+                      eyebrow: 'STUDIO',
+                      label: '工坊',
+                      collapsed: collapsed,
+                    )
+                  else
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 8,
+                        horizontal: 6,
+                      ),
+                      child: Divider(
+                        height: 1,
+                        color: tokens.glassBorder,
+                      ),
                     ),
-                    child: Divider(
-                      height: 1,
-                      color: tokens.glassBorder,
-                    ),
-                  ),
                   _RailNavButton(
                     key: const Key('desktop_rail_nav_workshop'),
                     glyph: TavernVectorGlyph.workshop,
@@ -1052,6 +1268,24 @@ class _DesktopNavRail extends StatelessWidget {
                     onTap: () => context.push('/presets'),
                   ),
                   _RailNavButton(
+                    key: const Key('desktop_rail_nav_model_hub'),
+                    glyph: TavernVectorGlyph.modelHub,
+                    iconKey: const Key('desktop_rail_icon_model_hub'),
+                    label: '模型与语音',
+                    badge: (user?.enabledSavedLlmModels.isNotEmpty ?? false)
+                        ? '${user!.enabledSavedLlmModels.length}启'
+                        : (isWindowsDesktopApp ? 'Ctrl+M' : 'API'),
+                    selected: false,
+                    collapsed: collapsed,
+                    onTap: () => context.push('/model-hub'),
+                  ),
+                  if (isWindowsDesktopApp)
+                    DesktopRailSectionHeader(
+                      eyebrow: 'SYSTEM',
+                      label: '账户',
+                      collapsed: collapsed,
+                    ),
+                  _RailNavButton(
                     key: const Key('desktop_rail_nav_wallet'),
                     glyph: TavernVectorGlyph.wallet,
                     iconKey: const Key('desktop_rail_icon_wallet'),
@@ -1061,22 +1295,11 @@ class _DesktopNavRail extends StatelessWidget {
                     onTap: () => context.push('/wallet'),
                   ),
                   _RailNavButton(
-                    key: const Key('desktop_rail_nav_model_hub'),
-                    glyph: TavernVectorGlyph.modelHub,
-                    iconKey: const Key('desktop_rail_icon_model_hub'),
-                    label: '模型与语音',
-                    badge: (user?.enabledSavedLlmModels.isNotEmpty ?? false)
-                        ? '${user!.enabledSavedLlmModels.length}启'
-                        : 'API',
-                    selected: false,
-                    collapsed: collapsed,
-                    onTap: () => context.push('/model-hub'),
-                  ),
-                  _RailNavButton(
                     key: const Key('desktop_rail_nav_settings'),
                     glyph: TavernVectorGlyph.settings,
                     iconKey: const Key('desktop_rail_icon_settings'),
                     label: '外观与设置',
+                    badge: isWindowsDesktopApp ? 'Ctrl+,' : null,
                     selected: false,
                     collapsed: collapsed,
                     onTap: () => context.push('/settings'),
@@ -2027,20 +2250,26 @@ class _DesktopHeroBanner extends StatelessWidget {
   }
 }
 
-/// 桌面端 3:4 精装二次元角色海报卡（悬停微浮 + 立绘 1.05x 丝滑放大 + 流光描边 + 浮动进入按钮）
+/// 桌面端 3:4 精装二次元角色海报卡（悬停 3D 倾角 + 指针追光光晕 + 流光描边 + 一键星标置顶）
 class _DesktopCharacterPosterCard extends StatefulWidget {
   const _DesktopCharacterPosterCard({
     required this.character,
     required this.focused,
+    this.pinned = false,
+    this.useStudioTiltFx = false,
     required this.onHover,
     required this.onTap,
+    this.onTogglePin,
     required this.onMoreTap,
   });
 
   final CharacterCardModel character;
   final bool focused;
+  final bool pinned;
+  final bool useStudioTiltFx;
   final VoidCallback onHover;
   final VoidCallback onTap;
+  final VoidCallback? onTogglePin;
   final VoidCallback onMoreTap;
 
   @override
@@ -2055,7 +2284,298 @@ class _DesktopCharacterPosterCardState
   @override
   Widget build(BuildContext context) {
     final c = widget.character;
+    final tokens = context.tavernTokens;
     final active = _hovered || widget.focused;
+
+    final cardInner = Stack(
+      fit: StackFit.expand,
+      children: [
+        // 高清立绘（悬停柔和放大）
+        AnimatedScale(
+          scale: _hovered ? 1.055 : 1.0,
+          duration: const Duration(milliseconds: 360),
+          curve: Curves.easeOutCubic,
+          child: TavernPortraitImage(
+            source: c.verticalPortraitSource ??
+                TavernPortraitImage.seraphinaPortrait,
+            portraitType: c.effectivePortraitType,
+            portraitMeta: c.verticalPortraitMeta,
+            enableVideo: true,
+            enableLive2d: false,
+            maxDecodeWidth: 960,
+            alignment: const Alignment(0, -0.45),
+            fallbackColors: c.themeColors,
+          ),
+        ),
+
+        // 电影级底部深色羽化遮罩（上半部完全清透展现角色面部与发丝）
+        IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: const [0.0, 0.44, 0.74, 1.0],
+                colors: [
+                  Colors.black.withOpacityCompat(0.16),
+                  Colors.transparent,
+                  Colors.black.withOpacityCompat(0.55),
+                  Colors.black.withOpacityCompat(0.90),
+                ],
+              ),
+            ),
+          ),
+        ),
+
+        // 顶部左侧来源 + 动态角标（为右上角星标与更多按钮预留避让区）
+        Positioned(
+          top: 9,
+          left: 9,
+          right: widget.onTogglePin != null ? 72 : 40,
+          child: Row(
+            children: [
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacityCompat(0.50),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: Colors.white.withOpacityCompat(0.22),
+                    ),
+                  ),
+                  child: Text(
+                    c.isCustom ? '自建' : '世界书 ${c.lorebookCount}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+              if (c.dynamicBadgeLabel != null) ...[
+                const SizedBox(width: 5),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7.5,
+                    vertical: 3.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.accentColor.withOpacityCompat(0.90),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    c.dynamicBadgeLabel!,
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+
+        // 右上角贴边动作组：一键星标置顶（桌面端）+ 更多操作
+        Positioned(
+          top: 8,
+          right: 8,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.onTogglePin != null) ...[
+                Tooltip(
+                  message: widget.pinned ? '取消星标置顶' : '星标置顶',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      key: Key('desktop_card_pin_${c.id}'),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        widget.onTogglePin?.call();
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        width: 26,
+                        height: 26,
+                        decoration: BoxDecoration(
+                          color: widget.pinned
+                              ? const Color(0xFFF59E0B)
+                                  .withValues(alpha: 0.90)
+                              : Colors.black
+                                  .withOpacityCompat(_hovered ? 0.58 : 0.42),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: widget.pinned
+                                ? const Color(0xFFFDE68A)
+                                : Colors.white
+                                    .withOpacityCompat(_hovered ? 0.36 : 0.22),
+                          ),
+                        ),
+                        child: Icon(
+                          widget.pinned
+                              ? Icons.star_rounded
+                              : Icons.star_border_rounded,
+                          size: 14.5,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+              ],
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  key: Key('desktop_card_more_${c.id}'),
+                  onTap: widget.onMoreTap,
+                  child: Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      color: Colors.black
+                          .withOpacityCompat(_hovered ? 0.58 : 0.42),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: Colors.white
+                            .withOpacityCompat(_hovered ? 0.36 : 0.22),
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.more_horiz_rounded,
+                      size: 15,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        // 底部精致角色信息与悬停高亮入口
+        Positioned(
+          left: 12,
+          right: 12,
+          bottom: 12,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                c.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 17.5,
+                  fontWeight: FontWeight.w900,
+                  color: Colors.white,
+                  shadows: [
+                    Shadow(blurRadius: 8, color: Color(0xCC000000)),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                c.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: Color.lerp(c.accentColor, Colors.white, 0.35),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                c.tagline,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.35,
+                  color: Colors.white.withOpacityCompat(0.84),
+                ),
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                child: _hovered
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 9),
+                        child: Container(
+                          height: 32,
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [
+                                c.accentColor,
+                                Color.lerp(
+                                  c.accentColor,
+                                  Colors.white,
+                                  0.22,
+                                )!,
+                              ],
+                            ),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '推门对话',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              SizedBox(width: 4),
+                              Icon(
+                                Icons.arrow_forward_rounded,
+                                size: 14,
+                                color: Colors.white,
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    if (widget.useStudioTiltFx) {
+      return RepaintBoundary(
+        child: DesktopTiltSpotlightCard(
+          borderRadius: 22,
+          accentColor: c.accentColor,
+          secondaryColor: tokens.secondaryAccent,
+          surfaceColor: const Color(0xFF0E1220),
+          borderColor: c.accentColor.withValues(alpha: 0.35),
+          isDark: true,
+          focused: widget.focused || widget.pinned,
+          onTap: widget.onTap,
+          onHoverChanged: (hovering) {
+            setState(() => _hovered = hovering);
+            if (hovering) widget.onHover();
+          },
+          child: cardInner,
+        ),
+      );
+    }
 
     return RepaintBoundary(
       child: DesktopHoloTiltCard(
@@ -2093,244 +2613,24 @@ class _DesktopCharacterPosterCardState
                 ],
               ),
               clipBehavior: Clip.antiAlias,
-              child: Stack(
-              fit: StackFit.expand,
-              children: [
-                // 高清立绘（悬停柔和放大）
-                AnimatedScale(
-                  scale: _hovered ? 1.055 : 1.0,
-                  duration: const Duration(milliseconds: 360),
-                  curve: Curves.easeOutCubic,
-                  child: TavernPortraitImage(
-                    source: c.verticalPortraitSource ??
-                        TavernPortraitImage.seraphinaPortrait,
-                    portraitType: c.effectivePortraitType,
-                    portraitMeta: c.verticalPortraitMeta,
-                    enableVideo: true,
-                    enableLive2d: false,
-                    maxDecodeWidth: 960,
-                    alignment: const Alignment(0, -0.45),
-                    fallbackColors: c.themeColors,
-                  ),
-                ),
-
-                // 电影级底部深色羽化遮罩（上半部完全清透展现角色面部与发丝）
-                IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        stops: const [0.0, 0.44, 0.74, 1.0],
-                        colors: [
-                          Colors.black.withOpacityCompat(0.16),
-                          Colors.transparent,
-                          Colors.black.withOpacityCompat(0.55),
-                          Colors.black.withOpacityCompat(0.90),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-
-                // 顶部左侧来源 + 动态角标（为右上角更多按钮预留 40px 避让区）
-                Positioned(
-                  top: 9,
-                  left: 9,
-                  right: 40,
-                  child: Row(
-                    children: [
-                      Flexible(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withOpacityCompat(0.50),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: Colors.white.withOpacityCompat(0.22),
-                            ),
-                          ),
-                          child: Text(
-                            c.isCustom
-                                ? '自建'
-                                : '世界书 ${c.lorebookCount}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (c.dynamicBadgeLabel != null) ...[
-                        const SizedBox(width: 5),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7.5,
-                            vertical: 3.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: c.accentColor.withOpacityCompat(0.90),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            c.dynamicBadgeLabel!,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-
-                // 右上角贴边更多操作按钮（紧贴卡片右上角，不向中间偏移遮挡人物立绘）
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: GestureDetector(
-                      key: Key('desktop_card_more_${c.id}'),
-                      onTap: widget.onMoreTap,
-                      child: Container(
-                        width: 26,
-                        height: 26,
-                        decoration: BoxDecoration(
-                          color: Colors.black
-                              .withOpacityCompat(_hovered ? 0.58 : 0.42),
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: Colors.white
-                                .withOpacityCompat(_hovered ? 0.36 : 0.22),
-                          ),
-                        ),
-                        child: const Icon(
-                          Icons.more_horiz_rounded,
-                          size: 15,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-
-                // 底部精致角色信息与悬停高亮入口
-                Positioned(
-                  left: 12,
-                  right: 12,
-                  bottom: 12,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        c.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 17.5,
-                          fontWeight: FontWeight.w900,
-                          color: Colors.white,
-                          shadows: [
-                            Shadow(blurRadius: 8, color: Color(0xCC000000)),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        c.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: Color.lerp(c.accentColor, Colors.white, 0.35),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        c.tagline,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          height: 1.35,
-                          color: Colors.white.withOpacityCompat(0.84),
-                        ),
-                      ),
-                      AnimatedSize(
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeOutCubic,
-                        child: _hovered
-                            ? Padding(
-                                padding: const EdgeInsets.only(top: 9),
-                                child: Container(
-                                  height: 32,
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      colors: [
-                                        c.accentColor,
-                                        Color.lerp(
-                                          c.accentColor,
-                                          Colors.white,
-                                          0.22,
-                                        )!,
-                                      ],
-                                    ),
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: const Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        '推门对话',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w800,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                      SizedBox(width: 4),
-                                      Icon(
-                                        Icons.arrow_forward_rounded,
-                                        size: 14,
-                                        color: Colors.white,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+              child: cardInner,
             ),
           ),
-        ),
         ),
       ),
     );
   }
 }
 
-/// 桌面端右侧常驻悬浮「角色立绘聚光预览舞台」（棱镜流光外框 + 悬停 2.5D 立绘追光）
+/// 桌面端右侧常驻悬浮「角色立绘聚光档案舞台」（棱镜流光外框 + 悬停 2.5D 立绘追光 + 星标与一键收起）
 class _DesktopCharacterSpotlightPanel extends StatefulWidget {
   const _DesktopCharacterSpotlightPanel({
     required this.character,
     required this.enableBreathing,
     required this.blur,
+    this.isPinned = false,
+    this.onTogglePin,
+    this.onClosePanel,
     required this.onEnterChat,
     required this.onMoreActions,
   });
@@ -2338,6 +2638,9 @@ class _DesktopCharacterSpotlightPanel extends StatefulWidget {
   final CharacterCardModel character;
   final bool enableBreathing;
   final double blur;
+  final bool isPinned;
+  final VoidCallback? onTogglePin;
+  final VoidCallback? onClosePanel;
   final VoidCallback onEnterChat;
   final VoidCallback onMoreActions;
 
@@ -2480,6 +2783,17 @@ class _DesktopCharacterSpotlightPanelState
                             ),
                           ),
                           Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            child: DesktopAuroraBorderLine(
+                              primaryColor: character.accentColor,
+                              secondaryColor: tokens.secondaryAccent,
+                              height: 1.6,
+                              opacity: 0.85,
+                            ),
+                          ),
+                          Positioned(
                             top: 12,
                             left: 12,
                             child: Container(
@@ -2516,6 +2830,83 @@ class _DesktopCharacterSpotlightPanelState
                               ),
                             ),
                           ),
+                          if (widget.onTogglePin != null ||
+                              widget.onClosePanel != null)
+                            Positioned(
+                              top: 10,
+                              right: 10,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (widget.onTogglePin != null)
+                                    Tooltip(
+                                      message:
+                                          widget.isPinned ? '取消星标置顶' : '星标置顶',
+                                      child: GestureDetector(
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          widget.onTogglePin?.call();
+                                        },
+                                        child: Container(
+                                          width: 28,
+                                          height: 28,
+                                          decoration: BoxDecoration(
+                                            color: widget.isPinned
+                                                ? const Color(0xFFF59E0B)
+                                                    .withValues(alpha: 0.9)
+                                                : Colors.black
+                                                    .withValues(alpha: 0.52),
+                                            shape: BoxShape.circle,
+                                            border: Border.all(
+                                              color: widget.isPinned
+                                                  ? const Color(0xFFFDE68A)
+                                                  : Colors.white
+                                                      .withValues(alpha: 0.25),
+                                            ),
+                                          ),
+                                          child: Icon(
+                                            widget.isPinned
+                                                ? Icons.star_rounded
+                                                : Icons.star_border_rounded,
+                                            size: 15,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  if (widget.onClosePanel != null) ...[
+                                    const SizedBox(width: 6),
+                                    Tooltip(
+                                      message: '收起右侧角色档案台',
+                                      child: GestureDetector(
+                                        onTap: () {
+                                          HapticFeedback.selectionClick();
+                                          widget.onClosePanel?.call();
+                                        },
+                                        child: Container(
+                                          width: 28,
+                                          height: 28,
+                                          decoration: BoxDecoration(
+                                            color: Colors.black
+                                                .withValues(alpha: 0.52),
+                                            shape: BoxShape.circle,
+                                            border: Border.all(
+                                              color: Colors.white
+                                                  .withValues(alpha: 0.25),
+                                            ),
+                                          ),
+                                          child: const Icon(
+                                            Icons.chevron_right_rounded,
+                                            size: 17,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
                         ],
                       ),
                     ),

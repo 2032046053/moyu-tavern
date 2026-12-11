@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
@@ -8,6 +8,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from ..core.config import get_global_llm_models_list, get_settings
 from ..core.database import get_db
+from ..services.desktop_prefs import (
+    dump_desktop_prefs,
+    merge_desktop_prefs,
+    normalize_desktop_prefs,
+)
 from ..services.storage_manager import save_deduplicated_upload
 from ..services.upstream_models import query_upstream_models
 from ..core.security import (
@@ -357,6 +362,7 @@ def _serialize_user(user: User) -> dict:
         "llmChannelMode": channel_mode,
         "officialModelId": user.official_model_id or "",
         "twoFactorEnabled": bool(user.totp_enabled),
+        "desktopPrefs": normalize_desktop_prefs(getattr(user, "desktop_prefs_json", "{}")),
     }
 
 
@@ -599,6 +605,31 @@ def regenerate_2fa_backup_codes(
 @router.get("/me")
 def get_me(current_user: User = Depends(get_current_user)):
     return {"user": _serialize_user(current_user)}
+
+
+@router.get("/desktop-prefs")
+def get_desktop_prefs(current_user: User = Depends(get_current_user)):
+    return {
+        "desktopPrefs": normalize_desktop_prefs(
+            getattr(current_user, "desktop_prefs_json", "{}")
+        )
+    }
+
+
+@router.patch("/desktop-prefs")
+def update_desktop_prefs(
+    payload: Dict[str, Any] = Body(default_factory=dict),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    merged = merge_desktop_prefs(
+        getattr(current_user, "desktop_prefs_json", "{}"),
+        payload,
+    )
+    current_user.desktop_prefs_json = dump_desktop_prefs(merged)
+    db.commit()
+    db.refresh(current_user)
+    return {"desktopPrefs": merged}
 
 
 @router.patch("/me")

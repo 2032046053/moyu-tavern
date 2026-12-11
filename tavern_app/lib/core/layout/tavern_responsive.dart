@@ -3,8 +3,11 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../platform/desktop_window_helper.dart';
+import '../platform/desktop_workspace_prefs.dart';
 import '../platform/web_env_helper.dart';
 import '../theme/tavern_theme.dart';
+import '../../shared/widgets/desktop_studio_fx.dart';
 import '../../shared/widgets/tavern_portrait_image.dart';
 import '../../shared/widgets/theme_ambient_effects.dart';
 
@@ -838,6 +841,16 @@ class DesktopPageStageWrapper extends ConsumerWidget {
 
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
+    final desktopPrefs = ref.watch(desktopWorkspacePrefsProvider);
+    // Windows 原生桌面端彻底放开窄工作台束缚，扩展至最高 1480px 宽幅大屏工作室
+    final effectiveMaxWidth = isWindowsDesktopApp
+        ? (maxWidth >= 900 ? math.max(maxWidth, 1480.0) : maxWidth)
+        : maxWidth;
+    final stardustDensity = switch (desktopPrefs.fxProfile) {
+      DesktopFxProfile.cinematic => 24,
+      DesktopFxProfile.balanced => 12,
+      DesktopFxProfile.calm => 0,
+    };
 
     return Stack(
       fit: StackFit.expand,
@@ -861,13 +874,28 @@ class DesktopPageStageWrapper extends ConsumerWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  tokens.scaffoldBg.withOpacityCompat(tokens.isDark ? 0.66 : 0.74),
-                  tokens.scaffoldBg.withOpacityCompat(tokens.isDark ? 0.84 : 0.88),
+                  tokens.scaffoldBg.withOpacityCompat(
+                    tokens.isDark
+                        ? (isWindowsDesktopApp ? 0.58 : 0.66)
+                        : (isWindowsDesktopApp ? 0.68 : 0.74),
+                  ),
+                  tokens.scaffoldBg.withOpacityCompat(
+                    tokens.isDark
+                        ? (isWindowsDesktopApp ? 0.78 : 0.84)
+                        : (isWindowsDesktopApp ? 0.82 : 0.88),
+                  ),
                 ],
               ),
             ),
           ),
         ),
+        if (isWindowsDesktopApp && stardustDensity > 0)
+          DesktopAmbientStardustStage(
+            primaryColor: tokens.accent,
+            secondaryColor: tokens.secondaryAccent,
+            isDark: tokens.isDark,
+            density: stardustDensity,
+          ),
         if (prefs.preset.ambientEffect != ThemeAmbientEffectType.none &&
             prefs.effectLevel != AmbientEffectLevel.minimal)
           ThemeAmbientOverlay(
@@ -882,25 +910,35 @@ class DesktopPageStageWrapper extends ConsumerWidget {
           child: Center(
             child: Padding(
               padding: EdgeInsets.fromLTRB(
-                isCompactDesktopLayout(context) ? 14 : 26,
-                isCompactDesktopLayout(context) ? 12 : 16,
-                isCompactDesktopLayout(context) ? 14 : 26,
-                isCompactDesktopLayout(context) ? 12 : 18,
+                isCompactDesktopLayout(context)
+                    ? 14
+                    : (isWindowsDesktopApp ? 18 : 26),
+                isCompactDesktopLayout(context)
+                    ? 12
+                    : (isWindowsDesktopApp ? 12 : 16),
+                isCompactDesktopLayout(context)
+                    ? 14
+                    : (isWindowsDesktopApp ? 18 : 26),
+                isCompactDesktopLayout(context)
+                    ? 12
+                    : (isWindowsDesktopApp ? 14 : 18),
               ),
               child: ConstrainedBox(
                 key: stageKey ?? const Key('desktop_stage_container'),
-                constraints: BoxConstraints(maxWidth: maxWidth),
+                constraints: BoxConstraints(maxWidth: effectiveMaxWidth),
                 child: GlassSurface(
                   blur: (prefs.glassBlur + 4).clamp(12.0, 22.0),
                   color: tokens.surfaceElevated.withOpacityCompat(
-                    tokens.isDark ? 0.82 : 0.90,
+                    tokens.isDark
+                        ? (isWindowsDesktopApp ? 0.76 : 0.82)
+                        : (isWindowsDesktopApp ? 0.86 : 0.90),
                   ),
-                  borderColor: tokens.accent.withOpacityCompat(0.30),
-                  borderRadius: BorderRadius.circular(26),
+                  borderColor: tokens.accent.withOpacityCompat(0.32),
+                  borderRadius: BorderRadius.circular(24),
                   boxShadow: [
                     BoxShadow(
                       color: tokens.accent.withOpacityCompat(
-                        tokens.isDark ? 0.14 : 0.08,
+                        tokens.isDark ? 0.16 : 0.09,
                       ),
                       blurRadius: 36,
                       spreadRadius: 1,
@@ -919,6 +957,13 @@ class DesktopPageStageWrapper extends ConsumerWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        if (isWindowsDesktopApp)
+                          DesktopAuroraBorderLine(
+                            primaryColor: tokens.accent,
+                            secondaryColor: tokens.secondaryAccent,
+                            height: 1.5,
+                            opacity: 0.82,
+                          ),
                         if (title != null)
                           _DesktopStageHeader(
                             title: title!,

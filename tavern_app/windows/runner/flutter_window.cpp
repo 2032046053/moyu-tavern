@@ -53,6 +53,41 @@ bool FlutterWindow::OnCreate() {
             }
           }
           result->Success(flutter::EncodableValue(this->SetFullscreen(target)));
+        } else if (method == "startDragging") {
+          result->Success(flutter::EncodableValue(this->StartDragging()));
+        } else if (method == "minimize") {
+          this->Minimize();
+          result->Success(flutter::EncodableValue(true));
+        } else if (method == "toggleMaximize") {
+          result->Success(flutter::EncodableValue(this->ToggleMaximize()));
+        } else if (method == "isMaximized") {
+          result->Success(flutter::EncodableValue(this->IsMaximized()));
+        } else if (method == "closeWindow") {
+          this->CloseWindow();
+          result->Success(flutter::EncodableValue(true));
+        } else if (method == "setAlwaysOnTop") {
+          bool on_top = false;
+          if (const auto* map =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = map->find(flutter::EncodableValue("alwaysOnTop"));
+            if (it != map->end()) {
+              if (const auto* flag = std::get_if<bool>(&it->second)) {
+                on_top = *flag;
+              }
+            }
+          }
+          result->Success(flutter::EncodableValue(this->SetAlwaysOnTop(on_top)));
+        } else if (method == "isAlwaysOnTop") {
+          result->Success(flutter::EncodableValue(this->IsAlwaysOnTop()));
+        } else if (method == "getWindowState") {
+          flutter::EncodableMap state;
+          state[flutter::EncodableValue("isMaximized")] =
+              flutter::EncodableValue(this->IsMaximized());
+          state[flutter::EncodableValue("isFullscreen")] =
+              flutter::EncodableValue(this->IsFullscreen());
+          state[flutter::EncodableValue("isAlwaysOnTop")] =
+              flutter::EncodableValue(this->IsAlwaysOnTop());
+          result->Success(flutter::EncodableValue(state));
         } else {
           result->NotImplemented();
         }
@@ -79,6 +114,22 @@ void FlutterWindow::OnDestroy() {
   }
 
   Win32Window::OnDestroy();
+}
+
+void FlutterWindow::OnWindowStateChanged() {
+  if (!desktop_window_channel_) {
+    return;
+  }
+  flutter::EncodableMap state;
+  state[flutter::EncodableValue("isMaximized")] =
+      flutter::EncodableValue(this->IsMaximized());
+  state[flutter::EncodableValue("isFullscreen")] =
+      flutter::EncodableValue(this->IsFullscreen());
+  state[flutter::EncodableValue("isAlwaysOnTop")] =
+      flutter::EncodableValue(this->IsAlwaysOnTop());
+  desktop_window_channel_->InvokeMethod(
+      "windowStateChanged",
+      std::make_unique<flutter::EncodableValue>(state));
 }
 
 LRESULT

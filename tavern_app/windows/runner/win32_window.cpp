@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <dwmapi.h>
 #include <flutter_windows.h>
+#include <windowsx.h>
 
 #include "resource.h"
 
@@ -17,7 +18,28 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+
+#ifndef SM_CXPADDEDBORDER
+#define SM_CXPADDEDBORDER 92
+#endif
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+constexpr const wchar_t kChildHostPropName[] = L"MoyuTavernWin32Host";
+
+using GetSystemMetricsForDpiFn = int(WINAPI*)(int nIndex, UINT dpi);
+
+int GetSystemMetricForWindowDpi(int index, UINT dpi) {
+  static auto* fn = reinterpret_cast<GetSystemMetricsForDpiFn>(
+      GetProcAddress(GetModuleHandleW(L"user32.dll"),
+                     "GetSystemMetricsForDpi"));
+  if (fn != nullptr && dpi > 0) {
+    return fn(index, dpi);
+  }
+  return GetSystemMetrics(index);
+}
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -140,12 +162,19 @@ bool Win32Window::Create(const std::wstring& title,
   UpdateTheme(window);
   RestoreSavedPlacement();
 
+  // 触发 WM_NCCALCSIZE 移除顶部黑色系统标题栏，同时保留 Windows 11 原生圆角与 DWM 阴影
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                   SWP_FRAMECHANGED);
+
   return OnCreate();
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_,
-                    start_maximized_ ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
+  const bool shown = ShowWindow(
+      window_handle_, start_maximized_ ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
+  OnWindowStateChanged();
+  return shown;
 }
 
 // static
@@ -193,6 +222,38 @@ Win32Window::MessageHandler(HWND hwnd,
 
       return 0;
     }
+    case WM_NCCALCSIZE: {
+      // 无边框沉浸式窗口：移除原生黑色标题栏，仅在最大化时内收系统溢出边框防止顶栏被裁切
+      if (wparam == TRUE && !is_fullscreen_) {
+        if (IsZoomed(hwnd)) {
+          auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+          const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
+          const int pad = GetSystemMetricForWindowDpi(SM_CXPADDEDBORDER, dpi);
+          const int border_x =
+              GetSystemMetricForWindowDpi(SM_CXSIZEFRAME, dpi) + pad;
+          const int border_y =
+              GetSystemMetricForWindowDpi(SM_CYSIZEFRAME, dpi) + pad;
+          params->rgrc[0].left += border_x;
+          params->rgrc[0].top += border_y;
+          params->rgrc[0].right -= border_x;
+          params->rgrc[0].bottom -= border_y;
+        }
+        return 0;
+      }
+      break;
+    }
+
+    case WM_NCHITTEST: {
+      if (!is_fullscreen_ && !IsZoomed(hwnd)) {
+        const POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        const LRESULT edge = HitTestResizeBorder(hwnd, pt);
+        if (edge != HTCLIENT) {
+          return edge;
+        }
+      }
+      break;
+    }
+
     case WM_SIZE: {
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
@@ -200,6 +261,7 @@ Win32Window::MessageHandler(HWND hwnd,
         MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
                    rect.bottom - rect.top, TRUE);
       }
+      OnWindowStateChanged();
       return 0;
     }
 
@@ -227,6 +289,14 @@ Win32Window::MessageHandler(HWND hwnd,
 }
 
 void Win32Window::Destroy() {
+  if (child_content_ != nullptr && original_child_wndproc_ != nullptr) {
+    SetWindowLongPtr(child_content_, GWLP_WNDPROC,
+                     reinterpret_cast<LONG_PTR>(original_child_wndproc_));
+    RemovePropW(child_content_, kChildHostPropName);
+    original_child_wndproc_ = nullptr;
+  }
+  child_content_ = nullptr;
+
   OnDestroy();
 
   if (window_handle_) {
@@ -243,9 +313,64 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
       GetWindowLongPtr(window, GWLP_USERDATA));
 }
 
+LRESULT Win32Window::HitTestResizeBorder(HWND hwnd,
+                                         POINT screen_pt) const noexcept {
+  RECT win_rect{};
+  if (!GetWindowRect(hwnd, &win_rect)) {
+    return HTCLIENT;
+  }
+  const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
+  const double scale = dpi > 0 ? (dpi / 96.0) : 1.0;
+  const int border = Scale(6, scale);
+
+  const bool on_left =
+      screen_pt.x >= win_rect.left && screen_pt.x < win_rect.left + border;
+  const bool on_right =
+      screen_pt.x <= win_rect.right && screen_pt.x > win_rect.right - border;
+  const bool on_top =
+      screen_pt.y >= win_rect.top && screen_pt.y < win_rect.top + border;
+  const bool on_bottom =
+      screen_pt.y <= win_rect.bottom && screen_pt.y > win_rect.bottom - border;
+
+  if (on_top && on_left) return HTTOPLEFT;
+  if (on_top && on_right) return HTTOPRIGHT;
+  if (on_bottom && on_left) return HTBOTTOMLEFT;
+  if (on_bottom && on_right) return HTBOTTOMRIGHT;
+  if (on_left) return HTLEFT;
+  if (on_right) return HTRIGHT;
+  if (on_top) return HTTOP;
+  if (on_bottom) return HTBOTTOM;
+  return HTCLIENT;
+}
+
+LRESULT CALLBACK Win32Window::ChildHitTestSubclassProc(
+    HWND const window,
+    UINT const message,
+    WPARAM const wparam,
+    LPARAM const lparam) noexcept {
+  auto* host =
+      reinterpret_cast<Win32Window*>(GetPropW(window, kChildHostPropName));
+  if (host != nullptr && message == WM_NCHITTEST && host->window_handle_ &&
+      !host->is_fullscreen_ && !IsZoomed(host->window_handle_)) {
+    const POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    if (host->HitTestResizeBorder(host->window_handle_, pt) != HTCLIENT) {
+      return HTTRANSPARENT;
+    }
+  }
+  if (host != nullptr && host->original_child_wndproc_ != nullptr) {
+    return CallWindowProc(host->original_child_wndproc_, window, message,
+                          wparam, lparam);
+  }
+  return DefWindowProc(window, message, wparam, lparam);
+}
+
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
+  SetPropW(content, kChildHostPropName, reinterpret_cast<HANDLE>(this));
+  original_child_wndproc_ = reinterpret_cast<WNDPROC>(
+      SetWindowLongPtr(content, GWLP_WNDPROC,
+                       reinterpret_cast<LONG_PTR>(ChildHitTestSubclassProc)));
   RECT frame = GetClientArea();
 
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
@@ -281,6 +406,61 @@ void Win32Window::UpdateTheme(HWND const window) {
   BOOL enable_dark_mode = TRUE;
   DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                         &enable_dark_mode, sizeof(enable_dark_mode));
+  // Windows 11 原生现代大圆角 + 保留 1px DWM 柔和外投影（旧版 Win10 自动安全忽略圆角属性）
+  const DWORD round_pref = 2;  // DWMWCP_ROUND
+  DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &round_pref,
+                        sizeof(round_pref));
+  const MARGINS shadow_margins = {0, 0, 1, 0};
+  DwmExtendFrameIntoClientArea(window, &shadow_margins);
+}
+
+bool Win32Window::StartDragging() {
+  if (!window_handle_ || is_fullscreen_) {
+    return false;
+  }
+  ReleaseCapture();
+  SendMessage(window_handle_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+  return true;
+}
+
+void Win32Window::Minimize() {
+  if (window_handle_) {
+    ShowWindow(window_handle_, SW_MINIMIZE);
+  }
+}
+
+bool Win32Window::ToggleMaximize() {
+  if (!window_handle_) {
+    return false;
+  }
+  if (is_fullscreen_) {
+    SetFullscreen(false);
+    return IsMaximized();
+  }
+  ShowWindow(window_handle_, IsZoomed(window_handle_) ? SW_RESTORE : SW_MAXIMIZE);
+  OnWindowStateChanged();
+  return IsMaximized();
+}
+
+bool Win32Window::IsMaximized() const {
+  return window_handle_ != nullptr && IsZoomed(window_handle_) != FALSE;
+}
+
+void Win32Window::CloseWindow() {
+  if (window_handle_) {
+    PostMessage(window_handle_, WM_CLOSE, 0, 0);
+  }
+}
+
+bool Win32Window::SetAlwaysOnTop(bool on_top) {
+  if (!window_handle_) {
+    return false;
+  }
+  SetWindowPos(window_handle_, on_top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0,
+               0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  is_always_on_top_ = on_top;
+  OnWindowStateChanged();
+  return is_always_on_top_;
 }
 
 bool Win32Window::ToggleFullscreen() {
@@ -321,11 +501,13 @@ bool Win32Window::SetFullscreen(bool fullscreen) {
     SetWindowLong(window_handle_, GWL_STYLE, saved_style_);
     SetWindowLong(window_handle_, GWL_EXSTYLE, saved_ex_style_);
     SetWindowPlacement(window_handle_, &saved_placement_);
-    SetWindowPos(window_handle_, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
+    SetWindowPos(window_handle_, is_always_on_top_ ? HWND_TOPMOST : HWND_NOTOPMOST,
+                 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER |
                      SWP_FRAMECHANGED);
     is_fullscreen_ = false;
   }
+  OnWindowStateChanged();
   return is_fullscreen_;
 }
 
