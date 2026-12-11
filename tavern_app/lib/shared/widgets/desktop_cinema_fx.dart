@@ -248,7 +248,7 @@ class _DesktopThemeTransitionOverlayState
                                         child: Text(
                                           isVideo ? '动态 MP4' : '动态 WebP',
                                           style: const TextStyle(
-                                            fontSize: 9.5,
+                                            fontSize: 11.0,
                                             fontWeight: FontWeight.w800,
                                             color: Colors.white,
                                           ),
@@ -271,7 +271,7 @@ class _DesktopThemeTransitionOverlayState
                                       child: Text(
                                         activePreset.effectBadgeLabel,
                                         style: TextStyle(
-                                          fontSize: 10,
+                                          fontSize: 11.6,
                                           fontWeight: FontWeight.w700,
                                           color: tokens.primaryText,
                                         ),
@@ -1421,7 +1421,7 @@ class _DesktopThemePaletteDialogBodyState
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11.8,
+                            fontSize: 12.6,
                             color: selectedTokens.secondaryText,
                           ),
                         ),
@@ -1462,7 +1462,7 @@ class _DesktopThemePaletteDialogBodyState
                               child: Text(
                                 lv.label,
                                 style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12.2,
                                   fontWeight: FontWeight.w700,
                                   color: on
                                       ? Colors.white
@@ -1525,7 +1525,7 @@ class _DesktopThemePaletteDialogBodyState
                                 ? '${f.label} (${TavernThemePreset.values.length})'
                                 : f.label,
                             style: TextStyle(
-                              fontSize: 11.4,
+                              fontSize: 12.2,
                               fontWeight:
                                   on ? FontWeight.w800 : FontWeight.w600,
                               color: on
@@ -1698,7 +1698,7 @@ class _WorkshopLivePreviewStage extends StatelessWidget {
                   child: Text(
                     preset.serialCode,
                     style: const TextStyle(
-                      fontSize: 10,
+                      fontSize: 11.6,
                       fontWeight: FontWeight.w800,
                       color: Colors.white,
                       letterSpacing: 0.6,
@@ -1721,7 +1721,7 @@ class _WorkshopLivePreviewStage extends StatelessWidget {
                     child: Text(
                       isVideo ? '动态 MP4' : '动态 WebP',
                       style: const TextStyle(
-                        fontSize: 9.8,
+                        fontSize: 11.0,
                         fontWeight: FontWeight.w800,
                         color: Colors.white,
                       ),
@@ -1767,7 +1767,7 @@ class _WorkshopLivePreviewStage extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 10.8,
+                          fontSize: 11.6,
                           fontWeight: FontWeight.w700,
                           color: Colors.white.withOpacityCompat(0.90),
                         ),
@@ -1793,7 +1793,7 @@ class _WorkshopLivePreviewStage extends StatelessWidget {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11.4,
+                    fontSize: 12.2,
                     height: 1.4,
                     color: Colors.white.withOpacityCompat(0.82),
                   ),
@@ -1962,7 +1962,7 @@ class _WorkshopThemePreviewTileState extends State<_WorkshopThemePreviewTile> {
                     child: Text(
                       isVideo ? 'MP4' : '动态',
                       style: const TextStyle(
-                        fontSize: 8.8,
+                        fontSize: 10.5,
                         fontWeight: FontWeight.w800,
                         color: Colors.white,
                       ),
@@ -2022,7 +2022,7 @@ class _WorkshopThemePreviewTileState extends State<_WorkshopThemePreviewTile> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 11.6,
+                          fontSize: 12.6,
                           fontWeight: FontWeight.w800,
                           color: Colors.white,
                           shadows: [

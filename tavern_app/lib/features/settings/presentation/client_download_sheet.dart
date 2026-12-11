@@ -282,7 +282,7 @@ class _ClientDownloadPanelState extends State<_ClientDownloadPanel> {
                       '正在同步最新版本信息…',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.6,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -367,7 +367,7 @@ class _DownloadCard extends StatelessWidget {
                   child: Text(
                     badge,
                     style: TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 11.6,
                       fontWeight: FontWeight.w700,
                       color: badgeColor,
                     ),
@@ -379,7 +379,7 @@ class _DownloadCard extends StatelessWidget {
             Text(
               subtitle,
               style: TextStyle(
-                fontSize: 11.8,
+                fontSize: 12.6,
                 height: 1.45,
                 color: tokens.secondaryText,
               ),
@@ -422,7 +422,7 @@ class _DownloadCard extends StatelessWidget {
                   onPressed: onSecondary,
                   child: Text(
                     secondaryLabel,
-                    style: const TextStyle(fontSize: 11.8),
+                    style: const TextStyle(fontSize: 12.6),
                   ),
                 ),
                 TextButton(
@@ -436,7 +436,7 @@ class _DownloadCard extends StatelessWidget {
                   onPressed: onCopy,
                   child: const Text(
                     '复制链接',
-                    style: TextStyle(fontSize: 11.8),
+                    style: TextStyle(fontSize: 12.6),
                   ),
                 ),
               ],

@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     app_version: str = "0.2.0"
     database_url: str = "sqlite:///./data/tavern.db"
     upload_dir: str = "./data/uploads"
+    font_cache_dir: str = "./data/font-cache"
     android_release_dir: str = "./data/android-releases"
     windows_release_dir: str = "./data/windows-releases"
 

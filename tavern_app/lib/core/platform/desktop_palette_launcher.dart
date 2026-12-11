@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../features/auth/presentation/auth_controller.dart';
 import '../../features/characters/data/mock_character_repository.dart';
 import '../../features/characters/domain/portrait_media.dart';
+import '../../features/settings/presentation/font_picker_sheet.dart';
 import '../../features/worldbook/presentation/worldbook_controller.dart';
 import '../../shared/widgets/desktop_cinema_fx.dart';
 import '../../shared/widgets/desktop_command_palette.dart';
@@ -177,6 +178,15 @@ Future<void> openGlobalDesktopCommandPalette({
           onSelectEffectLevel: uiPrefsNotifier.setEffectLevel,
         );
       },
+    ),
+    DesktopPaletteEntry(
+      id: 'act_font_studio',
+      title: '切换阅读与界面字体（当前：${uiPrefs.fontPreset.label}）',
+      subtitle: '10 款正版风格字体（霞鹜文楷 / 思源宋体 / 站酷小薇 / 软萌快乐 / 国风行楷等）',
+      icon: Icons.font_download_rounded,
+      kind: DesktopPaletteEntryKind.action,
+      keywords: const ['字体', 'font', '文楷', '宋体', '行楷', '字号', '排版'],
+      onSelected: () => showTavernFontStudioSheet(context),
     ),
     DesktopPaletteEntry(
       id: 'act_fullscreen',

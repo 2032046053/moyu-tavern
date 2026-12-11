@@ -157,13 +157,13 @@ class _CharacterVoicePlayPillState extends State<CharacterVoicePlayPill>
                   ),
                 const SizedBox(width: 5),
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 120),
+                  constraints: const BoxConstraints(maxWidth: 136),
                   child: Text(
                     labelText,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: isDesktopTavernLayout(context) ? 12.4 : 11.4,
                       fontWeight: active ? FontWeight.w700 : FontWeight.w600,
                       color: active ? widget.accentColor : tokens.secondaryText,
                     ),
@@ -394,7 +394,7 @@ class _CharacterVoiceStudioSheetState
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.6,
                               color: tokens.accent,
                               fontWeight: FontWeight.w600,
                             ),
@@ -449,7 +449,7 @@ class _CharacterVoiceStudioSheetState
                               subtitle: Text(
                                 '开启后每当角色回复完毕，自动结合动作神态情绪念出她的台词',
                                 style: TextStyle(
-                                  fontSize: 11.2,
+                                  fontSize: 12.2,
                                   color: tokens.secondaryText,
                                 ),
                               ),
@@ -472,7 +472,7 @@ class _CharacterVoiceStudioSheetState
                                     '仅演角色台词（推荐）',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 11.8),
+                                    style: TextStyle(fontSize: 12.6),
                                   ),
                                   icon: Icon(Icons.chat_rounded, size: 14),
                                 ),
@@ -482,7 +482,7 @@ class _CharacterVoiceStudioSheetState
                                     '旁白 + 台词完整演绎',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 11.8),
+                                    style: TextStyle(fontSize: 12.6),
                                   ),
                                   icon: Icon(Icons.auto_stories_rounded, size: 14),
                                 ),
@@ -521,7 +521,7 @@ class _CharacterVoiceStudioSheetState
                             child: ChoiceChip(
                               label: Text(
                                 g.$2,
-                                style: const TextStyle(fontSize: 11),
+                                style: const TextStyle(fontSize: 12.2),
                               ),
                               selected: _genderFilter == g.$1,
                               visualDensity: VisualDensity.compact,
@@ -618,7 +618,7 @@ class _CharacterVoiceStudioSheetState
                                                   child: Text(
                                                     p.badge,
                                                     style: TextStyle(
-                                                      fontSize: 9.5,
+                                                      fontSize: 11.0,
                                                       fontWeight:
                                                           FontWeight.w700,
                                                       color: tokens.accent,
@@ -633,7 +633,7 @@ class _CharacterVoiceStudioSheetState
                                               maxLines: 2,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
-                                                fontSize: 10.8,
+                                                fontSize: 11.6,
                                                 height: 1.35,
                                                 color: tokens.secondaryText,
                                               ),

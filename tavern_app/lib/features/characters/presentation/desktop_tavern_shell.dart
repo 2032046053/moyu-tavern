@@ -1059,7 +1059,7 @@ class _DesktopNavRail extends StatelessWidget {
                               'DESKTOP STUDIO',
                               maxLines: 1,
                               style: TextStyle(
-                                fontSize: 9.2,
+                                fontSize: 10.6,
                                 fontWeight: FontWeight.w800,
                                 color: tokens.accent,
                                 letterSpacing: 1.0,
@@ -1159,7 +1159,7 @@ class _DesktopNavRail extends StatelessWidget {
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
-                                                  fontSize: 10.5,
+                                                  fontSize: 11.8,
                                                   color: tokens.secondaryText,
                                                 ),
                                               ),
@@ -1223,7 +1223,7 @@ class _DesktopNavRail extends StatelessWidget {
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
-                                                fontSize: 11.2,
+                                                fontSize: 12.2,
                                                 fontWeight: FontWeight.w700,
                                                 color: tokens.primaryText,
                                               ),
@@ -1510,7 +1510,7 @@ class _DesktopNavRail extends StatelessWidget {
                             label: Text(
                               user?.twoFactorEnabled == true ? '2FA' : '安全',
                               style: TextStyle(
-                                fontSize: 11.2,
+                                fontSize: 12.2,
                                 color: tokens.primaryText,
                               ),
                             ),
@@ -1538,7 +1538,7 @@ class _DesktopNavRail extends StatelessWidget {
                             label: Text(
                               '退出',
                               style: TextStyle(
-                                fontSize: 11.2,
+                                fontSize: 12.2,
                                 color: tokens.primaryText,
                               ),
                             ),
@@ -1699,7 +1699,7 @@ class _RailNavButtonState extends State<_RailNavButton> {
                       child: Text(
                         widget.badge!,
                         style: TextStyle(
-                          fontSize: 9.5,
+                          fontSize: 10.8,
                           fontWeight: FontWeight.w700,
                           color: activeColor,
                         ),
@@ -1822,7 +1822,7 @@ class _DesktopTopCommandBar extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11.2,
+                        fontSize: 12.4,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -2102,7 +2102,7 @@ class _TopQuickPillState extends State<_TopQuickPill> {
                         softWrap: false,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 11.8,
+                          fontSize: 12.6,
                           fontWeight: FontWeight.w700,
                           color: tokens.primaryText,
                         ),
@@ -2217,7 +2217,7 @@ class _DesktopHeroBanner extends StatelessWidget {
                             child: const Text(
                               '✦ 今夜推荐剧场',
                               style: TextStyle(
-                                fontSize: 10.2,
+                                fontSize: 11.6,
                                 fontWeight: FontWeight.w800,
                                 color: Colors.white,
                               ),
@@ -2230,8 +2230,8 @@ class _DesktopHeroBanner extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 11.5,
-                                color: Colors.white.withOpacityCompat(0.80),
+                                fontSize: 12.5,
+                                color: Colors.white.withOpacityCompat(0.84),
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -2303,7 +2303,7 @@ class _DesktopHeroBanner extends StatelessWidget {
                           onPressed: onImportCard,
                           child: const Text(
                             '导入角色卡',
-                            style: TextStyle(fontSize: 11.5),
+                            style: TextStyle(fontSize: 12.5),
                           ),
                         ),
                         TextButton(
@@ -2315,7 +2315,7 @@ class _DesktopHeroBanner extends StatelessWidget {
                           onPressed: onOpenThemeStore,
                           child: const Text(
                             '装扮换肤 →',
-                            style: TextStyle(fontSize: 11.5),
+                            style: TextStyle(fontSize: 12.5),
                           ),
                         ),
                       ],
@@ -2434,7 +2434,7 @@ class _DesktopCharacterPosterCardState
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 11.6,
                       fontWeight: FontWeight.w600,
                       color: Colors.white,
                     ),
@@ -2455,7 +2455,7 @@ class _DesktopCharacterPosterCardState
                   child: Text(
                     c.dynamicBadgeLabel!,
                     style: const TextStyle(
-                      fontSize: 10,
+                      fontSize: 11.4,
                       fontWeight: FontWeight.w800,
                       color: Colors.white,
                     ),
@@ -2573,9 +2573,9 @@ class _DesktopCharacterPosterCardState
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12.6,
                   fontWeight: FontWeight.w600,
-                  color: Color.lerp(c.accentColor, Colors.white, 0.35),
+                  color: Color.lerp(c.accentColor, Colors.white, 0.42),
                 ),
               ),
               const SizedBox(height: 6),
@@ -2584,9 +2584,9 @@ class _DesktopCharacterPosterCardState
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 11.5,
-                  height: 1.35,
-                  color: Colors.white.withOpacityCompat(0.84),
+                  fontSize: 12.6,
+                  height: 1.4,
+                  color: Colors.white.withOpacityCompat(0.88),
                 ),
               ),
               AnimatedSize(
@@ -2912,7 +2912,7 @@ class _DesktopCharacterSpotlightPanelState
                                   Text(
                                     character.dynamicBadgeLabel ?? '高清立绘聚光',
                                     style: const TextStyle(
-                                      fontSize: 10.5,
+                                      fontSize: 11.8,
                                       fontWeight: FontWeight.w700,
                                       color: Colors.white,
                                     ),
@@ -3070,7 +3070,7 @@ class _DesktopCharacterSpotlightPanelState
                           child: Text(
                             t,
                             style: TextStyle(
-                              fontSize: 10.8,
+                              fontSize: 12.0,
                               fontWeight: FontWeight.w700,
                               color: character.accentColor,
                             ),

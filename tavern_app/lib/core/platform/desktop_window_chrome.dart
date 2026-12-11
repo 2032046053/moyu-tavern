@@ -144,7 +144,7 @@ class _DesktopWindowChromeShellState
                             child: Text(
                               tip.message,
                               style: const TextStyle(
-                                fontSize: 11.2,
+                                fontSize: 12.0,
                                 fontWeight: FontWeight.w500,
                                 color: Colors.white,
                                 decoration: TextDecoration.none,
@@ -364,7 +364,7 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                           Text(
                             '墨屿酒馆',
                             style: TextStyle(
-                              fontSize: 12.6,
+                              fontSize: 13.2,
                               fontWeight: FontWeight.w700,
                               letterSpacing: 0.25,
                               color: titleColor,
@@ -373,8 +373,8 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                           const SizedBox(width: 7),
                           Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 6.5,
-                              vertical: 1.5,
+                              horizontal: 7,
+                              vertical: 2,
                             ),
                             decoration: BoxDecoration(
                               color: tokens.accent.withValues(
@@ -389,9 +389,9 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                             child: Text(
                               'THEATER STUDIO',
                               style: TextStyle(
-                                fontSize: 8.8,
+                                fontSize: 9.8,
                                 fontWeight: FontWeight.w600,
-                                letterSpacing: 0.65,
+                                letterSpacing: 0.6,
                                 color: tokens.accent.withValues(alpha: 0.90),
                               ),
                             ),
@@ -628,8 +628,8 @@ class _TitleBarCommandPillState extends State<_TitleBarCommandPill> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
-          height: 25,
-          padding: const EdgeInsets.symmetric(horizontal: 11),
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 11.5),
           decoration: BoxDecoration(
             color: _hovered
                 ? t.accent.withValues(alpha: t.isDark ? 0.14 : 0.09)
@@ -649,14 +649,14 @@ class _TitleBarCommandPillState extends State<_TitleBarCommandPill> {
             children: [
               Icon(
                 Icons.search_rounded,
-                size: 13,
+                size: 13.5,
                 color: _hovered ? t.accent : t.secondaryText.withValues(alpha: 0.85),
               ),
               const SizedBox(width: 6),
               Text(
                 widget.compact ? '星穹速搜' : '搜索角色、世界书或执行指令…',
                 style: TextStyle(
-                  fontSize: 11.4,
+                  fontSize: 12.0,
                   fontWeight: FontWeight.w400,
                   letterSpacing: 0.1,
                   color: _hovered ? t.primaryText : t.secondaryText,
@@ -665,7 +665,7 @@ class _TitleBarCommandPillState extends State<_TitleBarCommandPill> {
               const SizedBox(width: 8),
               Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
                 decoration: BoxDecoration(
                   color: t.scaffoldBg.withValues(alpha: t.isDark ? 0.55 : 0.72),
                   borderRadius: BorderRadius.circular(5),
@@ -677,7 +677,7 @@ class _TitleBarCommandPillState extends State<_TitleBarCommandPill> {
                 child: Text(
                   'Ctrl K',
                   style: TextStyle(
-                    fontSize: 9.4,
+                    fontSize: 10.2,
                     fontWeight: FontWeight.w600,
                     color: t.accent.withValues(alpha: 0.90),
                   ),

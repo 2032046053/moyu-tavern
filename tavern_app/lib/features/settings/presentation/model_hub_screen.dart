@@ -649,7 +649,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                     child: Text(
                       countLabel,
                       style: TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 11.6,
                         fontWeight: FontWeight.w700,
                         color: selected ? tokens.accent : tokens.secondaryText,
                       ),
@@ -732,7 +732,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                       Text(
                         subtitle,
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.6,
                           color: tokens.secondaryText,
                         ),
                       ),
@@ -768,7 +768,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
       child: Text(
         text,
         style: TextStyle(
-          fontSize: 10.5,
+          fontSize: 11.6,
           fontWeight: FontWeight.w700,
           color: fg,
         ),
@@ -818,7 +818,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                 label: Text(
                   preset.label,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.6,
                     fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                     color: active ? tokens.accent : tokens.primaryText,
                   ),
@@ -1210,7 +1210,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                 Text(
                   '站长全局保存 · 所有人永久显示（不可删除）',
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.6,
                     color: tokens.secondaryText,
                   ),
                 ),
@@ -1226,7 +1226,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
             Text(
               '个人 API Key 失效、超额或限流时，可随时一键切回全局保存模型继续对话，不会删除你已保存的个人模型。',
               style: TextStyle(
-                fontSize: 11.3,
+                fontSize: 12.2,
                 height: 1.4,
                 color: tokens.secondaryText,
               ),
@@ -1243,7 +1243,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.6,
                               fontWeight: FontWeight.w700,
                               color: tokens.accent,
                             ),
@@ -1343,7 +1343,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12.2,
                       color: tokens.secondaryText,
                     ),
                   ),
@@ -1368,7 +1368,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                   ),
                 ),
                 onPressed: () => _activateOfficialGlobalLlm(id, dName),
-                child: const Text('设为当前', style: TextStyle(fontSize: 11.5)),
+                child: const Text('设为当前', style: TextStyle(fontSize: 12.6)),
               ),
           ],
         ),
@@ -1586,7 +1586,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                   Text(
                     item.hostSummary,
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.6,
                       color: tokens.secondaryText,
                     ),
                   ),
@@ -1594,7 +1594,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                     Text(
                       'Key: ${item.apiKeyMasked}',
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.6,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -1636,7 +1636,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.6,
                                 fontWeight: FontWeight.w600,
                                 color: tokens.accent,
                               ),
@@ -1647,7 +1647,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                   Text(
                     item.enabled ? '启用' : '关闭',
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.6,
                       color: tokens.secondaryText,
                     ),
                   ),
@@ -1998,7 +1998,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
-                                                fontSize: 11,
+                                                fontSize: 12.2,
                                                 color: tokens.secondaryText,
                                               ),
                                             ),
@@ -2127,7 +2127,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                   ? item.description
                   : '永久显示、不可删除；个人配音 Key 失效时可一键切回免费保底，不删不改已保存的个人配音模型。',
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.6,
                 height: 1.4,
                 color: tokens.secondaryText,
               ),
@@ -2144,7 +2144,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.6,
                               fontWeight: FontWeight.w700,
                               color: tokens.accent,
                             ),
@@ -2422,7 +2422,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                   Text(
                     item.hostSummary,
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.6,
                       color: tokens.secondaryText,
                     ),
                   ),
@@ -2430,7 +2430,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                     Text(
                       'Key: ${item.apiKeyMasked}',
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.6,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -2438,7 +2438,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                     Text(
                       '默认音色: ${item.defaultVoice}',
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.6,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -2474,7 +2474,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.6,
                                 fontWeight: FontWeight.w600,
                                 color: tokens.accent,
                               ),
@@ -2494,7 +2494,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                   Text(
                     item.enabled ? '启用' : '关闭',
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.6,
                       color: tokens.secondaryText,
                     ),
                   ),

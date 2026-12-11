@@ -87,36 +87,39 @@ class _TavernAppState extends ConsumerState<TavernApp> {
   Widget build(BuildContext context) {
     final prefs = ref.watch(uiPreferencesProvider);
     final router = ref.watch(appRouterProvider);
-    return MaterialApp.router(
-      title: '墨屿酒馆',
-      debugShowCheckedModeBanner: false,
-      scrollBehavior: const TavernScrollBehavior(),
-      theme: buildTavernTheme(prefs.preset),
-      routerConfig: router,
-      builder: (builderContext, child) {
-        void triggerPalette() {
-          final navCtx = updateNavigatorKey.currentContext ?? builderContext;
-          openGlobalDesktopCommandPalette(
-            context: navCtx,
-            ref: ref,
-            router: router,
-          );
-        }
+    return ValueListenableBuilder<int>(
+      valueListenable: tavernFontVersionNotifier,
+      builder: (context, _, __) => MaterialApp.router(
+        title: '墨屿酒馆',
+        debugShowCheckedModeBanner: false,
+        scrollBehavior: const TavernScrollBehavior(),
+        theme: buildTavernTheme(prefs.preset, fontPreset: prefs.fontPreset),
+        routerConfig: router,
+        builder: (builderContext, child) {
+          void triggerPalette() {
+            final navCtx = updateNavigatorKey.currentContext ?? builderContext;
+            openGlobalDesktopCommandPalette(
+              context: navCtx,
+              ref: ref,
+              router: router,
+            );
+          }
 
-        desktopCommandPaletteTrigger = triggerPalette;
-        return DesktopShortcutScope(
-          router: router,
-          child: DesktopWindowChromeShell(
-            onOpenCommandPalette: triggerPalette,
-            onAlwaysOnTopChanged: (pinned) {
-              ref
-                  .read(desktopWorkspacePrefsProvider.notifier)
-                  .setWindowAlwaysOnTopPref(pinned);
-            },
-            child: UpdateObserver(child: child!),
-          ),
-        );
-      },
+          desktopCommandPaletteTrigger = triggerPalette;
+          return DesktopShortcutScope(
+            router: router,
+            child: DesktopWindowChromeShell(
+              onOpenCommandPalette: triggerPalette,
+              onAlwaysOnTopChanged: (pinned) {
+                ref
+                    .read(desktopWorkspacePrefsProvider.notifier)
+                    .setWindowAlwaysOnTopPref(pinned);
+              },
+              child: UpdateObserver(child: child!),
+            ),
+          );
+        },
+      ),
     );
   }
 }

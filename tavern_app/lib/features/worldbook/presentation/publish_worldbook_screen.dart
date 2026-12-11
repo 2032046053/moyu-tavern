@@ -352,7 +352,7 @@ class _PublishWorldbookScreenState
                                                 ? 'MP4'
                                                 : '动态',
                                             style: const TextStyle(
-                                              fontSize: 8,
+                                              fontSize: 10.5,
                                               fontWeight: FontWeight.w800,
                                               color: Colors.white,
                                             ),
@@ -429,7 +429,7 @@ class _PublishWorldbookScreenState
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        fontSize: 11,
+                                        fontSize: 12.2,
                                         color: tokens.secondaryText,
                                       ),
                                     ),
@@ -504,7 +504,7 @@ class _PublishWorldbookScreenState
                         subtitle: Text(
                           '开启后，用户下载本世界书时将自动获得该角色',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.6,
                             color: tokens.secondaryText,
                           ),
                         ),

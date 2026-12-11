@@ -59,7 +59,7 @@ class DesktopRailSectionHeader extends StatelessWidget {
           Text(
             eyebrow,
             style: TextStyle(
-              fontSize: 9.5,
+              fontSize: 10.8,
               fontWeight: FontWeight.w800,
               letterSpacing: 1.0,
               color: tokens.accent.withValues(alpha: 0.85),
@@ -69,9 +69,9 @@ class DesktopRailSectionHeader extends StatelessWidget {
           Text(
             '· $label',
             style: TextStyle(
-              fontSize: 10.2,
+              fontSize: 11.4,
               fontWeight: FontWeight.w700,
-              color: tokens.secondaryText.withValues(alpha: 0.78),
+              color: tokens.secondaryText.withValues(alpha: 0.82),
             ),
           ),
         ],
@@ -226,7 +226,7 @@ class DesktopStudioHeroStage extends StatelessWidget {
                                 child: const Text(
                                   '✦ 剧场聚光主舞台',
                                   style: TextStyle(
-                                    fontSize: 10.2,
+                                    fontSize: 11.6,
                                     fontWeight: FontWeight.w800,
                                     color: Colors.white,
                                   ),
@@ -250,7 +250,7 @@ class DesktopStudioHeroStage extends StatelessWidget {
                                   child: Text(
                                     featured.dynamicBadgeLabel!,
                                     style: const TextStyle(
-                                      fontSize: 10,
+                                      fontSize: 11.4,
                                       fontWeight: FontWeight.w700,
                                       color: Colors.white,
                                     ),
@@ -264,9 +264,9 @@ class DesktopStudioHeroStage extends StatelessWidget {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 11.2,
+                                    fontSize: 12.4,
                                     fontWeight: FontWeight.w600,
-                                    color: Colors.white.withValues(alpha: 0.78),
+                                    color: Colors.white.withValues(alpha: 0.84),
                                   ),
                                 ),
                               ),
@@ -385,9 +385,9 @@ class DesktopStudioHeroStage extends StatelessWidget {
                             Text(
                               '快速切换聚光角色',
                               style: TextStyle(
-                                fontSize: 10.5,
+                                fontSize: 11.8,
                                 fontWeight: FontWeight.w700,
-                                color: Colors.white.withValues(alpha: 0.72),
+                                color: Colors.white.withValues(alpha: 0.80),
                                 letterSpacing: 0.5,
                               ),
                             ),
@@ -468,7 +468,7 @@ class DesktopStudioHeroStage extends StatelessWidget {
                                                   overflow:
                                                       TextOverflow.ellipsis,
                                                   style: const TextStyle(
-                                                    fontSize: 9.2,
+                                                    fontSize: 10.8,
                                                     fontWeight: FontWeight.w700,
                                                     color: Colors.white,
                                                   ),
@@ -556,7 +556,7 @@ class _HeroGlassActionBtnState extends State<_HeroGlassActionBtn> {
               Text(
                 widget.label,
                 style: const TextStyle(
-                  fontSize: 11.8,
+                  fontSize: 12.6,
                   fontWeight: FontWeight.w700,
                   color: Colors.white,
                 ),
@@ -840,7 +840,7 @@ class DesktopStudioFilterConsole extends StatelessWidget {
                           Text(
                             '$totalFilteredCount 位旅伴',
                             style: TextStyle(
-                              fontSize: 11.4,
+                              fontSize: 12.4,
                               fontWeight: FontWeight.w500,
                               color: tokens.secondaryText,
                             ),
@@ -886,9 +886,9 @@ class DesktopStudioFilterConsole extends StatelessWidget {
                         Text(
                           '标签',
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 12,
                             fontWeight: FontWeight.w500,
-                            color: tokens.secondaryText.withValues(alpha: 0.78),
+                            color: tokens.secondaryText.withValues(alpha: 0.82),
                           ),
                         ),
                       ],
@@ -1018,12 +1018,12 @@ class _SegmentPillState extends State<_SegmentPill> {
               Text(
                 widget.label,
                 style: TextStyle(
-                  fontSize: 11.8,
+                  fontSize: 12.6,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                   letterSpacing: 0.12,
                   color: active
                       ? Colors.white
-                      : (_hovered ? t.primaryText : t.primaryText.withValues(alpha: 0.84)),
+                      : (_hovered ? t.primaryText : t.primaryText.withValues(alpha: 0.86)),
                 ),
               ),
               if (widget.count != null) ...[
@@ -1031,11 +1031,11 @@ class _SegmentPillState extends State<_SegmentPill> {
                 Text(
                   '${widget.count}',
                   style: TextStyle(
-                    fontSize: 10.4,
+                    fontSize: 12.0,
                     fontWeight: FontWeight.w600,
                     color: active
-                        ? Colors.white.withValues(alpha: 0.86)
-                        : t.secondaryText.withValues(alpha: 0.82),
+                        ? Colors.white.withValues(alpha: 0.88)
+                        : t.secondaryText.withValues(alpha: 0.84),
                   ),
                 ),
               ],
@@ -1108,12 +1108,12 @@ class _StudioTagChipState extends State<_StudioTagChip> {
               Text(
                 widget.label == '全部' ? '全部标签' : '# ${widget.label}',
                 style: TextStyle(
-                  fontSize: 11.4,
+                  fontSize: 12.2,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w400,
                   letterSpacing: 0.1,
                   color: active
                       ? t.accent
-                      : (_hovered ? t.primaryText : t.primaryText.withValues(alpha: 0.82)),
+                      : (_hovered ? t.primaryText : t.primaryText.withValues(alpha: 0.84)),
                 ),
               ),
               if (widget.count != null) ...[
@@ -1121,11 +1121,11 @@ class _StudioTagChipState extends State<_StudioTagChip> {
                 Text(
                   '${widget.count}',
                   style: TextStyle(
-                    fontSize: 10.2,
+                    fontSize: 11.8,
                     fontWeight: FontWeight.w500,
                     color: active
-                        ? t.accent.withValues(alpha: 0.78)
-                        : t.secondaryText.withValues(alpha: 0.68),
+                        ? t.accent.withValues(alpha: 0.80)
+                        : t.secondaryText.withValues(alpha: 0.72),
                   ),
                 ),
               ],
@@ -1203,12 +1203,12 @@ class _MiniToolChipState extends State<_MiniToolChip> {
               Text(
                 widget.label,
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12.4,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                   letterSpacing: 0.1,
                   color: active || _hovered
                       ? t.primaryText
-                      : t.primaryText.withValues(alpha: 0.84),
+                      : t.primaryText.withValues(alpha: 0.86),
                 ),
               ),
             ],

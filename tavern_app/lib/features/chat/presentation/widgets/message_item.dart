@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../../core/audio/voice_service.dart';
+import '../../../../core/layout/tavern_responsive.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../characters/domain/portrait_media.dart';
@@ -167,10 +168,10 @@ class ChatMessageItem extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: isDesktopTavernLayout(context) ? 14.5 : 13.0,
                     fontWeight: FontWeight.w700,
                     color: accentColor,
-                    letterSpacing: 0.4,
+                    letterSpacing: 0.3,
                   ),
                 ),
               ),
@@ -258,16 +259,17 @@ class ChatMessageItem extends StatelessWidget {
               children: [
                 if (!isUser)
                   Padding(
-                    padding: const EdgeInsets.only(left: 4, bottom: 4),
+                    padding: const EdgeInsets.only(left: 4, bottom: 5),
                     child: Text(
                       characterName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: isDesktopTavernLayout(context) ? 14.2 : 12.8,
                         fontWeight: FontWeight.w700,
+                        letterSpacing: 0.2,
                         color: tokens.isDark
-                            ? Colors.white.withOpacityCompat(0.92)
+                            ? Colors.white.withOpacityCompat(0.94)
                             : tokens.primaryText,
                         shadows: tokens.isDark
                             ? const [

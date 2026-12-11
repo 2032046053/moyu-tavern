@@ -189,7 +189,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                     children: [
                       const Text(
                         '累计入账',
-                        style: TextStyle(fontSize: 10.5, color: Colors.white70),
+                        style: TextStyle(fontSize: 11.6, color: Colors.white70),
                       ),
                       const SizedBox(height: 2),
                       Text(
@@ -220,7 +220,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                     children: [
                       const Text(
                         '累计模型消耗',
-                        style: TextStyle(fontSize: 10.5, color: Colors.white70),
+                        style: TextStyle(fontSize: 11.6, color: Colors.white70),
                       ),
                       const SizedBox(height: 2),
                       Text(
@@ -357,7 +357,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                       child: Text(
                         _formatCtx(ctx),
                         style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: 11.6,
                           fontWeight: FontWeight.w700,
                           color: tokens.accent,
                         ),
@@ -370,12 +370,12 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                   modelName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+                  style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
                 ),
                 const SizedBox(height: 5),
                 Text(
                   '输入 ¥$inPrice | 缓存命中 ¥$cachePrice | 输出 ¥$outPrice /百万Token',
-                  style: TextStyle(fontSize: 11.2, color: tokens.secondaryText),
+                  style: TextStyle(fontSize: 12.2, color: tokens.secondaryText),
                 ),
               ],
             ),
@@ -455,7 +455,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
             children: [
               Text(
                 '余额 ¥${balAfter.toStringAsFixed(4)}',
-                style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+                style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
               ),
               if (isUsage)
                 Container(
@@ -472,7 +472,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                   child: Text(
                     cacheHit ? '⚡ 缓存命中 $cachedTok tok' : '未命中缓存',
                     style: TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 11.6,
                       fontWeight: FontWeight.w600,
                       color: cacheHit
                           ? const Color(0xFF10B981)
@@ -486,7 +486,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
             const SizedBox(height: 3),
             Text(
               '输入 $promptTok (缓存 $cachedTok) | 输出 $compTok Token',
-              style: TextStyle(fontSize: 11, color: tokens.secondaryText),
+              style: TextStyle(fontSize: 12.2, color: tokens.secondaryText),
             ),
           ],
         ],
@@ -624,7 +624,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                                     '当前模式：${_channelMode == 'official' ? '官方自带模型（钱包按量计费）' : '自填 API 密钥通道'}\n'
                                     '连续长对话尽量保持静态世界书与人设稳定，可高频触发 KV-Cache 命中折扣，大幅节省 Token 消耗。',
                                     style: TextStyle(
-                                      fontSize: 11.8,
+                                      fontSize: 12.6,
                                       height: 1.5,
                                       color: tokens.secondaryText,
                                     ),

@@ -688,7 +688,7 @@ class _DesktopCommandPaletteDialogState
                       Text(
                         '$count',
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12.0,
                           fontWeight: FontWeight.w600,
                           color: isSelected
                               ? widget.accentColor
@@ -881,8 +881,8 @@ class _DesktopCommandPaletteDialogState
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: widget.secondaryTextColor
-                                  .withValues(alpha: 0.78),
-                              fontSize: 11.5,
+                                  .withValues(alpha: 0.82),
+                              fontSize: 12.4,
                             ),
                           ),
                         ],
@@ -910,7 +910,7 @@ class _DesktopCommandPaletteDialogState
                           entry.badge!,
                           style: TextStyle(
                             color: itemAccent,
-                            fontSize: 10.5,
+                            fontSize: 11.6,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -964,8 +964,8 @@ class _DesktopCommandPaletteDialogState
           Text(
             '↑↓ 选择 · Enter 确认 · Esc 关闭',
             style: TextStyle(
-              color: widget.secondaryTextColor.withValues(alpha: 0.82),
-              fontSize: 11.5,
+              color: widget.secondaryTextColor.withValues(alpha: 0.85),
+              fontSize: 12.2,
               fontWeight: FontWeight.w500,
               letterSpacing: 0.2,
             ),
@@ -974,8 +974,8 @@ class _DesktopCommandPaletteDialogState
           Text(
             '共 ${_filteredEntries.length} 项',
             style: TextStyle(
-              color: widget.secondaryTextColor.withValues(alpha: 0.68),
-              fontSize: 11.5,
+              color: widget.secondaryTextColor.withValues(alpha: 0.75),
+              fontSize: 12.2,
             ),
           ),
         ],
@@ -1035,7 +1035,7 @@ class _ShortcutKeycap extends StatelessWidget {
         label,
         style: TextStyle(
           color: textColor,
-          fontSize: 11,
+          fontSize: 11.8,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.2,
         ),

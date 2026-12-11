@@ -342,7 +342,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                                                 softWrap: false,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
-                                                  fontSize: 11,
+                                                  fontSize: 12.2,
                                                   color: tokens.secondaryText,
                                                 ),
                                               ),
@@ -950,7 +950,7 @@ class _NavItem extends StatelessWidget {
               softWrap: false,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 12.2,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                 color: color,
               ),
@@ -1120,7 +1120,7 @@ class _CharacterPortraitCard extends StatelessWidget {
                                     softWrap: false,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
-                                      fontSize: 11,
+                                      fontSize: 12.2,
                                       color: Colors.white,
                                       fontWeight: FontWeight.w500,
                                     ),
@@ -1153,7 +1153,7 @@ class _CharacterPortraitCard extends StatelessWidget {
                               softWrap: false,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                fontSize: 10.5,
+                                fontSize: 11.6,
                                 color: Colors.white,
                                 fontWeight: FontWeight.w700,
                               ),
@@ -1182,7 +1182,7 @@ class _CharacterPortraitCard extends StatelessWidget {
                               softWrap: false,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                fontSize: 11,
+                                fontSize: 12.2,
                                 color: Colors.white70,
                               ),
                             ),

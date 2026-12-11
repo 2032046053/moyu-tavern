@@ -575,7 +575,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                             child: Text(
                               badgeLabel,
                               style: const TextStyle(
-                                fontSize: 11,
+                                fontSize: 12.2,
                                 fontWeight: FontWeight.w700,
                                 color: Colors.white,
                               ),
@@ -599,7 +599,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                               child: Text(
                                 _portraitMeta.moc3VersionLabel,
                                 style: const TextStyle(
-                                  fontSize: 10.5,
+                                  fontSize: 11.6,
                                   fontWeight: FontWeight.w700,
                                   color: Colors.white,
                                 ),
@@ -725,7 +725,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                                             ? 'MP4'
                                             : '动态',
                                         style: const TextStyle(
-                                          fontSize: 8.5,
+                                          fontSize: 10.5,
                                           fontWeight: FontWeight.w800,
                                           color: Colors.white,
                                         ),
@@ -747,7 +747,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                                       overflow: TextOverflow.ellipsis,
                                       textAlign: TextAlign.center,
                                       style: const TextStyle(
-                                        fontSize: 10,
+                                        fontSize: 11.6,
                                         color: Colors.white,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -906,7 +906,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                                           ? '已联动 ${wideType.labelFor(format: PortraitMediaTypeExt.inferFormatFromUrl(resolvedWide))}'
                                           : '已联动 16:9 横版',
                                       style: const TextStyle(
-                                        fontSize: 9.5,
+                                        fontSize: 11.0,
                                         fontWeight: FontWeight.w800,
                                         color: Colors.white,
                                       ),
@@ -920,7 +920,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                                   ? '桌面端左侧将保持正常 9:16 竖版立绘，背后整屏大背景自动无缝切换为下方横版立绘。'
                                   : '可额外上传一张 16:9 横版动态 MP4 / WebP / 高清图：左侧/手机播竖版，桌面大背景自动切横版！',
                               style: TextStyle(
-                                fontSize: 11.2,
+                                fontSize: 12.2,
                                 height: 1.38,
                                 color: tokens.secondaryText,
                               ),
@@ -981,7 +981,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
-                                        fontSize: 11.8,
+                                        fontSize: 12.6,
                                         fontWeight: FontWeight.w700,
                                       ),
                                     ),
@@ -1155,7 +1155,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                             Text(
                               '提示：$warn',
                               style: const TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.6,
                                 color: Colors.orangeAccent,
                               ),
                             ),
@@ -1244,7 +1244,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                                 return ActionChip(
                                   label: Text(
                                     '动作: $m',
-                                    style: const TextStyle(fontSize: 11),
+                                    style: const TextStyle(fontSize: 12.2),
                                   ),
                                   visualDensity: VisualDensity.compact,
                                   onPressed: () =>
@@ -1262,7 +1262,7 @@ class _PortraitImportSheetState extends State<_PortraitImportSheet> {
                                 return ActionChip(
                                   label: Text(
                                     '表情: $exp',
-                                    style: const TextStyle(fontSize: 11),
+                                    style: const TextStyle(fontSize: 12.2),
                                   ),
                                   visualDensity: VisualDensity.compact,
                                   onPressed: () =>
@@ -1336,7 +1336,7 @@ class _InfoPill extends StatelessWidget {
       child: Text(
         text,
         style: TextStyle(
-          fontSize: 11,
+          fontSize: 12.2,
           fontWeight: FontWeight.w600,
           color: tokens.primaryText,
         ),

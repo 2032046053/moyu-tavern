@@ -220,7 +220,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   softWrap: false,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12.2,
                                     color: session.isGenerating
                                         ? activeChar.accentColor
                                         : tokens.secondaryText,
@@ -274,7 +274,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                       softWrap: false,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        fontSize: 10.5,
+                                        fontSize: 11.6,
                                         fontWeight: FontWeight.w600,
                                         color: tokens.primaryText,
                                       ),

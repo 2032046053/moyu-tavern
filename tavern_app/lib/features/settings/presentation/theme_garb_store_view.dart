@@ -190,7 +190,7 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
-                                              fontSize: 10,
+                                              fontSize: 11.4,
                                               fontWeight: FontWeight.w600,
                                               color: Colors.white,
                                             ),
@@ -327,7 +327,7 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
                                           maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            fontSize: 11.5,
+                                            fontSize: 12.6,
                                             color: previewTokens.secondaryText,
                                           ),
                                         ),
@@ -844,7 +844,7 @@ class _GarbSkinCardState extends State<_GarbSkinCard> {
                               Text(
                                 '试穿',
                                 style: TextStyle(
-                                  fontSize: 9.8,
+                                  fontSize: 11.4,
                                   fontWeight: FontWeight.w600,
                                   color: Colors.white,
                                 ),
@@ -878,7 +878,7 @@ class _GarbSkinCardState extends State<_GarbSkinCard> {
                                 child: Text(
                                   dynamicBannerLabel,
                                   style: const TextStyle(
-                                    fontSize: 10,
+                                    fontSize: 11.4,
                                     fontWeight: FontWeight.w700,
                                     color: Colors.white,
                                   ),
@@ -898,7 +898,7 @@ class _GarbSkinCardState extends State<_GarbSkinCard> {
                                 child: const Text(
                                   '1080P',
                                   style: TextStyle(
-                                    fontSize: 9.8,
+                                    fontSize: 11.2,
                                     fontWeight: FontWeight.w800,
                                     color: Colors.white,
                                     letterSpacing: 0.2,
@@ -923,7 +923,7 @@ class _GarbSkinCardState extends State<_GarbSkinCard> {
                               child: Text(
                                 preset.effectBadgeLabel,
                                 style: const TextStyle(
-                                  fontSize: 10,
+                                  fontSize: 11.4,
                                   fontWeight: FontWeight.w600,
                                   color: Colors.white,
                                 ),
@@ -1206,7 +1206,7 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
                   Text(
                     '特效：',
                     style: TextStyle(
-                      fontSize: 11.2,
+                      fontSize: 12.4,
                       fontWeight: FontWeight.w500,
                       color: tokens.secondaryText,
                     ),
@@ -1294,7 +1294,7 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 10.6,
+                        fontSize: 12.2,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -1351,7 +1351,7 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
                 Text(
                   '特效：',
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 12.2,
                     fontWeight: FontWeight.w600,
                     color: tokens.secondaryText,
                   ),
@@ -1419,7 +1419,7 @@ class _MiniControlChip extends StatelessWidget {
           maxLines: 1,
           softWrap: false,
           style: TextStyle(
-            fontSize: 10.8,
+            fontSize: 12.0,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             color: selected ? accent : tokens.secondaryText,
           ),
@@ -1530,7 +1530,7 @@ class _BgEntryTile extends StatelessWidget {
               softWrap: false,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.6,
                 fontWeight: FontWeight.w700,
                 color: tokens.primaryText,
               ),
@@ -1542,7 +1542,7 @@ class _BgEntryTile extends StatelessWidget {
               softWrap: false,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 10,
+                fontSize: 11.4,
                 color: hasImg ? accent : tokens.secondaryText,
               ),
             ),
@@ -1644,7 +1644,7 @@ class _DesktopBgCompactPillState extends State<_DesktopBgCompactPill> {
               Text(
                 widget.label,
                 style: TextStyle(
-                  fontSize: 11.6,
+                  fontSize: 12.8,
                   fontWeight: FontWeight.w600,
                   color: tokens.primaryText,
                 ),
@@ -1653,7 +1653,7 @@ class _DesktopBgCompactPillState extends State<_DesktopBgCompactPill> {
               Text(
                 widget.subtitle,
                 style: TextStyle(
-                  fontSize: 10.4,
+                  fontSize: 11.6,
                   fontWeight: FontWeight.w400,
                   color: hasImg ? widget.accent : tokens.secondaryText,
                 ),

@@ -549,8 +549,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                     const SizedBox(width: 4.5),
                                     Text(
                                       _stageVideoMuted ? '静音' : '原声',
-                                      style: const TextStyle(
-                                        fontSize: 11.2,
+                                      style: TextStyle(
+                                        fontSize: isWideWeb ? 12.4 : 11.2,
                                         color: Colors.white,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -599,7 +599,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                     const Text(
                                       '下载客户端',
                                       style: TextStyle(
-                                        fontSize: 11.2,
+                                        fontSize: 12.2,
                                         color: Colors.white,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -650,8 +650,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                 const SizedBox(width: 4.5),
                                 Text(
                                   '特效:${prefs.effectLevel.label}',
-                                  style: const TextStyle(
-                                    fontSize: 11,
+                                  style: TextStyle(
+                                    fontSize: isWideWeb ? 12.4 : 11.0,
                                     color: Colors.white,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -718,8 +718,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                       maxLines: 1,
                                       softWrap: false,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 11.2,
+                                      style: TextStyle(
+                                        fontSize: isWideWeb ? 12.4 : 11.2,
                                         color: Colors.white,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -853,7 +853,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                         child: const Text(
                                           'MOYU TAVERN',
                                           style: TextStyle(
-                                            fontSize: 9.5,
+                                            fontSize: 11.0,
                                             fontWeight: FontWeight.w800,
                                             color: Colors.white,
                                             letterSpacing: 1.0,
@@ -941,7 +941,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                     Text(
                                       '${scene.tag} · ${scene.roleTitle}',
                                       style: const TextStyle(
-                                        fontSize: 11.5,
+                                        fontSize: 12.6,
                                         fontWeight: FontWeight.w700,
                                         color: Colors.white,
                                       ),
@@ -2017,7 +2017,7 @@ class _FloatingQuoteBubble extends StatelessWidget {
                         child: Text(
                           scene.tag,
                           style: TextStyle(
-                            fontSize: 9.5,
+                            fontSize: 11.0,
                             fontWeight: FontWeight.w700,
                             color: scene.secondaryColor,
                           ),
@@ -2196,7 +2196,7 @@ class _DesktopSceneThumbState extends State<_DesktopSceneThumb> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 11.2,
+                        fontSize: 12.2,
                         fontWeight: FontWeight.w800,
                         color: Colors.white,
                       ),
@@ -2206,7 +2206,7 @@ class _DesktopSceneThumbState extends State<_DesktopSceneThumb> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 9.5,
+                        fontSize: 11.0,
                         color: widget.active
                             ? s.secondaryColor
                             : Colors.white.withOpacityCompat(0.74),
@@ -2583,7 +2583,7 @@ class _GenderChoiceTile extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 9.8,
+                      fontSize: 11.0,
                       color: selected ? accent : const Color(0xFF9AA3BE),
                     ),
                   ),

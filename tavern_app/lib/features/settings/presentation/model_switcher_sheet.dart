@@ -332,7 +332,7 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.6,
                                 color: tokens.accent,
                               ),
                             ),
@@ -410,7 +410,7 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                             Text(
                               '余额 ¥${_walletBalance.toStringAsFixed(2)}',
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.6,
                                 color: tokens.secondaryText,
                               ),
                             ),
@@ -428,7 +428,7 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                               },
                               child: const Text(
                                 '去充值 / 兑换券',
-                                style: TextStyle(fontSize: 11.5),
+                                style: TextStyle(fontSize: 12.6),
                               ),
                             ),
                           ],
@@ -459,7 +459,7 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                               label: Text(
                                 '${gm.model} · 全局兜底',
                                 style: TextStyle(
-                                  fontSize: 11.5,
+                                  fontSize: 12.6,
                                   fontWeight: gm.isActive
                                       ? FontWeight.w700
                                       : FontWeight.w500,
@@ -482,7 +482,7 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                               label: Text(
                                 '$dName (¥$inP/M)',
                                 style: TextStyle(
-                                  fontSize: 11.5,
+                                  fontSize: 12.6,
                                   fontWeight: isSelected
                                       ? FontWeight.w700
                                       : FontWeight.w500,
@@ -570,7 +570,7 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12.2,
                               color: tokens.secondaryText,
                             ),
                           ),
@@ -586,7 +586,7 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                             child: Text(
                               item.contextBadge,
                               style: TextStyle(
-                                fontSize: 11,
+                                fontSize: 12.2,
                                 fontWeight: FontWeight.w700,
                                 color: tokens.accent,
                               ),
@@ -682,7 +682,7 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                           child: Text(
                             m.contextBadge,
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12.2,
                               fontWeight: FontWeight.w700,
                               color: tokens.accent,
                             ),

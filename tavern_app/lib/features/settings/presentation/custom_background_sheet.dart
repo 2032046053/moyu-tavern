@@ -367,7 +367,7 @@ class _CustomBackgroundSheetState
                 Text(
                   '均支持循环动态 WebP / GIF / MP4 / WebM 与真 Live2D（.moc3）模型',
                   style: TextStyle(
-                    fontSize: 11.2,
+                    fontSize: 12.2,
                     color: tokens.secondaryText,
                   ),
                 ),
@@ -461,7 +461,7 @@ class _CustomBackgroundSheetState
                               child: Text(
                                 currentBadge,
                                 style: const TextStyle(
-                                  fontSize: 10.5,
+                                  fontSize: 11.6,
                                   fontWeight: FontWeight.w700,
                                   color: Colors.white,
                                 ),
@@ -491,7 +491,7 @@ class _CustomBackgroundSheetState
                                   child: Text(
                                     '实时效果预览 · ${_scopeTitle(_scope)}',
                                     style: TextStyle(
-                                      fontSize: 11.5,
+                                      fontSize: 12.6,
                                       fontWeight: FontWeight.w600,
                                       color: tokens.primaryText,
                                     ),
@@ -758,7 +758,7 @@ class _CustomBackgroundSheetState
                                         ? '2K MP4'
                                         : (itemType.isDynamic ? '动态' : '2K'),
                                     style: const TextStyle(
-                                      fontSize: 9,
+                                      fontSize: 11.0,
                                       fontWeight: FontWeight.w800,
                                       color: Colors.white,
                                     ),
@@ -781,7 +781,7 @@ class _CustomBackgroundSheetState
                                     overflow: TextOverflow.ellipsis,
                                     textAlign: TextAlign.center,
                                     style: const TextStyle(
-                                      fontSize: 10.5,
+                                      fontSize: 11.6,
                                       color: Colors.white,
                                       fontWeight: FontWeight.w600,
                                     ),
@@ -875,7 +875,7 @@ class _CustomBackgroundSheetState
                                           ? 'MP4'
                                           : '动态',
                                       style: const TextStyle(
-                                        fontSize: 9.2,
+                                        fontSize: 11.0,
                                         fontWeight: FontWeight.w800,
                                         color: Colors.white,
                                       ),
@@ -898,7 +898,7 @@ class _CustomBackgroundSheetState
                                     overflow: TextOverflow.ellipsis,
                                     textAlign: TextAlign.center,
                                     style: const TextStyle(
-                                      fontSize: 10.5,
+                                      fontSize: 11.6,
                                       color: Colors.white,
                                       fontWeight: FontWeight.w600,
                                     ),

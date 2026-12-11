@@ -17,6 +17,7 @@ import '../../auth/presentation/two_factor_sheet.dart';
 import '../../auth/presentation/user_profile_sheet.dart';
 import 'client_download_sheet.dart';
 import 'custom_background_sheet.dart';
+import 'font_picker_sheet.dart';
 import 'media_cache_tile.dart';
 
 /// 全局设置与外观偏好页面（对话与配音大模型密钥接口已独立至「模型与语音接口」抽屉）
@@ -158,7 +159,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                             child: const Text(
                               '安装',
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.6,
                                 fontWeight: FontWeight.w700,
                                 color: Colors.white,
                               ),
@@ -249,7 +250,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                             child: const Text(
                               '安装',
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.6,
                                 fontWeight: FontWeight.w700,
                                 color: Colors.white,
                               ),
@@ -396,14 +397,14 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                 '对话大模型：$activeModelLabel（已启用 $llmEnabled / $llmTotal 个）',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11.8, color: tokens.secondaryText),
+                style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
               ),
               const SizedBox(height: 3),
               Text(
                 '配音大模型：${voiceState.activeEngineDisplayName}（个人已启用 $ttsEnabled / $ttsTotal 个）',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11.8, color: tokens.secondaryText),
+                style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
               ),
             ],
           ),
@@ -642,7 +643,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
-                                          fontSize: 9.5,
+                                          fontSize: 11.0,
                                           color: tokens.accent,
                                           fontWeight: FontWeight.w700,
                                         ),
@@ -655,7 +656,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 10.8,
+                                      fontSize: 11.6,
                                       color: tokens.secondaryText,
                                     ),
                                   ),
@@ -703,7 +704,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                   Text(
                     preset.effectBadgeLabel,
                     style: TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 11.6,
                       color: tokens.accent,
                       fontWeight: FontWeight.w600,
                     ),
@@ -767,7 +768,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
         const SizedBox(height: 4),
         Text(
           'Android 手机端可动态切换桌面 App 图标（部分系统需返回桌面等待 1~3 秒刷新）；网页端同步切换标签页图标',
-          style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+          style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
         ),
         const SizedBox(height: 10),
         Row(
@@ -833,7 +834,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                               Text(
                                 selected ? '使用中 ✓' : '点击切换',
                                 style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12.2,
                                   fontWeight: selected
                                       ? FontWeight.w700
                                       : FontWeight.w400,
@@ -915,12 +916,28 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           onSelectionChanged: (s) => prefsNotifier.setReadingMode(s.first),
         ),
         const SizedBox(height: 16),
+        Text(
+          '阅读与界面字体（${TavernFontPreset.values.length} 款精选）',
+          style: TextStyle(
+            fontSize: 13.8,
+            fontWeight: FontWeight.w700,
+            color: tokens.primaryText,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Windows 桌面端、Android APP 与网页端均可自由切换，云端艺术字体首次选择自动缓存',
+          style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+        ),
+        const SizedBox(height: 10),
+        const TavernFontInlineSelector(),
+        const SizedBox(height: 16),
         _SettingSlider(
           label: '默认正文字号',
           valueLabel: prefs.fontSize.toStringAsFixed(1),
           value: prefs.fontSize,
           min: 13.0,
-          max: 21.0,
+          max: 22.0,
           accent: tokens.accent,
           onChanged: prefsNotifier.setFontSize,
         ),
@@ -1010,7 +1027,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           ),
           subtitle: Text(
             '赋予静态立绘与 1080P 壁纸柔和呼吸感（动态 WebP/MP4/Live2D 自动跳过）',
-            style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+            style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
           ),
           value: prefs.portraitBreathing,
           onChanged: prefsNotifier.setPortraitBreathing,
@@ -1069,7 +1086,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           ),
           subtitle: Text(
             '开启后角色每次回复结束自动结合动作情绪开口演播',
-            style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+            style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
           ),
           value: voiceState.autoSpeakReplies,
           onChanged: voiceCtrl.setAutoSpeakReplies,

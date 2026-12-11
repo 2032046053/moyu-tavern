@@ -563,17 +563,22 @@ class _QuickSymbolChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final isDesktop = MediaQuery.sizeOf(context).width >= 960;
     return GestureDetector(
       onTap: onTap,
       child: GlassSurface(
         blur: 10,
         borderRadius: BorderRadius.circular(999),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+        padding: EdgeInsets.symmetric(
+          horizontal: isDesktop ? 12 : 11,
+          vertical: isDesktop ? 5.5 : 5,
+        ),
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 12,
-            color: tokens.primaryText.withOpacityCompat(0.9),
+            fontSize: isDesktop ? 12.6 : 12.0,
+            fontWeight: FontWeight.w500,
+            color: tokens.primaryText.withOpacityCompat(0.92),
           ),
         ),
       ),

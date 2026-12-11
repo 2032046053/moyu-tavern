@@ -432,7 +432,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                 padding: EdgeInsets.symmetric(horizontal: 10),
                                 child: Text(
                                   '或手动粘贴 JSON 文本',
-                                  style: TextStyle(fontSize: 11.5),
+                                  style: TextStyle(fontSize: 12.6),
                                 ),
                               ),
                               Expanded(child: Divider()),
@@ -674,7 +674,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                   ? 'MP4'
                                   : '动态',
                               style: const TextStyle(
-                                fontSize: 8.5,
+                                fontSize: 10.5,
                                 fontWeight: FontWeight.w800,
                                 color: Colors.white,
                               ),
@@ -696,7 +696,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
-                              fontSize: 10,
+                              fontSize: 11.6,
                               color: Colors.white,
                               fontWeight: FontWeight.w600,
                             ),
@@ -908,7 +908,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                             visualDensity: VisualDensity.compact,
                             label: Text(
                               '动作 $m',
-                              style: const TextStyle(fontSize: 11),
+                              style: const TextStyle(fontSize: 12.2),
                             ),
                             onPressed: () =>
                                 _live2dPreviewCtrl.triggerMotion(m),
@@ -918,7 +918,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                             visualDensity: VisualDensity.compact,
                             label: Text(
                               '表情 $e',
-                              style: const TextStyle(fontSize: 11),
+                              style: const TextStyle(fontSize: 12.2),
                             ),
                             onPressed: () =>
                                 _live2dPreviewCtrl.setExpression(e),
@@ -932,7 +932,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                       child: Text(
                         '提示：$warn',
                         style: const TextStyle(
-                          fontSize: 11.2,
+                          fontSize: 12.2,
                           color: Colors.orangeAccent,
                         ),
                       ),
@@ -998,7 +998,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                       Text(
                         palette.name,
                         style: const TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.6,
                           color: Colors.white,
                           fontWeight: FontWeight.w500,
                         ),
@@ -1222,7 +1222,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                 selectedColor:
                     _selectedPalette.accentColor.withOpacityCompat(0.28),
                 labelStyle: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12.6,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   color: selected ? tokens.primaryText : tokens.secondaryText,
                 ),
@@ -1329,7 +1329,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
             subtitle: Text(
               '在每轮回复底部展示时间、地点、心境与好感度进度条',
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.6,
                 color: tokens.secondaryText,
               ),
             ),
@@ -1509,7 +1509,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                   ? '好感 ${_initialAffinity.round()}'
                                   : '纯剧情',
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.6,
                                 fontWeight: FontWeight.w700,
                                 color: _selectedPalette.accentColor,
                               ),
@@ -1745,7 +1745,7 @@ class _LivePosterPreview extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12.2,
                       color: palette.accentColor,
                       fontWeight: FontWeight.w600,
                     ),
@@ -1766,7 +1766,7 @@ class _LivePosterPreview extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 11.6,
                         color: Colors.white,
                         fontWeight: FontWeight.w700,
                       ),
@@ -1987,7 +1987,7 @@ class _MiniInsertButton extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 11,
+            fontSize: 12.2,
             color: tokens.primaryText,
             fontWeight: FontWeight.w500,
           ),

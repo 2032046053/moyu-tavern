@@ -18,6 +18,7 @@ from .api.auth_routes import router as auth_router
 from .api.android_update_routes import router as android_update_router
 from .api.character_routes import router as character_router
 from .api.chat_routes import router as chat_router
+from .api.font_routes import router as font_router
 from .api.portrait_routes import router as portrait_router
 from .api.preset_routes import router as preset_router
 from .api.tts_routes import router as tts_router
@@ -67,6 +68,7 @@ class _SafeGZipMiddleware:
         if (
             path.startswith("/api/tasks/")
             or path.startswith("/api/tts/audio/")
+            or path.startswith("/api/fonts/")
             or path.startswith("/uploads/")
             or path.startswith("/official-media/")
             or path.startswith("/admin/themes/")
@@ -325,6 +327,8 @@ def create_app() -> FastAPI:
     mimetypes.add_type("application/json", ".json")
     mimetypes.add_type("audio/mpeg", ".mp3")
     mimetypes.add_type("audio/wav", ".wav")
+    mimetypes.add_type("font/ttf", ".ttf")
+    mimetypes.add_type("font/otf", ".otf")
 
     settings = get_settings()
     app = FastAPI(
@@ -375,6 +379,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(android_update_router)
     app.include_router(character_router)
+    app.include_router(font_router)
     app.include_router(portrait_router)
     app.include_router(worldbook_router)
     app.include_router(chat_router)

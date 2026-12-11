@@ -225,7 +225,7 @@ class _TwoFactorSettingsSheetState
                       child: Text(
                         enabled ? '已开启' : '未开启',
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12.2,
                           fontWeight: FontWeight.w700,
                           color: enabled
                               ? const Color(0xFF10B981)
@@ -304,7 +304,7 @@ class _TwoFactorSettingsSheetState
                         Text(
                           '若手机丢失或换机，可用其中任意一组替代动态码登录，每组仅可使用一次。',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.6,
                             color: tokens.secondaryText,
                           ),
                         ),

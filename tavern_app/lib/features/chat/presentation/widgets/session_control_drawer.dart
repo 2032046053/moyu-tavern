@@ -17,6 +17,7 @@ import '../../../characters/domain/portrait_media.dart';
 import '../../../characters/presentation/widgets/portrait_import_sheet.dart';
 import '../../../presets/presentation/preset_controller.dart';
 import '../../../settings/presentation/custom_background_sheet.dart';
+import '../../../settings/presentation/font_picker_sheet.dart';
 import '../../../settings/presentation/model_switcher_sheet.dart';
 import '../../../worldbook/domain/worldbook_package.dart';
 import '../../../worldbook/presentation/worldbook_controller.dart';
@@ -327,7 +328,7 @@ class SessionControlDrawer extends ConsumerWidget {
                                     child: ChoiceChip(
                                       label: Text(
                                         m.label,
-                                        style: const TextStyle(fontSize: 11.5),
+                                        style: const TextStyle(fontSize: 12.6),
                                       ),
                                       selected: defaultMode == m,
                                       visualDensity: VisualDensity.compact,
@@ -391,7 +392,7 @@ class SessionControlDrawer extends ConsumerWidget {
                               subtitle: Text(
                                 '${book.isPrivate ? "个人导入" : "书库领取"} | 静态常驻 ${book.constantCount} 条 | 动态触发 ${book.selectiveCount} 条',
                                 style: TextStyle(
-                                  fontSize: 11.5,
+                                  fontSize: 12.6,
                                   color: tokens.secondaryText,
                                 ),
                               ),
@@ -681,7 +682,7 @@ class SessionControlDrawer extends ConsumerWidget {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        fontSize: 11,
+                                        fontSize: 12.2,
                                         color: tokens.secondaryText,
                                       ),
                                     ),
@@ -708,7 +709,7 @@ class SessionControlDrawer extends ConsumerWidget {
                               child: Text(
                                 '回复完自动朗读台词',
                                 style: TextStyle(
-                                  fontSize: 11.8,
+                                  fontSize: 12.6,
                                   fontWeight: FontWeight.w600,
                                   color: tokens.secondaryText,
                                 ),
@@ -770,7 +771,7 @@ class SessionControlDrawer extends ConsumerWidget {
                             Text(
                               '自定义聊天背景',
                               style: TextStyle(
-                                fontSize: 13.2,
+                                fontSize: 13.8,
                                 fontWeight: FontWeight.w600,
                                 color: tokens.primaryText,
                               ),
@@ -782,7 +783,7 @@ class SessionControlDrawer extends ConsumerWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 11,
+                                fontSize: 12.2,
                                 color: tokens.secondaryText,
                               ),
                             ),
@@ -859,7 +860,7 @@ class SessionControlDrawer extends ConsumerWidget {
                               Text(
                                 '导入动态立绘 / Live2D',
                                 style: TextStyle(
-                                  fontSize: 13.2,
+                                  fontSize: 13.8,
                                   fontWeight: FontWeight.w600,
                                   color: tokens.primaryText,
                                 ),
@@ -871,7 +872,7 @@ class SessionControlDrawer extends ConsumerWidget {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12.2,
                                   color: tokens.secondaryText,
                                 ),
                               ),
@@ -901,7 +902,12 @@ class SessionControlDrawer extends ConsumerWidget {
                 ),
               ],
 
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
+
+              // 2.8 三端统一阅读与界面字体快切（内置常用款 + 一键打开完整 10 款字体工坊）
+              TavernFontQuickSection(accentColor: character.accentColor),
+
+              const SizedBox(height: 14),
 
               // 3. 细节微调滑块
               _SliderRow(
@@ -909,7 +915,7 @@ class SessionControlDrawer extends ConsumerWidget {
                 valueText: prefs.fontSize.toStringAsFixed(1),
                 value: prefs.fontSize,
                 min: 13.0,
-                max: 21.0,
+                max: 22.0,
                 accentColor: character.accentColor,
                 onChanged: prefsNotifier.setFontSize,
               ),
@@ -939,7 +945,7 @@ class SessionControlDrawer extends ConsumerWidget {
                     Text(
                       '氛围特效',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -955,7 +961,7 @@ class SessionControlDrawer extends ConsumerWidget {
                             label: Text(
                               lv.label,
                               style: TextStyle(
-                                fontSize: 11,
+                                fontSize: 12,
                                 fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
                                 color: sel ? Colors.white : tokens.primaryText,
                               ),
@@ -979,7 +985,7 @@ class SessionControlDrawer extends ConsumerWidget {
                   title: Text(
                     '静态立绘 2.5D 微呼吸',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.2,
                       color: tokens.primaryText,
                     ),
                   ),
@@ -1031,7 +1037,7 @@ class SessionControlDrawer extends ConsumerWidget {
                   Text(
                     '${_formatTokenCount(session.contextTokensUsed)} / ${_formatTokenCount(session.contextTokensLimit)}',
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                       color: tokens.secondaryText,
                     ),
@@ -1049,7 +1055,7 @@ class SessionControlDrawer extends ConsumerWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12.2,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -1070,7 +1076,7 @@ class SessionControlDrawer extends ConsumerWidget {
                     ),
                     child: const Text(
                       '切换模型',
-                      style: TextStyle(fontSize: 11.5),
+                      style: TextStyle(fontSize: 12.5),
                     ),
                   ),
                 ],
@@ -1100,7 +1106,7 @@ class SessionControlDrawer extends ConsumerWidget {
                           ? '自动(${_formatTokenCount(session.modelContextLimit)})'
                           : item.label,
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight:
                             selected ? FontWeight.w700 : FontWeight.w400,
                         color: selected
@@ -1142,7 +1148,7 @@ class SessionControlDrawer extends ConsumerWidget {
                     icon: const Icon(Icons.tune_rounded, size: 14),
                     label: const Text(
                       '编排与参数',
-                      style: TextStyle(fontSize: 11.5),
+                      style: TextStyle(fontSize: 12.6),
                     ),
                   ),
                 ],
@@ -1160,7 +1166,7 @@ class SessionControlDrawer extends ConsumerWidget {
                         label: Text(
                           p.name,
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.6,
                             fontWeight:
                                 selected ? FontWeight.w700 : FontWeight.w400,
                             color: selected
@@ -1215,7 +1221,7 @@ class SessionControlDrawer extends ConsumerWidget {
                     child: Text(
                       '${session.boundWorldbooks.length} 本',
                       style: TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 11.6,
                         fontWeight: FontWeight.w700,
                         color: character.accentColor,
                       ),
@@ -1276,7 +1282,7 @@ class SessionControlDrawer extends ConsumerWidget {
                               '静态区常驻 ${session.totalStaticEntries} 条',
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.6,
                                 fontWeight: FontWeight.w600,
                                 color: tokens.primaryText,
                               ),
@@ -1302,7 +1308,7 @@ class SessionControlDrawer extends ConsumerWidget {
                               '动态按需 ${session.totalDynamicEntries} 条',
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.6,
                                 fontWeight: FontWeight.w600,
                                 color: tokens.primaryText,
                               ),
@@ -1333,7 +1339,7 @@ class SessionControlDrawer extends ConsumerWidget {
                 subtitle: Text(
                   '静态区常驻 | 角色卡内嵌设定',
                   style: TextStyle(
-                    fontSize: 11.2,
+                    fontSize: 12.2,
                     color: tokens.secondaryText,
                   ),
                 ),
@@ -1476,7 +1482,7 @@ class _BoundWorldbookCard extends StatelessWidget {
                     Text(
                       '静态常驻 ${item.effectiveStaticCount} 条 | 动态触发 ${item.effectiveDynamicCount} 条',
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12.2,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -1510,7 +1516,7 @@ class _BoundWorldbookCard extends StatelessWidget {
                 label: Text(
                   mode.label,
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 12.2,
                     fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
                     color: selected ? tokens.primaryText : tokens.secondaryText,
                   ),
@@ -1544,10 +1550,10 @@ class _SectionTitle extends StatelessWidget {
     return Text(
       title,
       style: TextStyle(
-        fontSize: 13,
+        fontSize: 13.6,
         fontWeight: FontWeight.w600,
         color: tokens.secondaryText,
-        letterSpacing: 0.3,
+        letterSpacing: 0.25,
       ),
     );
   }
@@ -1582,12 +1588,12 @@ class _SliderRow extends StatelessWidget {
           children: [
             Text(
               label,
-              style: TextStyle(fontSize: 13, color: tokens.primaryText),
+              style: TextStyle(fontSize: 13.6, color: tokens.primaryText),
             ),
             Text(
               valueText,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 12.8,
                 color: tokens.secondaryText,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
@@ -1701,7 +1707,7 @@ class _Live2dStageControlCardState extends State<_Live2dStageControlCard> {
                     ? '加载异常'
                     : (status.isReady ? '已就绪' : '舞台运行中'),
                 style: TextStyle(
-                  fontSize: 11,
+                  fontSize: 12.2,
                   color: status.errorMessage != null
                       ? Colors.orangeAccent
                       : widget.character.accentColor,
@@ -1713,7 +1719,7 @@ class _Live2dStageControlCardState extends State<_Live2dStageControlCard> {
             const SizedBox(height: 5),
             Text(
               status.errorMessage!,
-              style: const TextStyle(fontSize: 11, color: Colors.orangeAccent),
+              style: const TextStyle(fontSize: 12.2, color: Colors.orangeAccent),
             ),
           ],
           const SizedBox(height: 8),
@@ -1725,7 +1731,7 @@ class _Live2dStageControlCardState extends State<_Live2dStageControlCard> {
                 visualDensity: VisualDensity.compact,
                 label: Text(
                   '动作 · $group',
-                  style: const TextStyle(fontSize: 11),
+                  style: const TextStyle(fontSize: 12.2),
                 ),
                 onPressed: () => widget.controller.triggerMotion(group),
               );
@@ -1741,7 +1747,7 @@ class _Live2dStageControlCardState extends State<_Live2dStageControlCard> {
                   visualDensity: VisualDensity.compact,
                   label: Text(
                     '表情 · $exp',
-                    style: const TextStyle(fontSize: 11),
+                    style: const TextStyle(fontSize: 12.2),
                   ),
                   onPressed: () => widget.controller.setExpression(exp),
                 );

@@ -9,6 +9,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../shared/widgets/theme_ambient_effects.dart';
 import '../layout/tavern_responsive.dart';
 import '../platform/app_icon_helper.dart';
+import 'tavern_font.dart';
+import 'tavern_font_loader.dart';
+
+export 'tavern_font.dart';
+export 'tavern_font_loader.dart';
 
 /// 可选应用图标样式（支持在设置中一键切换少女款 / 金发二次元帅哥款）
 enum AppIconStyle {
@@ -454,6 +459,7 @@ class UiPreferences {
   const UiPreferences({
     this.preset = TavernThemePreset.bilibiliSakura,
     this.readingMode = ReadingMode.immersive,
+    this.fontPreset = TavernFontPreset.systemDefault,
     this.fontSize = 15.5,
     this.lineHeight = 1.68,
     this.backdropDim = 0.48,
@@ -470,6 +476,7 @@ class UiPreferences {
 
   final TavernThemePreset preset;
   final ReadingMode readingMode;
+  final TavernFontPreset fontPreset;
   final double fontSize;
   final double lineHeight;
   final double backdropDim;
@@ -514,6 +521,7 @@ class UiPreferences {
   UiPreferences copyWith({
     TavernThemePreset? preset,
     ReadingMode? readingMode,
+    TavernFontPreset? fontPreset,
     double? fontSize,
     double? lineHeight,
     double? backdropDim,
@@ -533,6 +541,7 @@ class UiPreferences {
     return UiPreferences(
       preset: preset ?? this.preset,
       readingMode: readingMode ?? this.readingMode,
+      fontPreset: fontPreset ?? this.fontPreset,
       fontSize: fontSize ?? this.fontSize,
       lineHeight: lineHeight ?? this.lineHeight,
       backdropDim: backdropDim ?? this.backdropDim,
@@ -568,6 +577,9 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   static const _kEffectLevelKey = 'moyu_ui_effect_level';
   static const _kPortraitBreathingKey = 'moyu_ui_portrait_breathing';
   static const _kAppIconKey = 'moyu_app_icon_style';
+  static const _kFontPresetKey = 'moyu_ui_font_preset';
+  static const _kFontSizeKey = 'moyu_ui_font_size';
+  static const _kReadingModeKey = 'moyu_ui_reading_mode';
 
   bool _hydrated = false;
 
@@ -630,6 +642,19 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
         }
       }
       final savedBreathing = sp.getBool(_kPortraitBreathingKey);
+      final savedFontPreset =
+          TavernFontPresetMeta.fromStorageKey(sp.getString(_kFontPresetKey));
+      final savedFontSize = sp.getDouble(_kFontSizeKey);
+      final savedReadingModeName = sp.getString(_kReadingModeKey);
+      ReadingMode? savedReadingMode;
+      if (savedReadingModeName != null && savedReadingModeName.isNotEmpty) {
+        for (final rm in ReadingMode.values) {
+          if (rm.name == savedReadingModeName) {
+            savedReadingMode = rm;
+            break;
+          }
+        }
+      }
       final savedIconName = sp.getString(_kAppIconKey);
       AppIconStyle? savedIcon;
       if (savedIconName != null && savedIconName.isNotEmpty) {
@@ -682,6 +707,9 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
 
       state = state.copyWith(
         preset: savedPreset ?? state.preset,
+        readingMode: savedReadingMode ?? state.readingMode,
+        fontPreset: savedFontPreset,
+        fontSize: savedFontSize?.clamp(13.0, 22.0) ?? state.fontSize,
         backdropDim: savedDim?.clamp(0.15, 0.85) ?? state.backdropDim,
         glassBlur: savedBlur?.clamp(4.0, 28.0) ?? state.glassBlur,
         effectLevel: savedEffect ?? state.effectLevel,
@@ -706,6 +734,9 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
       );
       if (savedIcon != null && savedIcon != AppIconStyle.girl) {
         applyAppIcon(savedIcon.name, savedIcon.webFaviconUrl);
+      }
+      if (savedFontPreset.isCloudFont) {
+        ensureTavernFontLoaded(savedFontPreset);
       }
     } catch (_) {
       // 测试环境或受限 Web 环境下静默降级为内存态
@@ -779,11 +810,24 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
     }
   }
 
-  void setReadingMode(ReadingMode mode) =>
-      state = state.copyWith(readingMode: mode);
+  void setReadingMode(ReadingMode mode) {
+    state = state.copyWith(readingMode: mode);
+    _persistString(_kReadingModeKey, mode.name);
+  }
 
-  void setFontSize(double size) =>
-      state = state.copyWith(fontSize: size.clamp(13.0, 21.0));
+  void setFontPreset(TavernFontPreset fontPreset) {
+    state = state.copyWith(fontPreset: fontPreset);
+    _persistString(_kFontPresetKey, fontPreset.name);
+    if (fontPreset.isCloudFont) {
+      ensureTavernFontLoaded(fontPreset);
+    }
+  }
+
+  void setFontSize(double size) {
+    final clamped = size.clamp(13.0, 22.0);
+    state = state.copyWith(fontSize: clamped);
+    _persistDouble(_kFontSizeKey, clamped);
+  }
 
   void setBackdropDim(double dim) {
     final clamped = dim.clamp(0.15, 0.85);
@@ -1539,8 +1583,11 @@ const List<String> kWindowsFontFamilyFallback = <String>[
 
 TextTheme _buildDesktopRefinedTextTheme(
   TextTheme base,
-  TavernThemeTokens tokens,
-) {
+  TavernThemeTokens tokens, {
+  required String? primaryFamily,
+  required List<String> fallbackFamilies,
+  required bool refineWeightsForWindows,
+}) {
   TextStyle? tune(
     TextStyle? s, {
     FontWeight? weight,
@@ -1549,11 +1596,12 @@ TextTheme _buildDesktopRefinedTextTheme(
   }) {
     if (s == null) return null;
     return s.copyWith(
-      fontFamily: kWindowsPrimaryFontFamily,
-      fontFamilyFallback: kWindowsFontFamilyFallback,
-      fontWeight: weight ?? s.fontWeight,
-      height: height ?? s.height,
-      letterSpacing: letterSpacing ?? s.letterSpacing,
+      fontFamily: primaryFamily,
+      fontFamilyFallback: fallbackFamilies,
+      fontWeight: refineWeightsForWindows ? (weight ?? s.fontWeight) : s.fontWeight,
+      height: refineWeightsForWindows ? (height ?? s.height) : s.height,
+      letterSpacing:
+          refineWeightsForWindows ? (letterSpacing ?? s.letterSpacing) : s.letterSpacing,
     );
   }
 
@@ -1624,11 +1672,19 @@ TextTheme _buildDesktopRefinedTextTheme(
   );
 }
 
-ThemeData buildTavernTheme(TavernThemePreset preset) {
+ThemeData buildTavernTheme(
+  TavernThemePreset preset, {
+  TavernFontPreset fontPreset = TavernFontPreset.systemDefault,
+}) {
   final tokens = tokensForPreset(preset);
   final brightness = tokens.isDark ? Brightness.dark : Brightness.light;
   final isWindowsDesktop =
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+  final primaryFamily = fontPreset.resolvePrimaryFamily();
+  final fallbackFamilies = fontPreset.resolveFallbackFamilies();
+  final applyCustomTextTheme =
+      isWindowsDesktop || fontPreset != TavernFontPreset.systemDefault;
+
   final colorScheme = ColorScheme.fromSeed(
     seedColor: tokens.accent,
     brightness: brightness,
@@ -1637,19 +1693,30 @@ ThemeData buildTavernTheme(TavernThemePreset preset) {
     useMaterial3: true,
     brightness: brightness,
     colorScheme: colorScheme,
-    fontFamily: isWindowsDesktop ? kWindowsPrimaryFontFamily : null,
-    fontFamilyFallback:
-        isWindowsDesktop ? kWindowsFontFamilyFallback : null,
+    fontFamily: primaryFamily,
+    fontFamilyFallback: applyCustomTextTheme ? fallbackFamilies : null,
   );
 
   return baseTheme.copyWith(
     scaffoldBackgroundColor: tokens.scaffoldBg,
     splashFactory: InkSparkle.splashFactory,
-    textTheme: isWindowsDesktop
-        ? _buildDesktopRefinedTextTheme(baseTheme.textTheme, tokens)
+    textTheme: applyCustomTextTheme
+        ? _buildDesktopRefinedTextTheme(
+            baseTheme.textTheme,
+            tokens,
+            primaryFamily: primaryFamily,
+            fallbackFamilies: fallbackFamilies,
+            refineWeightsForWindows: isWindowsDesktop,
+          )
         : baseTheme.textTheme,
-    primaryTextTheme: isWindowsDesktop
-        ? _buildDesktopRefinedTextTheme(baseTheme.primaryTextTheme, tokens)
+    primaryTextTheme: applyCustomTextTheme
+        ? _buildDesktopRefinedTextTheme(
+            baseTheme.primaryTextTheme,
+            tokens,
+            primaryFamily: primaryFamily,
+            fallbackFamilies: fallbackFamilies,
+            refineWeightsForWindows: isWindowsDesktop,
+          )
         : baseTheme.primaryTextTheme,
     appBarTheme: AppBarTheme(
       backgroundColor: Colors.transparent,
@@ -1658,9 +1725,8 @@ ThemeData buildTavernTheme(TavernThemePreset preset) {
       centerTitle: false,
       foregroundColor: tokens.primaryText,
       titleTextStyle: TextStyle(
-        fontFamily: isWindowsDesktop ? kWindowsPrimaryFontFamily : null,
-        fontFamilyFallback:
-            isWindowsDesktop ? kWindowsFontFamilyFallback : null,
+        fontFamily: primaryFamily,
+        fontFamilyFallback: applyCustomTextTheme ? fallbackFamilies : null,
         fontSize: 16.5,
         fontWeight: FontWeight.w700,
         letterSpacing: 0.15,
@@ -1674,9 +1740,8 @@ ThemeData buildTavernTheme(TavernThemePreset preset) {
           ? const Color(0xEE1E2030)
           : const Color(0xEE2B2230),
       contentTextStyle: TextStyle(
-        fontFamily: isWindowsDesktop ? kWindowsPrimaryFontFamily : null,
-        fontFamilyFallback:
-            isWindowsDesktop ? kWindowsFontFamilyFallback : null,
+        fontFamily: primaryFamily,
+        fontFamilyFallback: applyCustomTextTheme ? fallbackFamilies : null,
         fontSize: 12.8,
         fontWeight: FontWeight.w500,
         color: Colors.white,

@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'package:flutter/material.dart';
+import '../../../../core/layout/tavern_responsive.dart';
 import '../../../../core/theme/tavern_theme.dart';
 
 /// 酒馆专属 RP 富文本排版渲染器
@@ -435,11 +436,15 @@ class _CollapsibleRpBlockState extends State<_CollapsibleRpBlock> {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final isDesktop = isDesktopTavernLayout(context);
     return GestureDetector(
       onTap: () => setState(() => _expanded = !_expanded),
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7.5),
+        padding: EdgeInsets.symmetric(
+          horizontal: isDesktop ? 13 : 11,
+          vertical: isDesktop ? 9 : 7.5,
+        ),
         decoration: BoxDecoration(
           color: tokens.isDark
               ? Colors.black.withOpacityCompat(0.24)
@@ -458,7 +463,7 @@ class _CollapsibleRpBlockState extends State<_CollapsibleRpBlock> {
               children: [
                 Icon(
                   Icons.auto_awesome_rounded,
-                  size: 13,
+                  size: isDesktop ? 14.5 : 13,
                   color: tokens.accent,
                 ),
                 const SizedBox(width: 6),
@@ -468,7 +473,7 @@ class _CollapsibleRpBlockState extends State<_CollapsibleRpBlock> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: isDesktop ? 13.2 : 12.2,
                       fontWeight: FontWeight.w600,
                       color: tokens.secondaryText,
                     ),
@@ -477,7 +482,7 @@ class _CollapsibleRpBlockState extends State<_CollapsibleRpBlock> {
                 Text(
                   _expanded ? '收起' : '展开',
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: isDesktop ? 12.4 : 11.4,
                     color: tokens.accent,
                     fontWeight: FontWeight.w600,
                   ),

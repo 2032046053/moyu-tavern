@@ -994,7 +994,7 @@ class _DesktopPurePortraitShowcaseState
                               Text(
                                 '✦ 回应中',
                                 style: TextStyle(
-                                  fontSize: 10.5,
+                                  fontSize: 12.0,
                                   fontWeight: FontWeight.w700,
                                   color: character.accentColor,
                                 ),
@@ -1009,8 +1009,8 @@ class _DesktopPurePortraitShowcaseState
                                   ? '9:16 竖版立绘纯享 · ${latestStatus!.mood}'
                                   : '9:16 竖版立绘纯享 · 按 Esc 或 Alt+H 返回'),
                           style: TextStyle(
-                            fontSize: 11,
-                            color: Colors.white.withOpacityCompat(0.75),
+                            fontSize: 12.4,
+                            color: Colors.white.withOpacityCompat(0.80),
                           ),
                         ),
                       ],
@@ -1048,7 +1048,7 @@ class _DesktopPurePortraitShowcaseState
                         label: Text(
                           _wideFullscreenView ? '切9:16竖版' : '切16:9横版',
                           style: const TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.4,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -1307,7 +1307,14 @@ class _DesktopPortraitTheaterWing extends StatefulWidget {
 
 class _DesktopPortraitTheaterWingState
     extends State<_DesktopPortraitTheaterWing> {
-  Offset _stageParallax = Offset.zero;
+  final ValueNotifier<Offset> _stageParallaxNotifier =
+      ValueNotifier<Offset>(Offset.zero);
+
+  @override
+  void dispose() {
+    _stageParallaxNotifier.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1367,28 +1374,26 @@ class _DesktopPortraitTheaterWingState
             if (box.maxWidth <= 0 || box.maxHeight <= 0) return;
             final nx = ((e.localPosition.dx / box.maxWidth) - 0.5) * 2.0;
             final ny = ((e.localPosition.dy / box.maxHeight) - 0.5) * 2.0;
-            setState(
-              () => _stageParallax =
-                  Offset(nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0)),
-            );
+            _stageParallaxNotifier.value =
+                Offset(nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0));
           },
-          onExit: (_) => setState(() => _stageParallax = Offset.zero),
+          onExit: (_) => _stageParallaxNotifier.value = Offset.zero,
           child: Container(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: BorderRadius.circular(20),
               border: Border.all(
                 color: character.accentColor.withOpacityCompat(
-                  isGenerating ? 0.72 : 0.48,
+                  isGenerating ? 0.62 : 0.34,
                 ),
-                width: isGenerating ? 1.5 : 1.3,
+                width: isGenerating ? 1.35 : 0.9,
               ),
               boxShadow: [
                 BoxShadow(
                   color: character.accentColor.withOpacityCompat(
-                    isGenerating ? 0.34 : 0.22,
+                    isGenerating ? 0.28 : 0.16,
                   ),
-                  blurRadius: isGenerating ? 34 : 28,
-                  offset: const Offset(0, 10),
+                  blurRadius: isGenerating ? 28 : 22,
+                  offset: const Offset(0, 8),
                 ),
               ],
             ),
@@ -1396,37 +1401,44 @@ class _DesktopPortraitTheaterWingState
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // 1. 全高无遮挡角色动态立绘 / Live2D（带轻柔 2.5D 鼠标追光视差）
+                // 1. 全高无遮挡角色动态立绘 / Live2D（带轻柔 2.5D 鼠标追光视差，ValueNotifier 局部刷新零卡顿）
                 RepaintBoundary(
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeOutCubic,
-                    transform: Matrix4.identity()
-                      ..translateByDouble(
-                        -_stageParallax.dx * 7.0,
-                        -_stageParallax.dy * 5.0,
-                        0.0,
-                        1.0,
-                      )
-                      ..scaleByDouble(1.032, 1.032, 1.0, 1.0),
-                    transformAlignment: Alignment.center,
+                  child: ValueListenableBuilder<Offset>(
+                    valueListenable: _stageParallaxNotifier,
+                    builder: (context, parallax, child) => AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      transform: Matrix4.identity()
+                        ..translateByDouble(
+                          -parallax.dx * 7.0,
+                          -parallax.dy * 5.0,
+                          0.0,
+                          1.0,
+                        )
+                        ..scaleByDouble(1.032, 1.032, 1.0, 1.0),
+                      transformAlignment: Alignment.center,
+                      child: child,
+                    ),
                     child: portrait,
                   ),
                 ),
 
                 // 1.5 影院舞台顶部跟随射灯柔光锥
                 IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: RadialGradient(
-                        center: Alignment(_stageParallax.dx * 0.45, -0.92),
-                        radius: 1.05,
-                        colors: [
-                          character.accentColor.withOpacityCompat(
-                            widget.cinemaFocusMode ? 0.22 : 0.14,
-                          ),
-                          Colors.transparent,
-                        ],
+                  child: ValueListenableBuilder<Offset>(
+                    valueListenable: _stageParallaxNotifier,
+                    builder: (context, parallax, _) => DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: RadialGradient(
+                          center: Alignment(parallax.dx * 0.45, -0.92),
+                          radius: 1.05,
+                          colors: [
+                            character.accentColor.withOpacityCompat(
+                              widget.cinemaFocusMode ? 0.22 : 0.14,
+                            ),
+                            Colors.transparent,
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -1484,8 +1496,8 @@ class _DesktopPortraitTheaterWingState
                         Text(
                           '返回大厅',
                           style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 12.6,
+                            fontWeight: FontWeight.w600,
                             color: Colors.white,
                           ),
                         ),
@@ -1542,7 +1554,7 @@ class _DesktopPortraitTheaterWingState
                                 child: Text(
                                   badge,
                                   style: TextStyle(
-                                    fontSize: 9.5,
+                                    fontSize: 11.2,
                                     fontWeight: FontWeight.w700,
                                     color: c.accentColor,
                                   ),
@@ -1577,7 +1589,7 @@ class _DesktopPortraitTheaterWingState
                           Text(
                             '换角色',
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12.4,
                               color: Colors.white,
                               fontWeight: FontWeight.w600,
                             ),
@@ -1620,8 +1632,8 @@ class _DesktopPortraitTheaterWingState
                     if (character.dynamicBadgeLabel != null)
                       Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
+                          horizontal: 9.5,
+                          vertical: 3.5,
                         ),
                         decoration: BoxDecoration(
                           color: character.accentColor.withOpacityCompat(0.90),
@@ -1630,8 +1642,8 @@ class _DesktopPortraitTheaterWingState
                         child: Text(
                           character.dynamicBadgeLabel!,
                           style: const TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
+                            fontSize: 11.6,
+                            fontWeight: FontWeight.w700,
                             color: Colors.white,
                           ),
                         ),
@@ -1640,8 +1652,8 @@ class _DesktopPortraitTheaterWingState
                       Container(
                         key: const Key('desktop_dual_aspect_badge'),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
+                          horizontal: 9.5,
+                          vertical: 3.5,
                         ),
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
@@ -1655,8 +1667,8 @@ class _DesktopPortraitTheaterWingState
                         child: const Text(
                           '✦ 16:9 横版背景联动',
                           style: TextStyle(
-                            fontSize: 9.8,
-                            fontWeight: FontWeight.w800,
+                            fontSize: 11.6,
+                            fontWeight: FontWeight.w700,
                             color: Colors.white,
                           ),
                         ),
@@ -1664,8 +1676,8 @@ class _DesktopPortraitTheaterWingState
                     if (isGenerating)
                       Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
+                          horizontal: 9.5,
+                          vertical: 3.5,
                         ),
                         decoration: BoxDecoration(
                           color: Colors.black.withOpacityCompat(0.55),
@@ -1677,7 +1689,7 @@ class _DesktopPortraitTheaterWingState
                         child: const Text(
                           '✦ 正在回应中…',
                           style: TextStyle(
-                            fontSize: 10,
+                            fontSize: 11.6,
                             color: Colors.white,
                             fontWeight: FontWeight.w700,
                           ),
@@ -1692,30 +1704,31 @@ class _DesktopPortraitTheaterWingState
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 24,
-                    fontWeight: FontWeight.w900,
+                    fontWeight: FontWeight.w700,
                     color: Colors.white,
-                    letterSpacing: 0.6,
+                    letterSpacing: 0.4,
                     shadows: [
                       Shadow(blurRadius: 12, color: Color(0xCC000000)),
                     ],
                   ),
                 ),
+                const SizedBox(height: 2),
                 Text(
                   character.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12.2,
-                    fontWeight: FontWeight.w600,
-                    color: Color.lerp(character.accentColor, Colors.white, 0.4),
+                    fontSize: 13.6,
+                    fontWeight: FontWeight.w500,
+                    color: Color.lerp(character.accentColor, Colors.white, 0.52),
                   ),
                 ),
                 const SizedBox(height: 10),
-                // 实时状态胶囊（好感度 + 地点 + 心境）
+                // 实时状态胶囊（好感度 + 地点 + 心境，桌面端清晰舒展排版）
                 Container(
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(11),
                   decoration: BoxDecoration(
-                    color: Colors.black.withOpacityCompat(0.46),
+                    color: Colors.black.withOpacityCompat(0.50),
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       color: Colors.white.withOpacityCompat(0.18),
@@ -1728,24 +1741,24 @@ class _DesktopPortraitTheaterWingState
                         children: [
                           Icon(
                             Icons.favorite_rounded,
-                            size: 13.5,
+                            size: 15,
                             color: character.accentColor,
                           ),
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 5),
                           Text(
                             '羁绊好感 $affinity',
                             style: const TextStyle(
-                              fontSize: 11.2,
+                              fontSize: 13,
                               fontWeight: FontWeight.w700,
                               color: Colors.white,
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 10),
                           Expanded(
                             child: ClipRRect(
                               borderRadius: BorderRadius.circular(999),
                               child: Container(
-                                height: 6,
+                                height: 6.5,
                                 color: Colors.white.withOpacityCompat(0.16),
                                 alignment: Alignment.centerLeft,
                                 child: FractionallySizedBox(
@@ -1773,23 +1786,28 @@ class _DesktopPortraitTheaterWingState
                           ),
                         ],
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 7),
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Icon(
-                            Icons.location_on_outlined,
-                            size: 12.5,
-                            color: Colors.white.withOpacityCompat(0.75),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 1.5),
+                            child: Icon(
+                              Icons.location_on_outlined,
+                              size: 14,
+                              color: Colors.white.withOpacityCompat(0.82),
+                            ),
                           ),
-                          const SizedBox(width: 3),
+                          const SizedBox(width: 4),
                           Expanded(
                             child: Text(
                               mood.isNotEmpty ? '$location · $mood' : location,
-                              maxLines: 1,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 11,
-                                color: Colors.white.withOpacityCompat(0.82),
+                                fontSize: 12.6,
+                                height: 1.38,
+                                color: Colors.white.withOpacityCompat(0.90),
                               ),
                             ),
                           ),
@@ -1806,13 +1824,13 @@ class _DesktopPortraitTheaterWingState
                       child: OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
                           foregroundColor: Colors.white,
-                          backgroundColor: Colors.black.withOpacityCompat(0.38),
+                          backgroundColor: Colors.black.withOpacityCompat(0.42),
                           side: BorderSide(
                             color: Colors.white.withOpacityCompat(0.24),
                           ),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
-                            vertical: 8,
+                            vertical: 9.5,
                           ),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(11),
@@ -1821,7 +1839,7 @@ class _DesktopPortraitTheaterWingState
                         onPressed: onImportPortrait,
                         icon: Icon(
                           Icons.auto_awesome_motion_rounded,
-                          size: 14.5,
+                          size: 15.5,
                           color: character.accentColor,
                         ),
                         label: const Text(
@@ -1829,8 +1847,8 @@ class _DesktopPortraitTheaterWingState
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11.2,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 12.6,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
@@ -1840,13 +1858,13 @@ class _DesktopPortraitTheaterWingState
                       child: OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
                           foregroundColor: Colors.white,
-                          backgroundColor: Colors.black.withOpacityCompat(0.38),
+                          backgroundColor: Colors.black.withOpacityCompat(0.42),
                           side: BorderSide(
                             color: Colors.white.withOpacityCompat(0.24),
                           ),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
-                            vertical: 8,
+                            vertical: 9.5,
                           ),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(11),
@@ -1855,7 +1873,7 @@ class _DesktopPortraitTheaterWingState
                         onPressed: onCustomBackground,
                         icon: Icon(
                           Icons.wallpaper_rounded,
-                          size: 14.5,
+                          size: 15.5,
                           color: character.accentColor,
                         ),
                         label: const Text(
@@ -1863,8 +1881,8 @@ class _DesktopPortraitTheaterWingState
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11.2,
-                            fontWeight: FontWeight.w700,
+                            fontSize: 12.6,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
@@ -1880,7 +1898,7 @@ class _DesktopPortraitTheaterWingState
                       foregroundColor: Colors.white,
                       backgroundColor: widget.isVoiceSpeaking
                           ? character.accentColor.withOpacityCompat(0.28)
-                          : Colors.black.withOpacityCompat(0.42),
+                          : Colors.black.withOpacityCompat(0.46),
                       side: BorderSide(
                         color: widget.isVoiceSpeaking || widget.autoSpeakEnabled
                             ? character.accentColor.withOpacityCompat(0.75)
@@ -1888,7 +1906,7 @@ class _DesktopPortraitTheaterWingState
                       ),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 11,
-                        vertical: 8,
+                        vertical: 9.5,
                       ),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(11),
@@ -1901,7 +1919,7 @@ class _DesktopPortraitTheaterWingState
                           widget.isVoiceSpeaking
                               ? Icons.graphic_eq_rounded
                               : Icons.record_voice_over_rounded,
-                          size: 14.5,
+                          size: 15.5,
                           color: character.accentColor,
                         ),
                         const SizedBox(width: 6),
@@ -1913,8 +1931,8 @@ class _DesktopPortraitTheaterWingState
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 11.3,
-                              fontWeight: FontWeight.w700,
+                              fontSize: 12.6,
+                              fontWeight: FontWeight.w600,
                               color: Colors.white,
                             ),
                           ),
@@ -1922,20 +1940,20 @@ class _DesktopPortraitTheaterWingState
                         const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1.5,
+                            horizontal: 7.5,
+                            vertical: 2.5,
                           ),
                           decoration: BoxDecoration(
                             color: widget.autoSpeakEnabled
                                 ? character.accentColor.withOpacityCompat(0.86)
-                                : Colors.white.withOpacityCompat(0.14),
+                                : Colors.white.withOpacityCompat(0.16),
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
                             widget.autoSpeakEnabled ? '自动朗读' : '声线设置',
                             style: const TextStyle(
-                              fontSize: 9.8,
-                              fontWeight: FontWeight.w700,
+                              fontSize: 11.4,
+                              fontWeight: FontWeight.w600,
                               color: Colors.white,
                             ),
                           ),
@@ -2123,12 +2141,14 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: compactPills ? 14.5 : 15.5,
-                        fontWeight: FontWeight.w800,
+                        fontSize: compactPills ? 16.0 : 17.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.2,
                         color: tokens.primaryText,
-                        height: 1.18,
+                        height: 1.22,
                       ),
                     ),
+                    const SizedBox(height: 1.5),
                     Text(
                       session.isGenerating
                           ? '正在为你编织下一段剧情…'
@@ -2138,8 +2158,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11,
-                        height: 1.25,
+                        fontSize: 12.6,
+                        height: 1.28,
                         color: session.isGenerating
                             ? character.accentColor
                             : tokens.secondaryText,
@@ -2155,10 +2175,10 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                 child: GestureDetector(
                   onTap: onSwitchModel,
                   child: Container(
-                    height: 30,
+                    height: 32,
                     constraints: BoxConstraints(maxWidth: modelMaxW),
                     padding: EdgeInsets.symmetric(
-                      horizontal: ultraCompact ? 7 : 10,
+                      horizontal: ultraCompact ? 8 : 11,
                     ),
                     decoration: BoxDecoration(
                       color: character.accentColor.withOpacityCompat(0.14),
@@ -2174,7 +2194,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                       children: [
                         Icon(
                           Icons.bolt_rounded,
-                          size: 13.5,
+                          size: 14.5,
                           color: character.accentColor,
                         ),
                         const SizedBox(width: 3),
@@ -2186,9 +2206,9 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 11.2,
+                              fontSize: 12.4,
                               height: 1.0,
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w600,
                               color: tokens.primaryText,
                             ),
                           ),
@@ -2340,10 +2360,10 @@ class _HeaderActionPillState extends State<_HeaderActionPill> {
           onTap: widget.onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
-            height: 30,
-            width: widget.compactIconOnly ? 30 : null,
+            height: 32,
+            width: widget.compactIconOnly ? 32 : null,
             padding: EdgeInsets.symmetric(
-              horizontal: widget.compactIconOnly ? 0 : 10,
+              horizontal: widget.compactIconOnly ? 0 : 10.5,
             ),
             alignment: Alignment.center,
             decoration: BoxDecoration(
@@ -2382,15 +2402,15 @@ class _HeaderActionPillState extends State<_HeaderActionPill> {
                     maxLines: 1,
                     softWrap: false,
                     strutStyle: const StrutStyle(
-                      fontSize: 11.2,
+                      fontSize: 12.2,
                       height: 1.0,
                       forceStrutHeight: true,
                     ),
                     style: TextStyle(
-                      fontSize: 11.2,
+                      fontSize: 12.2,
                       height: 1.0,
                       fontWeight:
-                          widget.active ? FontWeight.w800 : FontWeight.w700,
+                          widget.active ? FontWeight.w700 : FontWeight.w600,
                       color: tokens.primaryText,
                     ),
                   ),

@@ -288,7 +288,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                       Text(
                                         '大小 ${formatSize(pickedFileBytes)} · 已就绪，点击下方按钮直接上传解析',
                                         style: TextStyle(
-                                          fontSize: 11.5,
+                                          fontSize: 12.6,
                                           color: tokens.secondaryText,
                                         ),
                                       ),
@@ -550,7 +550,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                       Text(
                                         '大小 ${formatSize(pickedFileBytes)} · 已就绪，点击下方按钮导入',
                                         style: TextStyle(
-                                          fontSize: 11.5,
+                                          fontSize: 12.6,
                                           color: tokens.secondaryText,
                                         ),
                                       ),
@@ -1024,7 +1024,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                   child: Text(
                     '${presets.length}',
                     style: TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 11.6,
                       fontWeight: FontWeight.w700,
                       color: tokens.accent,
                     ),
@@ -1083,7 +1083,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                               child: Text(
                                 p.isOfficial ? '官方' : '我的',
                                 style: TextStyle(
-                                  fontSize: 9.5,
+                                  fontSize: 11.0,
                                   fontWeight: FontWeight.w800,
                                   color: p.isOfficial
                                       ? tokens.accent
@@ -1138,7 +1138,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12.2,
                               height: 1.35,
                               color: tokens.secondaryText,
                             ),
@@ -1148,7 +1148,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                         Text(
                           '${p.prompts.length} 条目 · ${p.sampling.regexScripts.length} 正则 · T=${p.sampling.temperature.toStringAsFixed(1)}',
                           style: TextStyle(
-                            fontSize: 10.5,
+                            fontSize: 11.6,
                             color: isSelected
                                 ? tokens.accent
                                 : tokens.secondaryText,
@@ -1654,7 +1654,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
               Expanded(
                 child: Text(
                   '长按拖拽可调顺序：静态设定排在「历史对话插槽」上方自动锁定 KV Cache；动态指令/破甲建议用 Depth 0~2 后置注入。',
-                  style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+                  style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
                 ),
               ),
             ],
@@ -1667,7 +1667,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
               ChoiceChip(
                 label: Text(
                   '全部条目 (${entries.length})',
-                  style: const TextStyle(fontSize: 11.5),
+                  style: const TextStyle(fontSize: 12.6),
                 ),
                 selected: !_onlyEnabledEntries,
                 visualDensity: VisualDensity.compact,
@@ -1678,7 +1678,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
               ChoiceChip(
                 label: Text(
                   '仅看已启用 ($enabledCount)',
-                  style: const TextStyle(fontSize: 11.5),
+                  style: const TextStyle(fontSize: 12.6),
                 ),
                 selected: _onlyEnabledEntries,
                 visualDensity: VisualDensity.compact,
@@ -1694,7 +1694,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                   ),
                   label: Text(
                     '正则 (${current.sampling.regexScripts.length})',
-                    style: const TextStyle(fontSize: 11.5),
+                    style: const TextStyle(fontSize: 12.6),
                   ),
                   visualDensity: VisualDensity.compact,
                   onPressed: () {
@@ -1769,7 +1769,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                               ? 'SYS'
                               : (e.role == 'user' ? 'USR' : 'AST'),
                           style: TextStyle(
-                            fontSize: 10,
+                            fontSize: 11.6,
                             fontWeight: FontWeight.w700,
                             color: roleColor,
                           ),
@@ -1811,7 +1811,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                           child: Text(
                             e.isSlot ? '系统插槽' : '自定义提示词',
                             style: TextStyle(
-                              fontSize: 10.5,
+                              fontSize: 11.6,
                               color: e.isSlot
                                   ? Colors.teal
                                   : tokens.secondaryText,
@@ -1836,7 +1836,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                 ? '深度注入 @D${e.injectionDepth}'
                                 : '相对顺序',
                             style: TextStyle(
-                              fontSize: 10.5,
+                              fontSize: 11.6,
                               color: e.injectionPosition == 1
                                   ? Colors.deepOrange
                                   : tokens.accent,
@@ -1926,7 +1926,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
             ),
             Text(
               subtitle,
-              style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+              style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
             ),
             Slider(
               value: value.clamp(min, max),
@@ -1991,14 +1991,14 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
               const SizedBox(height: 6),
               Text(
                 '用于自动隐藏思维链 / 合理性审查或提取纯净正文。支持单独导入 SillyTavern 的 regex-*.json 文件。',
-                style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+                style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
               ),
               if (regexScripts.isEmpty) ...[
                 const SizedBox(height: 8),
                 Text(
                   '当前预设暂无正则脚本。若你的预设配套了独立正则文件，点击右上角「导入正则 JSON」即可绑定。',
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.6,
                     fontStyle: FontStyle.italic,
                     color: tokens.secondaryText,
                   ),
@@ -2063,7 +2063,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                         child: Text(
                                           scopeLabel,
                                           style: TextStyle(
-                                            fontSize: 10,
+                                            fontSize: 11.6,
                                             color: tokens.accent,
                                           ),
                                         ),
@@ -2076,7 +2076,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 11,
+                                      fontSize: 12.2,
                                       fontFamily: 'monospace',
                                       color: tokens.secondaryText,
                                     ),
@@ -2220,7 +2220,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
             ),
             subtitle: Text(
               '若上游接口禁止对话中间出现 role: system，开启后自动包裹 [System Note] 转为 user 发送（Gemini 系列默认已自动兼容）。',
-              style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+              style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
             ),
             value: s.squashMidSystem,
             activeColor: tokens.accent,

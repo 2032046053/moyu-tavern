@@ -384,7 +384,7 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
               const SizedBox(height: 4),
               Text(
                 _defaultLoadMode.description,
-                style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+                style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
               ),
 
               const SizedBox(height: 16),
@@ -484,7 +484,7 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
                                   child: Text(
                                     e.isConstant ? '静态区常驻' : '按需触发',
                                     style: TextStyle(
-                                      fontSize: 11,
+                                      fontSize: 12.2,
                                       fontWeight: FontWeight.w700,
                                       color: e.isConstant
                                           ? const Color(0xFF60A5FA)
@@ -501,7 +501,7 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
                                 ? '放置于系统静态区（每轮稳定加载）'
                                 : '触发关键词：${e.keywords}',
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.6,
                               color: tokens.secondaryText,
                             ),
                           ),
@@ -593,7 +593,7 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
                               child: Text(
                                 book.isPrivate ? '个人导入' : '书库领取',
                                 style: TextStyle(
-                                  fontSize: 10.5,
+                                  fontSize: 11.6,
                                   color: tokens.accent,
                                   fontWeight: FontWeight.w600,
                                 ),

@@ -266,7 +266,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
                                       softWrap: false,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
-                                        fontSize: 10,
+                                        fontSize: 11.6,
                                         fontWeight: FontWeight.w500,
                                         color: Colors.white,
                                       ),
@@ -349,7 +349,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
                                 child: const Text(
                                   'LV6',
                                   style: TextStyle(
-                                    fontSize: 9.5,
+                                    fontSize: 11.0,
                                     fontWeight: FontWeight.w800,
                                     color: Colors.white,
                                   ),
@@ -380,7 +380,7 @@ class QqProfileSideDrawer extends ConsumerWidget {
                                     maxLines: 1,
                                     softWrap: false,
                                     style: TextStyle(
-                                      fontSize: 10.5,
+                                      fontSize: 11.6,
                                       color: tokens.secondaryText,
                                     ),
                                   ),
@@ -715,7 +715,7 @@ class _DrawerMenuItem extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.6,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -762,7 +762,7 @@ class _BottomDrawerAction extends StatelessWidget {
             Text(
               label,
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.6,
                 color: tokens.secondaryText,
               ),
             ),

@@ -26,6 +26,7 @@ class _StatusBarCardState extends State<StatusBarCard> {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final status = widget.status;
+    final isDesktop = MediaQuery.sizeOf(context).width >= 960;
 
     return Padding(
       padding: const EdgeInsets.only(top: 10),
@@ -38,7 +39,10 @@ class _StatusBarCardState extends State<StatusBarCard> {
               ? Colors.black.withOpacityCompat(0.32)
               : tokens.surfaceElevated.withOpacityCompat(0.86),
           borderColor: widget.accentColor.withOpacityCompat(0.28),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          padding: EdgeInsets.symmetric(
+            horizontal: isDesktop ? 13 : 12,
+            vertical: isDesktop ? 10 : 9,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -47,21 +51,23 @@ class _StatusBarCardState extends State<StatusBarCard> {
                 children: [
                   Icon(
                     Icons.schedule_rounded,
-                    size: 13,
+                    size: isDesktop ? 14.5 : 13,
                     color: widget.accentColor,
                   ),
                   const SizedBox(width: 4),
                   Flexible(
                     flex: 0,
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 88),
+                      constraints: BoxConstraints(
+                        maxWidth: isDesktop ? 104 : 88,
+                      ),
                       child: Text(
                         status.timeText,
                         maxLines: 1,
                         softWrap: false,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: isDesktop ? 12.6 : 11.5,
                           color: tokens.secondaryText,
                         ),
                       ),
@@ -70,7 +76,7 @@ class _StatusBarCardState extends State<StatusBarCard> {
                   const SizedBox(width: 8),
                   Icon(
                     Icons.place_outlined,
-                    size: 13,
+                    size: isDesktop ? 14.5 : 13,
                     color: widget.accentColor,
                   ),
                   const SizedBox(width: 3),
@@ -80,7 +86,7 @@ class _StatusBarCardState extends State<StatusBarCard> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: isDesktop ? 12.6 : 11.5,
                         color: tokens.secondaryText,
                       ),
                     ),
@@ -88,9 +94,9 @@ class _StatusBarCardState extends State<StatusBarCard> {
                   const SizedBox(width: 8),
                   // 好感度数值胶囊
                   Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isDesktop ? 8.5 : 7,
+                      vertical: isDesktop ? 2.5 : 2,
                     ),
                     decoration: BoxDecoration(
                       color: widget.accentColor.withOpacityCompat(0.18),
@@ -101,14 +107,14 @@ class _StatusBarCardState extends State<StatusBarCard> {
                       children: [
                         Icon(
                           Icons.favorite_rounded,
-                          size: 11,
+                          size: isDesktop ? 12.5 : 11,
                           color: widget.accentColor,
                         ),
                         const SizedBox(width: 3),
                         Text(
                           '${status.affinity}',
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: isDesktop ? 12.4 : 11,
                             fontWeight: FontWeight.w600,
                             color: tokens.primaryText,
                           ),
@@ -121,7 +127,7 @@ class _StatusBarCardState extends State<StatusBarCard> {
                     _expanded
                         ? Icons.keyboard_arrow_up_rounded
                         : Icons.keyboard_arrow_down_rounded,
-                    size: 16,
+                    size: isDesktop ? 18 : 16,
                     color: tokens.secondaryText,
                   ),
                 ],
@@ -142,7 +148,7 @@ class _StatusBarCardState extends State<StatusBarCard> {
                       Text(
                         '当前心境：${status.mood}',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: isDesktop ? 13.2 : 12,
                           color: tokens.primaryText,
                           fontWeight: FontWeight.w500,
                         ),
@@ -163,8 +169,8 @@ class _StatusBarCardState extends State<StatusBarCard> {
                       Text(
                         status.innerThought,
                         style: TextStyle(
-                          fontSize: 12,
-                          height: 1.45,
+                          fontSize: isDesktop ? 13.0 : 12,
+                          height: 1.5,
                           fontStyle: FontStyle.italic,
                           color: tokens.narrationText,
                         ),

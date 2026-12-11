@@ -477,7 +477,7 @@ class _ContactCard extends StatelessWidget {
                           child: Text(
                             badgeText,
                             style: TextStyle(
-                              fontSize: 10,
+                              fontSize: 11.6,
                               fontWeight: FontWeight.w700,
                               color: iconColor,
                             ),
