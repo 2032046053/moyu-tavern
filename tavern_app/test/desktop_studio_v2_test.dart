@@ -1,6 +1,7 @@
 import 'dart:io' show File;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -151,6 +152,69 @@ void main() {
       await tester.pumpAndSettle();
       expect(desktopFullscreenNotifier.value, isTrue);
       expect(find.byKey(const Key('desktop_custom_titlebar')), findsNothing);
+    });
+
+    testWidgets(
+        'DesktopWindowChromeShell 位于 MaterialApp.builder（Navigator/Overlay 外层）时，逐一悬停全部 5 个顶栏按钮绝不抛 No Overlay 或出现灰块挤塌',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      debugResetDesktopWindowState();
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        debugResetDesktopWindowState();
+      });
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            builder: (context, child) => DesktopWindowChromeShell(
+              child: child!,
+            ),
+            home: const Scaffold(body: Center(child: Text('真实主应用层级'))),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: Offset.zero);
+      addTearDown(gesture.removePointer);
+
+      for (final btnKey in const [
+        'desktop_titlebar_pin_btn',
+        'desktop_titlebar_fullscreen_btn',
+        'desktop_titlebar_min_btn',
+        'desktop_titlebar_max_btn',
+        'desktop_titlebar_close_btn',
+      ]) {
+        final finder = find.byKey(Key(btnKey));
+        expect(finder, findsOneWidget);
+        await gesture.moveTo(tester.getCenter(finder));
+        await tester.pump(const Duration(milliseconds: 700));
+        expect(tester.takeException(), isNull);
+        expect(find.byType(ErrorWidget), findsNothing);
+        // 中央搜索胶囊保持完整可见、绝不被错误灰块挤成 0 宽
+        final searchBox = tester.getRect(
+          find.byKey(const Key('desktop_titlebar_command_btn')),
+        );
+        expect(searchBox.width, greaterThan(120));
+      }
+
+      // 移出鼠标后悬浮提示安全收起
+      await gesture.moveTo(const Offset(640, 400));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('desktop_titlebar_floating_tooltip')),
+        findsNothing,
+      );
     });
 
     testWidgets('Windows 桌面端 2.0 大厅：电影主舞台、分层舰桥、多维标签筛选、星标置顶与视图切换零溢出',

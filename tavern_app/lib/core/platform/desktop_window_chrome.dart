@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -30,9 +32,44 @@ class DesktopWindowChromeShell extends ConsumerStatefulWidget {
       _DesktopWindowChromeShellState();
 }
 
+class _TitleBarTip {
+  const _TitleBarTip({required this.message, required this.rightInset});
+
+  final String message;
+  final double rightInset;
+}
+
 class _DesktopWindowChromeShellState
     extends ConsumerState<DesktopWindowChromeShell> {
   bool _fullscreenTopHover = false;
+  Timer? _tooltipTimer;
+  final ValueNotifier<_TitleBarTip?> _tooltipNotifier =
+      ValueNotifier<_TitleBarTip?>(null);
+
+  @override
+  void dispose() {
+    _tooltipTimer?.cancel();
+    _tooltipNotifier.dispose();
+    super.dispose();
+  }
+
+  void _scheduleTitleBarTooltip(String message, double rightInset) {
+    _tooltipTimer?.cancel();
+    _tooltipTimer = Timer(const Duration(milliseconds: 420), () {
+      if (!mounted) return;
+      _tooltipNotifier.value = _TitleBarTip(
+        message: message,
+        rightInset: rightInset,
+      );
+    });
+  }
+
+  void _hideTitleBarTooltip() {
+    _tooltipTimer?.cancel();
+    if (_tooltipNotifier.value != null) {
+      _tooltipNotifier.value = null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -44,6 +81,9 @@ class _DesktopWindowChromeShellState
     return ValueListenableBuilder<bool>(
       valueListenable: desktopFullscreenNotifier,
       builder: (context, isFullscreen, _) {
+        if (isFullscreen && _tooltipNotifier.value != null) {
+          _tooltipNotifier.value = null;
+        }
         return ColoredBox(
           color: tokens.scaffoldBg,
           child: Stack(
@@ -59,10 +99,63 @@ class _DesktopWindowChromeShellState
                       onOpenCommandPalette: widget.onOpenCommandPalette ??
                           desktopCommandPaletteTrigger,
                       onAlwaysOnTopChanged: widget.onAlwaysOnTopChanged,
+                      onShowTooltip: _scheduleTitleBarTooltip,
+                      onHideTooltip: _hideTitleBarTooltip,
                     ),
                   Expanded(child: widget.child),
                 ],
               ),
+              // 顶栏按钮零 Overlay 依赖悬浮提示胶囊（彻底避免 MaterialApp.builder 位于 Navigator 外层时 Material Tooltip 抛出 No Overlay 导致灰块崩溃）
+              if (!isFullscreen)
+                ValueListenableBuilder<_TitleBarTip?>(
+                  valueListenable: _tooltipNotifier,
+                  builder: (context, tip, _) {
+                    if (tip == null) return const SizedBox.shrink();
+                    final isDark = tokens.isDark;
+                    return Positioned(
+                      top: kDesktopCustomTitleBarHeight + 5,
+                      right: tip.rightInset.clamp(8.0, 260.0),
+                      child: IgnorePointer(
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: Container(
+                            key: const Key('desktop_titlebar_floating_tooltip'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xEE181A29)
+                                  : const Color(0xF2272330),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.14),
+                                width: 0.7,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.22),
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: Text(
+                              tip.message,
+                              style: const TextStyle(
+                                fontSize: 11.2,
+                                fontWeight: FontWeight.w500,
+                                color: Colors.white,
+                                decoration: TextDecoration.none,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
               // 窗口最外圈温润 1px 丝绸内高光描边（非全屏且非最大化时启用，匹配 Win11 8~10px 原生圆角，告别生硬硬框）
               if (!isFullscreen)
                 ValueListenableBuilder<bool>(
@@ -174,12 +267,16 @@ class _DesktopCustomTitleBar extends StatelessWidget {
     required this.prefs,
     required this.onOpenCommandPalette,
     required this.onAlwaysOnTopChanged,
+    required this.onShowTooltip,
+    required this.onHideTooltip,
   });
 
   final TavernThemeTokens tokens;
   final UiPreferences prefs;
   final VoidCallback? onOpenCommandPalette;
   final ValueChanged<bool>? onAlwaysOnTopChanged;
+  final void Function(String message, double rightInset) onShowTooltip;
+  final VoidCallback onHideTooltip;
 
   @override
   Widget build(BuildContext context) {
@@ -253,8 +350,9 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                             ),
                             clipBehavior: Clip.antiAlias,
                             child: Image.asset(
-                              'assets/icons/app_icon_girl.png',
+                              prefs.appIconStyle.previewAsset,
                               fit: BoxFit.cover,
+                              filterQuality: FilterQuality.medium,
                               errorBuilder: (_, __, ___) => Icon(
                                 Icons.auto_awesome_rounded,
                                 size: 12.5,
@@ -347,6 +445,9 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                           builder: (context, isPinned, _) => _TitleBarIconBtn(
                             key: const Key('desktop_titlebar_pin_btn'),
                             tooltip: isPinned ? '取消窗口置顶' : '窗口置顶（始终位于最前）',
+                            tooltipRightInset: 162,
+                            onShowTooltip: onShowTooltip,
+                            onHideTooltip: onHideTooltip,
                             active: isPinned,
                             accentColor: tokens.accent,
                             iconColor: isPinned ? tokens.accent : mutedColor,
@@ -361,6 +462,9 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                         _TitleBarIconBtn(
                           key: const Key('desktop_titlebar_fullscreen_btn'),
                           tooltip: '无边框全屏剧场 (F11)',
+                          tooltipRightInset: 124,
+                          onShowTooltip: onShowTooltip,
+                          onHideTooltip: onHideTooltip,
                           accentColor: tokens.accent,
                           iconColor: mutedColor,
                           onTap: () {
@@ -378,6 +482,9 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                         _TitleBarIconBtn(
                           key: const Key('desktop_titlebar_min_btn'),
                           tooltip: '最小化',
+                          tooltipRightInset: 88,
+                          onShowTooltip: onShowTooltip,
+                          onHideTooltip: onHideTooltip,
                           accentColor: tokens.accent,
                           iconColor: titleColor.withValues(alpha: 0.85),
                           onTap: minimizeDesktopWindow,
@@ -388,6 +495,9 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                           builder: (context, isMax, _) => _TitleBarIconBtn(
                             key: const Key('desktop_titlebar_max_btn'),
                             tooltip: isMax ? '向下还原' : '最大化',
+                            tooltipRightInset: 48,
+                            onShowTooltip: onShowTooltip,
+                            onHideTooltip: onHideTooltip,
                             accentColor: tokens.accent,
                             iconColor: titleColor.withValues(alpha: 0.85),
                             onTap: toggleDesktopMaximize,
@@ -399,6 +509,9 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                         _TitleBarIconBtn(
                           key: const Key('desktop_titlebar_close_btn'),
                           tooltip: '关闭',
+                          tooltipRightInset: 10,
+                          onShowTooltip: onShowTooltip,
+                          onHideTooltip: onHideTooltip,
                           accentColor: const Color(0xFFE81123),
                           iconColor: titleColor.withValues(alpha: 0.88),
                           isDanger: true,
@@ -584,6 +697,9 @@ class _TitleBarIconBtn extends StatefulWidget {
   const _TitleBarIconBtn({
     super.key,
     required this.tooltip,
+    required this.tooltipRightInset,
+    required this.onShowTooltip,
+    required this.onHideTooltip,
     required this.accentColor,
     required this.iconColor,
     required this.onTap,
@@ -593,6 +709,9 @@ class _TitleBarIconBtn extends StatefulWidget {
   });
 
   final String tooltip;
+  final double tooltipRightInset;
+  final void Function(String message, double rightInset) onShowTooltip;
+  final VoidCallback onHideTooltip;
   final Color accentColor;
   final Color iconColor;
   final VoidCallback onTap;
@@ -618,16 +737,25 @@ class _TitleBarIconBtnState extends State<_TitleBarIconBtn> {
             : Colors.transparent);
     final fg = _hovered && widget.isDanger ? Colors.white : widget.iconColor;
 
-    return Tooltip(
-      message: widget.tooltip,
-      waitDuration: const Duration(milliseconds: 500),
+    return Semantics(
+      label: widget.tooltip,
+      button: true,
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
+        onEnter: (_) {
+          setState(() => _hovered = true);
+          widget.onShowTooltip(widget.tooltip, widget.tooltipRightInset);
+        },
+        onExit: (_) {
+          setState(() => _hovered = false);
+          widget.onHideTooltip();
+        },
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
+          onTap: () {
+            widget.onHideTooltip();
+            widget.onTap();
+          },
           child: Padding(
             padding: EdgeInsets.symmetric(
               horizontal: widget.isDanger ? 3 : 2,

@@ -618,49 +618,63 @@ class DesktopStudioFilterConsole extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final isDark = tokens.isDark;
+    final trackColor = isDark
+        ? Colors.black.withValues(alpha: 0.24)
+        : Color.lerp(tokens.scaffoldBg, tokens.accent, 0.06)!
+            .withValues(alpha: 0.68);
+    final hairlineColor = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.06);
 
     return RepaintBoundary(
       child: Container(
         key: const Key('desktop_studio_filter_console'),
-        padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
             colors: [
-              tokens.surfaceElevated.withValues(alpha: isDark ? 0.78 : 0.84),
-              tokens.surfaceElevated.withValues(alpha: isDark ? 0.72 : 0.78),
+              tokens.surfaceElevated.withValues(alpha: isDark ? 0.74 : 0.80),
+              tokens.surfaceElevated.withValues(alpha: isDark ? 0.66 : 0.72),
             ],
           ),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: isDark
                 ? Colors.white.withValues(alpha: 0.09)
-                : Colors.white.withValues(alpha: 0.74),
+                : Colors.white.withValues(alpha: 0.76),
             width: 0.75,
           ),
           boxShadow: [
             BoxShadow(
               color: Colors.black.withValues(alpha: isDark ? 0.14 : 0.035),
-              blurRadius: 12,
-              offset: const Offset(0, 3),
+              blurRadius: 14,
+              offset: const Offset(0, 4),
             ),
           ],
         ),
         child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // 上排：分段媒介/收藏胶囊 + 排序 + 视图密度 + 档案台开关
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                alignment: WrapAlignment.spaceBetween,
-                children: [
-                  // 左侧分段筛选组
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // 上排：左一体化分段胶囊轨道 + 右极简幽灵工具组（降噪去框、主次分明）
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.spaceBetween,
+              children: [
+                // 左侧：一体化分段筛选轨道（彻底告别 4 个互相打架的带框药丸）
+                Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: trackColor,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: hairlineColor, width: 0.65),
+                  ),
+                  child: Wrap(
+                    spacing: 2,
+                    runSpacing: 4,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       _SegmentPill(
@@ -725,143 +739,192 @@ class DesktopStudioFilterConsole extends StatelessWidget {
                       ),
                     ],
                   ),
+                ),
 
-                  // 右侧排序 + 视图模式 + 档案台开关
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      // 排序轮切按钮
+                // 右侧：轻量幽灵工具组（排序 + 一体化视图切换槽 + 档案开关 + 静谧计数）
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _MiniToolChip(
+                      key: const Key('desktop_sort_mode_btn'),
+                      icon: Icons.sort_rounded,
+                      label: sortMode.label,
+                      tokens: tokens,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        final vals = DesktopHallSortMode.values;
+                        final next =
+                            vals[(vals.indexOf(sortMode) + 1) % vals.length];
+                        onSelectSortMode(next);
+                      },
+                    ),
+                    if (canShowSpotlight)
                       _MiniToolChip(
-                        key: const Key('desktop_sort_mode_btn'),
-                        icon: Icons.sort_rounded,
-                        label: sortMode.label,
+                        key: const Key('desktop_toggle_spotlight_btn'),
+                        icon: spotlightOpen
+                            ? Icons.view_sidebar_rounded
+                            : Icons.view_sidebar_outlined,
+                        label: spotlightOpen ? '收起档案' : '展开档案',
+                        highlighted: spotlightOpen,
                         tokens: tokens,
                         onTap: () {
                           HapticFeedback.selectionClick();
-                          final vals = DesktopHallSortMode.values;
-                          final next = vals[
-                              (vals.indexOf(sortMode) + 1) % vals.length];
-                          onSelectSortMode(next);
+                          onToggleSpotlight();
                         },
                       ),
-                      // 视图密度三段切换
-                      Container(
-                        padding: const EdgeInsets.all(2.5),
-                        decoration: BoxDecoration(
-                          color: tokens.scaffoldBg
-                              .withValues(alpha: isDark ? 0.55 : 0.72),
-                          borderRadius: BorderRadius.circular(11),
-                          border: Border.all(
-                            color: tokens.glassBorder.withValues(alpha: 0.65),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _ViewModeBtn(
-                              key: const Key('desktop_view_mode_cinema'),
-                              tooltip: '剧场宽幅模式',
-                              icon: Icons.view_carousel_rounded,
-                              selected:
-                                  viewMode == DesktopHallViewMode.cinema,
-                              tokens: tokens,
-                              onTap: () =>
-                                  onSelectViewMode(DesktopHallViewMode.cinema),
-                            ),
-                            _ViewModeBtn(
-                              key: const Key('desktop_view_mode_poster'),
-                              tooltip: '精装海报墙',
-                              icon: Icons.grid_view_rounded,
-                              selected:
-                                  viewMode == DesktopHallViewMode.poster,
-                              tokens: tokens,
-                              onTap: () =>
-                                  onSelectViewMode(DesktopHallViewMode.poster),
-                            ),
-                            _ViewModeBtn(
-                              key: const Key('desktop_view_mode_compact'),
-                              tooltip: '紧凑高密度陈列',
-                              icon: Icons.apps_rounded,
-                              selected:
-                                  viewMode == DesktopHallViewMode.compact,
-                              tokens: tokens,
-                              onTap: () =>
-                                  onSelectViewMode(DesktopHallViewMode.compact),
-                            ),
-                          ],
-                        ),
+                    // 极淡竖向分隔丝
+                    Container(
+                      width: 1,
+                      height: 14,
+                      margin: const EdgeInsets.symmetric(horizontal: 2),
+                      color: hairlineColor,
+                    ),
+                    // 与左侧呼应的一体化视图密度微槽道
+                    Container(
+                      padding: const EdgeInsets.all(2.5),
+                      decoration: BoxDecoration(
+                        color: trackColor,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: hairlineColor, width: 0.65),
                       ),
-                      if (canShowSpotlight)
-                        _MiniToolChip(
-                          key: const Key('desktop_toggle_spotlight_btn'),
-                          icon: spotlightOpen
-                              ? Icons.view_sidebar_rounded
-                              : Icons.view_sidebar_outlined,
-                          label: spotlightOpen ? '收起档案' : '展开档案',
-                          highlighted: spotlightOpen,
-                          tokens: tokens,
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            onToggleSpotlight();
-                          },
-                        ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: tokens.accent.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          '共 $totalFilteredCount 位旅伴',
-                          style: TextStyle(
-                            fontSize: 11.2,
-                            fontWeight: FontWeight.w700,
-                            color: tokens.accent,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _ViewModeBtn(
+                            key: const Key('desktop_view_mode_cinema'),
+                            tooltip: '剧场宽幅模式',
+                            icon: Icons.view_carousel_rounded,
+                            selected: viewMode == DesktopHallViewMode.cinema,
+                            tokens: tokens,
+                            onTap: () =>
+                                onSelectViewMode(DesktopHallViewMode.cinema),
                           ),
-                        ),
+                          _ViewModeBtn(
+                            key: const Key('desktop_view_mode_poster'),
+                            tooltip: '精装海报墙',
+                            icon: Icons.grid_view_rounded,
+                            selected: viewMode == DesktopHallViewMode.poster,
+                            tokens: tokens,
+                            onTap: () =>
+                                onSelectViewMode(DesktopHallViewMode.poster),
+                          ),
+                          _ViewModeBtn(
+                            key: const Key('desktop_view_mode_compact'),
+                            tooltip: '紧凑高密度陈列',
+                            icon: Icons.apps_rounded,
+                            selected: viewMode == DesktopHallViewMode.compact,
+                            tokens: tokens,
+                            onTap: () =>
+                                onSelectViewMode(DesktopHallViewMode.compact),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                ],
-              ),
-
-              // 下排：重新打磨的琉璃主题标签流
-              if (allTags.length > 1) ...[
-                const SizedBox(height: 9),
-                SizedBox(
-                  height: 30,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    physics: const BouncingScrollPhysics(),
-                    itemCount: allTags.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 7),
-                    itemBuilder: (context, index) {
-                      final tag = allTags[index];
-                      final selected = tag == selectedTag;
-                      final count = tagCounts[tag];
-                      return _StudioTagChip(
-                        label: tag,
-                        count: count,
-                        selected: selected,
-                        tokens: tokens,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          onSelectTag(tag);
-                        },
-                      );
-                    },
-                  ),
+                    ),
+                    // 静谧轻量总数角标（去粉底大胶囊，回归克制阅读节奏）
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 5,
+                            height: 5,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: tokens.accent.withValues(alpha: 0.72),
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            '$totalFilteredCount 位旅伴',
+                            style: TextStyle(
+                              fontSize: 11.4,
+                              fontWeight: FontWeight.w500,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ],
+            ),
+
+            // 下排：极淡渐隐呼吸分割丝 + 杂志风轻琉璃主题标签带
+            if (allTags.length > 1) ...[
+              Container(
+                height: 0.7,
+                margin: const EdgeInsets.symmetric(vertical: 8.5),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      Colors.transparent,
+                      hairlineColor,
+                      hairlineColor,
+                      Colors.transparent,
+                    ],
+                    stops: const [0.0, 0.08, 0.92, 1.0],
+                  ),
+                ),
+              ),
+              SizedBox(
+                height: 27,
+                child: Row(
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.local_offer_outlined,
+                          size: 12.5,
+                          color: tokens.secondaryText.withValues(alpha: 0.72),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '标签',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                            color: tokens.secondaryText.withValues(alpha: 0.78),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        physics: const BouncingScrollPhysics(),
+                        itemCount: allTags.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 6),
+                        itemBuilder: (context, index) {
+                          final tag = allTags[index];
+                          final selected = tag == selectedTag;
+                          final count = tagCounts[tag];
+                          return _StudioTagChip(
+                            label: tag,
+                            count: count,
+                            selected: selected,
+                            tokens: tokens,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              onSelectTag(tag);
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
-          ),
+          ],
         ),
-      );
+      ),
+    );
   }
 }
 
@@ -904,37 +967,35 @@ class _SegmentPillState extends State<_SegmentPill> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 10.5, vertical: 5),
           decoration: BoxDecoration(
             gradient: active
                 ? LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
                     colors: [
                       accent.withValues(alpha: 0.92),
-                      Color.lerp(accent, t.secondaryAccent, 0.35)!
-                          .withValues(alpha: 0.92),
+                      Color.lerp(accent, t.secondaryAccent, 0.28)!
+                          .withValues(alpha: 0.90),
                     ],
                   )
                 : null,
             color: active
                 ? null
                 : (_hovered
-                    ? accent.withValues(alpha: 0.14)
-                    : t.scaffoldBg.withValues(alpha: t.isDark ? 0.45 : 0.68)),
-            borderRadius: BorderRadius.circular(11),
-            border: Border.all(
-              color: active
-                  ? accent.withValues(alpha: 0.85)
-                  : (_hovered
-                      ? accent.withValues(alpha: 0.45)
-                      : t.glassBorder.withValues(alpha: 0.65)),
-            ),
+                    ? (t.isDark
+                        ? Colors.white.withValues(alpha: 0.08)
+                        : Colors.white.withValues(alpha: 0.72))
+                    : Colors.transparent),
+            borderRadius: BorderRadius.circular(9),
             boxShadow: active
                 ? [
                     BoxShadow(
-                      color: accent.withValues(alpha: 0.28),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
+                      color: accent.withValues(alpha: 0.24),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
                     ),
                   ]
                 : null,
@@ -945,18 +1006,24 @@ class _SegmentPillState extends State<_SegmentPill> {
               if (widget.icon != null) ...[
                 Icon(
                   widget.icon,
-                  size: 13.5,
-                  color: active ? Colors.white : accent,
+                  size: 13,
+                  color: active
+                      ? Colors.white
+                      : (_hovered
+                          ? accent
+                          : accent.withValues(alpha: 0.80)),
                 ),
-                const SizedBox(width: 4),
+                const SizedBox(width: 4.5),
               ],
               Text(
                 widget.label,
                 style: TextStyle(
                   fontSize: 11.8,
-                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                   letterSpacing: 0.12,
-                  color: active ? Colors.white : t.primaryText,
+                  color: active
+                      ? Colors.white
+                      : (_hovered ? t.primaryText : t.primaryText.withValues(alpha: 0.84)),
                 ),
               ),
               if (widget.count != null) ...[
@@ -965,10 +1032,10 @@ class _SegmentPillState extends State<_SegmentPill> {
                   '${widget.count}',
                   style: TextStyle(
                     fontSize: 10.4,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w600,
                     color: active
-                        ? Colors.white.withValues(alpha: 0.88)
-                        : t.secondaryText,
+                        ? Colors.white.withValues(alpha: 0.86)
+                        : t.secondaryText.withValues(alpha: 0.82),
                   ),
                 ),
               ],
@@ -1013,45 +1080,52 @@ class _StudioTagChipState extends State<_StudioTagChip> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 9.5, vertical: 3.5),
           decoration: BoxDecoration(
             color: active
-                ? t.accent.withValues(alpha: t.isDark ? 0.26 : 0.16)
+                ? t.accent.withValues(alpha: t.isDark ? 0.22 : 0.12)
                 : (_hovered
-                    ? t.accent.withValues(alpha: 0.10)
-                    : t.surfaceGlass.withValues(alpha: t.isDark ? 0.36 : 0.72)),
-            borderRadius: BorderRadius.circular(999),
+                    ? (t.isDark
+                        ? Colors.white.withValues(alpha: 0.10)
+                        : Colors.white.withValues(alpha: 0.82))
+                    : (t.isDark
+                        ? Colors.white.withValues(alpha: 0.045)
+                        : Colors.white.withValues(alpha: 0.48))),
+            borderRadius: BorderRadius.circular(8),
             border: Border.all(
               color: active
-                  ? t.accent.withValues(alpha: 0.78)
+                  ? t.accent.withValues(alpha: 0.42)
                   : (_hovered
-                      ? t.accent.withValues(alpha: 0.42)
-                      : t.glassBorder.withValues(alpha: 0.65)),
-              width: active ? 1.15 : 0.9,
+                      ? t.accent.withValues(alpha: 0.24)
+                      : Colors.transparent),
+              width: 0.75,
             ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                widget.label == '全部' ? '# 全部标签' : '# ${widget.label}',
+                widget.label == '全部' ? '全部标签' : '# ${widget.label}',
                 style: TextStyle(
                   fontSize: 11.4,
-                  fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-                  color: active ? t.accent : t.primaryText,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                  letterSpacing: 0.1,
+                  color: active
+                      ? t.accent
+                      : (_hovered ? t.primaryText : t.primaryText.withValues(alpha: 0.82)),
                 ),
               ),
               if (widget.count != null) ...[
-                const SizedBox(width: 4),
+                const SizedBox(width: 4.5),
                 Text(
                   '${widget.count}',
                   style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 10.2,
+                    fontWeight: FontWeight.w500,
                     color: active
-                        ? t.accent.withValues(alpha: 0.85)
-                        : t.secondaryText.withValues(alpha: 0.75),
+                        ? t.accent.withValues(alpha: 0.78)
+                        : t.secondaryText.withValues(alpha: 0.68),
                   ),
                 ),
               ],
@@ -1089,7 +1163,7 @@ class _MiniToolChipState extends State<_MiniToolChip> {
   @override
   Widget build(BuildContext context) {
     final t = widget.tokens;
-    final active = widget.highlighted || _hovered;
+    final active = widget.highlighted;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -1100,27 +1174,41 @@ class _MiniToolChipState extends State<_MiniToolChip> {
           duration: const Duration(milliseconds: 140),
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5.5),
           decoration: BoxDecoration(
-            color: active
-                ? t.accent.withValues(alpha: t.isDark ? 0.22 : 0.14)
-                : t.scaffoldBg.withValues(alpha: t.isDark ? 0.48 : 0.72),
-            borderRadius: BorderRadius.circular(11),
+            color: _hovered
+                ? (t.isDark
+                    ? Colors.white.withValues(alpha: 0.10)
+                    : Colors.white.withValues(alpha: 0.78))
+                : (active
+                    ? t.accent.withValues(alpha: t.isDark ? 0.14 : 0.08)
+                    : Colors.transparent),
+            borderRadius: BorderRadius.circular(9),
             border: Border.all(
-              color: active
-                  ? t.accent.withValues(alpha: 0.62)
-                  : t.glassBorder.withValues(alpha: 0.65),
+              color: _hovered
+                  ? t.accent.withValues(alpha: 0.25)
+                  : Colors.transparent,
+              width: 0.7,
             ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(widget.icon, size: 13.5, color: t.accent),
+              Icon(
+                widget.icon,
+                size: 13.5,
+                color: active || _hovered
+                    ? t.accent
+                    : t.secondaryText.withValues(alpha: 0.90),
+              ),
               const SizedBox(width: 4.5),
               Text(
                 widget.label,
                 style: TextStyle(
-                  fontSize: 11.4,
-                  fontWeight: FontWeight.w700,
-                  color: t.primaryText,
+                  fontSize: 11.5,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  letterSpacing: 0.1,
+                  color: active || _hovered
+                      ? t.primaryText
+                      : t.primaryText.withValues(alpha: 0.84),
                 ),
               ),
             ],
@@ -1149,6 +1237,7 @@ class _ViewModeBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = tokens.isDark;
     return Tooltip(
       message: tooltip,
       child: MouseRegion(
@@ -1163,14 +1252,31 @@ class _ViewModeBtn extends StatelessWidget {
             width: 26,
             height: 24,
             decoration: BoxDecoration(
-              color: selected ? tokens.accent : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
+              color: selected
+                  ? (isDark
+                      ? tokens.accent.withValues(alpha: 0.28)
+                      : Colors.white.withValues(alpha: 0.95))
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(7),
+              boxShadow: selected
+                  ? [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: isDark ? 0.22 : 0.08,
+                        ),
+                        blurRadius: 5,
+                        offset: const Offset(0, 1.5),
+                      ),
+                    ]
+                  : null,
             ),
             alignment: Alignment.center,
             child: Icon(
               icon,
-              size: 14.5,
-              color: selected ? Colors.white : tokens.secondaryText,
+              size: 14,
+              color: selected
+                  ? tokens.accent
+                  : tokens.secondaryText.withValues(alpha: 0.85),
             ),
           ),
         ),
