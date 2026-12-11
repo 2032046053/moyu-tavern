@@ -17,6 +17,8 @@ jobs:
   build-and-deploy:
     name: 全栈测试、打包安卓 APK 并同步部署至服务器
     runs-on: ubuntu-latest
+    outputs:
+      build_client: ${{ steps.changes.outputs.build_client }}
 
     steps:
       - name: Checkout repository
@@ -376,6 +378,64 @@ jobs:
           name: "墨屿酒馆 Android 正式云端版 (Build #${{ github.run_number }})"
           body_path: /tmp/release-body.md
           files: moyu-tavern-latest.apk
+          prerelease: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-windows:
+    name: 构建 Windows 桌面原生客户端与安装包
+    needs: [build-and-deploy]
+    if: needs.build-and-deploy.outputs.build_client == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Flutter (Stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Build Windows Release
+        working-directory: tavern_app
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      - name: Package Portable ZIP & Inno Setup Installer
+        shell: pwsh
+        run: |
+          $releaseDir = "tavern_app/build/windows/x64/runner/Release"
+          if (-not (Test-Path "$releaseDir/tavern_app.exe")) {
+            throw "Windows release binary not found in $releaseDir"
+          }
+          Compress-Archive -Path "$releaseDir/*" -DestinationPath "MoyuTavern-win64-portable.zip" -Force
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) {
+            & $iscc "/DMyAppVersion=0.2.${{ github.run_number }}" "tavern_app\windows\installer\moyu_tavern.iss"
+          } else {
+            Write-Warning "Inno Setup 6 not found on runner; skipping .exe installer."
+          }
+
+      - name: Upload Windows Build to Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: moyu-tavern-windows
+          path: |
+            MoyuTavern-win64-portable.zip
+            MoyuTavern-Setup-win64.exe
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Attach Windows Builds to Rolling GitHub Release (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          files: |
+            MoyuTavern-win64-portable.zip
+            MoyuTavern-Setup-win64.exe
+          fail_on_unmatched_files: false
           prerelease: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

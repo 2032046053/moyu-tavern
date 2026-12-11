@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:tavern_portrait_host/tavern_portrait_host.dart';
+import 'package:webview_windows/webview_windows.dart';
 import '../../features/characters/domain/portrait_media.dart';
 
 bool get _canUseAndroidPlatformView =>
@@ -11,7 +15,12 @@ bool get _canUseAndroidPlatformView =>
     defaultTargetPlatform == TargetPlatform.android &&
     !Platform.environment.containsKey('FLUTTER_TEST');
 
-/// Android / 移动端原生静音循环 MP4 立绘视图（基于本地 tavern_portrait_host 插件）
+bool get _canUseWindowsNativeMedia =>
+    !kIsWeb &&
+    defaultTargetPlatform == TargetPlatform.windows &&
+    !Platform.environment.containsKey('FLUTTER_TEST');
+
+/// Android / Windows 原生静音循环 MP4 立绘视图
 class PlatformLoopingVideoView extends StatefulWidget {
   const PlatformLoopingVideoView({
     super.key,
@@ -55,7 +64,22 @@ class _PlatformLoopingVideoViewState extends State<PlatformLoopingVideoView> {
   @override
   Widget build(BuildContext context) {
     final cleanUrl = widget.url.trim();
-    if (cleanUrl.isEmpty || !_canUseAndroidPlatformView) {
+    if (cleanUrl.isEmpty) {
+      return widget.fallback ?? const SizedBox.shrink();
+    }
+
+    if (_canUseWindowsNativeMedia) {
+      return _WindowsLoopingVideoStage(
+        url: cleanUrl,
+        alignment: widget.alignment,
+        muted: widget.muted,
+        autoplay: widget.autoplay,
+        circular: widget.circular,
+        fallback: widget.fallback,
+      );
+    }
+
+    if (!_canUseAndroidPlatformView) {
       return widget.fallback ?? const SizedBox.shrink();
     }
 
@@ -86,7 +110,110 @@ class _PlatformLoopingVideoViewState extends State<PlatformLoopingVideoView> {
   }
 }
 
-/// Android / 移动端原生透明 WebGL 真 Live2D Cubism（.moc3）舞台视图
+/// Windows 原生硬件解码静音循环视频舞台（基于 media_kit / libmpv）
+class _WindowsLoopingVideoStage extends StatefulWidget {
+  const _WindowsLoopingVideoStage({
+    required this.url,
+    required this.alignment,
+    required this.muted,
+    required this.autoplay,
+    required this.circular,
+    this.fallback,
+  });
+
+  final String url;
+  final Alignment alignment;
+  final bool muted;
+  final bool autoplay;
+  final bool circular;
+  final Widget? fallback;
+
+  @override
+  State<_WindowsLoopingVideoStage> createState() =>
+      _WindowsLoopingVideoStageState();
+}
+
+class _WindowsLoopingVideoStageState extends State<_WindowsLoopingVideoStage> {
+  late final Player _player;
+  late final VideoController _videoController;
+  StreamSubscription<int?>? _widthSub;
+  bool _hasVideoFrame = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _player = Player(
+      configuration: const PlayerConfiguration(
+        logLevel: MPVLogLevel.error,
+      ),
+    );
+    _videoController = VideoController(_player);
+    _widthSub = _player.stream.width.listen((w) {
+      if ((w ?? 0) > 0 && !_hasVideoFrame && mounted) {
+        setState(() => _hasVideoFrame = true);
+      }
+    });
+    _openMedia(widget.url);
+  }
+
+  Future<void> _openMedia(String rawUrl) async {
+    final resolved = resolveTavernMediaUrl(rawUrl);
+    if (resolved.isEmpty) return;
+    try {
+      await _player.setPlaylistMode(PlaylistMode.loop);
+      await _player.setVolume(widget.muted ? 0.0 : 100.0);
+      await _player.open(Media(resolved), play: widget.autoplay);
+    } catch (_) {}
+  }
+
+  @override
+  void didUpdateWidget(covariant _WindowsLoopingVideoStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) {
+      _hasVideoFrame = false;
+      _openMedia(widget.url);
+    }
+    if (oldWidget.muted != widget.muted) {
+      _player.setVolume(widget.muted ? 0.0 : 100.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _widthSub?.cancel();
+    _player.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget content = Stack(
+      fit: StackFit.expand,
+      children: [
+        if (widget.fallback != null) widget.fallback!,
+        IgnorePointer(
+          child: AnimatedOpacity(
+            duration: const Duration(milliseconds: 180),
+            opacity: _hasVideoFrame ? 1.0 : 0.0,
+            child: Video(
+              controller: _videoController,
+              fit: BoxFit.cover,
+              alignment: widget.alignment,
+              controls: NoVideoControls,
+              fill: Colors.transparent,
+            ),
+          ),
+        ),
+      ],
+    );
+    if (widget.circular) {
+      content = ClipOval(child: content);
+    }
+    return content;
+  }
+}
+
+/// Android / Windows 原生透明 WebGL 真 Live2D Cubism（.moc3）舞台视图
 class PlatformLive2dView extends StatefulWidget {
   const PlatformLive2dView({
     super.key,
@@ -171,24 +298,28 @@ class _PlatformLive2dViewState extends State<PlatformLive2dView> {
   @override
   void initState() {
     super.initState();
-    _attachController(widget.controller);
+    if (_canUseAndroidPlatformView) {
+      _attachController(widget.controller);
+    }
   }
 
   @override
   void didUpdateWidget(covariant PlatformLive2dView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller != widget.controller) {
-      oldWidget.controller?.detach();
-      _attachController(widget.controller);
-    }
-    if (oldWidget.playerUrl != widget.playerUrl && _channel != null) {
-      _channel!.invokeMethod<void>('loadUrl', {'url': widget.playerUrl});
-    }
-    if (oldWidget.interactive != widget.interactive && _channel != null) {
-      _channel!.invokeMethod<void>(
-        'setInteractive',
-        {'interactive': widget.interactive},
-      );
+    if (_canUseAndroidPlatformView) {
+      if (oldWidget.controller != widget.controller) {
+        oldWidget.controller?.detach();
+        _attachController(widget.controller);
+      }
+      if (oldWidget.playerUrl != widget.playerUrl && _channel != null) {
+        _channel!.invokeMethod<void>('loadUrl', {'url': widget.playerUrl});
+      }
+      if (oldWidget.interactive != widget.interactive && _channel != null) {
+        _channel!.invokeMethod<void>(
+          'setInteractive',
+          {'interactive': widget.interactive},
+        );
+      }
     }
   }
 
@@ -196,14 +327,30 @@ class _PlatformLive2dViewState extends State<PlatformLive2dView> {
   void dispose() {
     _channel?.setMethodCallHandler(null);
     _channel = null;
-    widget.controller?.detach();
+    if (_canUseAndroidPlatformView) {
+      widget.controller?.detach();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final cleanUrl = widget.playerUrl.trim();
-    if (cleanUrl.isEmpty || !_canUseAndroidPlatformView) {
+    if (cleanUrl.isEmpty) {
+      return widget.fallback ?? const SizedBox.shrink();
+    }
+
+    if (_canUseWindowsNativeMedia) {
+      return _WindowsLive2dWebViewStage(
+        playerUrl: cleanUrl,
+        interactive: widget.interactive,
+        circular: widget.circular,
+        controller: widget.controller,
+        fallback: widget.fallback,
+      );
+    }
+
+    if (!_canUseAndroidPlatformView) {
       return widget.fallback ?? const SizedBox.shrink();
     }
 
@@ -233,6 +380,170 @@ class _PlatformLive2dViewState extends State<PlatformLive2dView> {
       view = IgnorePointer(child: view);
     }
 
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (widget.fallback != null) widget.fallback!,
+        view,
+      ],
+    );
+  }
+}
+
+/// Windows 原生 Edge WebView2 透明 Live2D 舞台视图
+class _WindowsLive2dWebViewStage extends StatefulWidget {
+  const _WindowsLive2dWebViewStage({
+    required this.playerUrl,
+    required this.interactive,
+    required this.circular,
+    this.controller,
+    this.fallback,
+  });
+
+  final String playerUrl;
+  final bool interactive;
+  final bool circular;
+  final TavernLive2dController? controller;
+  final Widget? fallback;
+
+  @override
+  State<_WindowsLive2dWebViewStage> createState() =>
+      _WindowsLive2dWebViewStageState();
+}
+
+class _WindowsLive2dWebViewStageState extends State<_WindowsLive2dWebViewStage> {
+  final WebviewController _webController = WebviewController();
+  StreamSubscription<dynamic>? _msgSub;
+  bool _initialized = false;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _attachLive2dController(widget.controller);
+    _initWebView();
+  }
+
+  void _attachLive2dController(TavernLive2dController? ctrl) {
+    ctrl?.attach(
+      onTriggerMotion: (group) {
+        _postToStage({'type': 'triggerMotion', 'group': group});
+      },
+      onSetExpression: (name) {
+        _postToStage({'type': 'setExpression', 'name': name});
+      },
+      onSetTransform: (scale, offsetX, offsetY) {
+        _postToStage({
+          'type': 'setTransform',
+          'scale': scale,
+          'offsetX': offsetX,
+          'offsetY': offsetY,
+        });
+      },
+      onSetInteractive: (flag) {
+        _postToStage({'type': 'setInteractive', 'interactive': flag});
+      },
+    );
+  }
+
+  Future<void> _postToStage(Map<String, dynamic> payload) async {
+    if (!_initialized || _failed) return;
+    try {
+      final encoded = jsonEncode(payload);
+      await _webController.executeScript('window.postMessage($encoded, "*");');
+    } catch (_) {}
+  }
+
+  Future<void> _initWebView() async {
+    try {
+      await _webController.initialize();
+      await _webController.setBackgroundColor(Colors.transparent);
+      await _webController.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
+      _msgSub = _webController.webMessage.listen(_handleWebMessage);
+      await _webController.loadUrl(resolveTavernMediaUrl(widget.playerUrl));
+      if (mounted) {
+        setState(() => _initialized = true);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _failed = true);
+      }
+    }
+  }
+
+  void _handleWebMessage(dynamic msg) {
+    try {
+      final map = msg is Map
+          ? Map<String, dynamic>.from(msg)
+          : (msg is String ? jsonDecode(msg) as Map<String, dynamic> : null);
+      if (map == null) return;
+      final type = map['type']?.toString() ?? '';
+      if (type == 'ready') {
+        final motions = (map['motions'] as List?)
+                ?.map((e) => e.toString())
+                .where((e) => e.isNotEmpty)
+                .toList() ??
+            const <String>[];
+        final expressions = (map['expressions'] as List?)
+                ?.map((e) => e.toString())
+                .where((e) => e.isNotEmpty)
+                .toList() ??
+            const <String>[];
+        widget.controller?.updateStageStatus(
+          Live2dStageStatus(
+            isReady: true,
+            discoveredMotions: motions,
+            discoveredExpressions: expressions,
+          ),
+        );
+      } else if (type == 'error') {
+        widget.controller?.updateStageStatus(
+          Live2dStageStatus(
+            isReady: false,
+            errorMessage: map['message']?.toString() ?? 'Live2D 加载失败',
+          ),
+        );
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void didUpdateWidget(covariant _WindowsLive2dWebViewStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.detach();
+      _attachLive2dController(widget.controller);
+    }
+    if (oldWidget.playerUrl != widget.playerUrl && _initialized && !_failed) {
+      _webController.loadUrl(resolveTavernMediaUrl(widget.playerUrl));
+    }
+    if (oldWidget.interactive != widget.interactive) {
+      _postToStage({'type': 'setInteractive', 'interactive': widget.interactive});
+    }
+  }
+
+  @override
+  void dispose() {
+    _msgSub?.cancel();
+    widget.controller?.detach();
+    if (_initialized) {
+      _webController.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failed || !_initialized) {
+      return widget.fallback ?? const SizedBox.shrink();
+    }
+    Widget view = Webview(_webController);
+    if (!widget.interactive) {
+      view = IgnorePointer(child: view);
+    }
+    if (widget.circular) {
+      view = ClipOval(child: view);
+    }
     return Stack(
       fit: StackFit.expand,
       children: [

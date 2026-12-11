@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/android_update.dart';
+import 'core/platform/desktop_media_init.dart';
 import 'core/platform/web_env_helper.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/tavern_theme.dart';
@@ -10,6 +11,7 @@ import 'shared/widgets/desktop_cinema_fx.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  ensureDesktopMediaInitialized();
   // 限制全局图片内存纹理池上限：手机网页/微信内置 WebView 严格收敛至 24MB 防 OOM 崩溃，
   // 电脑网页保持 64MB，原生 Android App 保持 80MB
   final isCompactWeb = kIsWeb &&
