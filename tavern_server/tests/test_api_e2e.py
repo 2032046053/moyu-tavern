@@ -252,6 +252,7 @@ async def test_full_tavern_backend_e2e_flow(monkeypatch):
         manifest_data = manifest_res.json()
         assert manifest_data["name"] == "墨屿酒馆"
         assert manifest_data["display"] == "standalone"
+        assert manifest_data["orientation"] == "any"
         assert len(manifest_data["icons"]) >= 2
 
         from app.main import _enhance_ios_pwa_html

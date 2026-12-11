@@ -461,7 +461,7 @@ def create_app() -> FastAPI:
             "scope": "/",
             "display": "standalone",
             "display_override": ["standalone", "minimal-ui"],
-            "orientation": "portrait-primary",
+            "orientation": "any",
             "background_color": "#FFF6F8",
             "theme_color": "#FB7299",
             "prefer_related_applications": False,
