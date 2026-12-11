@@ -91,27 +91,41 @@ extension TavernFontPresetMeta on TavernFontPreset {
         TavernFontPreset.monoCyber => 'LINK_ONLINE // 09:42 · 同步率 99.8% 已就绪',
       };
 
-  /// 解析当前平台下用于 `ThemeData.fontFamily` 的主字体名
-  String? resolvePrimaryFamily() {
+  /// 解析当前平台下用于 `ThemeData.fontFamily` / 剧情正文的字体族名
+  /// - [forProse] 为 true 时（聊天剧情正文/对话/内心旁白），Windows 默认字体直接使用完整
+  ///   GB18030 中文主族 `Microsoft YaHei UI`，避免无汉字的 `Segoe UI Variable` 在带字重时
+  ///   触发 DirectWrite 跨日文字体回退导致同句汉字一半粗一半细。
+  String? resolvePrimaryFamily({bool forProse = false}) {
     if (registeredFamily != null) return registeredFamily;
     final isWindows =
         !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
-    if (isWindows) return 'Segoe UI Variable';
+    if (isWindows) {
+      return forProse ? 'Microsoft YaHei UI' : 'Segoe UI Variable';
+    }
     return null;
   }
 
   /// 解析跨端回退字体链（云端字形下载中 0ms 即先以相近系统字形呈现，下载完自动无感切真字形）
-  List<String> resolveFallbackFamilies() {
+  List<String> resolveFallbackFamilies({bool forProse = false}) {
     final isWindows =
         !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
     final baseCjk = isWindows
-        ? const <String>[
-            'Microsoft YaHei UI',
-            'Segoe UI',
-            'PingFang SC',
-            'Noto Sans SC',
-            'sans-serif',
-          ]
+        ? (forProse
+            ? const <String>[
+                'Microsoft YaHei UI',
+                'Microsoft YaHei',
+                'SimHei',
+                'PingFang SC',
+                'Noto Sans SC',
+                'sans-serif',
+              ]
+            : const <String>[
+                'Microsoft YaHei UI',
+                'Segoe UI',
+                'PingFang SC',
+                'Noto Sans SC',
+                'sans-serif',
+              ])
         : const <String>[
             'PingFang SC',
             'Hiragino Sans GB',

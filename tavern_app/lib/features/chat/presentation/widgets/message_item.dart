@@ -207,9 +207,13 @@ class ChatMessageItem extends StatelessWidget {
           const SizedBox(height: 9),
           RichRpText(
             text: message.content,
-            fontSize: prefs.fontSize,
+            fontSize: prefs.proseStyle.fontSize,
             lineHeight: prefs.lineHeight,
             isStreaming: message.isStreaming,
+            globalFontPreset: prefs.fontPreset,
+            proseStyle: prefs.proseStyle,
+            dialogueStyle: prefs.dialogueStyle,
+            thoughtStyle: prefs.thoughtStyle,
           ),
           if (message.statusData != null && !message.isStreaming)
             StatusBarCard(
@@ -314,10 +318,14 @@ class ChatMessageItem extends StatelessWidget {
                       else
                         RichRpText(
                           text: message.content,
-                          fontSize: prefs.fontSize,
+                          fontSize: prefs.proseStyle.fontSize,
                           lineHeight: prefs.lineHeight,
                           isStreaming: message.isStreaming,
                           isUserMessage: isUser,
+                          globalFontPreset: prefs.fontPreset,
+                          proseStyle: prefs.proseStyle,
+                          dialogueStyle: prefs.dialogueStyle,
+                          thoughtStyle: prefs.thoughtStyle,
                         ),
                       if (!isUser &&
                           message.statusData != null &&

@@ -5,6 +5,7 @@ import '../../features/auth/presentation/auth_controller.dart';
 import '../../features/characters/data/mock_character_repository.dart';
 import '../../features/characters/domain/portrait_media.dart';
 import '../../features/settings/presentation/font_picker_sheet.dart';
+import '../../features/settings/presentation/rp_typography_studio.dart';
 import '../../features/worldbook/presentation/worldbook_controller.dart';
 import '../../shared/widgets/desktop_cinema_fx.dart';
 import '../../shared/widgets/desktop_command_palette.dart';
@@ -224,6 +225,18 @@ Future<void> openGlobalDesktopCommandPalette({
         final next =
             list[(list.indexOf(desktopPrefs.hallViewMode) + 1) % list.length];
         desktopPrefsCtrl.setHallViewMode(next);
+      },
+    ),
+    DesktopPaletteEntry(
+      id: 'act_rp_typography',
+      title: '正文 / 对话 / 内心 独立字体与配色工坊',
+      subtitle: '分开自定义正文、人物对话与内心旁白的字体、颜色、粗细、字号与正斜体',
+      icon: Icons.text_fields_rounded,
+      kind: DesktopPaletteEntryKind.action,
+      keywords: const ['对话', '内心', '旁白', '颜色', '粗细', '字号', '排版', '斜体'],
+      onSelected: () {
+        if (!context.mounted) return;
+        showRpTypographyStudioSheet(context);
       },
     ),
     DesktopPaletteEntry(

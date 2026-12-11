@@ -19,6 +19,7 @@ import 'client_download_sheet.dart';
 import 'custom_background_sheet.dart';
 import 'font_picker_sheet.dart';
 import 'media_cache_tile.dart';
+import 'rp_typography_studio.dart';
 
 /// 全局设置与外观偏好页面（对话与配音大模型密钥接口已独立至「模型与语音接口」抽屉）
 class AppSettingsScreen extends ConsumerStatefulWidget {
@@ -931,13 +932,15 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
         ),
         const SizedBox(height: 10),
         const TavernFontInlineSelector(),
+        const SizedBox(height: 14),
+        const RpTypographyQuickCard(),
         const SizedBox(height: 16),
         _SettingSlider(
           label: '默认正文字号',
           valueLabel: prefs.fontSize.toStringAsFixed(1),
-          value: prefs.fontSize,
-          min: 13.0,
-          max: 22.0,
+          value: prefs.fontSize.clamp(12.0, 24.0),
+          min: 12.0,
+          max: 24.0,
           accent: tokens.accent,
           onChanged: prefsNotifier.setFontSize,
         ),

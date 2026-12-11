@@ -11,9 +11,11 @@ import '../layout/tavern_responsive.dart';
 import '../platform/app_icon_helper.dart';
 import 'tavern_font.dart';
 import 'tavern_font_loader.dart';
+import 'tavern_text_style.dart';
 
 export 'tavern_font.dart';
 export 'tavern_font_loader.dart';
+export 'tavern_text_style.dart';
 
 /// 可选应用图标样式（支持在设置中一键切换少女款 / 金发二次元帅哥款）
 enum AppIconStyle {
@@ -462,6 +464,9 @@ class UiPreferences {
     this.fontPreset = TavernFontPreset.systemDefault,
     this.fontSize = 15.5,
     this.lineHeight = 1.68,
+    this.proseStyle = RpTextStyleConfig.defaultProse,
+    this.dialogueStyle = RpTextStyleConfig.defaultDialogue,
+    this.thoughtStyle = RpTextStyleConfig.defaultThought,
     this.backdropDim = 0.48,
     this.glassBlur = 15.0,
     this.customHomeBackgroundUrl,
@@ -479,6 +484,9 @@ class UiPreferences {
   final TavernFontPreset fontPreset;
   final double fontSize;
   final double lineHeight;
+  final RpTextStyleConfig proseStyle;
+  final RpTextStyleConfig dialogueStyle;
+  final RpTextStyleConfig thoughtStyle;
   final double backdropDim;
   final double glassBlur;
   final String? customHomeBackgroundUrl;
@@ -524,6 +532,9 @@ class UiPreferences {
     TavernFontPreset? fontPreset,
     double? fontSize,
     double? lineHeight,
+    RpTextStyleConfig? proseStyle,
+    RpTextStyleConfig? dialogueStyle,
+    RpTextStyleConfig? thoughtStyle,
     double? backdropDim,
     double? glassBlur,
     String? customHomeBackgroundUrl,
@@ -544,6 +555,9 @@ class UiPreferences {
       fontPreset: fontPreset ?? this.fontPreset,
       fontSize: fontSize ?? this.fontSize,
       lineHeight: lineHeight ?? this.lineHeight,
+      proseStyle: proseStyle ?? this.proseStyle,
+      dialogueStyle: dialogueStyle ?? this.dialogueStyle,
+      thoughtStyle: thoughtStyle ?? this.thoughtStyle,
       backdropDim: backdropDim ?? this.backdropDim,
       glassBlur: glassBlur ?? this.glassBlur,
       customHomeBackgroundUrl: clearCustomHomeBackground
@@ -580,6 +594,9 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   static const _kFontPresetKey = 'moyu_ui_font_preset';
   static const _kFontSizeKey = 'moyu_ui_font_size';
   static const _kReadingModeKey = 'moyu_ui_reading_mode';
+  static const _kProseStyleKey = 'moyu_rp_prose_style';
+  static const _kDialogueStyleKey = 'moyu_rp_dialogue_style';
+  static const _kThoughtStyleKey = 'moyu_rp_thought_style';
 
   bool _hydrated = false;
 
@@ -705,11 +722,45 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
         }
       }
 
+      final savedProseRaw = sp.getString(_kProseStyleKey);
+      final savedDialogueRaw = sp.getString(_kDialogueStyleKey);
+      final savedThoughtRaw = sp.getString(_kThoughtStyleKey);
+
+      RpTextStyleConfig parseRpStyle(
+        String? raw,
+        RpTextStyleConfig fallback,
+      ) {
+        if (raw == null || raw.isEmpty) return fallback;
+        try {
+          return RpTextStyleConfig.fromJson(
+            jsonDecode(raw),
+            fallback: fallback,
+          );
+        } catch (_) {
+          return fallback;
+        }
+      }
+
+      final clampedFontSize = savedFontSize?.clamp(12.0, 24.0);
+      final savedProseStyle = savedProseRaw != null && savedProseRaw.isNotEmpty
+          ? parseRpStyle(savedProseRaw, RpTextStyleConfig.defaultProse)
+          : (clampedFontSize != null
+              ? RpTextStyleConfig.defaultProse
+                  .copyWith(fontSize: clampedFontSize)
+              : state.proseStyle);
+      final savedDialogueStyle =
+          parseRpStyle(savedDialogueRaw, RpTextStyleConfig.defaultDialogue);
+      final savedThoughtStyle =
+          parseRpStyle(savedThoughtRaw, RpTextStyleConfig.defaultThought);
+
       state = state.copyWith(
         preset: savedPreset ?? state.preset,
         readingMode: savedReadingMode ?? state.readingMode,
         fontPreset: savedFontPreset,
-        fontSize: savedFontSize?.clamp(13.0, 22.0) ?? state.fontSize,
+        fontSize: clampedFontSize ?? savedProseStyle.fontSize,
+        proseStyle: savedProseStyle,
+        dialogueStyle: savedDialogueStyle,
+        thoughtStyle: savedThoughtStyle,
         backdropDim: savedDim?.clamp(0.15, 0.85) ?? state.backdropDim,
         glassBlur: savedBlur?.clamp(4.0, 28.0) ?? state.glassBlur,
         effectLevel: savedEffect ?? state.effectLevel,
@@ -735,8 +786,17 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
       if (savedIcon != null && savedIcon != AppIconStyle.girl) {
         applyAppIcon(savedIcon.name, savedIcon.webFaviconUrl);
       }
-      if (savedFontPreset.isCloudFont) {
-        ensureTavernFontLoaded(savedFontPreset);
+      final fontsToPreload = <TavernFontPreset>{
+        savedFontPreset,
+        if (savedProseStyle.fontPreset != null) savedProseStyle.fontPreset!,
+        if (savedDialogueStyle.fontPreset != null)
+          savedDialogueStyle.fontPreset!,
+        if (savedThoughtStyle.fontPreset != null) savedThoughtStyle.fontPreset!,
+      };
+      for (final f in fontsToPreload) {
+        if (f.isCloudFont) {
+          ensureTavernFontLoaded(f);
+        }
       }
     } catch (_) {
       // 测试环境或受限 Web 环境下静默降级为内存态
@@ -824,9 +884,66 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   }
 
   void setFontSize(double size) {
-    final clamped = size.clamp(13.0, 22.0);
-    state = state.copyWith(fontSize: clamped);
+    final clamped = size.clamp(12.0, 24.0);
+    final updatedProse = state.proseStyle.copyWith(fontSize: clamped);
+    state = state.copyWith(
+      fontSize: clamped,
+      proseStyle: updatedProse,
+    );
     _persistDouble(_kFontSizeKey, clamped);
+    _persistString(_kProseStyleKey, jsonEncode(updatedProse.toJson()));
+  }
+
+  void setProseStyle(RpTextStyleConfig style) {
+    state = state.copyWith(
+      proseStyle: style,
+      fontSize: style.fontSize,
+    );
+    _persistString(_kProseStyleKey, jsonEncode(style.toJson()));
+    _persistDouble(_kFontSizeKey, style.fontSize);
+    if (style.fontPreset != null && style.fontPreset!.isCloudFont) {
+      ensureTavernFontLoaded(style.fontPreset!);
+    }
+  }
+
+  void setDialogueStyle(RpTextStyleConfig style) {
+    state = state.copyWith(dialogueStyle: style);
+    _persistString(_kDialogueStyleKey, jsonEncode(style.toJson()));
+    if (style.fontPreset != null && style.fontPreset!.isCloudFont) {
+      ensureTavernFontLoaded(style.fontPreset!);
+    }
+  }
+
+  void setThoughtStyle(RpTextStyleConfig style) {
+    state = state.copyWith(thoughtStyle: style);
+    _persistString(_kThoughtStyleKey, jsonEncode(style.toJson()));
+    if (style.fontPreset != null && style.fontPreset!.isCloudFont) {
+      ensureTavernFontLoaded(style.fontPreset!);
+    }
+  }
+
+  void setRpStyleForRole(RpTextRole role, RpTextStyleConfig style) {
+    switch (role) {
+      case RpTextRole.prose:
+        setProseStyle(style);
+      case RpTextRole.dialogue:
+        setDialogueStyle(style);
+      case RpTextRole.thought:
+        setThoughtStyle(style);
+    }
+  }
+
+  void resetRpTextStyles() {
+    state = state.copyWith(
+      fontSize: RpTextStyleConfig.defaultProse.fontSize,
+      proseStyle: RpTextStyleConfig.defaultProse,
+      dialogueStyle: RpTextStyleConfig.defaultDialogue,
+      thoughtStyle: RpTextStyleConfig.defaultThought,
+    );
+    _persistDouble(_kFontSizeKey, RpTextStyleConfig.defaultProse.fontSize);
+    _persistString(_kProseStyleKey, null);
+    _persistString(_kDialogueStyleKey, null);
+    _persistString(_kThoughtStyleKey, null);
   }
 
   void setBackdropDim(double dim) {

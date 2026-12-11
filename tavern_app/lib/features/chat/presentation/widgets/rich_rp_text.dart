@@ -1,16 +1,35 @@
 import 'dart:collection';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/layout/tavern_responsive.dart';
 import '../../../../core/theme/tavern_theme.dart';
 
-/// 酒馆专属 RP 富文本排版渲染器
-/// - `*动作或旁白*`：斜体 + 柔和次级色
-/// - `「对话」` / `“对话”`：高亮对话色 + 清晰字重
-/// - 原生支持外部预设 / 角色卡常见的折叠块（默认收起，点击展开）：
-///   `<details><summary>标题</summary>内容</details>`、
-///   `<think>` / `<thinking>` / `<thought>` / `<cot>` / `<analysis>` /
-///   `<memory>` / `<update>` / `<stat>` / `<ooc>` / `<小剧场>` / `<状态栏>` / `<思考>` / `<记忆>`
-/// - 自动隐藏 `<!-- ... -->` 注释与流式未闭合标签
+/// 剧情正文分词类型：
+/// - `prose`：普通正文/叙述描写
+/// - `thought`：内心旁白与星号动作（`*动作*`、`(角色：*内心*)`、`（角色：内心）`、独立括号内心）
+/// - `dialogue`：人物对话（`「…」` / `『…』` / `“…”`）
+/// - `emphasis`：`**重点强调**`（归属正文族内等粗加粗）
+enum RpProseTokenKind {
+  prose,
+  thought,
+  dialogue,
+  emphasis,
+}
+
+/// 分词后的单段正文节点
+class RpProseToken {
+  const RpProseToken(this.text, this.kind);
+
+  final String text;
+  final RpProseTokenKind kind;
+}
+
+/// 酒馆专属 RP 富文本排版渲染器（三元独立样式版）：
+/// - 正文文本 / 人物对话 / 内心旁白 彻底拆分，各自支持独立自定义字体、颜色、粗细、字号与正斜体风格；
+/// - 全部采用 `Text.rich(..., locale: Locale('zh', 'CN'))` 并显式锁定单族中文主字体与回退链，
+///   彻底根治 Windows DirectWrite 裸 `RichText` + `w500` 触发中日字体分裂导致的「同色对话有的粗有的细」问题；
+/// - 原生修复 `(角色：*内心独白*)`、`（角色：内心独白）` 等括号内心旁白头尾括号割裂与斜体锯齿问题；
+/// - 原生支持外部预设 / 角色卡常见的折叠块（`<details>` / `<think>` / `<状态栏>` 等）。
 class RichRpText extends StatelessWidget {
   const RichRpText({
     super.key,
@@ -19,6 +38,10 @@ class RichRpText extends StatelessWidget {
     required this.lineHeight,
     required this.isStreaming,
     this.isUserMessage = false,
+    this.globalFontPreset,
+    this.proseStyle,
+    this.dialogueStyle,
+    this.thoughtStyle,
   });
 
   final String text;
@@ -26,9 +49,25 @@ class RichRpText extends StatelessWidget {
   final double lineHeight;
   final bool isStreaming;
   final bool isUserMessage;
+  final TavernFontPreset? globalFontPreset;
+  final RpTextStyleConfig? proseStyle;
+  final RpTextStyleConfig? dialogueStyle;
+  final RpTextStyleConfig? thoughtStyle;
 
+  /// 按优先级严格匹配：
+  /// 1. 人物对话引号：`「...」` / `『...』` / `“...”`
+  /// 2. 括号内含星号内心：`(角色：*内心*)` / `（角色：*内心*）` / `(*内心*)`（整句归为内心旁白并剥离内部 `*`）
+  /// 3. 含冒号标识的括号内心独白：`(白露·绯羽：反正刚才……)` / `（内心：……）`（排除 `((OOC))`）
+  /// 4. 独立成行的长心理独白括号（>=6 字符，排除 `((OOC))`）
+  /// 5. 双星号强调：`**重点**`
+  /// 6. 单星号动作/内心：`*动作或内心*`
   static final RegExp _tokenPattern = RegExp(
-    r'(\*[^*\n]+\*|「[^」]+」|“[^”]+”)',
+    r'(「[^」]+」|『[^』]+』|“[^”]+”)|'
+    r'([\(（](?!\()[^\n\)）*]{0,28}\*[^*\n]+\*[\)）](?!\)))|'
+    r'((?<!\()[\(（](?!\()[^\n\)）]{1,24}[：:][^\n\)）]{2,}[\)）](?!\)))|'
+    r'((?:^|(?<=\n))[ \t]*[\(（](?!\()[^\n\)）]{6,}[\)）](?!\))(?=[ \t]*(?:\n|$)))|'
+    r'(\*\*[^*\n]+\*\*)|'
+    r'((?<!\*)\*(?!\*)[^*\n]+?(?<!\*)\*(?!\*))',
   );
 
   static final RegExp _htmlCommentRe = RegExp(r'<!--[\s\S]*?-->');
@@ -38,6 +77,7 @@ class RichRpText extends StatelessWidget {
     r'<(style|script|svg)\b[^>]*>[\s\S]*?</\1\s*>',
     caseSensitive: false,
   );
+
   /// 仅清理被旧版截断的未闭合样式头到下一个结构标签为止，绝不一路吞到文末正文
   static final RegExp _unclosedStyleBlockRe = RegExp(
     r'<(?:style|script)\b[^>]*>[\s\S]*?(?=<(?:details|summary|now_plot|content|story|text|正文)\b)',
@@ -84,14 +124,76 @@ class RichRpText extends StatelessWidget {
   // 非流式历史消息结构与正文分词 LRU 缓存：防止列表滚动或新消息流式刷屏时反复重跑大型正则
   static final LinkedHashMap<String, List<_RpSegment>> _segmentCache =
       LinkedHashMap<String, List<_RpSegment>>();
-  static final LinkedHashMap<String, List<_ProseToken>> _proseTokenCache =
-      LinkedHashMap<String, List<_ProseToken>>();
+  static final LinkedHashMap<String, List<RpProseToken>> _proseTokenCache =
+      LinkedHashMap<String, List<RpProseToken>>();
   static const int _maxSegmentCacheSize = 160;
   static const int _maxProseTokenCacheSize = 240;
 
+  /// 纯函数分词入口（便于单测直接校验对话/内心旁白/正文三元切分）
+  static List<RpProseToken> tokenizeProse(String prose) {
+    final tokens = <RpProseToken>[];
+    var cursor = 0;
+    for (final match in _tokenPattern.allMatches(prose)) {
+      if (match.start > cursor) {
+        tokens.add(
+          RpProseToken(
+            prose.substring(cursor, match.start),
+            RpProseTokenKind.prose,
+          ),
+        );
+      }
+      if (match.group(1) != null) {
+        // 人物对话引号
+        tokens.add(RpProseToken(match.group(1)!, RpProseTokenKind.dialogue));
+      } else if (match.group(2) != null) {
+        // 括号内含星号内心：如 (白露·绯羽：*反正刚才……*) -> 剥离星号，整句走内心旁白样式
+        final raw = match.group(2)!.replaceAll('*', '');
+        tokens.add(RpProseToken(raw, RpProseTokenKind.thought));
+      } else if (match.group(3) != null) {
+        // 含角色名/冒号的括号内心独白：如 (白露·绯羽：反正刚才……)
+        tokens.add(RpProseToken(match.group(3)!, RpProseTokenKind.thought));
+      } else if (match.group(4) != null) {
+        // 独立成行的括号内心独白
+        tokens.add(RpProseToken(match.group(4)!, RpProseTokenKind.thought));
+      } else if (match.group(5) != null) {
+        // **重点强调**
+        final seg = match.group(5)!;
+        final inner = seg.length > 4 ? seg.substring(2, seg.length - 2) : seg;
+        tokens.add(RpProseToken(inner, RpProseTokenKind.emphasis));
+      } else if (match.group(6) != null) {
+        // *动作或内心*
+        final seg = match.group(6)!;
+        final inner = seg.length > 2 ? seg.substring(1, seg.length - 1) : seg;
+        tokens.add(RpProseToken(inner, RpProseTokenKind.thought));
+      }
+      cursor = match.end;
+    }
+    if (cursor < prose.length) {
+      tokens.add(
+        RpProseToken(prose.substring(cursor), RpProseTokenKind.prose),
+      );
+    }
+    return tokens;
+  }
+
   static String _friendlyTitleForTag(String tag) {
     return switch (tag.toLowerCase()) {
-      'think' || 'thinking' || 'thought' || 'draft' || 'cot' || 'analysis' || 'reasoning' || 'plan' || 'planning' || 'review' || 'check' || 'checklist' || 'scratchpad' || '思考' || '草稿' || '审查' =>
+      'think' ||
+      'thinking' ||
+      'thought' ||
+      'draft' ||
+      'cot' ||
+      'analysis' ||
+      'reasoning' ||
+      'plan' ||
+      'planning' ||
+      'review' ||
+      'check' ||
+      'checklist' ||
+      'scratchpad' ||
+      '思考' ||
+      '草稿' ||
+      '审查' =>
         '思维链 · 推理过程',
       'memory' || '记忆' => '记忆摘要',
       'summary' => '剧情总结',
@@ -213,7 +315,7 @@ class RichRpText extends StatelessWidget {
     return segments;
   }
 
-  List<_ProseToken> _tokenizeProseCached(String prose) {
+  List<RpProseToken> _tokenizeProseCached(String prose) {
     if (!isStreaming) {
       final cached = _proseTokenCache.remove(prose);
       if (cached != null) {
@@ -221,25 +323,7 @@ class RichRpText extends StatelessWidget {
         return cached;
       }
     }
-    final tokens = <_ProseToken>[];
-    var cursor = 0;
-    for (final match in _tokenPattern.allMatches(prose)) {
-      if (match.start > cursor) {
-        tokens.add(_ProseToken(prose.substring(cursor, match.start), 0));
-      }
-      final segment = match.group(0)!;
-      if (segment.startsWith('*') &&
-          segment.endsWith('*') &&
-          segment.length > 2) {
-        tokens.add(_ProseToken(segment.substring(1, segment.length - 1), 1));
-      } else {
-        tokens.add(_ProseToken(segment, 2));
-      }
-      cursor = match.end;
-    }
-    if (cursor < prose.length) {
-      tokens.add(_ProseToken(prose.substring(cursor), 0));
-    }
+    final tokens = tokenizeProse(prose);
     if (!isStreaming && prose.length <= 24000) {
       _proseTokenCache[prose] = tokens;
       while (_proseTokenCache.length > _maxProseTokenCacheSize) {
@@ -249,38 +333,78 @@ class RichRpText extends StatelessWidget {
     return tokens;
   }
 
+  ({
+    TavernFontPreset globalFont,
+    RpTextStyleConfig prose,
+    RpTextStyleConfig dialogue,
+    RpTextStyleConfig thought,
+  }) _resolveConfigs(BuildContext context) {
+    UiPreferences? inheritedPrefs;
+    if (globalFontPreset == null ||
+        proseStyle == null ||
+        dialogueStyle == null ||
+        thoughtStyle == null) {
+      try {
+        inheritedPrefs = ProviderScope.containerOf(context, listen: false)
+            .read(uiPreferencesProvider);
+      } catch (_) {
+        inheritedPrefs = null;
+      }
+    }
+    final effectiveGlobalFont = globalFontPreset ??
+        inheritedPrefs?.fontPreset ??
+        TavernFontPreset.systemDefault;
+    final effectiveProse = proseStyle ??
+        inheritedPrefs?.proseStyle ??
+        RpTextStyleConfig.defaultProse.copyWith(fontSize: fontSize);
+    final effectiveDialogue = dialogueStyle ??
+        inheritedPrefs?.dialogueStyle ??
+        RpTextStyleConfig.defaultDialogue;
+    final effectiveThought = thoughtStyle ??
+        inheritedPrefs?.thoughtStyle ??
+        RpTextStyleConfig.defaultThought;
+    return (
+      globalFont: effectiveGlobalFont,
+      prose: effectiveProse,
+      dialogue: effectiveDialogue,
+      thought: effectiveThought,
+    );
+  }
+
   Widget _buildProseRichText(
     BuildContext context,
     String prose, {
     required bool showStreamingCursor,
+    required TextStyle resolvedProseStyle,
+    required TextStyle resolvedDialogueStyle,
+    required TextStyle resolvedThoughtStyle,
   }) {
     final tokens = context.tavernTokens;
-    final baseStyle = TextStyle(
-      fontSize: fontSize,
-      height: lineHeight,
-      color: isUserMessage ? Colors.white : tokens.primaryText,
-      letterSpacing: 0.25,
-    );
-    final narrationStyle = TextStyle(
-      fontStyle: FontStyle.italic,
-      color: isUserMessage
-          ? Colors.white.withOpacityCompat(0.84)
-          : tokens.narrationText,
-    );
-    final dialogueStyle = TextStyle(
-      fontWeight: FontWeight.w500,
-      color: isUserMessage ? Colors.white : tokens.dialogueAccent,
+    final emphasisStyle = resolvedProseStyle.copyWith(
+      fontWeight: FontWeight.w700,
     );
 
     final parsedTokens = _tokenizeProseCached(prose);
     final spans = <InlineSpan>[
       for (final tok in parsedTokens)
-        if (tok.kind == 1)
-          TextSpan(text: tok.text, style: narrationStyle)
-        else if (tok.kind == 2)
-          TextSpan(text: tok.text, style: dialogueStyle)
-        else
-          TextSpan(text: tok.text),
+        switch (tok.kind) {
+          RpProseTokenKind.prose => TextSpan(
+              text: tok.text,
+              style: resolvedProseStyle,
+            ),
+          RpProseTokenKind.thought => TextSpan(
+              text: tok.text,
+              style: resolvedThoughtStyle,
+            ),
+          RpProseTokenKind.dialogue => TextSpan(
+              text: tok.text,
+              style: resolvedDialogueStyle,
+            ),
+          RpProseTokenKind.emphasis => TextSpan(
+              text: tok.text,
+              style: emphasisStyle,
+            ),
+        },
     ];
 
     if (showStreamingCursor) {
@@ -304,87 +428,118 @@ class RichRpText extends StatelessWidget {
       );
     }
 
-    return RichText(
-      text: TextSpan(style: baseStyle, children: spans),
+    // 关键修复：使用 Text.rich + 显式 Locale('zh', 'CN') 替换裸 RichText，
+    // 确保正文/对话/内心旁白完全继承注册字形且绝不在 Windows 上触发中日字重分裂。
+    return Text.rich(
+      TextSpan(style: resolvedProseStyle, children: spans),
+      locale: const Locale('zh', 'CN'),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final tokens = context.tavernTokens;
-    final baseStyle = TextStyle(
-      fontSize: fontSize,
-      height: lineHeight,
-      color: isUserMessage ? Colors.white : tokens.primaryText,
-      letterSpacing: 0.25,
-    );
+    return ValueListenableBuilder<int>(
+      valueListenable: tavernFontVersionNotifier,
+      builder: (context, _, __) {
+        final tokens = context.tavernTokens;
+        final cfg = _resolveConfigs(context);
 
-    if (text.isEmpty && isStreaming) {
-      return Text(
-        '正在构思回复…',
-        style: baseStyle.copyWith(
-          color: tokens.secondaryText,
-          fontStyle: FontStyle.italic,
-        ),
-      );
-    }
-
-    // 用户消息或不含任何标签的纯正文走快速路径，零额外开销
-    if (isUserMessage || !text.contains('<')) {
-      return _buildProseRichText(
-        context,
-        text,
-        showStreamingCursor: isStreaming,
-      );
-    }
-
-    final segments = _parseSegmentsCached(text);
-    if (segments.isEmpty) {
-      if (isStreaming) {
-        return Text(
-          '正在构思回复…',
-          style: baseStyle.copyWith(
-            color: tokens.secondaryText,
-            fontStyle: FontStyle.italic,
-          ),
+        final resolvedProseStyle = cfg.prose.resolveTextStyle(
+          role: RpTextRole.prose,
+          tokens: tokens,
+          globalFontPreset: cfg.globalFont,
+          lineHeight: lineHeight,
+          isUserMessage: isUserMessage,
+          fontSizeOverride: proseStyle == null ? fontSize : null,
         );
-      }
-      return _buildProseRichText(
-        context,
-        text,
-        showStreamingCursor: false,
-      );
-    }
+        final resolvedDialogueStyle = cfg.dialogue.resolveTextStyle(
+          role: RpTextRole.dialogue,
+          tokens: tokens,
+          globalFontPreset: cfg.globalFont,
+          lineHeight: lineHeight,
+          isUserMessage: isUserMessage,
+        );
+        final resolvedThoughtStyle = cfg.thought.resolveTextStyle(
+          role: RpTextRole.thought,
+          tokens: tokens,
+          globalFontPreset: cfg.globalFont,
+          lineHeight: lineHeight,
+          isUserMessage: isUserMessage,
+        );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (var i = 0; i < segments.length; i++) ...[
-          if (i > 0) const SizedBox(height: 8),
-          if (segments[i].isCollapsible)
-            _CollapsibleRpBlock(
-              title: segments[i].title!,
-              body: segments[i].content,
-              fontSize: (fontSize - 2.0).clamp(11.5, 15.0),
-            )
-          else
-            _buildProseRichText(
-              context,
-              segments[i].content,
-              showStreamingCursor: isStreaming && i == segments.length - 1,
+        if (text.isEmpty && isStreaming) {
+          return Text(
+            '正在构思回复…',
+            locale: const Locale('zh', 'CN'),
+            style: resolvedProseStyle.copyWith(
+              color: tokens.secondaryText,
+              fontStyle: FontStyle.italic,
             ),
-        ],
-      ],
+          );
+        }
+
+        // 用户消息或不含任何标签的纯正文走快速路径，零额外开销
+        if (isUserMessage || !text.contains('<')) {
+          return _buildProseRichText(
+            context,
+            text,
+            showStreamingCursor: isStreaming,
+            resolvedProseStyle: resolvedProseStyle,
+            resolvedDialogueStyle: resolvedDialogueStyle,
+            resolvedThoughtStyle: resolvedThoughtStyle,
+          );
+        }
+
+        final segments = _parseSegmentsCached(text);
+        if (segments.isEmpty) {
+          if (isStreaming) {
+            return Text(
+              '正在构思回复…',
+              locale: const Locale('zh', 'CN'),
+              style: resolvedProseStyle.copyWith(
+                color: tokens.secondaryText,
+                fontStyle: FontStyle.italic,
+              ),
+            );
+          }
+          return _buildProseRichText(
+            context,
+            text,
+            showStreamingCursor: false,
+            resolvedProseStyle: resolvedProseStyle,
+            resolvedDialogueStyle: resolvedDialogueStyle,
+            resolvedThoughtStyle: resolvedThoughtStyle,
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < segments.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              if (segments[i].isCollapsible)
+                _CollapsibleRpBlock(
+                  title: segments[i].title!,
+                  body: segments[i].content,
+                  fontSize: (resolvedProseStyle.fontSize! - 2.0)
+                      .clamp(12.0, 15.5),
+                )
+              else
+                _buildProseRichText(
+                  context,
+                  segments[i].content,
+                  showStreamingCursor: isStreaming && i == segments.length - 1,
+                  resolvedProseStyle: resolvedProseStyle,
+                  resolvedDialogueStyle: resolvedDialogueStyle,
+                  resolvedThoughtStyle: resolvedThoughtStyle,
+                ),
+            ],
+          ],
+        );
+      },
     );
   }
-}
-
-class _ProseToken {
-  const _ProseToken(this.text, this.kind);
-  final String text;
-  /// 0 = 普通正文, 1 = *旁白动作*, 2 = 「对话」/“对话”
-  final int kind;
 }
 
 class _RpSegment {

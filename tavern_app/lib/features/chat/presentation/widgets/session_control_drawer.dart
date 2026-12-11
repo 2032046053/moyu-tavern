@@ -19,6 +19,7 @@ import '../../../presets/presentation/preset_controller.dart';
 import '../../../settings/presentation/custom_background_sheet.dart';
 import '../../../settings/presentation/font_picker_sheet.dart';
 import '../../../settings/presentation/model_switcher_sheet.dart';
+import '../../../settings/presentation/rp_typography_studio.dart';
 import '../../../worldbook/domain/worldbook_package.dart';
 import '../../../worldbook/presentation/worldbook_controller.dart';
 import '../../domain/chat_message.dart';
@@ -907,15 +908,20 @@ class SessionControlDrawer extends ConsumerWidget {
               // 2.8 三端统一阅读与界面字体快切（内置常用款 + 一键打开完整 10 款字体工坊）
               TavernFontQuickSection(accentColor: character.accentColor),
 
+              const SizedBox(height: 12),
+
+              // 2.9 正文 / 人物对话 / 内心旁白 三元完全独立排版与配色入口
+              RpTypographyQuickCard(accentColor: character.accentColor),
+
               const SizedBox(height: 14),
 
               // 3. 细节微调滑块
               _SliderRow(
                 label: '正文字号',
                 valueText: prefs.fontSize.toStringAsFixed(1),
-                value: prefs.fontSize,
-                min: 13.0,
-                max: 22.0,
+                value: prefs.fontSize.clamp(12.0, 24.0),
+                min: 12.0,
+                max: 24.0,
                 accentColor: character.accentColor,
                 onChanged: prefsNotifier.setFontSize,
               ),

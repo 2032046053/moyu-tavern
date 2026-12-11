@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../domain/chat_message.dart';
 
 /// 原生毛玻璃角色状态栏卡片（替代粗糙 HTML 状态栏，支持一键折叠）
-class StatusBarCard extends StatefulWidget {
+class StatusBarCard extends ConsumerStatefulWidget {
   const StatusBarCard({
     super.key,
     required this.status,
@@ -16,10 +17,10 @@ class StatusBarCard extends StatefulWidget {
   final double blur;
 
   @override
-  State<StatusBarCard> createState() => _StatusBarCardState();
+  ConsumerState<StatusBarCard> createState() => _StatusBarCardState();
 }
 
-class _StatusBarCardState extends State<StatusBarCard> {
+class _StatusBarCardState extends ConsumerState<StatusBarCard> {
   bool _expanded = false;
 
   @override
@@ -166,14 +167,24 @@ class _StatusBarCardState extends State<StatusBarCard> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      Text(
-                        status.innerThought,
-                        style: TextStyle(
-                          fontSize: isDesktop ? 13.0 : 12,
-                          height: 1.5,
-                          fontStyle: FontStyle.italic,
-                          color: tokens.narrationText,
-                        ),
+                      Builder(
+                        builder: (ctx) {
+                          final prefs = ref.watch(uiPreferencesProvider);
+                          final thoughtResolved =
+                              prefs.thoughtStyle.resolveTextStyle(
+                            role: RpTextRole.thought,
+                            tokens: tokens,
+                            globalFontPreset: prefs.fontPreset,
+                            lineHeight: 1.5,
+                            fontSizeOverride: (prefs.thoughtStyle.fontSize - 1.5)
+                                .clamp(12.2, 16.5),
+                          );
+                          return Text(
+                            status.innerThought,
+                            locale: const Locale('zh', 'CN'),
+                            style: thoughtResolved,
+                          );
+                        },
                       ),
                     ],
                   ),

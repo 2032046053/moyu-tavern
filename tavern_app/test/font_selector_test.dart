@@ -7,8 +7,10 @@ import 'package:tavern_app/core/theme/tavern_theme.dart';
 import 'package:tavern_app/features/chat/domain/chat_message.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/chat_input_bar.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/message_item.dart';
+import 'package:tavern_app/features/chat/presentation/widgets/rich_rp_text.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/status_bar_card.dart';
 import 'package:tavern_app/features/settings/presentation/font_picker_sheet.dart';
+import 'package:tavern_app/features/settings/presentation/rp_typography_studio.dart';
 import 'package:tavern_app/features/worldbook/presentation/worldbook_library_view.dart';
 
 void main() {
@@ -407,6 +409,272 @@ void main() {
       await tester.tap(find.byType(InkWell).at(2));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+    });
+
+    test('RichRpText 精准区分正文/对话/内心旁白，修复括号星号割裂并排除 ((OOC))', () {
+      const sample =
+          '她耳根通红。\n'
+          '{白露·绯羽}「先帮我把今天打结的尾毛顺开……顺完以后，你要是还想继续刚才没说完的话，本尊、本尊就勉强听一听。」\n'
+          '(白露·绯羽：*反正刚才他都说了想要我……现在解开带子，应该不算本尊太急切吧？*)\n'
+          '（白露·绯羽：不过他的眼神怎么一直盯着袜口看啊，真是的……）\n'
+          '((OOC: 加快剧情进度))';
+
+      final tokens = RichRpText.tokenizeProse(sample);
+
+      // 整句长对话完整保持为一个 dialogue token，绝不被标点/省略号切碎
+      final dialogues =
+          tokens.where((t) => t.kind == RpProseTokenKind.dialogue).toList();
+      expect(dialogues.length, 1);
+      expect(dialogues.first.text, contains('顺完以后'));
+      expect(dialogues.first.text, contains('本尊、本尊就勉强听一听'));
+
+      // 两种括号内心旁白（带星号 & 不带星号）均整句统一识别为 thought，且剥离内部星号
+      final thoughts =
+          tokens.where((t) => t.kind == RpProseTokenKind.thought).toList();
+      expect(thoughts.length, 2);
+      expect(
+        thoughts[0].text,
+        '(白露·绯羽：反正刚才他都说了想要我……现在解开带子，应该不算本尊太急切吧？)',
+      );
+      expect(thoughts[0].text, isNot(contains('*')));
+      expect(
+        thoughts[1].text,
+        '（白露·绯羽：不过他的眼神怎么一直盯着袜口看啊，真是的……）',
+      );
+
+      // ((OOC)) 不被误判为内心旁白
+      expect(
+        thoughts.any((t) => t.text.contains('OOC')),
+        isFalse,
+      );
+    });
+
+    testWidgets('正文 / 人物对话 / 内心旁白 三套样式完全分开渲染、Windows 单族防粗细分裂且完整持久化',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      const proseCustom = RpTextStyleConfig(
+        fontPreset: TavernFontPreset.notoSerif,
+        colorValue: 0xFF23252C,
+        weight: RpFontWeightOption.regular,
+        fontSize: 15.0,
+        italic: false,
+      );
+      const dialogueCustom = RpTextStyleConfig(
+        fontPreset: TavernFontPreset.lxgwWenKai,
+        colorValue: 0xFFE11D48,
+        weight: RpFontWeightOption.bold,
+        fontSize: 18.5,
+        italic: false,
+      );
+      const thoughtCustom = RpTextStyleConfig(
+        fontPreset: TavernFontPreset.longCang,
+        colorValue: 0xFF7C3AED,
+        weight: RpFontWeightOption.light,
+        fontSize: 14.0,
+        italic: true,
+      );
+
+      // 1. 验证 Windows 默认清透正文主族锁定 Microsoft YaHei UI + zh-CN，对话默认 w600 绝不触发中日分裂
+      final winTokens = buildTavernTheme(TavernThemePreset.bilibiliSakura)
+          .extension<TavernThemeTokens>()!;
+      final defaultDialogueResolved =
+          RpTextStyleConfig.defaultDialogue.resolveTextStyle(
+        role: RpTextRole.dialogue,
+        tokens: winTokens,
+        globalFontPreset: TavernFontPreset.systemDefault,
+        lineHeight: 1.68,
+      );
+      expect(defaultDialogueResolved.fontFamily, 'Microsoft YaHei UI');
+      expect(defaultDialogueResolved.locale, const Locale('zh', 'CN'));
+      expect(defaultDialogueResolved.fontWeight, FontWeight.w600);
+
+      // 2. 验证三套独立配置在 RichRpText 中彻底分开渲染互不相同
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            home: const Scaffold(
+              body: RichRpText(
+                text: '她抬眸看你。「今晚别走。」(白露：*心跳好快*)',
+                fontSize: 15.0,
+                lineHeight: 1.65,
+                isStreaming: false,
+                globalFontPreset: TavernFontPreset.systemDefault,
+                proseStyle: proseCustom,
+                dialogueStyle: dialogueCustom,
+                thoughtStyle: thoughtCustom,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final richText = tester.widget<Text>(find.byType(Text).first);
+      expect(richText.locale, const Locale('zh', 'CN'));
+      final rootSpan = richText.textSpan! as TextSpan;
+      final children = rootSpan.children!.cast<TextSpan>();
+      expect(children.length, 3);
+
+      // 正文
+      expect(children[0].style?.fontFamily, 'MoyuFont_noto_serif_sc');
+      expect(children[0].style?.color, const Color(0xFF23252C));
+      expect(children[0].style?.fontWeight, FontWeight.w400);
+      expect(children[0].style?.fontSize, 15.0);
+      expect(children[0].style?.fontStyle, FontStyle.normal);
+
+      // 对话
+      expect(children[1].style?.fontFamily, 'MoyuFont_lxgw_wenkai');
+      expect(children[1].style?.color, const Color(0xFFE11D48));
+      expect(children[1].style?.fontWeight, FontWeight.w700);
+      expect(children[1].style?.fontSize, 18.5);
+      expect(children[1].style?.fontStyle, FontStyle.normal);
+
+      // 内心旁白
+      expect(children[2].style?.fontFamily, 'MoyuFont_long_cang');
+      expect(children[2].style?.color, const Color(0xFF7C3AED));
+      expect(children[2].style?.fontWeight, FontWeight.w300);
+      expect(children[2].style?.fontSize, 14.0);
+      expect(children[2].style?.fontStyle, FontStyle.italic);
+
+      // 3. 验证持久化写入与重启恢复 + 一键恢复默认
+      final c1 = ProviderContainer();
+      addTearDown(c1.dispose);
+      final n1 = c1.read(uiPreferencesProvider.notifier);
+      n1.setProseStyle(proseCustom);
+      n1.setDialogueStyle(dialogueCustom);
+      n1.setThoughtStyle(thoughtCustom);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+
+      final c2 = ProviderContainer();
+      addTearDown(c2.dispose);
+      c2.read(uiPreferencesProvider);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 80)),
+      );
+      final restored = c2.read(uiPreferencesProvider);
+      expect(restored.proseStyle, proseCustom);
+      expect(restored.dialogueStyle, dialogueCustom);
+      expect(restored.thoughtStyle, thoughtCustom);
+
+      c2.read(uiPreferencesProvider.notifier).resetRpTextStyles();
+      expect(
+        c2.read(uiPreferencesProvider).dialogueStyle,
+        RpTextStyleConfig.defaultDialogue,
+      );
+    });
+
+    testWidgets('三元排版工坊弹窗在桌面与手机端均可分别定制正文/对话/内心颜色粗细字号字体与风格且零溢出',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      late WidgetRef capturedRef;
+      await tester.pumpWidget(
+        ProviderScope(
+          child: Consumer(
+            builder: (context, ref, _) {
+              capturedRef = ref;
+              final prefs = ref.watch(uiPreferencesProvider);
+              return MaterialApp(
+                theme: buildTavernTheme(
+                  prefs.preset,
+                  fontPreset: prefs.fontPreset,
+                ),
+                home: const Scaffold(
+                  body: Padding(
+                    padding: EdgeInsets.all(20),
+                    child: SizedBox(
+                      width: 320,
+                      child: RpTypographyQuickCard(),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('rp_typography_quick_card')), findsOneWidget);
+
+      // 点击打开桌面端居中三元排版工坊对话框
+      await tester.tap(find.byKey(const Key('open_rp_typography_studio_btn')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const Key('rp_typography_studio_dialog')),
+        findsOneWidget,
+      );
+
+      // 1. 默认处于「人物对话」页：修改自定义 Hex 颜色 + 粗体 + 霞鹜文楷
+      await tester.enterText(
+        find.byKey(const Key('rp_color_hex_input')),
+        '#0284C7',
+      );
+      await tester.tap(find.byKey(const Key('rp_color_hex_apply_btn')));
+      await tester.tap(find.byKey(const Key('rp_weight_chip_dialogue_bold')));
+      final dlgFontChip =
+          find.byKey(const Key('rp_font_chip_dialogue_lxgwWenKai'));
+      await tester.ensureVisible(dlgFontChip);
+      await tester.tap(dlgFontChip);
+      await tester.pumpAndSettle();
+
+      expect(
+        capturedRef.read(uiPreferencesProvider).dialogueStyle.colorValue,
+        0xFF0284C7,
+      );
+      expect(
+        capturedRef.read(uiPreferencesProvider).dialogueStyle.weight,
+        RpFontWeightOption.bold,
+      );
+      expect(
+        capturedRef.read(uiPreferencesProvider).dialogueStyle.fontPreset,
+        TavernFontPreset.lxgwWenKai,
+      );
+      // 确认正文与内心旁白完全未受影响
+      expect(
+        capturedRef.read(uiPreferencesProvider).proseStyle.fontPreset,
+        isNull,
+      );
+
+      // 2. 切到「内心旁白」标签，切为正体 + 龙藏手写，确认独立生效
+      final thoughtTab = find.byKey(const Key('rp_role_tab_thought'));
+      await tester.ensureVisible(thoughtTab);
+      await tester.tap(thoughtTab);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('rp_style_normal_thought')));
+      final thoughtFont =
+          find.byKey(const Key('rp_font_chip_thought_longCang'));
+      await tester.ensureVisible(thoughtFont);
+      await tester.tap(thoughtFont);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(
+        capturedRef.read(uiPreferencesProvider).thoughtStyle.italic,
+        isFalse,
+      );
+      expect(
+        capturedRef.read(uiPreferencesProvider).thoughtStyle.fontPreset,
+        TavernFontPreset.longCang,
+      );
+      // 人物对话配置依然保持原样
+      expect(
+        capturedRef.read(uiPreferencesProvider).dialogueStyle.fontPreset,
+        TavernFontPreset.lxgwWenKai,
+      );
     });
   });
 }
