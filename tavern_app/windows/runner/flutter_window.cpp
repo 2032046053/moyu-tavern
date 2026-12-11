@@ -61,7 +61,7 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "toggleMaximize") {
           result->Success(flutter::EncodableValue(this->ToggleMaximize()));
         } else if (method == "isMaximized") {
-          result->Success(flutter::EncodableValue(this->IsMaximized()));
+          result->Success(flutter::EncodableValue(this->IsWindowMaximized()));
         } else if (method == "closeWindow") {
           this->CloseWindow();
           result->Success(flutter::EncodableValue(true));
@@ -82,7 +82,7 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "getWindowState") {
           flutter::EncodableMap state;
           state[flutter::EncodableValue("isMaximized")] =
-              flutter::EncodableValue(this->IsMaximized());
+              flutter::EncodableValue(this->IsWindowMaximized());
           state[flutter::EncodableValue("isFullscreen")] =
               flutter::EncodableValue(this->IsFullscreen());
           state[flutter::EncodableValue("isAlwaysOnTop")] =
@@ -122,7 +122,7 @@ void FlutterWindow::OnWindowStateChanged() {
   }
   flutter::EncodableMap state;
   state[flutter::EncodableValue("isMaximized")] =
-      flutter::EncodableValue(this->IsMaximized());
+      flutter::EncodableValue(this->IsWindowMaximized());
   state[flutter::EncodableValue("isFullscreen")] =
       flutter::EncodableValue(this->IsFullscreen());
   state[flutter::EncodableValue("isAlwaysOnTop")] =

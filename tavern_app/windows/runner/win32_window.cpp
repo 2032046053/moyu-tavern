@@ -4,6 +4,9 @@
 #include <dwmapi.h>
 #include <flutter_windows.h>
 #include <windowsx.h>
+#ifdef IsMaximized
+#undef IsMaximized
+#endif
 
 #include "resource.h"
 
@@ -435,14 +438,14 @@ bool Win32Window::ToggleMaximize() {
   }
   if (is_fullscreen_) {
     SetFullscreen(false);
-    return IsMaximized();
+    return IsWindowMaximized();
   }
   ShowWindow(window_handle_, IsZoomed(window_handle_) ? SW_RESTORE : SW_MAXIMIZE);
   OnWindowStateChanged();
-  return IsMaximized();
+  return IsWindowMaximized();
 }
 
-bool Win32Window::IsMaximized() const {
+bool Win32Window::IsWindowMaximized() const {
   return window_handle_ != nullptr && IsZoomed(window_handle_) != FALSE;
 }
 

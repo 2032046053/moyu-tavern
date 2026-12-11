@@ -64,7 +64,7 @@ class Win32Window {
   bool StartDragging();
   void Minimize();
   bool ToggleMaximize();
-  bool IsMaximized() const;
+  bool IsWindowMaximized() const;
   void CloseWindow();
   bool SetAlwaysOnTop(bool on_top);
   bool IsAlwaysOnTop() const { return is_always_on_top_; }
