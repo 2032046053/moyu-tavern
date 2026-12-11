@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/layout/tavern_responsive.dart';
+import '../../../core/platform/desktop_window_helper.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
@@ -11,6 +12,7 @@ import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../auth/presentation/two_factor_sheet.dart';
 import '../../auth/presentation/user_profile_sheet.dart';
+import '../../settings/presentation/client_download_sheet.dart';
 import '../../settings/presentation/community_contact_sheet.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/theme_garb_store_view.dart';
@@ -1085,11 +1087,21 @@ class _DesktopNavRail extends StatelessWidget {
                     collapsed: collapsed,
                     onTap: onOpenCommunity,
                   ),
+                  _RailNavButton(
+                    key: const Key('desktop_rail_nav_download'),
+                    glyph: TavernVectorGlyph.download,
+                    iconKey: const Key('desktop_rail_icon_download'),
+                    label: '下载客户端',
+                    badge: 'Win/APK',
+                    selected: false,
+                    collapsed: collapsed,
+                    onTap: () => showClientDownloadSheet(context),
+                  ),
                 ],
               ),
             ),
 
-            // 4. 底部安全与登出区
+            // 4. 底部安全与登出区（Windows 桌面原生端附带全屏剧场切换按钮）
             Padding(
               padding: EdgeInsets.fromLTRB(
                 collapsed ? 8 : 10,
@@ -1100,6 +1112,24 @@ class _DesktopNavRail extends StatelessWidget {
               child: collapsed
                   ? Column(
                       children: [
+                        if (isWindowsDesktopApp)
+                          ValueListenableBuilder<bool>(
+                            valueListenable: desktopFullscreenNotifier,
+                            builder: (context, isFull, _) => IconButton(
+                              key: const Key('desktop_rail_fullscreen_btn'),
+                              tooltip: isFull
+                                  ? '退出全屏 (F11 / Esc)'
+                                  : '无边框全屏剧场 (F11)',
+                              onPressed: toggleDesktopFullscreen,
+                              icon: TavernVectorIcon(
+                                TavernVectorGlyph.fullscreen,
+                                size: 17,
+                                color: isFull
+                                    ? tokens.accent
+                                    : tokens.secondaryText,
+                              ),
+                            ),
+                          ),
                         IconButton(
                           tooltip: '展开侧栏',
                           onPressed: onToggleCollapse,
@@ -1120,64 +1150,120 @@ class _DesktopNavRail extends StatelessWidget {
                         ),
                       ],
                     )
-                  : Row(
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 8,
-                              ),
-                              side: BorderSide(color: tokens.glassBorder),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                            ),
-                            onPressed: onOpen2fa,
-                            icon: TavernVectorIcon(
-                              TavernVectorGlyph.shield,
-                              size: 14.5,
-                              color: user?.twoFactorEnabled == true
-                                  ? const Color(0xFF22C55E)
-                                  : tokens.secondaryText,
-                            ),
-                            label: Text(
-                              user?.twoFactorEnabled == true ? '2FA' : '安全',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: tokens.primaryText,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 8,
-                              ),
-                              side: BorderSide(color: tokens.glassBorder),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                            ),
-                            onPressed: onLogout,
-                            icon: TavernVectorIcon(
-                              TavernVectorGlyph.logout,
-                              size: 14.5,
-                              color: tokens.secondaryText,
-                            ),
-                            label: Text(
-                              '退出',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: tokens.primaryText,
+                        if (isWindowsDesktopApp) ...[
+                          ValueListenableBuilder<bool>(
+                            valueListenable: desktopFullscreenNotifier,
+                            builder: (context, isFull, _) => SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                key: const Key('desktop_rail_fullscreen_btn'),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  side: BorderSide(
+                                    color: isFull
+                                        ? tokens.accent.withOpacityCompat(0.65)
+                                        : tokens.glassBorder,
+                                  ),
+                                  backgroundColor: isFull
+                                      ? tokens.accent.withOpacityCompat(0.12)
+                                      : null,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(11),
+                                  ),
+                                ),
+                                onPressed: toggleDesktopFullscreen,
+                                icon: TavernVectorIcon(
+                                  TavernVectorGlyph.fullscreen,
+                                  size: 14.5,
+                                  color: isFull
+                                      ? tokens.accent
+                                      : tokens.secondaryText,
+                                ),
+                                label: Text(
+                                  isFull ? '退出全屏 (Esc)' : '全屏剧场 (F11)',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: isFull
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: isFull
+                                        ? tokens.accent
+                                        : tokens.primaryText,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
+                          const SizedBox(height: 7),
+                        ],
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 8,
+                                  ),
+                                  side: BorderSide(color: tokens.glassBorder),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(11),
+                                  ),
+                                ),
+                                onPressed: onOpen2fa,
+                                icon: TavernVectorIcon(
+                                  TavernVectorGlyph.shield,
+                                  size: 14.5,
+                                  color: user?.twoFactorEnabled == true
+                                      ? const Color(0xFF22C55E)
+                                      : tokens.secondaryText,
+                                ),
+                                label: Text(
+                                  user?.twoFactorEnabled == true ? '2FA' : '安全',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 8,
+                                  ),
+                                  side: BorderSide(color: tokens.glassBorder),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(11),
+                                  ),
+                                ),
+                                onPressed: onLogout,
+                                icon: TavernVectorIcon(
+                                  TavernVectorGlyph.logout,
+                                  size: 14.5,
+                                  color: tokens.secondaryText,
+                                ),
+                                label: Text(
+                                  '退出',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),

@@ -8,6 +8,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:tavern_portrait_host/tavern_portrait_host.dart';
 import 'package:webview_windows/webview_windows.dart';
+import '../../core/platform/windows_media_cache.dart';
 import '../../features/characters/domain/portrait_media.dart';
 
 bool get _canUseAndroidPlatformView =>
@@ -160,9 +161,11 @@ class _WindowsLoopingVideoStageState extends State<_WindowsLoopingVideoStage> {
     final resolved = resolveTavernMediaUrl(rawUrl);
     if (resolved.isEmpty) return;
     try {
+      final playable = await resolveWindowsCachedMediaPath(resolved);
+      if (!mounted) return;
       await _player.setPlaylistMode(PlaylistMode.loop);
       await _player.setVolume(widget.muted ? 0.0 : 100.0);
-      await _player.open(Media(resolved), play: widget.autoplay);
+      await _player.open(Media(playable), play: widget.autoplay);
     } catch (_) {}
   }
 

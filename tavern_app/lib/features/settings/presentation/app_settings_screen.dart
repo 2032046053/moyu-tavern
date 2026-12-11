@@ -5,14 +5,17 @@ import 'package:go_router/go_router.dart';
 import '../../../core/android_update.dart';
 import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
+import '../../../core/platform/windows_media_cache.dart';
 import '../../../core/portrait_cache.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../../core/windows_update.dart';
 import '../../../shared/widgets/ios_pwa_install_guide.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../auth/presentation/change_password_sheet.dart';
 import '../../auth/presentation/two_factor_sheet.dart';
 import '../../auth/presentation/user_profile_sheet.dart';
+import 'client_download_sheet.dart';
 import 'custom_background_sheet.dart';
 import 'media_cache_tile.dart';
 
@@ -25,20 +28,81 @@ class AppSettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
+  ({int fileCount, int totalBytes})? _winCacheStats;
+  bool _clearingWinCache = false;
+
   @override
   void initState() {
     super.initState();
     Future.microtask(() async {
       await ref.read(characterVoiceProvider.notifier).refreshEngineStatus();
     });
+    if (supportsWindowsUpdate) {
+      _refreshWindowsCacheStats();
+    }
+  }
+
+  Future<void> _refreshWindowsCacheStats() async {
+    final stats = await getWindowsMediaCacheStats();
+    if (!mounted) return;
+    setState(() => _winCacheStats = stats);
+  }
+
+  Future<void> _confirmClearWindowsCache() async {
+    if (_clearingWinCache) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('清理桌面端动态立绘缓存'),
+        content: const Text(
+          '清理后可释放本地硬盘空间；下次切换动态立绘角色时将重新从云端自动缓存到本地。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('立即清理'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _clearingWinCache = true);
+    try {
+      await clearWindowsMediaCache();
+      await _refreshWindowsCacheStats();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已清空 Windows 本地动态立绘磁盘缓存')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _clearingWinCache = false);
+      }
+    }
   }
 
   Widget _buildUpdateAndCacheCard(
     TavernThemeTokens tokens,
     UiPreferences prefs,
   ) {
+    final winStats = _winCacheStats;
+    final winCacheSubtitle = _clearingWinCache
+        ? '正在清理本地媒体缓存…'
+        : (winStats == null
+            ? '正在统计已缓存的高清动态立绘…'
+            : (winStats.fileCount == 0
+                ? '暂无缓存（上限 500 MB · 再次切换同角色秒开无缓冲）'
+                : '已缓存 ${winStats.fileCount} 个动态立绘 · 占用 ${formatApkSizeMb(winStats.totalBytes)} / 500 MB'));
+    final showTopDivider =
+        supportsApkUpdate || supportsPortraitCache || supportsWindowsUpdate;
+
     return _SettingsGroupCard(
-      title: '应用更新与本地缓存',
+      title: '客户端下载、更新与本地缓存',
       blur: prefs.glassBlur,
       children: [
         if (supportsApkUpdate)
@@ -129,6 +193,149 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
         if (supportsApkUpdate && supportsPortraitCache)
           const Divider(height: 12),
         if (supportsPortraitCache) const MediaCacheTile(compact: true),
+        if (supportsWindowsUpdate) ...[
+          ValueListenableBuilder<WindowsUpdateProgress>(
+            valueListenable: windowsUpdateProgress,
+            builder: (context, progress, _) {
+              final isDownloading =
+                  progress.stage == WindowsUpdateStage.downloading;
+              final isReady =
+                  progress.stage == WindowsUpdateStage.readyToInstall;
+              final titleText = isReady
+                  ? '桌面端新版 Build #${progress.release?.build ?? ''} 已就绪'
+                  : (isDownloading
+                      ? '后台下载桌面端新版 · Build #${progress.release?.build ?? ''}'
+                      : '检查 Windows 桌面端更新');
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    key: const Key('settings_windows_update_tile'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    leading: Icon(
+                      isReady
+                          ? Icons.system_update_alt_rounded
+                          : (isDownloading
+                              ? Icons.downloading_rounded
+                              : Icons.desktop_windows_rounded),
+                      color: tokens.accent,
+                    ),
+                    title: Text(
+                      titleText,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: isReady ? tokens.accent : tokens.primaryText,
+                      ),
+                    ),
+                    subtitle: Text(
+                      progress.summary,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                    trailing: isReady
+                        ? Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.accent,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Text(
+                              '安装',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          )
+                        : Icon(
+                            Icons.chevron_right_rounded,
+                            color: tokens.secondaryText,
+                          ),
+                    onTap: isReady
+                        ? promptInstallDownloadedWindowsUpdate
+                        : () => checkWindowsUpdate(manual: true),
+                  ),
+                  if (isDownloading)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: LinearProgressIndicator(
+                          minHeight: 3.5,
+                          value: progress.fraction,
+                          color: tokens.accent,
+                          backgroundColor:
+                              tokens.glassBorder.withOpacityCompat(0.45),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+          const Divider(height: 12),
+          ListTile(
+            key: const Key('settings_windows_media_cache_tile'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            leading: Icon(Icons.video_library_rounded, color: tokens.accent),
+            title: Text(
+              '本地动态立绘高速磁盘缓存',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: tokens.primaryText,
+              ),
+            ),
+            subtitle: Text(
+              winCacheSubtitle,
+              style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+            ),
+            trailing: TextButton(
+              onPressed:
+                  _clearingWinCache || (winStats?.fileCount ?? 0) == 0
+                      ? null
+                      : _confirmClearWindowsCache,
+              child: const Text('清理'),
+            ),
+          ),
+        ],
+        if (showTopDivider) const Divider(height: 12),
+        ListTile(
+          key: const Key('settings_download_clients_tile'),
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          leading: TavernVectorIcon(
+            TavernVectorGlyph.download,
+            size: 20,
+            color: tokens.accent,
+          ),
+          title: Text(
+            '下载 Windows 桌面版 / 安卓 APK',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: tokens.primaryText,
+            ),
+          ),
+          subtitle: Text(
+            '直连下载原生安装包、绿色便携版与安卓签名版，支持全端账号云同步',
+            style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+          ),
+          trailing: Icon(
+            Icons.chevron_right_rounded,
+            color: tokens.secondaryText,
+          ),
+          onTap: () => showClientDownloadSheet(context),
+        ),
       ],
     );
   }
@@ -1059,10 +1266,8 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                     physics: const BouncingScrollPhysics(),
                     padding: const EdgeInsets.only(right: 4, bottom: 20),
                     children: [
-                      if (supportsApkUpdate || supportsPortraitCache) ...[
-                        _buildUpdateAndCacheCard(tokens, prefs),
-                        const SizedBox(height: 16),
-                      ],
+                      _buildUpdateAndCacheCard(tokens, prefs),
+                      const SizedBox(height: 16),
                       _buildModelHubShortcutCard(context, tokens, prefs, user),
                       const SizedBox(height: 16),
                       _buildCharacterVoiceTtsCard(tokens, prefs),
@@ -1120,10 +1325,8 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
         physics: const BouncingScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 32),
         children: [
-          if (supportsApkUpdate || supportsPortraitCache) ...[
-            _buildUpdateAndCacheCard(tokens, prefs),
-            const SizedBox(height: 16),
-          ],
+          _buildUpdateAndCacheCard(tokens, prefs),
+          const SizedBox(height: 16),
           _buildModelHubShortcutCard(context, tokens, prefs, user),
           const SizedBox(height: 16),
           _buildCharacterVoiceTtsCard(tokens, prefs),

@@ -1,5 +1,6 @@
 #include "win32_window.h"
 
+#include <cstdint>
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
@@ -17,14 +18,6 @@ namespace {
 #endif
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
-
-/// Registry key for app theme preference.
-///
-/// A value of 0 indicates apps should use dark mode. A non-zero or missing
-/// value indicates apps should use light mode.
-constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
-  L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
-constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -145,12 +138,14 @@ bool Win32Window::Create(const std::wstring& title,
   }
 
   UpdateTheme(window);
+  RestoreSavedPlacement();
 
   return OnCreate();
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  return ShowWindow(window_handle_,
+                    start_maximized_ ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
 }
 
 // static
@@ -180,6 +175,7 @@ Win32Window::MessageHandler(HWND hwnd,
                             LPARAM const lparam) noexcept {
   switch (message) {
     case WM_DESTROY:
+      SaveCurrentPlacement();
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -285,4 +281,140 @@ void Win32Window::UpdateTheme(HWND const window) {
   BOOL enable_dark_mode = TRUE;
   DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                         &enable_dark_mode, sizeof(enable_dark_mode));
+}
+
+bool Win32Window::ToggleFullscreen() {
+  return SetFullscreen(!is_fullscreen_);
+}
+
+bool Win32Window::SetFullscreen(bool fullscreen) {
+  if (!window_handle_ || is_fullscreen_ == fullscreen) {
+    return is_fullscreen_;
+  }
+  if (fullscreen) {
+    saved_placement_.length = sizeof(WINDOWPLACEMENT);
+    GetWindowPlacement(window_handle_, &saved_placement_);
+    saved_style_ = GetWindowLong(window_handle_, GWL_STYLE);
+    saved_ex_style_ = GetWindowLong(window_handle_, GWL_EXSTYLE);
+
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(MONITORINFO);
+    HMONITOR monitor =
+        MonitorFromWindow(window_handle_, MONITOR_DEFAULTTONEAREST);
+    if (GetMonitorInfo(monitor, &mi)) {
+      SetWindowLong(
+          window_handle_, GWL_STYLE,
+          saved_style_ & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX |
+                           WS_MAXIMIZEBOX | WS_SYSMENU));
+      SetWindowLong(
+          window_handle_, GWL_EXSTYLE,
+          saved_ex_style_ & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE |
+                              WS_EX_CLIENTEDGE | WS_EX_STATICEDGE));
+      SetWindowPos(
+          window_handle_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+          mi.rcMonitor.right - mi.rcMonitor.left,
+          mi.rcMonitor.bottom - mi.rcMonitor.top,
+          SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+      is_fullscreen_ = true;
+    }
+  } else {
+    SetWindowLong(window_handle_, GWL_STYLE, saved_style_);
+    SetWindowLong(window_handle_, GWL_EXSTYLE, saved_ex_style_);
+    SetWindowPlacement(window_handle_, &saved_placement_);
+    SetWindowPos(window_handle_, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
+                     SWP_FRAMECHANGED);
+    is_fullscreen_ = false;
+  }
+  return is_fullscreen_;
+}
+
+void Win32Window::SaveCurrentPlacement() {
+  if (!window_handle_) {
+    return;
+  }
+  WINDOWPLACEMENT wp{};
+  wp.length = sizeof(WINDOWPLACEMENT);
+  if (is_fullscreen_) {
+    wp = saved_placement_;
+  } else if (!GetWindowPlacement(window_handle_, &wp)) {
+    return;
+  }
+  const RECT& rc = wp.rcNormalPosition;
+  const int width = rc.right - rc.left;
+  const int height = rc.bottom - rc.top;
+  if (width < 400 || height < 300) {
+    return;
+  }
+  HKEY hkey = nullptr;
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\MoyuBooks\\MoyuTavern", 0,
+                      nullptr, 0, KEY_WRITE, nullptr, &hkey,
+                      nullptr) != ERROR_SUCCESS) {
+    return;
+  }
+  const DWORD left = static_cast<DWORD>(rc.left);
+  const DWORD top = static_cast<DWORD>(rc.top);
+  const DWORD w = static_cast<DWORD>(width);
+  const DWORD h = static_cast<DWORD>(height);
+  const DWORD maximized = (wp.showCmd == SW_SHOWMAXIMIZED) ? 1u : 0u;
+  RegSetValueExW(hkey, L"WinLeft", 0, REG_DWORD,
+                 reinterpret_cast<const BYTE*>(&left), sizeof(left));
+  RegSetValueExW(hkey, L"WinTop", 0, REG_DWORD,
+                 reinterpret_cast<const BYTE*>(&top), sizeof(top));
+  RegSetValueExW(hkey, L"WinWidth", 0, REG_DWORD,
+                 reinterpret_cast<const BYTE*>(&w), sizeof(w));
+  RegSetValueExW(hkey, L"WinHeight", 0, REG_DWORD,
+                 reinterpret_cast<const BYTE*>(&h), sizeof(h));
+  RegSetValueExW(hkey, L"WinMax", 0, REG_DWORD,
+                 reinterpret_cast<const BYTE*>(&maximized), sizeof(maximized));
+  RegCloseKey(hkey);
+}
+
+void Win32Window::RestoreSavedPlacement() {
+  if (!window_handle_) {
+    return;
+  }
+  HKEY hkey = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\MoyuBooks\\MoyuTavern", 0,
+                    KEY_READ, &hkey) != ERROR_SUCCESS) {
+    return;
+  }
+  DWORD left = 0, top = 0, w = 0, h = 0, maximized = 0;
+  DWORD sz = sizeof(DWORD);
+  bool ok = (RegQueryValueExW(hkey, L"WinLeft", nullptr, nullptr,
+                              reinterpret_cast<BYTE*>(&left), &sz) ==
+             ERROR_SUCCESS);
+  sz = sizeof(DWORD);
+  ok = ok && (RegQueryValueExW(hkey, L"WinTop", nullptr, nullptr,
+                               reinterpret_cast<BYTE*>(&top), &sz) ==
+              ERROR_SUCCESS);
+  sz = sizeof(DWORD);
+  ok = ok && (RegQueryValueExW(hkey, L"WinWidth", nullptr, nullptr,
+                               reinterpret_cast<BYTE*>(&w), &sz) ==
+              ERROR_SUCCESS);
+  sz = sizeof(DWORD);
+  ok = ok && (RegQueryValueExW(hkey, L"WinHeight", nullptr, nullptr,
+                               reinterpret_cast<BYTE*>(&h), &sz) ==
+              ERROR_SUCCESS);
+  sz = sizeof(DWORD);
+  RegQueryValueExW(hkey, L"WinMax", nullptr, nullptr,
+                   reinterpret_cast<BYTE*>(&maximized), &sz);
+  RegCloseKey(hkey);
+
+  if (!ok || w < 640 || h < 480 || w > 7680 || h > 4320) {
+    return;
+  }
+  RECT rc{};
+  rc.left = static_cast<LONG>(static_cast<int32_t>(left));
+  rc.top = static_cast<LONG>(static_cast<int32_t>(top));
+  rc.right = rc.left + static_cast<LONG>(w);
+  rc.bottom = rc.top + static_cast<LONG>(h);
+
+  // 确保恢复的窗口至少落在一台当前已连接的显示器上
+  if (MonitorFromRect(&rc, MONITOR_DEFAULTTONULL) != nullptr) {
+    SetWindowPos(window_handle_, nullptr, rc.left, rc.top,
+                 static_cast<int>(w), static_cast<int>(h),
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    start_maximized_ = (maximized == 1u);
+  }
 }

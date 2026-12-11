@@ -55,6 +55,14 @@ class Win32Window {
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
+  // Toggle or explicitly set borderless fullscreen mode.
+  bool ToggleFullscreen();
+  bool SetFullscreen(bool fullscreen);
+  bool IsFullscreen() const { return is_fullscreen_; }
+
+  // Restore saved window bounds and maximized flag from registry if valid.
+  void RestoreSavedPlacement();
+
  protected:
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
@@ -97,6 +105,14 @@ class Win32Window {
 
   // window handle for hosted content.
   HWND child_content_ = nullptr;
+
+  bool is_fullscreen_ = false;
+  bool start_maximized_ = false;
+  LONG saved_style_ = 0;
+  LONG saved_ex_style_ = 0;
+  WINDOWPLACEMENT saved_placement_{};
+
+  void SaveCurrentPlacement();
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_

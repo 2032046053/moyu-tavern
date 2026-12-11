@@ -10,6 +10,7 @@ import '../../../auth/presentation/auth_controller.dart';
 import '../../../auth/presentation/change_password_sheet.dart';
 import '../../../auth/presentation/two_factor_sheet.dart';
 import '../../../auth/presentation/user_profile_sheet.dart';
+import '../../../settings/presentation/client_download_sheet.dart';
 import '../../../settings/presentation/community_contact_sheet.dart';
 import '../../../settings/presentation/custom_background_sheet.dart';
 import '../../data/mock_character_repository.dart';
@@ -553,6 +554,17 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     onTap: () {
                       Navigator.pop(context);
                       showCommunityContactSheet(context, ref);
+                    },
+                  ),
+                  _DrawerMenuItem(
+                    key: const Key('mobile_drawer_download_clients'),
+                    icon: Icons.download_rounded,
+                    iconColor: const Color(0xFF10B981),
+                    title: '下载 Windows / 安卓客户端',
+                    subtitle: '电脑桌面原画版 (.exe) · 手机签名 APK 免费直链',
+                    onTap: () {
+                      Navigator.pop(context);
+                      showClientDownloadSheet(context);
                     },
                   ),
                   _DrawerMenuItem(

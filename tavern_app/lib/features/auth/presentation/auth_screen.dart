@@ -8,6 +8,7 @@ import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../characters/domain/portrait_media.dart';
+import '../../settings/presentation/client_download_sheet.dart';
 import 'auth_controller.dart';
 
 /// 登录首页沉浸剧场幕布数据
@@ -522,6 +523,54 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                     Text(
                                       _stageVideoMuted ? '静音' : '原声',
                                       style: const TextStyle(
+                                        fontSize: 11.2,
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                        ],
+                        if (isWideWeb) ...[
+                          TavernPressScale(
+                            pressedScale: 0.94,
+                            child: GestureDetector(
+                              key: const Key('auth_top_download_btn'),
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                showClientDownloadSheet(context);
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withOpacityCompat(0.46),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: scene.secondaryColor
+                                        .withOpacityCompat(0.55),
+                                    width: 0.95,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    TavernVectorIcon(
+                                      TavernVectorGlyph.download,
+                                      key: const Key('auth_top_download_icon'),
+                                      size: 13.5,
+                                      color: scene.secondaryColor,
+                                    ),
+                                    const SizedBox(width: 4.5),
+                                    const Text(
+                                      '下载客户端',
+                                      style: TextStyle(
                                         fontSize: 11.2,
                                         color: Colors.white,
                                         fontWeight: FontWeight.w600,
@@ -1540,6 +1589,37 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: Color(0xFFE8ECF9),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: TextButton.icon(
+                key: const Key('auth_card_download_clients_btn'),
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFFD5DEF5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () => showClientDownloadSheet(context),
+                icon: TavernVectorIcon(
+                  TavernVectorGlyph.download,
+                  size: 14,
+                  color: secondary,
+                ),
+                label: const Text(
+                  '下载 Windows 桌面版 / 安卓 APK',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFD5DEF5),
                   ),
                 ),
               ),

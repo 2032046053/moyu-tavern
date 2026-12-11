@@ -266,6 +266,7 @@ async def _periodic_storage_maintenance():
     import asyncio
     import logging
     from .services.android_release import prune_old_releases
+    from .services.windows_release import prune_old_windows_releases
     from .services.storage_manager import (
         cleanup_old_chat_receipts,
         compact_sqlite_database,
@@ -274,6 +275,7 @@ async def _periodic_storage_maintenance():
     def maintain():
         settings = get_settings()
         prune_old_releases(Path(settings.android_release_dir), keep=2)
+        prune_old_windows_releases(Path(settings.windows_release_dir), keep=2)
         with SessionLocal() as db:
             cleanup_old_chat_receipts(db, keep_latest=500)
         compact_sqlite_database(

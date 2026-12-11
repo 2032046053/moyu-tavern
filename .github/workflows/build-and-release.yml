@@ -1,4 +1,4 @@
-name: Build APK & Deploy to Server
+name: Build Clients & Deploy to Server
 
 on:
   push:
@@ -14,12 +14,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
-    name: 全栈测试、打包安卓 APK 并同步部署至服务器
+  detect-changes:
+    name: 检测前后端变更范围
     runs-on: ubuntu-latest
     outputs:
       build_client: ${{ steps.changes.outputs.build_client }}
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -37,6 +36,17 @@ jobs:
             echo "build_client=true" >> "$GITHUB_OUTPUT"
           fi
 
+  build-and-deploy:
+    name: 全栈测试、打包 Web/APK 并同步部署至服务器
+    needs: [detect-changes]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
       - name: Set up Python 3.12 & run backend pytest suite
         uses: actions/setup-python@v5
         with:
@@ -51,21 +61,34 @@ jobs:
           PYTHONPATH=. pytest -v
 
       - name: Set up Java 17
-        if: steps.changes.outputs.build_client == 'true'
+        if: needs.detect-changes.outputs.build_client == 'true'
         uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Set up Flutter (Stable)
-        if: steps.changes.outputs.build_client == 'true'
+        if: needs.detect-changes.outputs.build_client == 'true'
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
 
+      - name: Cache Flutter Pub & Android Gradle Dependencies
+        if: needs.detect-changes.outputs.build_client == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.pub-cache
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: linux-flutter-gradle-${{ hashFiles('tavern_app/pubspec.lock', 'tavern_app/android/gradle/wrapper/gradle-wrapper.properties', 'tavern_app/android/app/build.gradle*') }}
+          restore-keys: |
+            linux-flutter-gradle-${{ hashFiles('tavern_app/pubspec.lock') }}-
+            linux-flutter-gradle-
+
       - name: Prepare Android runner, icons, permissions & native voice channel
-        if: steps.changes.outputs.build_client == 'true'
+        if: needs.detect-changes.outputs.build_client == 'true'
         working-directory: tavern_app
         run: |
           if [ ! -d "android" ]; then
@@ -215,7 +238,7 @@ jobs:
           EOF
 
       - name: Install dependencies, analyze & run widget tests
-        if: steps.changes.outputs.build_client == 'true'
+        if: needs.detect-changes.outputs.build_client == 'true'
         working-directory: tavern_app
         run: |
           flutter pub get
@@ -223,7 +246,7 @@ jobs:
           flutter test
 
       - name: Build Flutter Web & Sign Release APK
-        if: steps.changes.outputs.build_client == 'true'
+        if: needs.detect-changes.outputs.build_client == 'true'
         working-directory: tavern_app
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -257,7 +280,7 @@ jobs:
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
-          BUILD_CLIENT: ${{ steps.changes.outputs.build_client }}
+          BUILD_CLIENT: ${{ needs.detect-changes.outputs.build_client }}
         run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
@@ -268,22 +291,31 @@ jobs:
 
           SSH_OPTS="-i ~/.ssh/vps_key -o IdentitiesOnly=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 
-          echo '更新服务器代码与后端依赖'
+          echo '更新服务器代码与按需同步后端依赖'
           ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
             set -e
             git -C /opt/moyu-tavern fetch origin main
             git -C /opt/moyu-tavern reset --hard origin/main
-            timeout 180 /opt/moyu-tavern/tavern_server/.venv/bin/pip install --no-cache-dir --timeout 20 --retries 2 -r /opt/moyu-tavern/tavern_server/requirements.txt -q
+            REQ_FILE=/opt/moyu-tavern/tavern_server/requirements.txt
+            STAMP_FILE=/opt/moyu-tavern/tavern_server/.venv/.req.sha256
+            CUR_HASH=$(sha256sum "$REQ_FILE" | cut -d" " -f1)
+            OLD_HASH=$(cat "$STAMP_FILE" 2>/dev/null || true)
+            if [ "$CUR_HASH" != "$OLD_HASH" ]; then
+              timeout 180 /opt/moyu-tavern/tavern_server/.venv/bin/pip install --no-cache-dir --timeout 20 --retries 2 -r "$REQ_FILE" -q
+              echo "$CUR_HASH" > "$STAMP_FILE"
+            else
+              echo "requirements.txt 未变更，跳过 pip install"
+            fi
           '
 
           if [ "$BUILD_CLIENT" = "true" ] && [ -d "tavern_app/build/web" ]; then
-            echo '同步网页版文件'
+            echo '极速同步网页版文件'
             ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
               set -e
               rm -rf /opt/moyu-tavern/tavern_server/static_web
               mkdir -p /opt/moyu-tavern/tavern_server/static_web
             '
-            tar -C tavern_app/build/web -czf - . | ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'tar -C /opt/moyu-tavern/tavern_server/static_web -xzf -'
+            tar -C tavern_app/build/web -cf - . | gzip -1 | ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'tar -C /opt/moyu-tavern/tavern_server/static_web -xzf -'
           fi
 
           if [ "$BUILD_CLIENT" = "true" ]; then
@@ -328,15 +360,16 @@ jobs:
           rm -f ~/.ssh/vps_key
 
       - name: Upload APK to Actions Artifacts
-        if: steps.changes.outputs.build_client == 'true'
+        if: needs.detect-changes.outputs.build_client == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: moyu-tavern-apk
           path: moyu-tavern-latest.apk
+          compression-level: 0
           retention-days: 14
 
       - name: Prepare Release Announcement Markdown
-        if: steps.changes.outputs.build_client == 'true'
+        if: needs.detect-changes.outputs.build_client == 'true'
         run: |
           python - <<'PY'
           import json
@@ -344,8 +377,11 @@ jobs:
 
           lines = [
               "- 自动构建号：`Build #${{ github.run_number }}`（提交 `${{ github.sha }}`）",
-              "- 已直连线上独立酒馆服务器 `https://tavern.moyubooks.icu`（注册登录、创建酒馆、世界书库上架/免费领取与对话记录实时同步上云）",
-              "- 已启用固定正式签名密钥：支持**后台通知栏静默下载**与**免卸载无损覆盖安装**。",
+              "- 线上网页版与云端同步：`https://tavern.moyubooks.icu`（网页、Windows 原生桌面版、Android 签名版三端共享账号、角色卡、世界书与聊天记录）",
+              "- **官网国内直连下载**：",
+              "  - Windows 原生安装版：`https://tavern.moyubooks.icu/downloads/MoyuTavern-Setup-win64.exe`（支持后台静默检查更新与覆盖升级）",
+              "  - Windows 绿色便携版：`https://tavern.moyubooks.icu/downloads/MoyuTavern-win64-portable.zip`（免安装解压即玩）",
+              "  - Android 正式签名版：`https://tavern.moyubooks.icu/downloads/moyu-tavern-latest.apk`（支持后台通知栏静默下载与免卸载无损覆盖安装）",
           ]
           notes_file = Path("tavern_app/release_notes.json")
           if notes_file.is_file():
@@ -371,11 +407,11 @@ jobs:
           PY
 
       - name: Update Rolling GitHub Release (latest)
-        if: steps.changes.outputs.build_client == 'true'
+        if: needs.detect-changes.outputs.build_client == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "墨屿酒馆 Android 正式云端版 (Build #${{ github.run_number }})"
+          name: "墨屿酒馆 全平台正式云端版 (Build #${{ github.run_number }})"
           body_path: /tmp/release-body.md
           files: moyu-tavern-latest.apk
           prerelease: true
@@ -383,9 +419,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   build-windows:
-    name: 构建 Windows 桌面原生客户端与安装包
-    needs: [build-and-deploy]
-    if: needs.build-and-deploy.outputs.build_client == 'true'
+    name: 并行构建 Windows 桌面原生客户端与安装包
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.build_client == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -394,7 +430,12 @@ jobs:
       - name: Ensure unzip is available for flutter-action
         shell: pwsh
         run: |
-          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+          $gitUsrBin = "C:\Program Files\Git\usr\bin"
+          if (Test-Path "$gitUsrBin\unzip.exe") {
+            Add-Content -Path $env:GITHUB_PATH -Value $gitUsrBin
+            $env:Path = "$gitUsrBin;$env:Path"
+            Write-Host "Using preinstalled Git unzip at $gitUsrBin"
+          } elseif (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
             choco install unzip -y --no-progress
           }
 
@@ -404,25 +445,57 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Cache Flutter Pub Dependencies (Windows)
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/Pub/Cache
+          key: windows-pub-${{ hashFiles('tavern_app/pubspec.lock') }}
+          restore-keys: |
+            windows-pub-
+
       - name: Build Windows Release
         working-directory: tavern_app
         run: |
           flutter pub get
-          flutter build windows --release
+          flutter build windows --release --dart-define=MOYU_BUILD_NUMBER=${{ github.run_number }}
 
-      - name: Package Portable ZIP & Inno Setup Installer
+      - name: Package Portable ZIP & Inno Setup Installer in Parallel
         shell: pwsh
         run: |
           $releaseDir = "tavern_app/build/windows/x64/runner/Release"
           if (-not (Test-Path "$releaseDir/tavern_app.exe")) {
             throw "Windows release binary not found in $releaseDir"
           }
-          Compress-Archive -Path "$releaseDir/*" -DestinationPath "MoyuTavern-win64-portable.zip" -Force
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (Test-Path $iscc) {
-            & $iscc "/DMyAppVersion=0.2.${{ github.run_number }}" "tavern_app\windows\installer\moyu_tavern.iss"
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup 6 not found at $iscc"
+          }
+
+          # 并行执行多线程 7z 便携包压缩与 Inno Setup 安装包构建
+          $zipProc = if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            Start-Process -FilePath "7z" -ArgumentList @("a", "-tzip", "-mx=5", "-mmt=on", "MoyuTavern-win64-portable.zip", ".\$releaseDir\*") -PassThru -NoNewWindow
           } else {
-            Write-Warning "Inno Setup 6 not found on runner; skipping .exe installer."
+            Compress-Archive -Path "$releaseDir/*" -DestinationPath "MoyuTavern-win64-portable.zip" -Force
+            $null
+          }
+
+          & $iscc "/DMyAppVersion=0.2.${{ github.run_number }}" "tavern_app\windows\installer\moyu_tavern.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+
+          if ($null -ne $zipProc) {
+            $zipProc.WaitForExit()
+            if ($zipProc.ExitCode -ne 0) {
+              throw "7z portable archive failed with exit code $($zipProc.ExitCode)"
+            }
+          }
+
+          if (-not (Test-Path "MoyuTavern-win64-portable.zip")) {
+            throw "MoyuTavern-win64-portable.zip was not generated"
+          }
+          if (-not (Test-Path "MoyuTavern-Setup-win64.exe")) {
+            throw "MoyuTavern-Setup-win64.exe was not generated"
           }
 
       - name: Upload Windows Build to Actions Artifacts
@@ -432,17 +505,75 @@ jobs:
           path: |
             MoyuTavern-win64-portable.zip
             MoyuTavern-Setup-win64.exe
-          if-no-files-found: warn
+          compression-level: 0
+          if-no-files-found: error
           retention-days: 14
+
+  publish-windows-release:
+    name: 同步 Windows 客户端至官网直连与 GitHub Release
+    needs: [detect-changes, build-and-deploy, build-windows]
+    if: needs.detect-changes.outputs.build_client == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: moyu-tavern-windows
+          path: win-artifacts
+
+      - name: Publish Windows Release to tavern.moyubooks.icu
+        timeout-minutes: 15
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_key
+          chmod 600 ~/.ssh/vps_key
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+          SSH_OPTS="-i ~/.ssh/vps_key -o IdentitiesOnly=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+
+          echo '双通道并发同步 Windows 安装包与绿色便携包到酒馆服务器'
+          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'mkdir -p /opt/moyu-tavern/tavern_server/data/windows-releases'
+          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'cat > /opt/moyu-tavern/tavern_server/data/windows-releases/incoming-${{ github.run_number }}.exe' < win-artifacts/MoyuTavern-Setup-win64.exe &
+          PID_EXE=$!
+          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" 'cat > /opt/moyu-tavern/tavern_server/data/windows-releases/incoming-${{ github.run_number }}.zip' < win-artifacts/MoyuTavern-win64-portable.zip &
+          PID_ZIP=$!
+          wait $PID_EXE
+          wait $PID_ZIP
+
+          echo '原子发布 Windows 版本清单与更新公告'
+          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
+            set -e
+            cd /opt/moyu-tavern/tavern_server
+            NOTES_ARG=""
+            if [ -f /opt/moyu-tavern/tavern_app/release_notes.json ]; then
+              NOTES_ARG="--notes-file /opt/moyu-tavern/tavern_app/release_notes.json"
+            fi
+            .venv/bin/python -m app.services.windows_release data/windows-releases/incoming-${{ github.run_number }}.exe --portable data/windows-releases/incoming-${{ github.run_number }}.zip --build ${{ github.run_number }} --directory data/windows-releases --keep 2 $NOTES_ARG
+            rm -f data/windows-releases/incoming-${{ github.run_number }}.exe data/windows-releases/incoming-${{ github.run_number }}.zip
+          '
+
+          echo '验证官网 Windows 下载接口与包头一致性'
+          curl --fail --silent --show-error --retry 3 https://tavern.moyubooks.icu/api/app/windows/latest > /tmp/windows-release.json
+          python3 -c 'import hashlib,json,pathlib; r=json.load(open("/tmp/windows-release.json")); exe=pathlib.Path("win-artifacts/MoyuTavern-Setup-win64.exe"); z=pathlib.Path("win-artifacts/MoyuTavern-win64-portable.zip"); assert r["available"] is True; assert r["build"] == int("${{ github.run_number }}"); assert r["installerSize"] == exe.stat().st_size; assert r["installerSha256"] == hashlib.file_digest(exe.open("rb"), "sha256").hexdigest(); assert r["portableSize"] == z.stat().st_size; assert r["portableSha256"] == hashlib.file_digest(z.open("rb"), "sha256").hexdigest()'
+          (curl --silent --show-error --max-time 30 --range 0-31 https://tavern.moyubooks.icu/downloads/MoyuTavern-Setup-win64.exe || true) | head -c 32 > /tmp/win-exe-prefix
+          python3 -c 'from pathlib import Path; assert Path("/tmp/win-exe-prefix").read_bytes() == Path("win-artifacts/MoyuTavern-Setup-win64.exe").read_bytes()[:32]'
+          rm -f ~/.ssh/vps_key
 
       - name: Attach Windows Builds to Rolling GitHub Release (latest)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           files: |
-            MoyuTavern-win64-portable.zip
-            MoyuTavern-Setup-win64.exe
-          fail_on_unmatched_files: false
+            win-artifacts/MoyuTavern-win64-portable.zip
+            win-artifacts/MoyuTavern-Setup-win64.exe
+          fail_on_unmatched_files: true
           prerelease: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -139,6 +139,8 @@ enum TavernVectorGlyph {
   effectsSpark,
   themeStars,
   arrowForward,
+  download,
+  fullscreen,
 }
 
 /// 墨屿酒馆自绘高分屏矢量线性图标组件（纯 Canvas Path 绘制，发丝级锐利且 100% 永不丢字形）
@@ -640,6 +642,52 @@ class _TavernVectorIconPainter extends CustomPainter {
             stroke,
           );
         }
+        break;
+
+      case TavernVectorGlyph.download:
+        // 下载箭头 + 托盘底座
+        canvas.drawLine(
+          Offset(w * 0.50, h * 0.16),
+          Offset(w * 0.50, h * 0.64),
+          stroke,
+        );
+        final downHead = Path()
+          ..moveTo(w * 0.30, h * 0.45)
+          ..lineTo(w * 0.50, h * 0.66)
+          ..lineTo(w * 0.70, h * 0.45);
+        canvas.drawPath(downHead, stroke);
+        final tray = Path()
+          ..moveTo(w * 0.18, h * 0.66)
+          ..lineTo(w * 0.18, h * 0.82)
+          ..lineTo(w * 0.82, h * 0.82)
+          ..lineTo(w * 0.82, h * 0.66);
+        canvas.drawPath(tray, stroke);
+        break;
+
+      case TavernVectorGlyph.fullscreen:
+        // 四角全屏框线
+        const m = 0.18;
+        const arm = 0.22;
+        final tl = Path()
+          ..moveTo(w * m, h * (m + arm))
+          ..lineTo(w * m, h * m)
+          ..lineTo(w * (m + arm), h * m);
+        final tr = Path()
+          ..moveTo(w * (1 - m - arm), h * m)
+          ..lineTo(w * (1 - m), h * m)
+          ..lineTo(w * (1 - m), h * (m + arm));
+        final bl = Path()
+          ..moveTo(w * m, h * (1 - m - arm))
+          ..lineTo(w * m, h * (1 - m))
+          ..lineTo(w * (m + arm), h * (1 - m));
+        final br = Path()
+          ..moveTo(w * (1 - m - arm), h * (1 - m))
+          ..lineTo(w * (1 - m), h * (1 - m))
+          ..lineTo(w * (1 - m), h * (1 - m - arm));
+        canvas.drawPath(tl, stroke);
+        canvas.drawPath(tr, stroke);
+        canvas.drawPath(bl, stroke);
+        canvas.drawPath(br, stroke);
         break;
     }
   }
