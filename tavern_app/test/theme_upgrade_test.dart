@@ -86,6 +86,51 @@ void main() {
         TavernPortraitImage.astralNekoPortraitVideo,
       );
 
+      // 校验全新女角色「星樱织梦·双版」竖版裁剪 MP4 + 16:9 全画幅夜樱庭院横版 MP4 双端映射与轻流路由
+      expect(
+        TavernPortraitImage.builtInPortraits
+            .any((p) => p.label == '星樱织梦·双版' &&
+                p.assetPath == TavernPortraitImage.sakuraStarlightPortraitVideo),
+        isTrue,
+      );
+      expect(
+        TavernPortraitImage.staticPosterForBuiltInAsset(
+          TavernPortraitImage.sakuraStarlightPortraitVideo,
+        ),
+        TavernPortraitImage.sakuraStarlightPortraitPoster,
+      );
+      expect(
+        TavernPortraitImage.staticPosterForBuiltInAsset(
+          TavernPortraitImage.sakuraStarlightWideVideo,
+        ),
+        TavernPortraitImage.sakuraStarlightWidePoster,
+      );
+      expect(
+        inferPairedWideMediaUrl(TavernPortraitImage.sakuraStarlightPortraitVideo),
+        TavernPortraitImage.sakuraStarlightWideVideo,
+      );
+      expect(
+        inferPairedWidePosterUrl(TavernPortraitImage.sakuraStarlightPortraitVideo),
+        TavernPortraitImage.sakuraStarlightWidePoster,
+      );
+      expect(
+        inferPairedPortraitMediaUrl(TavernPortraitImage.sakuraStarlightWideVideo),
+        TavernPortraitImage.sakuraStarlightPortraitVideo,
+      );
+      expect(
+        resolveMobileWebVideoVariant(
+          TavernPortraitImage.sakuraStarlightPortraitVideo,
+        ),
+        kOfficialSakuraStarlightPortraitMobileVideo,
+      );
+      final sakuraMeta = TavernPortraitImage.buildBuiltInMeta(
+        TavernPortraitImage.sakuraStarlightPortraitVideo,
+      );
+      expect(sakuraMeta.mediaUrl, TavernPortraitImage.sakuraStarlightPortraitVideo);
+      expect(sakuraMeta.posterUrl, TavernPortraitImage.sakuraStarlightPortraitPoster);
+      expect(sakuraMeta.wideMediaUrl, TavernPortraitImage.sakuraStarlightWideVideo);
+      expect(sakuraMeta.widePosterUrl, TavernPortraitImage.sakuraStarlightWidePoster);
+
       // 确认全部 8 种电影级动态特效 + 极简无特效均已覆盖
       expect(usedEffects.length, ThemeAmbientEffectType.values.length);
       expect(TavernPortraitImage.builtInWallpapers.length, 10);

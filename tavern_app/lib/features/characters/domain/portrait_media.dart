@@ -153,6 +153,18 @@ const String kOfficialAstralNekoPortraitPoster =
 const String kOfficialAstralNekoWideWallpaper =
     'assets/wallpapers/astral_neko_wide_2k.jpg';
 
+/// 官方女角色「星樱织梦 · 银发夜樱」双比例媒体常量（竖版无损裁剪 MP4 + 桌面 16:9 全画幅夜樱庭院横版 MP4）
+const String kOfficialSakuraStarlightPortraitVideo =
+    '/official-media/sakura_starlight_portrait.mp4';
+const String kOfficialSakuraStarlightPortraitMobileVideo =
+    '/official-media/sakura_starlight_portrait_mobile.mp4';
+const String kOfficialSakuraStarlightWideVideo =
+    '/official-media/sakura_starlight_wide.mp4';
+const String kOfficialSakuraStarlightPortraitPoster =
+    'assets/portraits/sakura_starlight_portrait.jpg';
+const String kOfficialSakuraStarlightWidePoster =
+    'assets/wallpapers/sakura_starlight_wide.jpg';
+
 bool _matchesMediaSuffix(String? rawUrl, String suffix) {
   final clean = (rawUrl ?? '').trim().split('?').first.split('#').first;
   if (clean.isEmpty) return false;
@@ -177,6 +189,13 @@ String? inferPairedWideMediaUrl(String? rawUrl) {
       _matchesMediaSuffix(rawUrl, kOfficialAstralNekoWideWallpaper)) {
     return kOfficialAstralNekoWideWallpaper;
   }
+  if (_matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightPortraitVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightPortraitMobileVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightWideVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightPortraitPoster) ||
+      _matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightWidePoster)) {
+    return kOfficialSakuraStarlightWideVideo;
+  }
   return null;
 }
 
@@ -188,6 +207,9 @@ String? inferPairedWidePosterUrl(String? rawUrl) {
   }
   if (wide == kOfficialAstralNekoWideWallpaper) {
     return kOfficialAstralNekoWideWallpaper;
+  }
+  if (wide == kOfficialSakuraStarlightWideVideo) {
+    return kOfficialSakuraStarlightWidePoster;
   }
   return null;
 }
@@ -204,6 +226,10 @@ String? inferPairedPortraitMediaUrl(String? rawUrl) {
   if (_matchesMediaSuffix(rawUrl, kOfficialAstralNekoWideWallpaper)) {
     return kOfficialAstralNekoPortraitVideo;
   }
+  if (_matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightWideVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightWidePoster)) {
+    return kOfficialSakuraStarlightPortraitVideo;
+  }
   return null;
 }
 
@@ -216,6 +242,10 @@ String resolveMobileWebVideoVariant(String rawUrl) {
   }
   if (_matchesMediaSuffix(rawUrl, kOfficialAstralNekoPortraitVideo)) {
     return kOfficialAstralNekoPortraitMobileVideo;
+  }
+  if (_matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightPortraitVideo) ||
+      _matchesMediaSuffix(rawUrl, kOfficialSakuraStarlightWideVideo)) {
+    return kOfficialSakuraStarlightPortraitMobileVideo;
   }
   return rawUrl;
 }

@@ -178,6 +178,19 @@ class CharacterCardModel {
             : kOfficialStarlightWidePoster,
       );
     }
+    if (vertical == kOfficialSakuraStarlightPortraitVideo &&
+        portraitMeta.mediaUrl != kOfficialSakuraStarlightPortraitVideo) {
+      return portraitMeta.copyWith(
+        mediaUrl: kOfficialSakuraStarlightPortraitVideo,
+        posterUrl: kOfficialSakuraStarlightPortraitPoster,
+        wideMediaUrl: portraitMeta.wideMediaUrl.isNotEmpty
+            ? portraitMeta.wideMediaUrl
+            : kOfficialSakuraStarlightWideVideo,
+        widePosterUrl: portraitMeta.widePosterUrl.isNotEmpty
+            ? portraitMeta.widePosterUrl
+            : kOfficialSakuraStarlightWidePoster,
+      );
+    }
     return portraitMeta;
   }
 

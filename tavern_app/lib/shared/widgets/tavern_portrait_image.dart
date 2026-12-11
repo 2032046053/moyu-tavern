@@ -219,6 +219,16 @@ class TavernPortraitImage extends StatelessWidget {
   static const String astralNekoWideWallpaper =
       kOfficialAstralNekoWideWallpaper;
 
+  // 官方女角色「星樱织梦 · 银发夜樱」竖版无损裁剪 MP4 + 16:9 全画幅夜樱庭院横版 MP4
+  static const String sakuraStarlightPortraitVideo =
+      kOfficialSakuraStarlightPortraitVideo;
+  static const String sakuraStarlightWideVideo =
+      kOfficialSakuraStarlightWideVideo;
+  static const String sakuraStarlightPortraitPoster =
+      kOfficialSakuraStarlightPortraitPoster;
+  static const String sakuraStarlightWidePoster =
+      kOfficialSakuraStarlightWidePoster;
+
   /// 将已升级为 2K 超清动态 WebP / 真 2K 横版 MP4 的历史内置资源路径自动迁移至新版破缓存路径
   static String normalizeBuiltInAsset(String raw) {
     final clean = raw.trim();
@@ -276,6 +286,18 @@ class TavernPortraitImage extends StatelessWidget {
     }
     if (cleanPath == astralNekoWideWallpaper) {
       return astralNekoWideWallpaper;
+    }
+    if (cleanPath == sakuraStarlightPortraitVideo ||
+        cleanPath.endsWith(sakuraStarlightPortraitVideo) ||
+        cleanPath == kOfficialSakuraStarlightPortraitMobileVideo ||
+        cleanPath.endsWith(kOfficialSakuraStarlightPortraitMobileVideo) ||
+        cleanPath == sakuraStarlightPortraitPoster) {
+      return sakuraStarlightPortraitPoster;
+    }
+    if (cleanPath == sakuraStarlightWideVideo ||
+        cleanPath.endsWith(sakuraStarlightWideVideo) ||
+        cleanPath == sakuraStarlightWidePoster) {
+      return sakuraStarlightWidePoster;
     }
     return null;
   }
@@ -358,6 +380,7 @@ class TavernPortraitImage extends StatelessWidget {
   static const List<({String label, String assetPath})> builtInPortraits = [
     (label: '星海圣咏·双版', assetPath: starlightOraclePortraitVideo),
     (label: '星穹幻喵·双版', assetPath: astralNekoPortraitVideo),
+    (label: '星樱织梦·双版', assetPath: sakuraStarlightPortraitVideo),
     (label: '音律樱粉', assetPath: sakuraBannerAnimated),
     (label: '银曜执事', assetPath: silverButlerPortrait),
     (label: '绯夜公爵', assetPath: crimsonDukePortrait),
