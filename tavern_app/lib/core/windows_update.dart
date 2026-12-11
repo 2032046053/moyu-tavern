@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'android_update.dart'
     show
@@ -19,6 +20,8 @@ const int kWindowsBuildNumber = int.fromEnvironment(
   defaultValue: 0,
 );
 
+const String _kWinSkippedBuildPrefKey = 'moyu_win_skipped_update_build';
+
 bool get supportsWindowsUpdate =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
@@ -29,6 +32,7 @@ class WindowsReleaseInfo {
     required this.installerSha256,
     required this.installerUrl,
     this.githubInstallerUrl = '',
+    this.notifyAuto = true,
     this.notes,
   });
 
@@ -37,6 +41,8 @@ class WindowsReleaseInfo {
   final String installerSha256;
   final String installerUrl;
   final String githubInstallerUrl;
+  /// 服务端控制是否允许启动静默自动弹窗（纯移动端/平板改动时可设为 false，不打扰桌面端用户）
+  final bool notifyAuto;
   final ApkReleaseNotes? notes;
 
   static WindowsReleaseInfo? tryParse(Map<String, dynamic> json) {
@@ -62,9 +68,38 @@ class WindowsReleaseInfo {
       installerSha256: hash,
       installerUrl: url,
       githubInstallerUrl: (json['githubInstallerUrl'] ?? '').toString().trim(),
+      notifyAuto: json['notifyAuto'] != false,
       notes: ApkReleaseNotes.tryParse(json['notes']),
     );
   }
+}
+
+/// 纯函数：判断 Windows 桌面端启动静默检查是否应当弹窗提醒
+bool shouldPromptWindowsAutoUpdate({
+  required int currentBuild,
+  required WindowsReleaseInfo latest,
+  required int skippedBuild,
+}) {
+  if (currentBuild <= 0 || latest.build <= currentBuild) return false;
+  if (!latest.notifyAuto) return false;
+  if (skippedBuild >= latest.build) return false;
+  return true;
+}
+
+Future<int> getSkippedWindowsUpdateBuild() async {
+  try {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getInt(_kWinSkippedBuildPrefKey) ?? 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+Future<void> setSkippedWindowsUpdateBuild(int build) async {
+  try {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setInt(_kWinSkippedBuildPrefKey, build);
+  } catch (_) {}
 }
 
 enum WindowsUpdateStage {
@@ -125,6 +160,13 @@ final ValueNotifier<WindowsUpdateProgress> windowsUpdateProgress =
 bool _winAutoChecked = false;
 bool _winDialogOpen = false;
 
+@visibleForTesting
+void debugResetWindowsUpdateState() {
+  _winAutoChecked = false;
+  _winDialogOpen = false;
+  windowsUpdateProgress.value = const WindowsUpdateProgress();
+}
+
 String _resolveFullUrl(String raw) {
   final clean = raw.trim();
   if (clean.startsWith('http://') || clean.startsWith('https://')) {
@@ -164,11 +206,23 @@ Future<void> checkWindowsUpdate({bool manual = false}) async {
       if (manual) {
         _showSnack(
           kWindowsBuildNumber > 0
-              ? '当前已是最新正式版（Build #$kWindowsBuildNumber）'
-              : '云端最新正式版为 Build #${latest.build}（可在下载中心获取）',
+              ? '当前已是最新 Windows 桌面正式版（Build #$kWindowsBuildNumber）'
+              : '云端最新 Windows 正式版为 Build #${latest.build}（可在下载中心获取）',
         );
       }
       return;
+    }
+
+    if (!manual) {
+      final skippedBuild = await getSkippedWindowsUpdateBuild();
+      if (!shouldPromptWindowsAutoUpdate(
+        currentBuild: kWindowsBuildNumber,
+        latest: latest,
+        skippedBuild: skippedBuild,
+      )) {
+        windowsUpdateProgress.value = const WindowsUpdateProgress();
+        return;
+      }
     }
 
     windowsUpdateProgress.value = WindowsUpdateProgress(
@@ -287,39 +341,67 @@ void _promptInstallReadyWindowsUpdate() {
   ).whenComplete(() => _winDialogOpen = false);
 }
 
-void _showWindowsUpdateDialog(WindowsReleaseInfo release) {
-  final ctx = updateNavigatorKey.currentContext;
-  if (ctx == null || _winDialogOpen) return;
-  _winDialogOpen = true;
+/// 构建 Windows 桌面端专属更新对话框（标题固定明确标示 Windows 桌面端，且支持「跳过此版本」记忆）
+@visibleForTesting
+Widget buildWindowsUpdateDialog(
+  BuildContext dialogCtx,
+  WindowsReleaseInfo release, {
+  int currentBuild = kWindowsBuildNumber,
+}) {
   final notes = release.notes;
-  showDialog<void>(
-    context: ctx,
-    builder: (dialogCtx) => AlertDialog(
-      title: Text(
-        notes != null && notes.title.isNotEmpty
-            ? '发现新版本 · ${notes.title}'
-            : '发现桌面端新版本（Build #${release.build}）',
-      ),
-      content: SingleChildScrollView(
+  final currentLabel =
+      currentBuild > 0 ? '当前 Build #$currentBuild · ' : '';
+  return AlertDialog(
+    title: Row(
+      children: [
+        Icon(
+          Icons.desktop_windows_rounded,
+          color: Theme.of(dialogCtx).colorScheme.primary,
+          size: 22,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            '发现 Windows 桌面端新版本（Build #${release.build}）',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+          ),
+        ),
+      ],
+    ),
+    content: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 420),
+      child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '安装包大小：${formatApkSizeMb(release.installerSize)} · 支持后台静默下载与覆盖升级',
-              style: const TextStyle(fontSize: 12.5),
+              '$currentLabel安装包大小：${formatApkSizeMb(release.installerSize)} · 支持后台下载与静默覆盖升级',
+              style: const TextStyle(fontSize: 12.2),
             ),
-            if (notes != null && notes.summary.isNotEmpty) ...[
+            if (notes != null && notes.title.isNotEmpty) ...[
               const SizedBox(height: 10),
-              Text(notes.summary, style: const TextStyle(fontSize: 13)),
+              Text(
+                notes.title,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+            if (notes != null && notes.summary.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(notes.summary, style: const TextStyle(fontSize: 12.8)),
             ],
             if (notes != null && notes.added.isNotEmpty) ...[
               const SizedBox(height: 10),
               const Text(
-                '新增功能',
+                '桌面端新增',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
               ),
-              ...notes.added.map((e) => Text('• $e', style: const TextStyle(fontSize: 12.5))),
+              ...notes.added.map(
+                (e) => Text('• $e', style: const TextStyle(fontSize: 12.4)),
+              ),
             ],
             if (notes != null && notes.optimized.isNotEmpty) ...[
               const SizedBox(height: 8),
@@ -327,32 +409,55 @@ void _showWindowsUpdateDialog(WindowsReleaseInfo release) {
                 '体验优化',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
               ),
-              ...notes.optimized.map((e) => Text('• $e', style: const TextStyle(fontSize: 12.5))),
+              ...notes.optimized.map(
+                (e) => Text('• $e', style: const TextStyle(fontSize: 12.4)),
+              ),
             ],
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(dialogCtx).pop(),
-          child: const Text('暂不更新'),
-        ),
-        TextButton(
-          onPressed: () {
-            Navigator.of(dialogCtx).pop();
-            openExternalDownloadUrl(_resolveFullUrl(release.installerUrl));
-          },
-          child: const Text('浏览器下载'),
-        ),
-        FilledButton(
-          onPressed: () {
-            Navigator.of(dialogCtx).pop();
-            startWindowsBackgroundDownload(release);
-          },
-          child: const Text('后台下载更新'),
-        ),
-      ],
     ),
+    actions: [
+      TextButton(
+        key: const Key('win_update_skip_build_btn'),
+        onPressed: () async {
+          await setSkippedWindowsUpdateBuild(release.build);
+          if (dialogCtx.mounted) {
+            Navigator.of(dialogCtx).pop();
+          }
+          _showSnack('已跳过桌面端 Build #${release.build}，后续仍可在设置中手动检查更新');
+        },
+        child: const Text('跳过此版本'),
+      ),
+      TextButton(
+        onPressed: () => Navigator.of(dialogCtx).pop(),
+        child: const Text('稍后再说'),
+      ),
+      TextButton(
+        onPressed: () {
+          Navigator.of(dialogCtx).pop();
+          openExternalDownloadUrl(_resolveFullUrl(release.installerUrl));
+        },
+        child: const Text('浏览器下载'),
+      ),
+      FilledButton(
+        onPressed: () {
+          Navigator.of(dialogCtx).pop();
+          startWindowsBackgroundDownload(release);
+        },
+        child: const Text('后台下载更新'),
+      ),
+    ],
+  );
+}
+
+void _showWindowsUpdateDialog(WindowsReleaseInfo release) {
+  final ctx = updateNavigatorKey.currentContext;
+  if (ctx == null || _winDialogOpen) return;
+  _winDialogOpen = true;
+  showDialog<void>(
+    context: ctx,
+    builder: (dialogCtx) => buildWindowsUpdateDialog(dialogCtx, release),
   ).whenComplete(() => _winDialogOpen = false);
 }
 

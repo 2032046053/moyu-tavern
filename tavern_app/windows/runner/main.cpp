@@ -38,7 +38,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   Win32Window::Point origin(origin_x > 0 ? origin_x : 40,
                             origin_y > 0 ? origin_y : 40);
   Win32Window::Size size(win_w, win_h);
-  if (!window.Create(L"墨屿酒馆 Moyu Tavern", origin, size)) {
+  // 使用纯 ASCII Unicode 转义（墨屿酒馆 · Moyu Tavern），避免英文系统代码页下 MSVC 编译乱码
+  if (!window.Create(L"\u58A8\u5C7F\u9152\u9986 \u00B7 Moyu Tavern", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

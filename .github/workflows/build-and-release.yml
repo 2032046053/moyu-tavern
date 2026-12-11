@@ -383,16 +383,17 @@ jobs:
               "  - Windows 绿色便携版：`https://tavern.moyubooks.icu/downloads/MoyuTavern-win64-portable.zip`（免安装解压即玩）",
               "  - Android 正式签名版：`https://tavern.moyubooks.icu/downloads/moyu-tavern-latest.apk`（支持后台通知栏静默下载与免卸载无损覆盖安装）",
           ]
-          notes_file = Path("tavern_app/release_notes.json")
-          if notes_file.is_file():
-              data = json.loads(notes_file.read_text(encoding="utf-8"))
+          def append_notes(heading: str, path: Path) -> None:
+              if not path.is_file():
+                  return
+              data = json.loads(path.read_text(encoding="utf-8"))
               title = (data.get("title") or "").strip()
               summary = (data.get("summary") or "").strip()
               added = [x.strip() for x in (data.get("added") or []) if isinstance(x, str) and x.strip()]
               optimized = [x.strip() for x in (data.get("optimized") or []) if isinstance(x, str) and x.strip()]
               if title or summary or added or optimized:
                   lines.append("")
-                  lines.append(f"### 更新公告{(' · ' + title) if title else ''}")
+                  lines.append(f"### {heading}{(' · ' + title) if title else ''}")
                   if summary:
                       lines.append(summary)
                   if added:
@@ -403,6 +404,9 @@ jobs:
                       lines.append("")
                       lines.append("**优化与修复**")
                       lines.extend(f"- {item}" for item in optimized)
+
+          append_notes("Windows 桌面端更新公告", Path("tavern_app/release_notes_windows.json"))
+          append_notes("Android / 平板与移动端更新公告", Path("tavern_app/release_notes.json"))
           Path("/tmp/release-body.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
 
@@ -547,13 +551,13 @@ jobs:
           wait $PID_EXE
           wait $PID_ZIP
 
-          echo '原子发布 Windows 版本清单与更新公告'
+          echo '原子发布 Windows 版本清单与桌面端专属更新公告'
           ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
             set -e
             cd /opt/moyu-tavern/tavern_server
             NOTES_ARG=""
-            if [ -f /opt/moyu-tavern/tavern_app/release_notes.json ]; then
-              NOTES_ARG="--notes-file /opt/moyu-tavern/tavern_app/release_notes.json"
+            if [ -f /opt/moyu-tavern/tavern_app/release_notes_windows.json ]; then
+              NOTES_ARG="--notes-file /opt/moyu-tavern/tavern_app/release_notes_windows.json"
             fi
             .venv/bin/python -m app.services.windows_release data/windows-releases/incoming-${{ github.run_number }}.exe --portable data/windows-releases/incoming-${{ github.run_number }}.zip --build ${{ github.run_number }} --directory data/windows-releases --keep 2 $NOTES_ARG
             rm -f data/windows-releases/incoming-${{ github.run_number }}.exe data/windows-releases/incoming-${{ github.run_number }}.zip

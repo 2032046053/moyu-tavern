@@ -21,6 +21,7 @@ class WindowsRelease(BaseModel):
     installerSha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     portableSize: int = Field(default=0, ge=0)
     portableSha256: str = Field(default="")
+    notifyAuto: bool = Field(default=True)
     notes: AndroidReleaseNotes | None = None
 
     def installer_path(self, directory: Path) -> Path:
@@ -119,6 +120,22 @@ def prune_old_windows_releases(
     }
 
 
+def load_windows_release_notes_file(
+    path: Path | None,
+) -> tuple[AndroidReleaseNotes | None, bool]:
+    """读取 Windows 专属更新公告 JSON，返回 (结构化公告, 是否自动向桌面端弹窗提醒)。"""
+    if path is None or not path.is_file():
+        return None, True
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("Windows 更新公告 JSON 必须为对象格式")
+    notify_auto = raw.get("notifyAuto", True)
+    if not isinstance(notify_auto, bool):
+        notify_auto = True
+    notes = load_release_notes_file(path)
+    return notes, notify_auto
+
+
 def publish_windows_release(
     installer_source: Path,
     *,
@@ -127,6 +144,7 @@ def publish_windows_release(
     portable_source: Path | None = None,
     keep: int = 2,
     notes: AndroidReleaseNotes | None = None,
+    notify_auto: bool = True,
 ) -> WindowsRelease:
     if build <= 0:
         raise ValueError("build 必须为正整数")
@@ -149,6 +167,7 @@ def publish_windows_release(
         installerSha256=inst_hash,
         portableSize=port_size,
         portableSha256=port_hash,
+        notifyAuto=notify_auto,
         notes=notes,
     )
 
@@ -187,10 +206,16 @@ def main() -> None:
     parser.add_argument("--build", type=int, required=True, help="构建号")
     parser.add_argument("--directory", type=Path, required=True, help="发布目录")
     parser.add_argument("--keep", type=int, default=2, help="保留最近版本数量")
-    parser.add_argument("--notes-file", type=Path, default=None, help="更新公告 JSON 文件")
+    parser.add_argument("--notes-file", type=Path, default=None, help="Windows 专属更新公告 JSON 文件")
+    parser.add_argument(
+        "--no-auto-notify",
+        action="store_true",
+        help="禁止桌面端启动自动弹窗提醒（仅允许设置页手动检查）",
+    )
     args = parser.parse_args()
 
-    notes = load_release_notes_file(args.notes_file)
+    notes, file_notify_auto = load_windows_release_notes_file(args.notes_file)
+    notify_auto = False if args.no_auto_notify else file_notify_auto
     rel = publish_windows_release(
         args.installer,
         build=args.build,
@@ -198,6 +223,7 @@ def main() -> None:
         portable_source=args.portable,
         keep=args.keep,
         notes=notes,
+        notify_auto=notify_auto,
     )
     print(json.dumps(rel.model_dump(exclude_none=True), ensure_ascii=False))
 

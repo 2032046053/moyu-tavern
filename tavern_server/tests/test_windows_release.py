@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -9,6 +10,7 @@ from app.api.android_update_routes import router
 from app.core.config import get_settings
 from app.services.android_release import AndroidReleaseNotes
 from app.services.windows_release import (
+    load_windows_release_notes_file,
     prune_old_windows_releases,
     publish_windows_release,
     read_windows_release,
@@ -139,3 +141,43 @@ def test_windows_prune_keeps_latest_two_builds(windows_delivery):
     stats = prune_old_windows_releases(directory, keep=2)
     assert stats["keptCount"] == 2
     assert stats["removedCount"] == 0
+
+
+def test_windows_dedicated_notes_and_silent_auto_notify_flag(windows_delivery):
+    client, directory = windows_delivery
+    notes_file = directory.parent / "release_notes_windows.json"
+    notes_file.write_text(
+        json.dumps(
+            {
+                "notifyAuto": False,
+                "title": "仅移动端改动同步构建",
+                "summary": "桌面端功能无变化，无需启动弹窗打扰。",
+                "added": [],
+                "optimized": ["同步最新构建号"],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    notes, notify_auto = load_windows_release_notes_file(notes_file)
+    assert notify_auto is False
+    assert notes is not None
+    assert notes.title == "仅移动端改动同步构建"
+
+    inst_src = directory.parent / "src-88.exe"
+    inst_src.write_bytes(b"MZ-build-88")
+    rel = publish_windows_release(
+        inst_src,
+        build=88,
+        directory=directory,
+        notes=notes,
+        notify_auto=notify_auto,
+    )
+    assert rel.notifyAuto is False
+
+    manifest = client.get("/api/app/windows/latest")
+    assert manifest.status_code == 200
+    body = manifest.json()
+    assert body["notifyAuto"] is False
+    assert body["notes"]["title"] == "仅移动端改动同步构建"

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/layout/tavern_responsive.dart';
+import '../../../core/platform/desktop_window_helper.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
@@ -535,7 +536,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                           ),
                           const SizedBox(width: 7),
                         ],
-                        if (isWideWeb || isTabletTavernLayout(context)) ...[
+                        if (!isWindowsDesktopApp &&
+                            (isWideWeb || isTabletTavernLayout(context))) ...[
                           TavernPressScale(
                             pressedScale: 0.94,
                             child: GestureDetector(
@@ -1641,37 +1643,39 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                 ),
               ),
             ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: TextButton.icon(
-                key: const Key('auth_card_download_clients_btn'),
-                style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFFD5DEF5),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
+            if (!isWindowsDesktopApp) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: TextButton.icon(
+                  key: const Key('auth_card_download_clients_btn'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFFD5DEF5),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    visualDensity: VisualDensity.compact,
                   ),
-                  visualDensity: VisualDensity.compact,
-                ),
-                onPressed: () => showClientDownloadSheet(context),
-                icon: TavernVectorIcon(
-                  TavernVectorGlyph.download,
-                  size: 14,
-                  color: secondary,
-                ),
-                label: const Text(
-                  '下载 Windows 桌面版 / 安卓 APK',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFFD5DEF5),
+                  onPressed: () => showClientDownloadSheet(context),
+                  icon: TavernVectorIcon(
+                    TavernVectorGlyph.download,
+                    size: 14,
+                    color: secondary,
+                  ),
+                  label: const Text(
+                    '下载 Windows 桌面版 / 安卓 APK',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFFD5DEF5),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ],
         ),
         ),

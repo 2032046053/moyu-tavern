@@ -81,9 +81,10 @@ Future<bool> launchWindowsInstallerAndExit(String installerPath) async {
   if (!await f.exists()) return false;
   await Process.start(
     installerPath,
-    const ['/SILENT'],
+    const ['/CURRENTUSER', '/SILENT', '/CLOSEAPPLICATIONS', '/NORESTART'],
     mode: ProcessStartMode.detached,
   );
-  Future<void>.delayed(const Duration(milliseconds: 350), () => exit(0));
+  // 尽快退出当前进程，释放 libmpv-2.dll / WebView2Loader.dll 等文件锁，避免非管理员覆盖写入报 Code 5
+  Future<void>.delayed(const Duration(milliseconds: 80), () => exit(0));
   return true;
 }

@@ -308,34 +308,36 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
             ),
           ),
         ],
-        if (showTopDivider) const Divider(height: 12),
-        ListTile(
-          key: const Key('settings_download_clients_tile'),
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          leading: TavernVectorIcon(
-            TavernVectorGlyph.download,
-            size: 20,
-            color: tokens.accent,
-          ),
-          title: Text(
-            '下载 Windows 桌面版 / 安卓 APK',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: tokens.primaryText,
+        if (!supportsWindowsUpdate) ...[
+          if (showTopDivider) const Divider(height: 12),
+          ListTile(
+            key: const Key('settings_download_clients_tile'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            leading: TavernVectorIcon(
+              TavernVectorGlyph.download,
+              size: 20,
+              color: tokens.accent,
             ),
+            title: Text(
+              '下载 Windows 桌面版 / 安卓 APK',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: tokens.primaryText,
+              ),
+            ),
+            subtitle: Text(
+              '直连下载原生安装包、绿色便携版与安卓签名版，支持全端账号云同步',
+              style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+            ),
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              color: tokens.secondaryText,
+            ),
+            onTap: () => showClientDownloadSheet(context),
           ),
-          subtitle: Text(
-            '直连下载原生安装包、绿色便携版与安卓签名版，支持全端账号云同步',
-            style: TextStyle(fontSize: 12, color: tokens.secondaryText),
-          ),
-          trailing: Icon(
-            Icons.chevron_right_rounded,
-            color: tokens.secondaryText,
-          ),
-          onTap: () => showClientDownloadSheet(context),
-        ),
+        ],
       ],
     );
   }

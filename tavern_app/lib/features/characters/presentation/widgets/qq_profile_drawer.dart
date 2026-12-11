@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/audio/character_tts_service.dart';
 import '../../../../core/layout/tavern_responsive.dart';
+import '../../../../core/platform/desktop_window_helper.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../../shared/widgets/theme_ambient_effects.dart';
@@ -556,17 +557,18 @@ class QqProfileSideDrawer extends ConsumerWidget {
                       showCommunityContactSheet(context, ref);
                     },
                   ),
-                  _DrawerMenuItem(
-                    key: const Key('mobile_drawer_download_clients'),
-                    icon: Icons.download_rounded,
-                    iconColor: const Color(0xFF10B981),
-                    title: '下载 Windows / 安卓客户端',
-                    subtitle: '电脑桌面原画版 (.exe) · 手机签名 APK 免费直链',
-                    onTap: () {
-                      Navigator.pop(context);
-                      showClientDownloadSheet(context);
-                    },
-                  ),
+                  if (!isWindowsDesktopApp)
+                    _DrawerMenuItem(
+                      key: const Key('mobile_drawer_download_clients'),
+                      icon: Icons.download_rounded,
+                      iconColor: const Color(0xFF10B981),
+                      title: '下载 Windows / 安卓客户端',
+                      subtitle: '电脑桌面原画版 (.exe) · 手机签名 APK 免费直链',
+                      onTap: () {
+                        Navigator.pop(context);
+                        showClientDownloadSheet(context);
+                      },
+                    ),
                   _DrawerMenuItem(
                     icon: Icons.menu_book_rounded,
                     iconColor: const Color(0xFF06B6D4),
