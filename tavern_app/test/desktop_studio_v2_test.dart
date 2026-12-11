@@ -21,14 +21,22 @@ void main() {
       final win32Cpp = File('windows/runner/win32_window.cpp').readAsStringSync();
       final flutterWinCpp =
           File('windows/runner/flutter_window.cpp').readAsStringSync();
+      final mainCpp = File('windows/runner/main.cpp').readAsStringSync();
 
       expect(win32Cpp, contains('WM_NCCALCSIZE'));
+      expect(win32Cpp, contains('WM_NCACTIVATE'));
+      expect(win32Cpp, contains('WM_NCPAINT'));
+      expect(win32Cpp, contains('WM_ERASEBKGND'));
       expect(win32Cpp, contains('WM_NCHITTEST'));
+      expect(win32Cpp, contains('SWP_NOCOPYBITS'));
+      expect(win32Cpp, contains('PostMessage(window_handle_, WM_NCLBUTTONDOWN'));
+      expect(win32Cpp, contains('NotifyWindowStateIfChanged'));
       expect(win32Cpp, contains('DWMWA_WINDOW_CORNER_PREFERENCE'));
       expect(win32Cpp, contains('DwmExtendFrameIntoClientArea'));
       expect(win32Cpp, contains('StartDragging'));
       expect(win32Cpp, contains('SetAlwaysOnTop'));
       expect(win32Cpp, contains('ToggleMaximize'));
+      expect(mainCpp, contains('TerminateProcess'));
 
       expect(flutterWinCpp, contains('"startDragging"'));
       expect(flutterWinCpp, contains('"minimize"'));
@@ -106,7 +114,19 @@ void main() {
       expect(tester.takeException(), isNull);
 
       expect(find.byKey(const Key('desktop_custom_titlebar')), findsOneWidget);
+      expect(
+        find.byKey(const Key('desktop_soft_window_frame')),
+        findsOneWidget,
+      );
       expect(find.text('THEATER STUDIO'), findsOneWidget);
+      final theme = Theme.of(
+        tester.element(find.byKey(const Key('desktop_custom_titlebar'))),
+      );
+      expect(theme.textTheme.bodyMedium?.fontFamily, kWindowsPrimaryFontFamily);
+      expect(
+        theme.textTheme.bodyMedium?.fontFamilyFallback,
+        contains('Microsoft YaHei UI'),
+      );
 
       // 点击顶栏 Ctrl+K 星穹搜索胶囊
       await tester.tap(find.byKey(const Key('desktop_titlebar_command_btn')));
@@ -163,7 +183,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      // 验证桌面端 2.0 专属模块全部呈现
+      // 验证桌面端 2.0 专属模块全部呈现，且左翼栏核心菜单（含底部站长交流群/外观与设置）在标准屏高内可见
       expect(find.byKey(const Key('desktop_studio_hero_stage')), findsOneWidget);
       expect(
         find.byKey(const Key('desktop_studio_filter_console')),
@@ -172,6 +192,9 @@ void main() {
       expect(find.text('THEATER'), findsOneWidget);
       expect(find.text('STUDIO'), findsOneWidget);
       expect(find.text('SYSTEM'), findsOneWidget);
+      expect(find.byKey(const Key('desktop_rail_nav_settings')), findsOneWidget);
+      expect(find.byKey(const Key('desktop_rail_nav_community')), findsOneWidget);
+      expect(find.text('DESKTOP STUDIO'), findsNothing);
 
       // 验证星标置顶 + 星标筛选联动
       final firstCharPinFinder = find.byWidgetPredicate(

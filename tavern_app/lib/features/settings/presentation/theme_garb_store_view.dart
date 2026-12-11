@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/layout/tavern_responsive.dart';
+import '../../../core/platform/desktop_window_helper.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
@@ -485,16 +486,17 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
           SliverLayoutBuilder(
             builder: (ctx, sliverConstraints) {
               final w = sliverConstraints.crossAxisExtent - hPad * 2;
-              final cols = w >= 1060 ? 3 : 2;
+              // 桌面宽屏放开装扮画廊视野：1360px+ 展示 4 列、880px+ 展示 3 列（不再把 1280px 窗口挤成 2 张超宽卡片）
+              final cols = w >= 1360 ? 4 : (w >= 880 ? 3 : 2);
               return SliverPadding(
                 padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
                 sliver: SliverGrid(
                   key: const Key('garb_multi_grid'),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: cols,
-                    mainAxisSpacing: 16,
-                    crossAxisSpacing: 16,
-                    mainAxisExtent: isDesktop ? 262 : 254,
+                    mainAxisSpacing: 14,
+                    crossAxisSpacing: 14,
+                    mainAxisExtent: isDesktop ? 250 : 254,
                   ),
                   delegate: SliverChildBuilderDelegate(
                     (context, index) {
@@ -520,9 +522,9 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
                       return DesktopHoloTiltCard(
                         accentColor: previewTokens.accent,
                         secondaryColor: previewTokens.secondaryAccent,
-                        borderRadius: BorderRadius.circular(22),
-                        maxTiltDeg: 3.8,
-                        hoverElevationY: -4.5,
+                        borderRadius: BorderRadius.circular(16),
+                        maxTiltDeg: 3.2,
+                        hoverElevationY: -3.5,
                         child: card,
                       );
                     },
@@ -659,7 +661,7 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
   }
 }
 
-class _GarbSkinCard extends StatelessWidget {
+class _GarbSkinCard extends StatefulWidget {
   const _GarbSkinCard({
     required this.preset,
     required this.previewTokens,
@@ -683,7 +685,18 @@ class _GarbSkinCard extends StatelessWidget {
   final VoidCallback onEquip;
 
   @override
+  State<_GarbSkinCard> createState() => _GarbSkinCardState();
+}
+
+class _GarbSkinCardState extends State<_GarbSkinCard> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
+    final preset = widget.preset;
+    final previewTokens = widget.previewTokens;
+    final isEquipped = widget.isEquipped;
+    final effectLevel = widget.effectLevel;
     final currentTokens = context.tavernTokens;
     final bannerMediaType = PortraitMediaTypeExt.inferFromUrl(preset.bannerAsset);
     final wallMediaType =
@@ -696,25 +709,43 @@ class _GarbSkinCard extends StatelessWidget {
             : '动态 WebP';
     final has1080pWall = preset.wallpaperAsset.startsWith('assets/wallpapers/') ||
         preset.bannerAsset.startsWith('assets/wallpapers/');
+    // Windows 桌面端列表卡片默认使用高清封面，悬停单卡时实时激活该卡的动态 MP4 与专属粒子预览，
+    // 避免同时并发解码多路 2K 视频 + 多套粒子控制器拖慢帧率与内存。
+    final allowCardVideo = isWindowsDesktopApp
+        ? _hovered
+        : isSafeForInlineWebVideo(context, isPrimaryStage: false);
+    final showCardAmbientFx = preset.ambientEffect != ThemeAmbientEffectType.none &&
+        effectLevel != AmbientEffectLevel.minimal &&
+        (!isWindowsDesktopApp || _hovered || isEquipped);
 
     return RepaintBoundary(
-      child: TavernPressScale(
+      child: MouseRegion(
+        onEnter: isWindowsDesktopApp ? (_) => setState(() => _hovered = true) : null,
+        onExit: isWindowsDesktopApp ? (_) => setState(() => _hovered = false) : null,
+        child: TavernPressScale(
         pressedScale: 0.985,
         child: Container(
           decoration: BoxDecoration(
-            color: currentTokens.surfaceElevated,
-            borderRadius: BorderRadius.circular(22),
+            color: currentTokens.surfaceElevated
+                .withOpacityCompat(isWindowsDesktopApp ? 0.90 : 1.0),
+            borderRadius: BorderRadius.circular(isWindowsDesktopApp ? 16 : 22),
             border: Border.all(
-              color: isEquipped ? previewTokens.accent : currentTokens.glassBorder,
-              width: isEquipped ? 1.6 : 0.85,
+              color: isEquipped
+                  ? previewTokens.accent.withOpacityCompat(0.75)
+                  : (_hovered
+                      ? previewTokens.accent.withOpacityCompat(0.42)
+                      : (currentTokens.isDark
+                          ? Colors.white.withOpacityCompat(0.09)
+                          : Colors.white.withOpacityCompat(0.72))),
+              width: isEquipped ? 1.25 : 0.75,
             ),
             boxShadow: [
               BoxShadow(
-                color: (isEquipped ? previewTokens.accent : Colors.black)
-                    .withOpacityCompat(isEquipped ? 0.22 : 0.08),
-                blurRadius: 22,
+                color: (isEquipped || _hovered ? previewTokens.accent : Colors.black)
+                    .withOpacityCompat(isEquipped ? 0.16 : (_hovered ? 0.12 : 0.055)),
+                blurRadius: 16,
                 spreadRadius: -2,
-                offset: const Offset(0, 9),
+                offset: const Offset(0, 6),
               ),
             ],
           ),
@@ -724,19 +755,16 @@ class _GarbSkinCard extends StatelessWidget {
             children: [
               // 1. 顶部装扮高清头图预览（点击可呼出全屏沉浸试穿弹窗）
               GestureDetector(
-                onTap: onPreview,
+                onTap: widget.onPreview,
                 child: SizedBox(
-                  height: isDesktopTavernLayout(context) ? 184 : 170,
+                  height: isDesktopTavernLayout(context) ? 172 : 170,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
                       if (previewTokens.hasHomeHeroBanner)
                         TavernPortraitImage(
                           source: preset.bannerAsset,
-                          enableVideo: isSafeForInlineWebVideo(
-                            context,
-                            isPrimaryStage: false,
-                          ),
+                          enableVideo: allowCardVideo,
                           maxDecodeWidth: recommendedCardDecodeWidth(
                             context,
                             desktopWidth: 1080,
@@ -777,8 +805,7 @@ class _GarbSkinCard extends StatelessWidget {
                         ),
                       ),
                       // 皮肤专属 8 系电影级动态粒子氛围特效预览
-                      if (preset.ambientEffect != ThemeAmbientEffectType.none &&
-                          effectLevel != AmbientEffectLevel.minimal)
+                      if (showCardAmbientFx)
                         ThemeAmbientOverlay(
                           effectType: preset.ambientEffect,
                           primaryColor: previewTokens.accent,
@@ -914,8 +941,8 @@ class _GarbSkinCard extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             TavernUserAvatar(
-                              source: userAvatar,
-                              fallbackText: userNickname,
+                              source: widget.userAvatar,
+                              fallbackText: widget.userNickname,
                               accentColor: previewTokens.accent,
                               radius: 20,
                               frameStyle: preset.frameStyle,
@@ -1010,7 +1037,7 @@ class _GarbSkinCard extends StatelessWidget {
                             borderRadius: BorderRadius.circular(999),
                           ),
                         ),
-                        onPressed: isEquipped ? null : onEquip,
+                        onPressed: isEquipped ? null : widget.onEquip,
                         child: Text(
                           isEquipped ? '装扮中 ✓' : '立即换装',
                           style: const TextStyle(
@@ -1026,6 +1053,7 @@ class _GarbSkinCard extends StatelessWidget {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -1079,6 +1107,135 @@ class _CustomBackgroundBannerCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final isDesktop = isDesktopTavernLayout(context);
+
+    // 桌面宽屏采用轻盈单行琉璃控制条，彻底告别原本 180px 臃肿大白框，把屏幕主视野留给二次元装扮画廊
+    if (isDesktop) {
+      return Container(
+        key: const Key('desktop_garb_compact_toolbar'),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: tokens.surfaceElevated.withOpacityCompat(
+            tokens.isDark ? 0.74 : 0.80,
+          ),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: prefs.hasAnyCustomBackground
+                ? tokens.accent.withOpacityCompat(0.32)
+                : (tokens.isDark
+                    ? Colors.white.withOpacityCompat(0.09)
+                    : Colors.white.withOpacityCompat(0.74)),
+            width: 0.75,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacityCompat(
+                tokens.isDark ? 0.14 : 0.035,
+              ),
+              blurRadius: 12,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          alignment: WrapAlignment.spaceBetween,
+          children: [
+            // 左侧：自定义背景三入口紧凑琉璃胶囊
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.wallpaper_rounded,
+                      size: 14.5,
+                      color: tokens.accent,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '自定义背景与光影特效',
+                      style: TextStyle(
+                        fontSize: 12.2,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.15,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                  ],
+                ),
+                _DesktopBgCompactPill(
+                  label: '首页背景',
+                  subtitle: _describeUrl(prefs.customHomeBackgroundUrl, '跟随主题'),
+                  imageUrl: prefs.customHomeBackgroundUrl,
+                  metaMap: prefs.backgroundMetaByKey['home'],
+                  accent: tokens.accent,
+                  onTap: onTapHome,
+                ),
+                _DesktopBgCompactPill(
+                  label: '侧边头图',
+                  subtitle: _describeUrl(prefs.customDrawerBannerUrl, '跟随主题'),
+                  imageUrl: prefs.customDrawerBannerUrl,
+                  metaMap: prefs.backgroundMetaByKey['drawer'],
+                  accent: tokens.accent,
+                  onTap: onTapDrawer,
+                ),
+                _DesktopBgCompactPill(
+                  label: '聊天背景',
+                  subtitle: _describeUrl(prefs.customChatBackgroundUrl, '跟随立绘'),
+                  imageUrl: prefs.customChatBackgroundUrl,
+                  metaMap: prefs.backgroundMetaByKey['chat'],
+                  accent: tokens.accent,
+                  onTap: onTapChat,
+                ),
+              ],
+            ),
+            // 右侧：粒子特效档位与 2.5D 微呼吸精调
+            SingleChildScrollView(
+              key: const Key('theme_effect_quick_bar'),
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '特效：',
+                    style: TextStyle(
+                      fontSize: 11.2,
+                      fontWeight: FontWeight.w500,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                  for (final lv in AmbientEffectLevel.values) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(right: 5),
+                      child: _MiniControlChip(
+                        label: lv.label,
+                        selected: prefs.effectLevel == lv,
+                        accent: tokens.accent,
+                        onTap: () => onSelectEffectLevel(lv),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 3),
+                  _MiniControlChip(
+                    label: prefs.portraitBreathing ? '✨ 微呼吸开' : '微呼吸关',
+                    selected: prefs.portraitBreathing,
+                    accent: tokens.accent,
+                    onTap: onToggleBreathing,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 9),
@@ -1390,6 +1547,119 @@ class _BgEntryTile extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 桌面端装扮工坊单行紧凑自定义背景胶囊（柔和微描边 + 缩略图标 + 状态副标）
+class _DesktopBgCompactPill extends StatefulWidget {
+  const _DesktopBgCompactPill({
+    required this.label,
+    required this.subtitle,
+    required this.imageUrl,
+    this.metaMap,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String label;
+  final String subtitle;
+  final String? imageUrl;
+  final Map<String, dynamic>? metaMap;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  State<_DesktopBgCompactPill> createState() => _DesktopBgCompactPillState();
+}
+
+class _DesktopBgCompactPillState extends State<_DesktopBgCompactPill> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final cleanUrl = widget.imageUrl?.trim() ?? '';
+    final hasImg = cleanUrl.isNotEmpty;
+    final mediaType = hasImg
+        ? PortraitMediaTypeExt.inferFromUrl(cleanUrl)
+        : PortraitMediaType.image;
+    final meta = PortraitMediaMeta.fromJson(widget.metaMap);
+    final thumbUrl = hasImg
+        ? meta.resolvePosterOrImageUrl(cleanUrl, mediaType)
+        : null;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 8.5, vertical: 4.5),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? widget.accent.withOpacityCompat(tokens.isDark ? 0.16 : 0.10)
+                : tokens.scaffoldBg.withOpacityCompat(
+                    tokens.isDark ? 0.40 : 0.60,
+                  ),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: hasImg || _hovered
+                  ? widget.accent.withOpacityCompat(0.38)
+                  : tokens.glassBorder.withOpacityCompat(0.55),
+              width: 0.75,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: hasImg && thumbUrl != null && thumbUrl.isNotEmpty
+                      ? TavernPortraitImage(
+                          source: thumbUrl,
+                          enableVideo: false,
+                          enableLive2d: false,
+                          alignment: Alignment.center,
+                        )
+                      : Container(
+                          color: widget.accent.withOpacityCompat(0.12),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            Icons.add_photo_alternate_outlined,
+                            size: 13,
+                            color: widget.accent,
+                          ),
+                        ),
+                ),
+              ),
+              const SizedBox(width: 6.5),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 11.6,
+                  fontWeight: FontWeight.w600,
+                  color: tokens.primaryText,
+                ),
+              ),
+              const SizedBox(width: 4.5),
+              Text(
+                widget.subtitle,
+                style: TextStyle(
+                  fontSize: 10.4,
+                  fontWeight: FontWeight.w400,
+                  color: hasImg ? widget.accent : tokens.secondaryText,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

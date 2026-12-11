@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:ui';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1523,20 +1525,132 @@ TavernThemeTokens tokensForPreset(TavernThemePreset preset) {
   };
 }
 
+/// Windows 桌面端高定中英混排字体栈：
+/// - 英文与数字优先使用 Win11 原生现代无衬线字体 Segoe UI Variable
+/// - 简体中文自动无缝回退至 Windows 原生 UI 高清字体 Microsoft YaHei UI，行高居中更精准、告别生硬伪粗体
+const String kWindowsPrimaryFontFamily = 'Segoe UI Variable';
+const List<String> kWindowsFontFamilyFallback = <String>[
+  'Microsoft YaHei UI',
+  'Segoe UI',
+  'PingFang SC',
+  'Noto Sans SC',
+  'sans-serif',
+];
+
+TextTheme _buildDesktopRefinedTextTheme(
+  TextTheme base,
+  TavernThemeTokens tokens,
+) {
+  TextStyle? tune(
+    TextStyle? s, {
+    FontWeight? weight,
+    double? height,
+    double? letterSpacing,
+  }) {
+    if (s == null) return null;
+    return s.copyWith(
+      fontFamily: kWindowsPrimaryFontFamily,
+      fontFamilyFallback: kWindowsFontFamilyFallback,
+      fontWeight: weight ?? s.fontWeight,
+      height: height ?? s.height,
+      letterSpacing: letterSpacing ?? s.letterSpacing,
+    );
+  }
+
+  return base.copyWith(
+    displayLarge: tune(base.displayLarge, weight: FontWeight.w700, height: 1.25),
+    displayMedium:
+        tune(base.displayMedium, weight: FontWeight.w700, height: 1.28),
+    headlineLarge:
+        tune(base.headlineLarge, weight: FontWeight.w700, height: 1.3),
+    headlineMedium:
+        tune(base.headlineMedium, weight: FontWeight.w700, height: 1.32),
+    headlineSmall:
+        tune(base.headlineSmall, weight: FontWeight.w700, height: 1.32),
+    titleLarge: tune(
+      base.titleLarge,
+      weight: FontWeight.w700,
+      height: 1.34,
+      letterSpacing: 0.15,
+    ),
+    titleMedium: tune(
+      base.titleMedium,
+      weight: FontWeight.w600,
+      height: 1.36,
+      letterSpacing: 0.15,
+    ),
+    titleSmall: tune(
+      base.titleSmall,
+      weight: FontWeight.w600,
+      height: 1.36,
+      letterSpacing: 0.1,
+    ),
+    bodyLarge: tune(
+      base.bodyLarge,
+      weight: FontWeight.w400,
+      height: 1.45,
+      letterSpacing: 0.12,
+    ),
+    bodyMedium: tune(
+      base.bodyMedium,
+      weight: FontWeight.w400,
+      height: 1.42,
+      letterSpacing: 0.1,
+    ),
+    bodySmall: tune(
+      base.bodySmall,
+      weight: FontWeight.w400,
+      height: 1.38,
+      letterSpacing: 0.08,
+    ),
+    labelLarge: tune(
+      base.labelLarge,
+      weight: FontWeight.w600,
+      height: 1.28,
+      letterSpacing: 0.15,
+    ),
+    labelMedium: tune(
+      base.labelMedium,
+      weight: FontWeight.w600,
+      height: 1.25,
+      letterSpacing: 0.12,
+    ),
+    labelSmall: tune(
+      base.labelSmall,
+      weight: FontWeight.w500,
+      height: 1.24,
+      letterSpacing: 0.1,
+    ),
+  );
+}
+
 ThemeData buildTavernTheme(TavernThemePreset preset) {
   final tokens = tokensForPreset(preset);
   final brightness = tokens.isDark ? Brightness.dark : Brightness.light;
+  final isWindowsDesktop =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
   final colorScheme = ColorScheme.fromSeed(
     seedColor: tokens.accent,
     brightness: brightness,
   );
-
-  return ThemeData(
+  final baseTheme = ThemeData(
     useMaterial3: true,
     brightness: brightness,
     colorScheme: colorScheme,
+    fontFamily: isWindowsDesktop ? kWindowsPrimaryFontFamily : null,
+    fontFamilyFallback:
+        isWindowsDesktop ? kWindowsFontFamilyFallback : null,
+  );
+
+  return baseTheme.copyWith(
     scaffoldBackgroundColor: tokens.scaffoldBg,
     splashFactory: InkSparkle.splashFactory,
+    textTheme: isWindowsDesktop
+        ? _buildDesktopRefinedTextTheme(baseTheme.textTheme, tokens)
+        : baseTheme.textTheme,
+    primaryTextTheme: isWindowsDesktop
+        ? _buildDesktopRefinedTextTheme(baseTheme.primaryTextTheme, tokens)
+        : baseTheme.primaryTextTheme,
     appBarTheme: AppBarTheme(
       backgroundColor: Colors.transparent,
       elevation: 0,
@@ -1544,8 +1658,12 @@ ThemeData buildTavernTheme(TavernThemePreset preset) {
       centerTitle: false,
       foregroundColor: tokens.primaryText,
       titleTextStyle: TextStyle(
-        fontSize: 17,
+        fontFamily: isWindowsDesktop ? kWindowsPrimaryFontFamily : null,
+        fontFamilyFallback:
+            isWindowsDesktop ? kWindowsFontFamilyFallback : null,
+        fontSize: 16.5,
         fontWeight: FontWeight.w700,
+        letterSpacing: 0.15,
         color: tokens.primaryText,
       ),
     ),
@@ -1555,7 +1673,10 @@ ThemeData buildTavernTheme(TavernThemePreset preset) {
       backgroundColor: tokens.isDark
           ? const Color(0xEE1E2030)
           : const Color(0xEE2B2230),
-      contentTextStyle: const TextStyle(
+      contentTextStyle: TextStyle(
+        fontFamily: isWindowsDesktop ? kWindowsPrimaryFontFamily : null,
+        fontFamilyFallback:
+            isWindowsDesktop ? kWindowsFontFamilyFallback : null,
         fontSize: 12.8,
         fontWeight: FontWeight.w500,
         color: Colors.white,
@@ -1568,7 +1689,7 @@ ThemeData buildTavernTheme(TavernThemePreset preset) {
     dialogTheme: DialogThemeData(
       backgroundColor: tokens.surfaceElevated,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(18),
       ),
     ),
     pageTransitionsTheme: const PageTransitionsTheme(
@@ -1618,21 +1739,36 @@ class GlassSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final mobileWeb = isMobileWebViewport(context);
+    final isWinDesktop =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
     final rawColor = color ?? tokens.surfaceGlass;
-    final effectiveSigma = blur.clamp(0.0, 16.0);
+    // Windows 桌面端温和收敛离屏高斯模糊半径并跳过高不透明度容器模糊，
+    // 显著降低多层玻璃叠加在动态背景上的 GPU 帧拷贝耗时，同时保持高定通透观感
+    final effectiveSigma = isWinDesktop
+        ? blur.clamp(0.0, 8.0)
+        : blur.clamp(0.0, 16.0);
+    final alphaCutoff = isWinDesktop ? 0.82 : 0.94;
     // 手机网页端（尤其微信 XWeb / iOS Safari CanvasKit）跳过高耗离屏 BackdropFilter 模糊 FBO，
     // 自动适度提升半透明琉璃浓度并保留顶部高光渐变，消除显存峰值崩溃；桌面网页端与原生 App 保持满血真毛玻璃
-    final shouldBlur =
-        !mobileWeb && enableBlur && effectiveSigma > 0.5 && rawColor.a < 0.94;
+    final shouldBlur = !mobileWeb &&
+        enableBlur &&
+        effectiveSigma > 0.5 &&
+        rawColor.a < alphaCutoff;
     final effectiveColor = (mobileWeb && enableBlur && rawColor.a < 0.90)
         ? rawColor.withOpacityCompat((rawColor.a + 0.12).clamp(0.0, 0.93))
         : rawColor;
 
+    final resolvedBorderColor = borderColor ??
+        (isWinDesktop
+            ? (tokens.isDark
+                ? Colors.white.withOpacityCompat(0.11)
+                : Colors.white.withOpacityCompat(0.72))
+            : tokens.glassBorder);
     final inner = Container(
       padding: padding,
       decoration: BoxDecoration(
         color: effectiveColor,
-        gradient: color == null
+        gradient: color == null || isWinDesktop
             ? LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
@@ -1640,7 +1776,7 @@ class GlassSurface extends StatelessWidget {
                   Color.lerp(
                     effectiveColor,
                     Colors.white,
-                    tokens.isDark ? 0.06 : 0.22,
+                    tokens.isDark ? 0.045 : 0.24,
                   )!,
                   effectiveColor,
                 ],
@@ -1648,8 +1784,8 @@ class GlassSurface extends StatelessWidget {
             : null,
         borderRadius: borderRadius,
         border: Border.all(
-          color: borderColor ?? tokens.glassBorder,
-          width: 0.95,
+          color: resolvedBorderColor,
+          width: isWinDesktop ? 0.75 : 0.95,
         ),
         boxShadow: boxShadow,
       ),
@@ -1666,14 +1802,16 @@ class GlassSurface extends StatelessWidget {
       );
     }
 
-    return ClipRRect(
-      borderRadius: borderRadius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(
-          sigmaX: effectiveSigma,
-          sigmaY: effectiveSigma,
+    return RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(
+            sigmaX: effectiveSigma,
+            sigmaY: effectiveSigma,
+          ),
+          child: inner,
         ),
-        child: inner,
       ),
     );
   }

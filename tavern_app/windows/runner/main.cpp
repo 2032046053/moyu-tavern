@@ -2,6 +2,9 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <chrono>
+#include <thread>
+
 #include "flutter_window.h"
 #include "utils.h"
 
@@ -50,6 +53,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
+  // 主消息循环退出后显式释放窗口与 Flutter 引擎；同时挂接 1.8s 守护看门狗，
+  // 防止第三方音视频 DLL（如 libmpv）在 DllMain 卸载阶段死锁导致后台僵尸进程持续占用 CPU/内存。
+  window.Destroy();
   ::CoUninitialize();
+  std::thread([]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1800));
+    ::TerminateProcess(::GetCurrentProcess(), EXIT_SUCCESS);
+  }).detach();
   return EXIT_SUCCESS;
 }

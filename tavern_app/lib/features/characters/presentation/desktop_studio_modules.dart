@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../core/platform/desktop_workspace_prefs.dart';
@@ -42,7 +40,7 @@ class DesktopRailSectionHeader extends StatelessWidget {
       );
     }
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 12, 8, 5),
+      padding: const EdgeInsets.fromLTRB(10, 7, 8, 3),
       child: Row(
         children: [
           Container(
@@ -99,6 +97,7 @@ class DesktopStudioHeroStage extends StatelessWidget {
     required this.onSelectReelCharacter,
     required this.onImportCard,
     required this.onOpenThemeStore,
+    this.enableBackdropVideo = true,
   });
 
   final CharacterCardModel featured;
@@ -114,6 +113,7 @@ class DesktopStudioHeroStage extends StatelessWidget {
   final ValueChanged<CharacterCardModel> onSelectReelCharacter;
   final VoidCallback onImportCard;
   final VoidCallback onOpenThemeStore;
+  final bool enableBackdropVideo;
 
   @override
   Widget build(BuildContext context) {
@@ -126,23 +126,25 @@ class DesktopStudioHeroStage extends StatelessWidget {
 
     return Container(
       key: const Key('desktop_studio_hero_stage'),
-      height: 176,
+      height: 172,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: featured.accentColor.withValues(alpha: 0.45),
-          width: 1.15,
+          color: tokens.isDark
+              ? Colors.white.withValues(alpha: 0.14)
+              : featured.accentColor.withValues(alpha: 0.24),
+          width: 0.8,
         ),
         boxShadow: [
           BoxShadow(
-            color: featured.accentColor.withValues(alpha: 0.22),
-            blurRadius: 32,
-            offset: const Offset(0, 12),
-          ),
-          BoxShadow(
-            color: Colors.black.withValues(alpha: tokens.isDark ? 0.42 : 0.16),
+            color: featured.accentColor.withValues(alpha: 0.14),
             blurRadius: 24,
             offset: const Offset(0, 8),
+          ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: tokens.isDark ? 0.28 : 0.10),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
           ),
         ],
       ),
@@ -150,12 +152,12 @@ class DesktopStudioHeroStage extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // 1. 角色 16:9 横版大背景 / 主题 2K 壁纸通透铺满
+          // 1. 角色 16:9 横版大背景 / 主题 2K 壁纸通透铺满（同源大背景已在播时自动降级为高清封面，避免双解码）
           TavernPortraitImage(
             source: wideSource,
             portraitMeta: wideMeta,
-            enableVideo: true,
-            maxDecodeWidth: 2560,
+            enableVideo: enableBackdropVideo,
+            maxDecodeWidth: 1920,
             alignment: const Alignment(0.15, -0.22),
           ),
           // 2. 电影级非对称暗角渐变（右侧清晰透出高清立绘与光效）
@@ -174,7 +176,7 @@ class DesktopStudioHeroStage extends StatelessWidget {
               ),
             ),
           ),
-          // 3. 顶缘极光流光发丝线
+          // 3. 顶缘高定双色极光发丝线（静态高质感渲染，零常驻动画重绘开销）
           Positioned(
             top: 0,
             left: 0,
@@ -183,6 +185,7 @@ class DesktopStudioHeroStage extends StatelessWidget {
               primaryColor: featured.accentColor,
               secondaryColor: tokens.secondaryAccent,
               height: 1.6,
+              animate: false,
               opacity: 0.9,
             ),
           ),
@@ -283,14 +286,14 @@ class DesktopStudioHeroStage extends StatelessWidget {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
-                                        fontSize: 22,
-                                        fontWeight: FontWeight.w900,
+                                        fontSize: 21,
+                                        fontWeight: FontWeight.w700,
                                         color: Colors.white,
-                                        letterSpacing: 0.4,
+                                        letterSpacing: 0.25,
                                         shadows: [
                                           Shadow(
-                                            blurRadius: 12,
-                                            color: Color(0xAA000000),
+                                            blurRadius: 10,
+                                            color: Color(0x99000000),
                                           ),
                                         ],
                                       ),
@@ -616,21 +619,35 @@ class DesktopStudioFilterConsole extends StatelessWidget {
     final tokens = context.tavernTokens;
     final isDark = tokens.isDark;
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(18),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          key: const Key('desktop_studio_filter_console'),
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-          decoration: BoxDecoration(
-            color: tokens.surfaceElevated.withValues(alpha: isDark ? 0.68 : 0.80),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: tokens.glassBorder.withValues(alpha: 0.72),
-            ),
+    return RepaintBoundary(
+      child: Container(
+        key: const Key('desktop_studio_filter_console'),
+        padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              tokens.surfaceElevated.withValues(alpha: isDark ? 0.78 : 0.84),
+              tokens.surfaceElevated.withValues(alpha: isDark ? 0.72 : 0.78),
+            ],
           ),
-          child: Column(
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.09)
+                : Colors.white.withValues(alpha: 0.74),
+            width: 0.75,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.14 : 0.035),
+              blurRadius: 12,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // 上排：分段媒介/收藏胶囊 + 排序 + 视图密度 + 档案台开关
@@ -844,8 +861,7 @@ class DesktopStudioFilterConsole extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 }
 
@@ -938,7 +954,8 @@ class _SegmentPillState extends State<_SegmentPill> {
                 widget.label,
                 style: TextStyle(
                   fontSize: 11.8,
-                  fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  letterSpacing: 0.12,
                   color: active ? Colors.white : t.primaryText,
                 ),
               ),

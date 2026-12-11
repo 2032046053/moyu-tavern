@@ -139,6 +139,9 @@ class _WindowsLoopingVideoStageState extends State<_WindowsLoopingVideoStage> {
   late final VideoController _videoController;
   StreamSubscription<int?>? _widthSub;
   bool _hasVideoFrame = false;
+  bool _tickerActive = true;
+  bool _mediaOpened = false;
+  int _openGeneration = 0;
 
   @override
   void initState() {
@@ -146,6 +149,8 @@ class _WindowsLoopingVideoStageState extends State<_WindowsLoopingVideoStage> {
     _player = Player(
       configuration: const PlayerConfiguration(
         logLevel: MPVLogLevel.error,
+        // 短循环立绘 MP4 无需默认 32MB 大缓冲，收敛至 4MB 大幅降低 Windows 端内存占用
+        bufferSize: 4 * 1024 * 1024,
       ),
     );
     _videoController = VideoController(_player);
@@ -157,15 +162,34 @@ class _WindowsLoopingVideoStageState extends State<_WindowsLoopingVideoStage> {
     _openMedia(widget.url);
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = TickerMode.of(context);
+    if (active != _tickerActive) {
+      _tickerActive = active;
+      if (_mediaOpened) {
+        if (!active) {
+          _player.pause();
+        } else if (widget.autoplay) {
+          _player.play();
+        }
+      }
+    }
+  }
+
   Future<void> _openMedia(String rawUrl) async {
     final resolved = resolveTavernMediaUrl(rawUrl);
     if (resolved.isEmpty) return;
+    final gen = ++_openGeneration;
     try {
       final playable = await resolveWindowsCachedMediaPath(resolved);
-      if (!mounted) return;
+      if (!mounted || gen != _openGeneration) return;
       await _player.setPlaylistMode(PlaylistMode.loop);
       await _player.setVolume(widget.muted ? 0.0 : 100.0);
-      await _player.open(Media(playable), play: widget.autoplay);
+      final shouldPlay = widget.autoplay && _tickerActive;
+      await _player.open(Media(playable), play: shouldPlay);
+      _mediaOpened = true;
     } catch (_) {}
   }
 
@@ -174,16 +198,26 @@ class _WindowsLoopingVideoStageState extends State<_WindowsLoopingVideoStage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url) {
       _hasVideoFrame = false;
+      _mediaOpened = false;
       _openMedia(widget.url);
     }
     if (oldWidget.muted != widget.muted) {
       _player.setVolume(widget.muted ? 0.0 : 100.0);
     }
+    if (oldWidget.autoplay != widget.autoplay && _mediaOpened) {
+      if (widget.autoplay && _tickerActive) {
+        _player.play();
+      } else {
+        _player.pause();
+      }
+    }
   }
 
   @override
   void dispose() {
+    _openGeneration++;
     _widthSub?.cancel();
+    _player.stop();
     _player.dispose();
     super.dispose();
   }

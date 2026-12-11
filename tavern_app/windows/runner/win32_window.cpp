@@ -25,24 +25,8 @@ namespace {
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
 
-#ifndef SM_CXPADDEDBORDER
-#define SM_CXPADDEDBORDER 92
-#endif
-
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 constexpr const wchar_t kChildHostPropName[] = L"MoyuTavernWin32Host";
-
-using GetSystemMetricsForDpiFn = int(WINAPI*)(int nIndex, UINT dpi);
-
-int GetSystemMetricForWindowDpi(int index, UINT dpi) {
-  static auto* fn = reinterpret_cast<GetSystemMetricsForDpiFn>(
-      GetProcAddress(GetModuleHandleW(L"user32.dll"),
-                     "GetSystemMetricsForDpi"));
-  if (fn != nullptr && dpi > 0) {
-    return fn(index, dpi);
-  }
-  return GetSystemMetrics(index);
-}
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -176,7 +160,12 @@ bool Win32Window::Create(const std::wstring& title,
 bool Win32Window::Show() {
   const bool shown = ShowWindow(
       window_handle_, start_maximized_ ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
-  OnWindowStateChanged();
+  // 显示后再次刷新无边框帧并强制对齐子视图，杜绝初次最大化/还原时的右缘与底缘像素缝隙
+  SetWindowPos(window_handle_, nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                   SWP_FRAMECHANGED);
+  SyncChildContentBounds();
+  NotifyWindowStateIfChanged(true);
   return shown;
 }
 
@@ -226,25 +215,50 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
     case WM_NCCALCSIZE: {
-      // 无边框沉浸式窗口：移除原生黑色标题栏，仅在最大化时内收系统溢出边框防止顶栏被裁切
-      if (wparam == TRUE && !is_fullscreen_) {
-        if (IsZoomed(hwnd)) {
+      // 无边框沉浸式窗口：彻底移除原生黑色标题栏与系统边框；
+      // 无论 wparam 为 TRUE 还是 FALSE 保持统一口径，最大化时精准贴齐显示器工作区 rcWork
+      if (!is_fullscreen_) {
+        if (wparam == TRUE && IsZoomed(hwnd)) {
           auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
-          const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
-          const int pad = GetSystemMetricForWindowDpi(SM_CXPADDEDBORDER, dpi);
-          const int border_x =
-              GetSystemMetricForWindowDpi(SM_CXSIZEFRAME, dpi) + pad;
-          const int border_y =
-              GetSystemMetricForWindowDpi(SM_CYSIZEFRAME, dpi) + pad;
-          params->rgrc[0].left += border_x;
-          params->rgrc[0].top += border_y;
-          params->rgrc[0].right -= border_x;
-          params->rgrc[0].bottom -= border_y;
+          HMONITOR monitor =
+              MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+          MONITORINFO mi{};
+          mi.cbSize = sizeof(MONITORINFO);
+          if (monitor != nullptr && GetMonitorInfo(monitor, &mi)) {
+            params->rgrc[0] = mi.rcWork;
+            // 自动隐藏任务栏场景：工作区等于整屏时底边留 1px 以便鼠标唤出任务栏
+            if (mi.rcWork.left == mi.rcMonitor.left &&
+                mi.rcWork.top == mi.rcMonitor.top &&
+                mi.rcWork.right == mi.rcMonitor.right &&
+                mi.rcWork.bottom == mi.rcMonitor.bottom) {
+              params->rgrc[0].bottom -= 1;
+            }
+          }
         }
         return 0;
       }
       break;
     }
+
+    case WM_NCACTIVATE: {
+      // 关键修复：阻止 DefWindowProc 在窗口激活/失焦或拖动时绘制经典浅蓝系统边框与旧红叉关闭按钮
+      if (!is_fullscreen_ && !IsIconic(hwnd)) {
+        return TRUE;
+      }
+      break;
+    }
+
+    case WM_NCPAINT: {
+      // 禁止系统重绘非客户区，杜绝经典 Win32 标题条与边框残影渗入
+      if (!is_fullscreen_) {
+        return 0;
+      }
+      break;
+    }
+
+    case WM_ERASEBKGND:
+      // 由 Flutter 直接渲染完整画面，跳过 Win32 背景擦除消除拖缩放闪烁与旧帧拖影
+      return 1;
 
     case WM_NCHITTEST: {
       if (!is_fullscreen_ && !IsZoomed(hwnd)) {
@@ -258,14 +272,16 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_SIZE: {
-      RECT rect = GetClientArea();
-      if (child_content_ != nullptr) {
-        // Size and position the child window.
-        MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
-                   rect.bottom - rect.top, TRUE);
-      }
-      OnWindowStateChanged();
+      SyncChildContentBounds();
+      NotifyWindowStateIfChanged();
       return 0;
+    }
+
+    case WM_WINDOWPOSCHANGED: {
+      // 先交由默认处理派发标准 WM_SIZE/WM_MOVE，再兜底同步子视图确保 0px 错位
+      const LRESULT res = DefWindowProc(hwnd, message, wparam, lparam);
+      SyncChildContentBounds();
+      return res;
     }
 
     case WM_ACTIVATE:
@@ -280,6 +296,15 @@ Win32Window::MessageHandler(HWND hwnd,
       auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
       mmi->ptMinTrackSize.x = Scale(800, scale_factor);
       mmi->ptMinTrackSize.y = Scale(560, scale_factor);
+      HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi{};
+      mi.cbSize = sizeof(MONITORINFO);
+      if (monitor != nullptr && GetMonitorInfo(monitor, &mi)) {
+        mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+        mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+        mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+        mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+      }
       return 0;
     }
 
@@ -367,6 +392,37 @@ LRESULT CALLBACK Win32Window::ChildHitTestSubclassProc(
   return DefWindowProc(window, message, wparam, lparam);
 }
 
+void Win32Window::SyncChildContentBounds() noexcept {
+  if (!window_handle_ || !child_content_) {
+    return;
+  }
+  RECT rect = GetClientArea();
+  const int width = rect.right - rect.left;
+  const int height = rect.bottom - rect.top;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+  // 使用 SWP_NOCOPYBITS 防止拖动/缩放窗口时 Windows 将旧帧像素位图残影“带出”到新边缘
+  SetWindowPos(child_content_, nullptr, rect.left, rect.top, width, height,
+               SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+}
+
+void Win32Window::NotifyWindowStateIfChanged(bool force) {
+  const bool cur_max = IsWindowMaximized();
+  const bool cur_full = is_fullscreen_;
+  const bool cur_top = is_always_on_top_;
+  if (!force && has_notified_state_ && cur_max == last_notified_maximized_ &&
+      cur_full == last_notified_fullscreen_ &&
+      cur_top == last_notified_always_on_top_) {
+    return;
+  }
+  has_notified_state_ = true;
+  last_notified_maximized_ = cur_max;
+  last_notified_fullscreen_ = cur_full;
+  last_notified_always_on_top_ = cur_top;
+  OnWindowStateChanged();
+}
+
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
@@ -374,10 +430,7 @@ void Win32Window::SetChildContent(HWND content) {
   original_child_wndproc_ = reinterpret_cast<WNDPROC>(
       SetWindowLongPtr(content, GWLP_WNDPROC,
                        reinterpret_cast<LONG_PTR>(ChildHitTestSubclassProc)));
-  RECT frame = GetClientArea();
-
-  MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
-             frame.bottom - frame.top, true);
+  SyncChildContentBounds();
 
   SetFocus(child_content_);
 }
@@ -421,8 +474,13 @@ bool Win32Window::StartDragging() {
   if (!window_handle_ || is_fullscreen_) {
     return false;
   }
+  POINT pt{};
+  GetCursorPos(&pt);
   ReleaseCapture();
-  SendMessage(window_handle_, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+  // PostMessage + 真实屏幕光标坐标：绝不阻塞 Flutter MethodChannel 线程，
+  // 让 Windows 以 0ms 延迟原生启动丝滑拖窗与 Aero Snap 分屏贴靠。
+  PostMessage(window_handle_, WM_NCLBUTTONDOWN, HTCAPTION,
+              MAKELPARAM(pt.x, pt.y));
   return true;
 }
 
@@ -441,7 +499,8 @@ bool Win32Window::ToggleMaximize() {
     return IsWindowMaximized();
   }
   ShowWindow(window_handle_, IsZoomed(window_handle_) ? SW_RESTORE : SW_MAXIMIZE);
-  OnWindowStateChanged();
+  SyncChildContentBounds();
+  NotifyWindowStateIfChanged();
   return IsWindowMaximized();
 }
 
@@ -462,7 +521,7 @@ bool Win32Window::SetAlwaysOnTop(bool on_top) {
   SetWindowPos(window_handle_, on_top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0,
                0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   is_always_on_top_ = on_top;
-  OnWindowStateChanged();
+  NotifyWindowStateIfChanged();
   return is_always_on_top_;
 }
 
@@ -510,7 +569,8 @@ bool Win32Window::SetFullscreen(bool fullscreen) {
                      SWP_FRAMECHANGED);
     is_fullscreen_ = false;
   }
-  OnWindowStateChanged();
+  SyncChildContentBounds();
+  NotifyWindowStateIfChanged();
   return is_fullscreen_;
 }
 

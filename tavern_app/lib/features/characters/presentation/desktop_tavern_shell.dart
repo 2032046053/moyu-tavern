@@ -50,7 +50,8 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
   String _searchQuery = '';
   String? _spotlightCharId;
   bool _importingCard = false;
-  Offset _pointerParallax = Offset.zero;
+  final ValueNotifier<Offset> _pointerParallaxNotifier =
+      ValueNotifier<Offset>(Offset.zero);
   final TextEditingController _searchCtrl = TextEditingController();
 
   bool get _isWidgetTest =>
@@ -58,6 +59,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
 
   @override
   void dispose() {
+    _pointerParallaxNotifier.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -120,16 +122,21 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     final isCompactDesktop = isCompactDesktopLayout(context);
     final effectiveSidebarCollapsed = _manualSidebarCollapsed ??
         (isWindowsDesktopApp ? desktopPrefs.railCollapsed : isCompactDesktop);
-    final shellPad = isCompactDesktop ? 10.0 : (isWindowsDesktopApp ? 12.0 : 14.0);
+    final shellPad = isCompactDesktop ? 10.0 : (isWindowsDesktopApp ? 10.0 : 14.0);
     final canShowSpotlight =
         widget.activeTabIndex == 0 && size.width >= 1220 && characters.isNotEmpty;
     final showSpotlight = canShowSpotlight &&
         (!isWindowsDesktopApp || desktopPrefs.spotlightOpen);
     final stardustDensity = switch (desktopPrefs.fxProfile) {
-      DesktopFxProfile.cinematic => 32,
-      DesktopFxProfile.balanced => 16,
+      DesktopFxProfile.cinematic => 28,
+      DesktopFxProfile.balanced => 14,
       DesktopFxProfile.calm => 0,
     };
+    // 当主题自带全屏粒子特效（樱吹雪/星尘/光羽等）已在运行时，避免两套全屏 60fps 粒子引擎叠加耗 GPU
+    final hasThemeParticles = prefs.preset.ambientEffect != ThemeAmbientEffectType.none &&
+        prefs.effectLevel != AmbientEffectLevel.minimal;
+    final showStandaloneStardust =
+        isWindowsDesktopApp && stardustDensity > 0 && !hasThemeParticles;
 
     // 计算当前聚焦角色，用于双比例立绘联动：卡片/聚光台播 9:16 正常竖版，背后桌面大厅自动联动切 16:9 横版大背景
     CharacterCardModel? activeSpotlightChar;
@@ -186,38 +193,50 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                   if (size.width <= 0 || size.height <= 0) return;
                   final nx = ((event.position.dx / size.width) - 0.5) * 2.0;
                   final ny = ((event.position.dy / size.height) - 0.5) * 2.0;
-                  if ((nx - _pointerParallax.dx).abs() > 0.03 ||
-                      (ny - _pointerParallax.dy).abs() > 0.03) {
-                    setState(() => _pointerParallax = Offset(nx, ny));
+                  final prev = _pointerParallaxNotifier.value;
+                  if ((nx - prev.dx).abs() > 0.03 ||
+                      (ny - prev.dy).abs() > 0.03) {
+                    // 使用 ValueNotifier 局部刷新背景视差，绝不触发整个桌面外壳全树 rebuild
+                    _pointerParallaxNotifier.value = Offset(nx, ny);
                   }
                 }
               : null,
-          onExit: (_) => setState(() => _pointerParallax = Offset.zero),
+          onExit: (_) {
+            if (_pointerParallaxNotifier.value != Offset.zero) {
+              _pointerParallaxNotifier.value = Offset.zero;
+            }
+          },
           child: Stack(
             fit: StackFit.expand,
             children: [
               // 1. 桌面端全屏 1080P 高清主题壁纸 / 聚焦角色 16:9 横版大立绘自动联动 + 溶图转场 + 呼吸极光 + 鼠标 3D 视差
-              _DesktopCinemaBackdrop(
-                preset: prefs.preset,
-                customBackgroundUrl: prefs.customHomeBackgroundUrl,
-                customBackgroundMeta: prefs.backgroundMetaByKey['home'],
-                linkedWideBackdropUrl: linkedHallWideBg,
-                linkedWideBackdropMeta: linkedHallWideMeta,
-                dimOpacity: prefs.backdropDim,
-                effectLevel: prefs.effectLevel,
-                enableBreathing: prefs.portraitBreathing,
-                parallax: _pointerParallax,
+              ValueListenableBuilder<Offset>(
+                valueListenable: _pointerParallaxNotifier,
+                builder: (context, parallax, _) => _DesktopCinemaBackdrop(
+                  preset: prefs.preset,
+                  customBackgroundUrl: prefs.customHomeBackgroundUrl,
+                  customBackgroundMeta: prefs.backgroundMetaByKey['home'],
+                  linkedWideBackdropUrl: linkedHallWideBg,
+                  linkedWideBackdropMeta: linkedHallWideMeta,
+                  dimOpacity: prefs.backdropDim,
+                  effectLevel: prefs.effectLevel,
+                  enableBreathing: prefs.portraitBreathing,
+                  parallax: parallax,
+                ),
               ),
 
-              // 1.5 Windows 原生桌面端专属 GPU 三层景深星尘与四芒星鼠标视差舞台
-              if (isWindowsDesktopApp && stardustDensity > 0)
-                DesktopAmbientStardustStage(
-                  primaryColor: tokens.accent,
-                  secondaryColor: tokens.secondaryAccent,
-                  isDark: tokens.isDark,
-                  parallax: _pointerParallax,
-                  density: stardustDensity,
-                  enabled: true,
+              // 1.5 Windows 原生桌面端专属 GPU 三层景深星尘视差舞台（仅在主题无自带粒子时启用，避免双层 60fps 粒子叠加）
+              if (showStandaloneStardust)
+                ValueListenableBuilder<Offset>(
+                  valueListenable: _pointerParallaxNotifier,
+                  builder: (context, parallax, _) => DesktopAmbientStardustStage(
+                    primaryColor: tokens.accent,
+                    secondaryColor: tokens.secondaryAccent,
+                    isDark: tokens.isDark,
+                    parallax: parallax,
+                    density: stardustDensity,
+                    enabled: true,
+                  ),
                 ),
 
               // 2. 悬浮四区玻璃桌面舞台（960~1179px 平板横屏自动紧凑留白并默认折叠左翼轨）
@@ -326,6 +345,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                                       desktopPrefsCtrl: desktopPrefsCtrl,
                                       showSpotlight: showSpotlight,
                                       canShowSpotlight: canShowSpotlight,
+                                      linkedHallWideBg: linkedHallWideBg,
                                     ),
                                   ),
                                   TickerMode(
@@ -371,6 +391,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     required DesktopWorkspacePrefsController desktopPrefsCtrl,
     required bool showSpotlight,
     required bool canShowSpotlight,
+    String? linkedHallWideBg,
   }) {
     final tokens = context.tavernTokens;
 
@@ -527,6 +548,14 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                                 ownedBookCount: ownedBooks,
                                 walletBalance: walletBalance,
                                 preset: prefs.preset,
+                                // Windows 端主舞台与全屏背景同源或不在大厅页时免重复解码同一路 2K 视频
+                                enableBackdropVideo: widget.activeTabIndex == 0 &&
+                                    (spotlightChar.desktopWideBackdropSource ==
+                                            null ||
+                                        spotlightChar.desktopWideBackdropSource !=
+                                            linkedHallWideBg) &&
+                                    (spotlightChar.desktopWideBackdropSource !=
+                                        null),
                                 onResumeChat: () => enterChat(spotlightChar!),
                                 onTogglePin: () => desktopPrefsCtrl
                                     .togglePinCharacter(spotlightChar!.id),
@@ -716,6 +745,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
             child: _DesktopCharacterSpotlightPanel(
               character: spotlightChar,
               enableBreathing: prefs.portraitBreathing,
+              enableVideo: widget.activeTabIndex == 0,
               blur: prefs.glassBlur,
               isPinned: desktopPrefs.isPinned(spotlightChar.id),
               onTogglePin: isWindowsDesktopApp
@@ -935,131 +965,143 @@ class _DesktopNavRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final railRadius = BorderRadius.circular(isWindowsDesktopApp ? 18 : 24);
+    final railBorderColor = isWindowsDesktopApp
+        ? (tokens.isDark
+            ? Colors.white.withOpacityCompat(0.10)
+            : Colors.white.withOpacityCompat(0.75))
+        : tokens.accent.withOpacityCompat(tokens.isDark ? 0.34 : 0.28);
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-      width: collapsed ? 78 : 238,
-      child: DesktopPrismaticRim(
-        primaryColor: tokens.accent,
-        secondaryColor: tokens.secondaryAccent,
-        borderRadius: BorderRadius.circular(24),
-        child: GlassSurface(
-        blur: (prefs.glassBlur + 6).clamp(14.0, 24.0),
-        color: tokens.surfaceElevated.withOpacityCompat(tokens.isDark ? 0.78 : 0.84),
-        borderColor: tokens.accent.withOpacityCompat(tokens.isDark ? 0.34 : 0.28),
-        borderRadius: BorderRadius.circular(24),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacityCompat(tokens.isDark ? 0.36 : 0.10),
-            blurRadius: 28,
-            offset: const Offset(0, 10),
+    final railGlass = GlassSurface(
+      blur: isWindowsDesktopApp ? 8.0 : (prefs.glassBlur + 6).clamp(14.0, 24.0),
+      color: tokens.surfaceElevated.withOpacityCompat(
+        tokens.isDark
+            ? (isWindowsDesktopApp ? 0.74 : 0.78)
+            : (isWindowsDesktopApp ? 0.79 : 0.84),
+      ),
+      borderColor: railBorderColor,
+      borderRadius: railRadius,
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withOpacityCompat(
+            tokens.isDark
+                ? (isWindowsDesktopApp ? 0.24 : 0.36)
+                : (isWindowsDesktopApp ? 0.055 : 0.10),
           ),
-        ],
-        child: LayoutBuilder(
-          builder: (context, railBox) {
-            // 在 78px <-> 238px 动画插值过渡帧中，宽度未到 192px 时保持紧凑图标态，彻底消除侧栏展开瞬态溢出
-            final collapsed = this.collapsed || railBox.maxWidth < 192;
-            return Column(
+          blurRadius: isWindowsDesktopApp ? 20 : 28,
+          offset: Offset(0, isWindowsDesktopApp ? 6 : 10),
+        ),
+      ],
+      child: LayoutBuilder(
+        builder: (context, railBox) {
+          // 在 68/78px <-> 222/238px 动画插值过渡帧中，宽度未到 186px 时保持紧凑图标态，彻底消除侧栏展开瞬态溢出
+          final collapsed = this.collapsed || railBox.maxWidth < 186;
+          return Column(
           children: [
-            // 1. 顶部品牌标与折叠按钮
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                collapsed ? 10 : 14,
-                14,
-                collapsed ? 10 : 10,
-                10,
-              ),
-              child: Row(
-                mainAxisAlignment: collapsed
-                    ? MainAxisAlignment.center
-                    : MainAxisAlignment.start,
-                children: [
-                  GestureDetector(
-                    onTap: collapsed ? onToggleCollapse : null,
-                    child: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(13),
-                        border: Border.all(
-                          color: tokens.accent.withOpacityCompat(0.55),
-                          width: 1.3,
+            // 1. 顶部品牌标与折叠按钮（Windows 原生客户端已在 40px 融合顶栏展示品牌，不再重复占位，腾出垂直空间一屏全览菜单）
+            if (!isWindowsDesktopApp)
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  collapsed ? 10 : 14,
+                  14,
+                  collapsed ? 10 : 10,
+                  10,
+                ),
+                child: Row(
+                  mainAxisAlignment: collapsed
+                      ? MainAxisAlignment.center
+                      : MainAxisAlignment.start,
+                  children: [
+                    GestureDetector(
+                      onTap: collapsed ? onToggleCollapse : null,
+                      child: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(13),
+                          border: Border.all(
+                            color: tokens.accent.withOpacityCompat(0.55),
+                            width: 1.3,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: tokens.accent.withOpacityCompat(0.32),
+                              blurRadius: 14,
+                            ),
+                          ],
                         ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: tokens.accent.withOpacityCompat(0.32),
-                            blurRadius: 14,
-                          ),
-                        ],
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: Image.asset(
-                        prefs.appIconStyle.previewAsset,
-                        fit: BoxFit.cover,
-                        filterQuality: FilterQuality.medium,
+                        clipBehavior: Clip.antiAlias,
+                        child: Image.asset(
+                          prefs.appIconStyle.previewAsset,
+                          fit: BoxFit.cover,
+                          filterQuality: FilterQuality.medium,
+                        ),
                       ),
                     ),
-                  ),
-                  if (!collapsed) ...[
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '墨屿酒馆',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 16.5,
-                              fontWeight: FontWeight.w900,
-                              color: tokens.primaryText,
-                              letterSpacing: 0.6,
+                    if (!collapsed) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '墨屿酒馆',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.w900,
+                                color: tokens.primaryText,
+                                letterSpacing: 0.6,
+                              ),
                             ),
-                          ),
-                          Text(
-                            'DESKTOP STUDIO',
-                            maxLines: 1,
-                            style: TextStyle(
-                              fontSize: 9.2,
-                              fontWeight: FontWeight.w800,
-                              color: tokens.accent,
-                              letterSpacing: 1.0,
+                            Text(
+                              'DESKTOP STUDIO',
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: 9.2,
+                                fontWeight: FontWeight.w800,
+                                color: tokens.accent,
+                                letterSpacing: 1.0,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
-                    IconButton(
-                      tooltip: '折叠侧栏',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: onToggleCollapse,
-                      icon: Icon(
-                        Icons.keyboard_double_arrow_left_rounded,
-                        size: 18,
-                        color: tokens.secondaryText,
+                      IconButton(
+                        tooltip: '折叠侧栏',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: onToggleCollapse,
+                        icon: Icon(
+                          Icons.keyboard_double_arrow_left_rounded,
+                          size: 18,
+                          color: tokens.secondaryText,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
-                ],
-              ),
-            ),
+                ),
+              )
+            else
+              const SizedBox(height: 10),
 
-            // 2. 玩家名片琉璃卡（头像挂件 + 昵称 + 在线状态 + 钱包余额直达）
+            // 2. 玩家名片琉璃卡（头像挂件 + 昵称 + 在线状态 + 钱包余额直达；Windows 端右上角集成折叠按钮）
             Padding(
-              padding: EdgeInsets.symmetric(horizontal: collapsed ? 8 : 12),
+              padding: EdgeInsets.symmetric(horizontal: collapsed ? 8 : 10),
               child: GestureDetector(
                 onTap: onOpenProfile,
                 child: Container(
-                  padding: EdgeInsets.all(collapsed ? 6 : 10),
+                  padding: EdgeInsets.all(collapsed ? 6 : 9),
                   decoration: BoxDecoration(
                     color: tokens.accent.withOpacityCompat(
-                      tokens.isDark ? 0.12 : 0.08,
+                      tokens.isDark ? 0.10 : 0.06,
                     ),
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(14),
                     border: Border.all(
-                      color: tokens.accent.withOpacityCompat(0.26),
+                      color: tokens.accent.withOpacityCompat(
+                        isWindowsDesktopApp ? 0.16 : 0.26,
+                      ),
+                      width: 0.75,
                     ),
                   ),
                   child: collapsed
@@ -1081,7 +1123,7 @@ class _DesktopNavRail extends StatelessWidget {
                                   source: user?.avatarUrl,
                                   fallbackText: user?.nickname ?? '旅',
                                   accentColor: tokens.accent,
-                                  radius: 18,
+                                  radius: 17,
                                   frameStyle: prefs.preset.frameStyle,
                                 ),
                                 const SizedBox(width: 9),
@@ -1095,8 +1137,9 @@ class _DesktopNavRail extends StatelessWidget {
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13.4,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.15,
                                           color: tokens.primaryText,
                                         ),
                                       ),
@@ -1127,6 +1170,22 @@ class _DesktopNavRail extends StatelessWidget {
                                     ],
                                   ),
                                 ),
+                                if (isWindowsDesktopApp)
+                                  Tooltip(
+                                    message: '折叠侧栏 (Alt+B)',
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(8),
+                                      onTap: onToggleCollapse,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(4),
+                                        child: Icon(
+                                          Icons.keyboard_double_arrow_left_rounded,
+                                          size: 16.5,
+                                          color: tokens.secondaryText,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                               ],
                             ),
                             const SizedBox(height: 8),
@@ -1165,7 +1224,7 @@ class _DesktopNavRail extends StatelessWidget {
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 fontSize: 11.2,
-                                                fontWeight: FontWeight.w800,
+                                                fontWeight: FontWeight.w700,
                                                 color: tokens.primaryText,
                                               ),
                                             ),
@@ -1189,7 +1248,7 @@ class _DesktopNavRail extends StatelessWidget {
               ),
             ),
 
-            const SizedBox(height: 12),
+            SizedBox(height: isWindowsDesktopApp ? 6 : 12),
 
             // 3. 主导航列表（全部采用零字体依赖的 TavernVectorIcon；Windows 桌面原生端启用三大分组舰桥）
             Expanded(
@@ -1386,20 +1445,22 @@ class _DesktopNavRail extends StatelessWidget {
                         ),
                       ],
                     )
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
+                  : Row(
                       children: [
                         if (isWindowsDesktopApp) ...[
                           ValueListenableBuilder<bool>(
                             valueListenable: desktopFullscreenNotifier,
-                            builder: (context, isFull, _) => SizedBox(
-                              width: double.infinity,
-                              child: OutlinedButton.icon(
+                            builder: (context, isFull, _) => Tooltip(
+                              message: isFull
+                                  ? '退出全屏 (Esc)'
+                                  : '无边框全屏剧场 (F11)',
+                              child: OutlinedButton(
                                 key: const Key('desktop_rail_fullscreen_btn'),
                                 style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(38, 34),
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 8,
+                                    horizontal: 9,
+                                    vertical: 7,
                                   ),
                                   side: BorderSide(
                                     color: isFull
@@ -1414,92 +1475,74 @@ class _DesktopNavRail extends StatelessWidget {
                                   ),
                                 ),
                                 onPressed: toggleDesktopFullscreen,
-                                icon: TavernVectorIcon(
+                                child: TavernVectorIcon(
                                   TavernVectorGlyph.fullscreen,
                                   size: 14.5,
                                   color: isFull
                                       ? tokens.accent
                                       : tokens.secondaryText,
                                 ),
-                                label: Text(
-                                  isFull ? '退出全屏 (Esc)' : '全屏剧场 (F11)',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: isFull
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                    color: isFull
-                                        ? tokens.accent
-                                        : tokens.primaryText,
-                                  ),
-                                ),
                               ),
                             ),
                           ),
-                          const SizedBox(height: 7),
+                          const SizedBox(width: 6),
                         ],
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 8,
-                                  ),
-                                  side: BorderSide(color: tokens.glassBorder),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(11),
-                                  ),
-                                ),
-                                onPressed: onOpen2fa,
-                                icon: TavernVectorIcon(
-                                  TavernVectorGlyph.shield,
-                                  size: 14.5,
-                                  color: user?.twoFactorEnabled == true
-                                      ? const Color(0xFF22C55E)
-                                      : tokens.secondaryText,
-                                ),
-                                label: Text(
-                                  user?.twoFactorEnabled == true ? '2FA' : '安全',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: tokens.primaryText,
-                                  ),
-                                ),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 7,
+                              ),
+                              side: BorderSide(color: tokens.glassBorder),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
                               ),
                             ),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 8,
-                                  ),
-                                  side: BorderSide(color: tokens.glassBorder),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(11),
-                                  ),
-                                ),
-                                onPressed: onLogout,
-                                icon: TavernVectorIcon(
-                                  TavernVectorGlyph.logout,
-                                  size: 14.5,
-                                  color: tokens.secondaryText,
-                                ),
-                                label: Text(
-                                  '退出',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: tokens.primaryText,
-                                  ),
-                                ),
+                            onPressed: onOpen2fa,
+                            icon: TavernVectorIcon(
+                              TavernVectorGlyph.shield,
+                              size: 14,
+                              color: user?.twoFactorEnabled == true
+                                  ? const Color(0xFF22C55E)
+                                  : tokens.secondaryText,
+                            ),
+                            label: Text(
+                              user?.twoFactorEnabled == true ? '2FA' : '安全',
+                              style: TextStyle(
+                                fontSize: 11.2,
+                                color: tokens.primaryText,
                               ),
                             ),
-                          ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 7,
+                              ),
+                              side: BorderSide(color: tokens.glassBorder),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                            ),
+                            onPressed: onLogout,
+                            icon: TavernVectorIcon(
+                              TavernVectorGlyph.logout,
+                              size: 14,
+                              color: tokens.secondaryText,
+                            ),
+                            label: Text(
+                              '退出',
+                              style: TextStyle(
+                                fontSize: 11.2,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -1508,8 +1551,22 @@ class _DesktopNavRail extends StatelessWidget {
         );
           },
         ),
-      ),
-      ),
+      );
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      width: collapsed
+          ? (isWindowsDesktopApp ? 68 : 78)
+          : (isWindowsDesktopApp ? 222 : 238),
+      child: isWindowsDesktopApp
+          ? railGlass
+          : DesktopPrismaticRim(
+              primaryColor: tokens.accent,
+              secondaryColor: tokens.secondaryAccent,
+              borderRadius: railRadius,
+              child: railGlass,
+            ),
     );
   }
 }
@@ -1556,10 +1613,10 @@ class _RailNavButtonState extends State<_RailNavButton> {
           message: widget.collapsed ? widget.label : '',
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 170),
-            margin: const EdgeInsets.only(bottom: 5),
+            margin: EdgeInsets.only(bottom: isWindowsDesktopApp ? 3 : 5),
             padding: EdgeInsets.symmetric(
               horizontal: widget.collapsed ? 0 : 12,
-              vertical: 10,
+              vertical: isWindowsDesktopApp ? 7.5 : 10,
             ),
             decoration: BoxDecoration(
               gradient: widget.selected
@@ -1573,12 +1630,14 @@ class _RailNavButtonState extends State<_RailNavButton> {
               color: !widget.selected && _hovered
                   ? activeColor.withOpacityCompat(0.09)
                   : null,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
                 color: widget.selected
-                    ? activeColor.withOpacityCompat(0.45)
+                    ? activeColor.withOpacityCompat(
+                        isWindowsDesktopApp ? 0.28 : 0.45,
+                      )
                     : Colors.transparent,
-                width: 1,
+                width: 0.8,
               ),
             ),
             child: Row(
@@ -1617,9 +1676,10 @@ class _RailNavButtonState extends State<_RailNavButton> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 13.5,
+                        fontSize: isWindowsDesktopApp ? 13.0 : 13.5,
                         fontWeight:
-                            widget.selected ? FontWeight.w800 : FontWeight.w600,
+                            widget.selected ? FontWeight.w700 : FontWeight.w500,
+                        letterSpacing: 0.15,
                         color: widget.selected
                             ? tokens.primaryText
                             : tokens.secondaryText,
@@ -1700,21 +1760,33 @@ class _DesktopTopCommandBar extends StatelessWidget {
       _ => ('墨屿酒馆大厅', '$greeting · 书架共有 $characterCount 位旅伴静候对话'),
     };
 
-    return DesktopPrismaticRim(
-      primaryColor: tokens.accent,
-      secondaryColor: tokens.secondaryAccent,
-      borderRadius: BorderRadius.circular(20),
-      child: GlassSurface(
-      blur: (prefs.glassBlur + 4).clamp(12.0, 22.0),
-      color: tokens.surfaceElevated.withOpacityCompat(tokens.isDark ? 0.78 : 0.86),
-      borderColor: tokens.glassBorder,
-      borderRadius: BorderRadius.circular(20),
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+    final barRadius = BorderRadius.circular(isWindowsDesktopApp ? 16 : 20);
+    final barGlass = GlassSurface(
+      blur: isWindowsDesktopApp ? 8.0 : (prefs.glassBlur + 4).clamp(12.0, 22.0),
+      color: tokens.surfaceElevated.withOpacityCompat(
+        tokens.isDark
+            ? (isWindowsDesktopApp ? 0.74 : 0.78)
+            : (isWindowsDesktopApp ? 0.80 : 0.86),
+      ),
+      borderColor: isWindowsDesktopApp
+          ? (tokens.isDark
+              ? Colors.white.withOpacityCompat(0.10)
+              : Colors.white.withOpacityCompat(0.75))
+          : tokens.glassBorder,
+      borderRadius: barRadius,
+      padding: EdgeInsets.symmetric(
+        horizontal: isWindowsDesktopApp ? 16 : 18,
+        vertical: isWindowsDesktopApp ? 7.5 : 10,
+      ),
       boxShadow: [
         BoxShadow(
-          color: Colors.black.withOpacityCompat(tokens.isDark ? 0.24 : 0.06),
-          blurRadius: 18,
-          offset: const Offset(0, 6),
+          color: Colors.black.withOpacityCompat(
+            tokens.isDark
+                ? (isWindowsDesktopApp ? 0.16 : 0.24)
+                : (isWindowsDesktopApp ? 0.04 : 0.06),
+          ),
+          blurRadius: isWindowsDesktopApp ? 14 : 18,
+          offset: Offset(0, isWindowsDesktopApp ? 4 : 6),
         ),
       ],
       child: LayoutBuilder(
@@ -1738,10 +1810,10 @@ class _DesktopTopCommandBar extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: isTight ? 15.8 : 17.5,
-                        fontWeight: FontWeight.w900,
+                        fontSize: isTight ? 15.2 : 16.5,
+                        fontWeight: FontWeight.w700,
                         color: tokens.primaryText,
-                        letterSpacing: 0.3,
+                        letterSpacing: 0.2,
                       ),
                     ),
                     const SizedBox(height: 1),
@@ -1926,7 +1998,8 @@ class _DesktopTopCommandBar extends StatelessWidget {
                   isUltraTight ? '新建' : '新建角色',
                   style: const TextStyle(
                     fontSize: 12.2,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.15,
                   ),
                 ),
               ),
@@ -1934,7 +2007,16 @@ class _DesktopTopCommandBar extends StatelessWidget {
           );
         },
       ),
-    ),
+    );
+
+    if (isWindowsDesktopApp) {
+      return barGlass;
+    }
+    return DesktopPrismaticRim(
+      primaryColor: tokens.accent,
+      secondaryColor: tokens.secondaryAccent,
+      borderRadius: barRadius,
+      child: barGlass,
     );
   }
 }
@@ -2290,7 +2372,7 @@ class _DesktopCharacterPosterCardState
     final cardInner = Stack(
       fit: StackFit.expand,
       children: [
-        // 高清立绘（悬停柔和放大）
+        // 高清立绘（Windows 端网格卡片静止展示 2K 首帧封面，悬停单卡时实时激活 MP4 动态播放，杜绝十几路视频并发爆内存）
         AnimatedScale(
           scale: _hovered ? 1.055 : 1.0,
           duration: const Duration(milliseconds: 360),
@@ -2300,7 +2382,7 @@ class _DesktopCharacterPosterCardState
                 TavernPortraitImage.seraphinaPortrait,
             portraitType: c.effectivePortraitType,
             portraitMeta: c.verticalPortraitMeta,
-            enableVideo: true,
+            enableVideo: !isWindowsDesktopApp || _hovered,
             enableLive2d: false,
             maxDecodeWidth: 960,
             alignment: const Alignment(0, -0.45),
@@ -2476,8 +2558,9 @@ class _DesktopCharacterPosterCardState
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 17.5,
-                  fontWeight: FontWeight.w900,
+                  fontSize: 16.8,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.2,
                   color: Colors.white,
                   shadows: [
                     Shadow(blurRadius: 8, color: Color(0xCC000000)),
@@ -2627,6 +2710,7 @@ class _DesktopCharacterSpotlightPanel extends StatefulWidget {
   const _DesktopCharacterSpotlightPanel({
     required this.character,
     required this.enableBreathing,
+    this.enableVideo = true,
     required this.blur,
     this.isPinned = false,
     this.onTogglePin,
@@ -2637,6 +2721,7 @@ class _DesktopCharacterSpotlightPanel extends StatefulWidget {
 
   final CharacterCardModel character;
   final bool enableBreathing;
+  final bool enableVideo;
   final double blur;
   final bool isPinned;
   final VoidCallback? onTogglePin;
@@ -2651,7 +2736,14 @@ class _DesktopCharacterSpotlightPanel extends StatefulWidget {
 
 class _DesktopCharacterSpotlightPanelState
     extends State<_DesktopCharacterSpotlightPanel> {
-  Offset _portraitParallax = Offset.zero;
+  final ValueNotifier<Offset> _portraitParallaxNotifier =
+      ValueNotifier<Offset>(Offset.zero);
+
+  @override
+  void dispose() {
+    _portraitParallaxNotifier.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2662,38 +2754,30 @@ class _DesktopCharacterSpotlightPanelState
     final onMoreActions = widget.onMoreActions;
     final tokens = context.tavernTokens;
     final isDynamic = character.effectivePortraitType.isDynamic;
-
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 360),
-      switchInCurve: Curves.easeOutCubic,
-      transitionBuilder: (child, anim) => FadeTransition(
-        opacity: anim,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.985, end: 1.0).animate(anim),
-          child: child,
-        ),
+    final panelRadius = BorderRadius.circular(isWindowsDesktopApp ? 18 : 24);
+    final panelGlass = GlassSurface(
+      key: isWindowsDesktopApp ? ValueKey('spotlight_${character.id}') : null,
+      blur: isWindowsDesktopApp ? 8.0 : (blur + 6).clamp(14.0, 24.0),
+      color: tokens.surfaceElevated.withOpacityCompat(
+        tokens.isDark
+            ? (isWindowsDesktopApp ? 0.76 : 0.80)
+            : (isWindowsDesktopApp ? 0.82 : 0.88),
       ),
-      child: DesktopPrismaticRim(
-        key: ValueKey('spotlight_${character.id}'),
-        primaryColor: character.accentColor,
-        secondaryColor: tokens.secondaryAccent,
-        activeGlow: true,
-        borderRadius: BorderRadius.circular(24),
-        child: GlassSurface(
-          blur: (blur + 6).clamp(14.0, 24.0),
-          color: tokens.surfaceElevated.withOpacityCompat(
-            tokens.isDark ? 0.80 : 0.88,
-          ),
-          borderColor: character.accentColor.withOpacityCompat(0.42),
-          borderRadius: BorderRadius.circular(24),
-          boxShadow: [
-            BoxShadow(
-              color: character.accentColor.withOpacityCompat(0.22),
-              blurRadius: 30,
-              offset: const Offset(0, 12),
-            ),
-          ],
-          child: Column(
+      borderColor: isWindowsDesktopApp
+          ? (tokens.isDark
+              ? Colors.white.withOpacityCompat(0.11)
+              : Colors.white.withOpacityCompat(0.76))
+          : character.accentColor.withOpacityCompat(0.42),
+      borderRadius: panelRadius,
+      boxShadow: [
+        BoxShadow(
+          color: (isWindowsDesktopApp ? Colors.black : character.accentColor)
+              .withOpacityCompat(isWindowsDesktopApp ? 0.14 : 0.22),
+          blurRadius: isWindowsDesktopApp ? 22 : 30,
+          offset: Offset(0, isWindowsDesktopApp ? 8 : 12),
+        ),
+      ],
+      child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // 上半部 58%：无遮挡全高清角色动态/微呼吸立绘展示窗（支持鼠标 2.5D 追光视差）
@@ -2707,29 +2791,32 @@ class _DesktopCharacterSpotlightPanelState
                           ((e.localPosition.dx / box.maxWidth) - 0.5) * 2.0;
                       final ny =
                           ((e.localPosition.dy / box.maxHeight) - 0.5) * 2.0;
-                      setState(
-                        () => _portraitParallax =
-                            Offset(nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0)),
-                      );
+                      _portraitParallaxNotifier.value =
+                          Offset(nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0));
                     },
                     onExit: (_) =>
-                        setState(() => _portraitParallax = Offset.zero),
+                        _portraitParallaxNotifier.value = Offset.zero,
                     child: ClipRect(
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 220),
-                            curve: Curves.easeOutCubic,
-                            transform: Matrix4.identity()
-                              ..translateByDouble(
-                                -_portraitParallax.dx * 8.0,
-                                -_portraitParallax.dy * 6.0,
-                                0.0,
-                                1.0,
-                              )
-                              ..scaleByDouble(1.04, 1.04, 1.0, 1.0),
-                            transformAlignment: Alignment.center,
+                          ValueListenableBuilder<Offset>(
+                            valueListenable: _portraitParallaxNotifier,
+                            builder: (context, parallax, child) =>
+                                AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              transform: Matrix4.identity()
+                                ..translateByDouble(
+                                  -parallax.dx * 8.0,
+                                  -parallax.dy * 6.0,
+                                  0.0,
+                                  1.0,
+                                )
+                                ..scaleByDouble(1.04, 1.04, 1.0, 1.0),
+                              transformAlignment: Alignment.center,
+                              child: child,
+                            ),
                             child: LivingPortraitMotion(
                               enabled: enableBreathing && !isDynamic,
                               maxScale: 1.036,
@@ -2739,7 +2826,7 @@ class _DesktopCharacterSpotlightPanelState
                                     TavernPortraitImage.seraphinaPortrait,
                                 portraitType: character.effectivePortraitType,
                                 portraitMeta: character.verticalPortraitMeta,
-                                enableVideo: true,
+                                enableVideo: widget.enableVideo,
                                 enableLive2d: false,
                                 maxDecodeWidth: 1200,
                                 alignment: const Alignment(0, -0.38),
@@ -2749,19 +2836,22 @@ class _DesktopCharacterSpotlightPanelState
                           ),
                           // 顶部电影聚光柔光锥
                           IgnorePointer(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                gradient: RadialGradient(
-                                  center: Alignment(
-                                    _portraitParallax.dx * 0.4,
-                                    -0.9,
+                            child: ValueListenableBuilder<Offset>(
+                              valueListenable: _portraitParallaxNotifier,
+                              builder: (context, parallax, _) => DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: RadialGradient(
+                                    center: Alignment(
+                                      parallax.dx * 0.4,
+                                      -0.9,
+                                    ),
+                                    radius: 1.05,
+                                    colors: [
+                                      character.accentColor
+                                          .withOpacityCompat(0.18),
+                                      Colors.transparent,
+                                    ],
                                   ),
-                                  radius: 1.05,
-                                  colors: [
-                                    character.accentColor
-                                        .withOpacityCompat(0.18),
-                                    Colors.transparent,
-                                  ],
                                 ),
                               ),
                             ),
@@ -2790,6 +2880,7 @@ class _DesktopCharacterSpotlightPanelState
                               primaryColor: character.accentColor,
                               secondaryColor: tokens.secondaryAccent,
                               height: 1.6,
+                              animate: false,
                               opacity: 0.85,
                             ),
                           ),
@@ -3029,8 +3120,9 @@ class _DesktopCharacterSpotlightPanelState
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w800,
+                            fontSize: 13.4,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.15,
                           ),
                         ),
                       ),
@@ -3041,8 +3133,28 @@ class _DesktopCharacterSpotlightPanelState
             ),
           ],
         ),
+      );
+
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 360),
+      switchInCurve: Curves.easeOutCubic,
+      transitionBuilder: (child, anim) => FadeTransition(
+        opacity: anim,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.985, end: 1.0).animate(anim),
+          child: child,
         ),
       ),
+      child: isWindowsDesktopApp
+          ? panelGlass
+          : DesktopPrismaticRim(
+              key: ValueKey('spotlight_${character.id}'),
+              primaryColor: character.accentColor,
+              secondaryColor: tokens.secondaryAccent,
+              activeGlow: true,
+              borderRadius: panelRadius,
+              child: panelGlass,
+            ),
     );
   }
 }

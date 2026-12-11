@@ -51,7 +51,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   bool _purePortraitShowcase = false; // 桌面端独占「纯享立绘写真模式」（隐去对话与侧栏，全屏大赏横版/竖版动态立绘）
   bool _crystalBackdropMode = true; // 桌面端独占「三栏清透琉璃模式」（调透中右栏与大背景遮罩，清晰透出背后 16:9 横版大立绘）
   double? _customPortraitWingWidth; // 拖拽分栏手柄后的自定义立绘舞台宽度（双击复位）
-  Offset _pointerParallax = Offset.zero;
+  final ValueNotifier<Offset> _pointerParallaxNotifier =
+      ValueNotifier<Offset>(Offset.zero);
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -66,6 +67,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
 
   @override
   void dispose() {
+    _pointerParallaxNotifier.dispose();
     _voiceCtrl?.stopOnLeaveRoom();
     super.dispose();
   }
@@ -319,40 +321,57 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                     if (size.width <= 0 || size.height <= 0) return;
                     final nx = ((event.position.dx / size.width) - 0.5) * 2.0;
                     final ny = ((event.position.dy / size.height) - 0.5) * 2.0;
-                    if ((nx - _pointerParallax.dx).abs() > 0.035 ||
-                        (ny - _pointerParallax.dy).abs() > 0.035) {
-                      setState(() => _pointerParallax = Offset(nx, ny));
+                    final prev = _pointerParallaxNotifier.value;
+                    if ((nx - prev.dx).abs() > 0.035 ||
+                        (ny - prev.dy).abs() > 0.035) {
+                      // 局部通知视差更新，绝不触发整个聊天舞台全树 rebuild
+                      _pointerParallaxNotifier.value = Offset(nx, ny);
                     }
                   }
                 : null,
-            onExit: (_) => setState(() => _pointerParallax = Offset.zero),
+            onExit: (_) {
+              if (_pointerParallaxNotifier.value != Offset.zero) {
+                _pointerParallaxNotifier.value = Offset.zero;
+              }
+            },
             child: Stack(
               fit: StackFit.expand,
               children: [
                 // 1. 全屏剧场氛围环境背景（双比例横版自动联动 + 溶图转场 + 呼吸极光 + 鼠标 3D 视差 + 清透光幕）
-                _DesktopChatEnvironmentBackdrop(
-                  key: const Key('desktop_chat_backdrop'),
-                  preset: prefs.preset,
-                  character: activeChar,
-                  resolvedBackdropUrl: resolvedBackdropUrl,
-                  resolvedBackdropMeta: resolvedBackdropMeta,
-                  dimOpacity: _purePortraitShowcase
-                      ? 0.04
-                      : prefs.backdropDim,
-                  crystalMode: _crystalBackdropMode || _purePortraitShowcase,
-                  effectLevel: prefs.effectLevel,
-                  enableBreathing: prefs.portraitBreathing,
-                  parallax: _pointerParallax,
+                ValueListenableBuilder<Offset>(
+                  valueListenable: _pointerParallaxNotifier,
+                  builder: (context, parallax, _) =>
+                      _DesktopChatEnvironmentBackdrop(
+                    key: const Key('desktop_chat_backdrop'),
+                    preset: prefs.preset,
+                    character: activeChar,
+                    resolvedBackdropUrl: resolvedBackdropUrl,
+                    resolvedBackdropMeta: resolvedBackdropMeta,
+                    dimOpacity:
+                        _purePortraitShowcase ? 0.04 : prefs.backdropDim,
+                    crystalMode: _crystalBackdropMode || _purePortraitShowcase,
+                    effectLevel: prefs.effectLevel,
+                    enableBreathing: prefs.portraitBreathing,
+                    parallax: parallax,
+                  ),
                 ),
 
-                // 1.5 Windows 原生桌面端专属 GPU 三层景深星尘视差舞台
-                if (isWindowsDesktopApp && stardustDensity > 0)
-                  DesktopAmbientStardustStage(
-                    primaryColor: activeChar.accentColor,
-                    secondaryColor: tokens.secondaryAccent,
-                    isDark: tokens.isDark,
-                    parallax: _pointerParallax,
-                    density: stardustDensity,
+                // 1.5 Windows 原生桌面端专属 GPU 三层景深星尘视差舞台（仅在主题无自带粒子时启用）
+                if (isWindowsDesktopApp &&
+                    stardustDensity > 0 &&
+                    (prefs.preset.ambientEffect ==
+                            ThemeAmbientEffectType.none ||
+                        prefs.effectLevel == AmbientEffectLevel.minimal))
+                  ValueListenableBuilder<Offset>(
+                    valueListenable: _pointerParallaxNotifier,
+                    builder: (context, parallax, _) =>
+                        DesktopAmbientStardustStage(
+                      primaryColor: activeChar.accentColor,
+                      secondaryColor: tokens.secondaryAccent,
+                      isDark: tokens.isDark,
+                      parallax: parallax,
+                      density: stardustDensity,
+                    ),
                   ),
 
                 // 2. 桌面独占「纯享立绘写真模式」或「三栏 Galgame 电影级清透剧场布局」

@@ -180,7 +180,8 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   String _selectedGender = 'female';
   int _sceneIndex = 0; // 默认首屏以双端原生 MP4「星海圣咏 · 晶蝶神谕」影院级入场，支持无缝切换 6 幕剧场
   bool _stageVideoMuted = true; // 默认静音确保全浏览器无障碍自动循环播放，点击右上角可开启神女原声
-  Offset _pointerParallax = Offset.zero; // 电脑网页端鼠标 3D 视差归一化偏移 (-1..1)
+  final ValueNotifier<Offset> _pointerParallaxNotifier =
+      ValueNotifier<Offset>(Offset.zero); // 电脑宽屏鼠标 3D 视差局部通知器 (-1..1)，避免触发登录表单全树重建
 
   Timer? _autoSlideTimer;
   late final AnimationController _shimmerController;
@@ -237,6 +238,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
   @override
   void dispose() {
+    _pointerParallaxNotifier.dispose();
     HardwareKeyboard.instance.removeHandler(_handleHardwareEnter);
     _autoSlideTimer?.cancel();
     _shimmerController.dispose();
@@ -425,37 +427,49 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                 if (size.width <= 0 || size.height <= 0) return;
                 final nx = ((event.position.dx / size.width) - 0.5) * 2.0;
                 final ny = ((event.position.dy / size.height) - 0.5) * 2.0;
-                if ((nx - _pointerParallax.dx).abs() > 0.025 ||
-                    (ny - _pointerParallax.dy).abs() > 0.025) {
-                  setState(() => _pointerParallax = Offset(nx, ny));
+                final prev = _pointerParallaxNotifier.value;
+                if ((nx - prev.dx).abs() > 0.025 ||
+                    (ny - prev.dy).abs() > 0.025) {
+                  _pointerParallaxNotifier.value = Offset(nx, ny);
                 }
               }
             : null,
         onExit: isWideWeb
-            ? (_) => setState(() => _pointerParallax = Offset.zero)
+            ? (_) {
+                if (_pointerParallaxNotifier.value != Offset.zero) {
+                  _pointerParallaxNotifier.value = Offset.zero;
+                }
+              }
             : null,
         child: Stack(
           fit: StackFit.expand,
           children: [
             // 1. 全屏剧场级 1080P 高清壁纸 / 双端原生 MP4 / 动态 WebP 舞台（带跨幕淡入 + 2.5D 微呼吸 + 桌面端鼠标 3D 视差）
-            _CinemaStageBackdrop(
-              scene: scene,
-              isWideWeb: isWideWeb,
-              parallax: _pointerParallax,
-              enableBreathing: prefs.portraitBreathing,
-              effectLevel: prefs.effectLevel,
-              videoMuted: _stageVideoMuted,
+            ValueListenableBuilder<Offset>(
+              valueListenable: _pointerParallaxNotifier,
+              builder: (context, parallax, _) => _CinemaStageBackdrop(
+                scene: scene,
+                isWideWeb: isWideWeb,
+                parallax: parallax,
+                enableBreathing: prefs.portraitBreathing,
+                effectLevel: prefs.effectLevel,
+                videoMuted: _stageVideoMuted,
+              ),
             ),
 
-            // 1.5 Windows 原生桌面端登录幕布三层星尘鼠标视差舞台
+            // 1.5 Windows 原生桌面端登录幕布三层星尘鼠标视差舞台（仅在场景无自带粒子时启用，避免双套 60fps 粒子叠加）
             if (isWindowsDesktopApp &&
-                prefs.effectLevel != AmbientEffectLevel.minimal)
-              DesktopAmbientStardustStage(
-                primaryColor: scene.accentColor,
-                secondaryColor: scene.secondaryColor,
-                isDark: true,
-                parallax: _pointerParallax,
-                density: 26,
+                prefs.effectLevel != AmbientEffectLevel.minimal &&
+                scene.effect == ThemeAmbientEffectType.none)
+              ValueListenableBuilder<Offset>(
+                valueListenable: _pointerParallaxNotifier,
+                builder: (context, parallax, _) => DesktopAmbientStardustStage(
+                  primaryColor: scene.accentColor,
+                  secondaryColor: scene.secondaryColor,
+                  isDark: true,
+                  parallax: parallax,
+                  density: 24,
+                ),
               ),
 
             // 2. 分端专属布局主体（电脑网页宽屏分栏画廊 vs 手机竖屏沉浸剧场）

@@ -1,14 +1,12 @@
-import 'dart:ui';
-
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../theme/tavern_theme.dart';
-import '../../shared/widgets/desktop_studio_fx.dart';
 import 'desktop_window_helper.dart';
 
-/// Windows 原生桌面端无边框自定义顶栏高度（彻底替代 Win32 顶部黑色原生系统标题条）
-const double kDesktopCustomTitleBarHeight = 40.0;
+/// Windows 原生桌面端无边框自定义顶栏高度（纤薄精致 38px，自然融入主题氛围）
+const double kDesktopCustomTitleBarHeight = 38.0;
 
 /// Windows 原生桌面端全局无边框沉浸窗口外壳：
 /// - 仅在 Windows 原生桌面客户端（`isWindowsDesktopApp`）启用；Web / iPad / Android 端零开销直通 `child`
@@ -65,6 +63,36 @@ class _DesktopWindowChromeShellState
                   Expanded(child: widget.child),
                 ],
               ),
+              // 窗口最外圈温润 1px 丝绸内高光描边（非全屏且非最大化时启用，匹配 Win11 8~10px 原生圆角，告别生硬硬框）
+              if (!isFullscreen)
+                ValueListenableBuilder<bool>(
+                  valueListenable: desktopMaximizedNotifier,
+                  builder: (context, isMax, _) {
+                    if (isMax) return const SizedBox.shrink();
+                    final isDark = tokens.isDark;
+                    return Positioned.fill(
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          key: const Key('desktop_soft_window_frame'),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.11)
+                                  : Color.lerp(
+                                      tokens.accent,
+                                      const Color(0xFF475569),
+                                      0.68,
+                                    )!
+                                      .withValues(alpha: 0.16),
+                              width: 1.0,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
               // F11 真无边框全屏时：顶部 8px 隐形感应热区，鼠标贴顶滑入浮现退出全屏条
               if (isFullscreen)
                 Positioned(
@@ -158,18 +186,18 @@ class _DesktopCustomTitleBar extends StatelessWidget {
     final isDark = tokens.isDark;
     final barStart = Color.lerp(
       tokens.scaffoldBg,
-      tokens.accent,
-      isDark ? 0.14 : 0.08,
+      tokens.surfaceElevated,
+      isDark ? 0.55 : 0.72,
     )!;
     final barMid = Color.lerp(
       tokens.surfaceElevated,
-      tokens.secondaryAccent,
-      isDark ? 0.10 : 0.06,
+      tokens.accent,
+      isDark ? 0.05 : 0.035,
     )!;
     final barEnd = Color.lerp(
       tokens.scaffoldBg,
       tokens.secondaryAccent,
-      isDark ? 0.14 : 0.08,
+      isDark ? 0.06 : 0.035,
     )!;
     final titleColor = tokens.primaryText;
     final mutedColor = tokens.secondaryText;
@@ -177,210 +205,138 @@ class _DesktopCustomTitleBar extends StatelessWidget {
     return Material(
       key: const Key('desktop_custom_titlebar'),
       color: Colors.transparent,
-      child: ClipRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-          child: SizedBox(
-            height: kDesktopCustomTitleBarHeight,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                // 主题融合琉璃渐变底衬
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      colors: [
-                        barStart.withValues(alpha: isDark ? 0.94 : 0.96),
-                        barMid.withValues(alpha: isDark ? 0.90 : 0.95),
-                        barEnd.withValues(alpha: isDark ? 0.94 : 0.96),
-                      ],
-                    ),
+      child: RepaintBoundary(
+        child: SizedBox(
+          height: kDesktopCustomTitleBarHeight,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 主题融合柔雾云母渐变底衬（低对比柔和过渡，与下方玻璃舞台浑然一体不割裂）
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      barStart.withValues(alpha: isDark ? 0.94 : 0.96),
+                      Color.lerp(barMid, barEnd, 0.45)!
+                          .withValues(alpha: isDark ? 0.88 : 0.90),
+                    ],
                   ),
                 ),
-                // 主体三区内容
-                Row(
-                  children: [
-                    // 1. 左侧品牌徽标与拖拽区
-                    GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onPanStart: (_) => startDesktopWindowDragging(),
-                      onDoubleTap: toggleDesktopMaximize,
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 12, right: 10),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 22,
-                              height: 22,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(7),
-                                border: Border.all(
-                                  color: tokens.accent.withValues(alpha: 0.72),
-                                  width: 1.1,
-                                ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color:
-                                        tokens.accent.withValues(alpha: 0.28),
-                                    blurRadius: 8,
-                                  ),
-                                ],
+              ),
+              // 主体三区内容
+              Row(
+                children: [
+                  // 1. 左侧品牌徽标与 0ms 原生拖拽区
+                  _TitleBarDragSurface(
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 12, right: 10),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 21,
+                            height: 21,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(6.5),
+                              border: Border.all(
+                                color: tokens.accent.withValues(alpha: 0.42),
+                                width: 0.8,
                               ),
-                              clipBehavior: Clip.antiAlias,
-                              child: Image.asset(
-                                'assets/icons/app_icon_girl.png',
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => Icon(
-                                  Icons.auto_awesome_rounded,
-                                  size: 13,
-                                  color: tokens.accent,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: tokens.accent.withValues(alpha: 0.16),
+                                  blurRadius: 6,
                                 ),
+                              ],
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: Image.asset(
+                              'assets/icons/app_icon_girl.png',
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => Icon(
+                                Icons.auto_awesome_rounded,
+                                size: 12.5,
+                                color: tokens.accent,
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '墨屿酒馆',
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '墨屿酒馆',
+                            style: TextStyle(
+                              fontSize: 12.6,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.25,
+                              color: titleColor,
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6.5,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.accent.withValues(
+                                alpha: isDark ? 0.14 : 0.09,
+                              ),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: tokens.accent.withValues(alpha: 0.22),
+                                width: 0.7,
+                              ),
+                            ),
+                            child: Text(
+                              'THEATER STUDIO',
                               style: TextStyle(
-                                fontSize: 12.8,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 0.4,
-                                color: titleColor,
+                                fontSize: 8.8,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 0.65,
+                                color: tokens.accent.withValues(alpha: 0.90),
                               ),
                             ),
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1.5,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  // 2. 中央宽裕原生 0ms 拖拽移动区 + 独立居中星穹命令面板快捷胶囊
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (ctx, c) {
+                        final showSearchPill = c.maxWidth >= 250;
+                        return Row(
+                          children: [
+                            const Expanded(
+                              child: _TitleBarDragSurface(
+                                key: Key('desktop_titlebar_drag_area'),
+                                child: SizedBox.expand(),
                               ),
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  colors: [
-                                    tokens.accent.withValues(alpha: 0.22),
-                                    tokens.secondaryAccent
-                                        .withValues(alpha: 0.18),
-                                  ],
-                                ),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: tokens.accent.withValues(alpha: 0.42),
-                                  width: 0.8,
-                                ),
+                            ),
+                            if (showSearchPill)
+                              _TitleBarCommandPill(
+                                tokens: tokens,
+                                compact: c.maxWidth < 340,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  (onOpenCommandPalette ??
+                                          desktopCommandPaletteTrigger)
+                                      ?.call();
+                                },
                               ),
-                              child: Text(
-                                'THEATER STUDIO',
-                                style: TextStyle(
-                                  fontSize: 9.2,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 0.7,
-                                  color: tokens.accent,
-                                ),
+                            const Expanded(
+                              child: _TitleBarDragSurface(
+                                child: SizedBox.expand(),
                               ),
                             ),
                           ],
-                        ),
-                      ),
+                        );
+                      },
                     ),
-
-                    // 2. 中央原生拖拽移动区 + 独立居中星穹命令面板快捷胶囊（胶囊与双击最大化手势分离，点击 0 延迟响应）
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (ctx, c) {
-                          final showSearchPill = c.maxWidth >= 250;
-                          final showThemeTag = c.maxWidth >= 460;
-                          return Row(
-                            children: [
-                              Expanded(
-                                child: GestureDetector(
-                                  key: const Key('desktop_titlebar_drag_area'),
-                                  behavior: HitTestBehavior.opaque,
-                                  onPanStart: (_) =>
-                                      startDesktopWindowDragging(),
-                                  onDoubleTap: toggleDesktopMaximize,
-                                  child: const SizedBox.expand(),
-                                ),
-                              ),
-                              if (showSearchPill)
-                                _TitleBarCommandPill(
-                                  tokens: tokens,
-                                  compact: c.maxWidth < 340,
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    (onOpenCommandPalette ??
-                                            desktopCommandPaletteTrigger)
-                                        ?.call();
-                                  },
-                                ),
-                              if (showThemeTag) ...[
-                                const SizedBox(width: 10),
-                                GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onPanStart: (_) =>
-                                      startDesktopWindowDragging(),
-                                  onDoubleTap: toggleDesktopMaximize,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: tokens.surfaceElevated.withValues(
-                                        alpha: isDark ? 0.45 : 0.7,
-                                      ),
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: tokens.glassBorder
-                                            .withValues(alpha: 0.5),
-                                        width: 0.8,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Container(
-                                          width: 6,
-                                          height: 6,
-                                          decoration: BoxDecoration(
-                                            shape: BoxShape.circle,
-                                            gradient: LinearGradient(
-                                              colors: [
-                                                tokens.accent,
-                                                tokens.secondaryAccent,
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Text(
-                                          prefs.preset.label,
-                                          style: TextStyle(
-                                            fontSize: 10.8,
-                                            fontWeight: FontWeight.w600,
-                                            color: mutedColor,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                              Expanded(
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onPanStart: (_) =>
-                                      startDesktopWindowDragging(),
-                                  onDoubleTap: toggleDesktopMaximize,
-                                  child: const SizedBox.expand(),
-                                ),
-                              ),
-                            ],
-                          );
-                        },
-                      ),
-                    ),
+                  ),
 
                     // 3. 右侧窗口专属功能与原生窗口三键
                     Row(
@@ -453,23 +409,78 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                     ),
                   ],
                 ),
-                // 底部 1.5px 高定极光流光发丝分割线
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: DesktopAuroraBorderLine(
-                    primaryColor: tokens.accent,
-                    secondaryColor: tokens.secondaryAccent,
-                    height: 1.4,
-                    opacity: 0.78,
+              // 底部极柔 0.8px 淡雅呼吸渐隐细丝（两端自然消融，彻底告别生硬“一刀切”横线）
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 0.8,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          Colors.transparent,
+                          tokens.accent.withValues(alpha: isDark ? 0.24 : 0.16),
+                          tokens.secondaryAccent
+                              .withValues(alpha: isDark ? 0.22 : 0.14),
+                          Colors.transparent,
+                        ],
+                        stops: const [0.0, 0.22, 0.78, 1.0],
+                      ),
+                    ),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 顶栏 0ms 原生跟手拖拽热区：
+/// - 绕过 GestureDetector 的 18px 拖动手势阈值与双击竞技场延迟
+/// - 鼠标左键按下瞬间立即唤起 Win32 原生拖窗；320ms 内同位连击触发双击最大化/还原
+class _TitleBarDragSurface extends StatefulWidget {
+  const _TitleBarDragSurface({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<_TitleBarDragSurface> createState() => _TitleBarDragSurfaceState();
+}
+
+class _TitleBarDragSurfaceState extends State<_TitleBarDragSurface> {
+  DateTime? _lastPrimaryDownAt;
+  Offset? _lastPrimaryDownPos;
+
+  void _handlePointerDown(PointerDownEvent event) {
+    if (event.buttons != kPrimaryMouseButton) return;
+    final now = DateTime.now();
+    final prevAt = _lastPrimaryDownAt;
+    final prevPos = _lastPrimaryDownPos;
+    if (prevAt != null &&
+        prevPos != null &&
+        now.difference(prevAt).inMilliseconds <= 320 &&
+        (event.position - prevPos).distance <= 6.0) {
+      _lastPrimaryDownAt = null;
+      _lastPrimaryDownPos = null;
+      toggleDesktopMaximize();
+      return;
+    }
+    _lastPrimaryDownAt = now;
+    _lastPrimaryDownPos = event.position;
+    startDesktopWindowDragging();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: _handlePointerDown,
+      child: widget.child,
     );
   }
 }
@@ -504,18 +515,20 @@ class _TitleBarCommandPillState extends State<_TitleBarCommandPill> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
-          height: 26,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          height: 25,
+          padding: const EdgeInsets.symmetric(horizontal: 11),
           decoration: BoxDecoration(
             color: _hovered
-                ? t.accent.withValues(alpha: t.isDark ? 0.18 : 0.12)
-                : t.surfaceElevated.withValues(alpha: t.isDark ? 0.52 : 0.78),
+                ? t.accent.withValues(alpha: t.isDark ? 0.14 : 0.09)
+                : t.surfaceElevated.withValues(alpha: t.isDark ? 0.44 : 0.68),
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
               color: _hovered
-                  ? t.accent.withValues(alpha: 0.65)
-                  : t.glassBorder.withValues(alpha: 0.55),
-              width: 0.9,
+                  ? t.accent.withValues(alpha: 0.42)
+                  : (t.isDark
+                      ? Colors.white.withValues(alpha: 0.10)
+                      : t.glassBorder.withValues(alpha: 0.45)),
+              width: 0.75,
             ),
           ),
           child: Row(
@@ -523,36 +536,37 @@ class _TitleBarCommandPillState extends State<_TitleBarCommandPill> {
             children: [
               Icon(
                 Icons.search_rounded,
-                size: 13.5,
-                color: _hovered ? t.accent : t.secondaryText,
+                size: 13,
+                color: _hovered ? t.accent : t.secondaryText.withValues(alpha: 0.85),
               ),
               const SizedBox(width: 6),
               Text(
                 widget.compact ? '星穹速搜' : '搜索角色、世界书或执行指令…',
                 style: TextStyle(
-                  fontSize: 11.2,
-                  fontWeight: FontWeight.w500,
+                  fontSize: 11.4,
+                  fontWeight: FontWeight.w400,
+                  letterSpacing: 0.1,
                   color: _hovered ? t.primaryText : t.secondaryText,
                 ),
               ),
               const SizedBox(width: 8),
               Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
                 decoration: BoxDecoration(
-                  color: t.scaffoldBg.withValues(alpha: t.isDark ? 0.65 : 0.8),
+                  color: t.scaffoldBg.withValues(alpha: t.isDark ? 0.55 : 0.72),
                   borderRadius: BorderRadius.circular(5),
                   border: Border.all(
-                    color: t.glassBorder.withValues(alpha: 0.6),
-                    width: 0.7,
+                    color: t.glassBorder.withValues(alpha: 0.42),
+                    width: 0.65,
                   ),
                 ),
                 child: Text(
                   'Ctrl K',
                   style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w700,
-                    color: t.accent,
+                    fontSize: 9.4,
+                    fontWeight: FontWeight.w600,
+                    color: t.accent.withValues(alpha: 0.90),
                   ),
                 ),
               ),
@@ -614,18 +628,27 @@ class _TitleBarIconBtnState extends State<_TitleBarIconBtn> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            width: widget.isDanger ? 46 : 40,
-            height: kDesktopCustomTitleBarHeight - 1.4,
-            color: bg,
-            alignment: Alignment.center,
-            child: CustomPaint(
-              size: const Size.square(12),
-              painter: _WindowGlyphPainter(
-                glyph: widget.glyph,
-                color: fg,
-                filled: widget.active,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: widget.isDanger ? 3 : 2,
+              vertical: 4,
+            ),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 130),
+              width: widget.isDanger ? 38 : 34,
+              height: kDesktopCustomTitleBarHeight - 8,
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(7),
+              ),
+              alignment: Alignment.center,
+              child: CustomPaint(
+                size: const Size.square(11),
+                painter: _WindowGlyphPainter(
+                  glyph: widget.glyph,
+                  color: fg,
+                  filled: widget.active,
+                ),
               ),
             ),
           ),
@@ -683,7 +706,7 @@ class _WindowGlyphPainter extends CustomPainter {
           ..lineTo(w - 3.2, h - 3.4);
         canvas.drawPath(back, p);
       case _WindowGlyph.close:
-        canvas.drawLine(Offset(1.6, 1.6), Offset(w - 1.6, h - 1.6), p);
+        canvas.drawLine(const Offset(1.6, 1.6), Offset(w - 1.6, h - 1.6), p);
         canvas.drawLine(Offset(w - 1.6, 1.6), Offset(1.6, h - 1.6), p);
       case _WindowGlyph.fullscreen:
         const seg = 3.2;

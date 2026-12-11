@@ -117,6 +117,8 @@ class Win32Window {
 
   // Hit-test resize border around the frameless window.
   LRESULT HitTestResizeBorder(HWND hwnd, POINT screen_pt) const noexcept;
+  void SyncChildContentBounds() noexcept;
+  void NotifyWindowStateIfChanged(bool force = false);
 
   bool quit_on_close_ = false;
 
@@ -130,6 +132,10 @@ class Win32Window {
   bool is_fullscreen_ = false;
   bool is_always_on_top_ = false;
   bool start_maximized_ = false;
+  bool has_notified_state_ = false;
+  bool last_notified_maximized_ = false;
+  bool last_notified_fullscreen_ = false;
+  bool last_notified_always_on_top_ = false;
   LONG saved_style_ = 0;
   LONG saved_ex_style_ = 0;
   WINDOWPLACEMENT saved_placement_{};

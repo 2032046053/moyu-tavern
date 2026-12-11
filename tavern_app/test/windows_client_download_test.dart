@@ -251,14 +251,14 @@ void main() {
         find.byKey(const Key('desktop_rail_fullscreen_btn')),
         findsOneWidget,
       );
-      expect(find.text('全屏剧场 (F11)'), findsOneWidget);
+      expect(find.byTooltip('无边框全屏剧场 (F11)'), findsOneWidget);
 
-      // 点击切换全屏按钮后通过 MethodChannel 通知 Win32 层并联动状态与文案
+      // 点击切换全屏按钮后通过 MethodChannel 通知 Win32 层并联动状态与提示文案
       await tester.tap(find.byKey(const Key('desktop_rail_fullscreen_btn')));
       await tester.pumpAndSettle();
       expect(calls, contains('toggleFullscreen'));
       expect(desktopFullscreenNotifier.value, isTrue);
-      expect(find.text('退出全屏 (Esc)'), findsOneWidget);
+      expect(find.byTooltip('退出全屏 (Esc)'), findsOneWidget);
 
       // 3. Windows 客户端拉窄窗口打开侧滑抽屉也不再出现下载客户端
       tester.view.physicalSize = const Size(390, 844);
