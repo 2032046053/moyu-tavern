@@ -149,17 +149,19 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     } catch (_) {}
   }
 
-  Future<void> _activateGlobalDefaultLlm() async {
-    final err =
-        await ref.read(authControllerProvider.notifier).useGlobalDefaultLlm();
+  Future<void> _activateGlobalDefaultLlm([String? modelName]) async {
+    final err = await ref
+        .read(authControllerProvider.notifier)
+        .useGlobalDefaultLlm(modelName: modelName);
     if (!mounted) return;
     if (err != null) {
       _showToast(err);
       return;
     }
-    final globalModel =
-        ref.read(authControllerProvider).user?.globalDefaultLlm.model ??
-            '全局兜底模型';
+    final globalModel = (modelName ?? '').trim().isNotEmpty
+        ? modelName!.trim()
+        : (ref.read(authControllerProvider).user?.globalDefaultLlm.model ??
+            '全局兜底模型');
     _showToast('已切换为全局保存模型兜底：$globalModel（你的个人模型均已保留）');
   }
 
@@ -1142,8 +1144,9 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
 
   Widget _buildGlobalFallbackLlmCard(
     TavernThemeTokens tokens,
-    GlobalDefaultLlmInfo globalLlm,
-  ) {
+    GlobalDefaultLlmInfo globalLlm, {
+    bool isPrimarySlot = true,
+  }) {
     final active = globalLlm.isActive;
     final cardBorder = active
         ? tokens.accent.withOpacityCompat(0.82)
@@ -1153,7 +1156,9 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
         : tokens.surfaceGlass.withOpacityCompat(tokens.isDark ? 0.56 : 0.80);
 
     return Material(
-      key: const Key('global_default_llm_card'),
+      key: isPrimarySlot
+          ? const Key('global_default_llm_card')
+          : Key('global_default_llm_card_${globalLlm.model}'),
       color: cardBg,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
@@ -1244,7 +1249,9 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                             ),
                           )
                         : OutlinedButton.icon(
-                            key: const Key('use_global_default_llm_btn'),
+                            key: isPrimarySlot
+                                ? const Key('use_global_default_llm_btn')
+                                : Key('use_global_default_llm_btn_${globalLlm.model}'),
                             style: OutlinedButton.styleFrom(
                               visualDensity: VisualDensity.compact,
                               padding: const EdgeInsets.symmetric(
@@ -1252,7 +1259,8 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                                 vertical: 5,
                               ),
                             ),
-                            onPressed: _activateGlobalDefaultLlm,
+                            onPressed: () =>
+                                _activateGlobalDefaultLlm(globalLlm.model),
                             icon: const Icon(Icons.shield_outlined, size: 15),
                             label: const Text(
                               '切换为全局兜底',
@@ -1375,6 +1383,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     final savedModels = user?.savedLlmModels ?? const <SavedLlmModelItem>[];
     final enabledCount = savedModels.where((m) => m.enabled).length;
     final globalLlm = user?.globalDefaultLlm ?? GlobalDefaultLlmInfo.fallback;
+    final globalLlms = user?.effectiveGlobalDefaultLlms ?? [globalLlm];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1386,7 +1395,20 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildGlobalFallbackLlmCard(tokens, globalLlm),
+              ...globalLlms.asMap().entries.map((entry) {
+                final idx = entry.key;
+                final gm = entry.value;
+                return Padding(
+                  padding: EdgeInsets.only(
+                    bottom: idx == globalLlms.length - 1 ? 0 : 8,
+                  ),
+                  child: _buildGlobalFallbackLlmCard(
+                    tokens,
+                    gm,
+                    isPrimarySlot: idx == 0,
+                  ),
+                );
+              }),
               if (_officialGlobalLlmModels.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 ..._officialGlobalLlmModels.map((om) {

@@ -2,11 +2,11 @@ import json
 from pathlib import Path
 from typing import List, Optional
 import uuid
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from ..core.config import get_settings
+from ..core.config import get_global_llm_models_list, get_settings
 from ..core.database import get_db
 from ..services.storage_manager import save_deduplicated_upload
 from ..services.upstream_models import query_upstream_models
@@ -303,19 +303,37 @@ def _serialize_user(user: User) -> dict:
 
     settings = get_settings()
     global_model_name = (settings.llm_model or "deepseek-chat").strip() or "deepseek-chat"
+    global_models = get_global_llm_models_list(settings)
+    raw_custom_model = (user.custom_llm_model or "").strip()
     is_global_active = bool(
         channel_mode != "official"
         and not (user.custom_llm_api_key or "").strip()
-        and not (user.custom_llm_model or "").strip()
+        and (not raw_custom_model or raw_custom_model in global_models)
+    )
+    active_global_model = (
+        raw_custom_model if raw_custom_model in global_models else global_model_name
     )
     global_default_llm = {
         "id": GLOBAL_DEFAULT_LLM_ID,
         "label": "全局保存模型（永久兜底）",
-        "model": global_model_name,
-        "contextTokens": infer_model_context_tokens(global_model_name),
+        "model": active_global_model,
+        "contextTokens": infer_model_context_tokens(active_global_model),
         "configured": bool((settings.llm_api_key or "").strip()),
+        "isDefault": active_global_model == global_model_name,
         "isActive": is_global_active,
     }
+    global_default_llms = [
+        {
+            "id": GLOBAL_DEFAULT_LLM_ID if m == global_model_name else f"{GLOBAL_DEFAULT_LLM_ID}::{m}",
+            "label": "全局保存模型（永久兜底）" if m == global_model_name else "全局展示模型（永久兜底）",
+            "model": m,
+            "contextTokens": infer_model_context_tokens(m),
+            "configured": bool((settings.llm_api_key or "").strip()),
+            "isDefault": m == global_model_name,
+            "isActive": bool(is_global_active and m == active_global_model),
+        }
+        for m in global_models
+    ]
 
     return {
         "id": user.id,
@@ -334,6 +352,7 @@ def _serialize_user(user: User) -> dict:
         "savedLlmModels": masked_saved,
         "activeSavedLlmId": active_saved_id,
         "globalDefaultLlm": global_default_llm,
+        "globalDefaultLlms": global_default_llms,
         "walletBalance": round(float(user.wallet_balance or 0.0), 4),
         "llmChannelMode": channel_mode,
         "officialModelId": user.official_model_id or "",
@@ -750,12 +769,17 @@ def batch_save_user_llm_models(
     }
 
 
+class UseGlobalLlmRequest(BaseModel):
+    model: str = ""
+
+
 @router.post("/llm-models/use-global")
 def use_global_default_llm(
+    req: Optional[UseGlobalLlmRequest] = Body(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """一键切换为全局保存的兜底对话大模型（个人已保存的模型卡片与开关状态均完整保留）。"""
+    """一键切换为全局保存的兜底对话大模型（支持指定站长展示的全局多模型之一）。"""
     saved_items = _load_saved_llm_models(current_user)
     _sync_saved_llm_to_user(
         current_user,
@@ -763,6 +787,16 @@ def use_global_default_llm(
         preferred_active_id=GLOBAL_DEFAULT_LLM_ID,
         force_custom_channel=True,
     )
+    requested_model = (req.model if req else "").strip()
+    if requested_model:
+        settings = get_settings()
+        allowed = get_global_llm_models_list(settings)
+        if requested_model not in allowed:
+            raise HTTPException(status_code=400, detail="该模型不在全局展示模型列表中")
+        default_model = (settings.llm_model or "").strip() or "deepseek-chat"
+        current_user.custom_llm_model = (
+            "" if requested_model == default_model else requested_model
+        )
     db.commit()
     db.refresh(current_user)
     return {"user": _serialize_user(current_user)}

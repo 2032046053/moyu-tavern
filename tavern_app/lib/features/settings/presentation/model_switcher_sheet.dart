@@ -174,8 +174,9 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
 
   Future<void> _selectGlobalDefaultModel(GlobalDefaultLlmInfo globalLlm) async {
     if (widget.saveImmediately) {
-      final err =
-          await ref.read(authControllerProvider.notifier).useGlobalDefaultLlm();
+      final err = await ref
+          .read(authControllerProvider.notifier)
+          .useGlobalDefaultLlm(modelName: globalLlm.model);
       if (!mounted) return;
       if (err != null) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -438,29 +439,37 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                         spacing: 6,
                         runSpacing: 6,
                         children: [
-                          ChoiceChip(
-                            key: const Key('switcher_global_default_llm_chip'),
-                            avatar: Icon(
-                              Icons.shield_rounded,
-                              size: 15,
-                              color: globalLlm.isActive
-                                  ? tokens.accent
-                                  : tokens.secondaryText,
-                            ),
-                            label: Text(
-                              '${globalLlm.model} · 全局兜底',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: globalLlm.isActive
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
+                          ...(user?.effectiveGlobalDefaultLlms ?? [globalLlm])
+                              .asMap()
+                              .entries
+                              .map((entry) {
+                            final idx = entry.key;
+                            final gm = entry.value;
+                            return ChoiceChip(
+                              key: idx == 0
+                                  ? const Key('switcher_global_default_llm_chip')
+                                  : Key('switcher_global_default_llm_chip_${gm.model}'),
+                              avatar: Icon(
+                                Icons.shield_rounded,
+                                size: 15,
+                                color: gm.isActive
+                                    ? tokens.accent
+                                    : tokens.secondaryText,
                               ),
-                            ),
-                            selected: globalLlm.isActive,
-                            visualDensity: VisualDensity.compact,
-                            onSelected: (_) =>
-                                _selectGlobalDefaultModel(globalLlm),
-                          ),
+                              label: Text(
+                                '${gm.model} · 全局兜底',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: gm.isActive
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                              selected: gm.isActive,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: (_) => _selectGlobalDefaultModel(gm),
+                            );
+                          }),
                           ..._officialModels.map((om) {
                             final id = (om['id'] ?? '').toString();
                             final dName = (om['displayName'] ?? '').toString();

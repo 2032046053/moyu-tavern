@@ -121,6 +121,7 @@ class GlobalDefaultLlmInfo {
     this.model = 'deepseek-chat',
     this.contextTokens = 131072,
     this.configured = true,
+    this.isDefault = true,
     this.isActive = false,
   });
 
@@ -133,6 +134,7 @@ class GlobalDefaultLlmInfo {
   final String model;
   final int contextTokens;
   final bool configured;
+  final bool isDefault;
   final bool isActive;
 
   String get contextBadge => LlmModelOption.formatContextBadge(contextTokens);
@@ -151,23 +153,27 @@ class GlobalDefaultLlmInfo {
       model: model.isEmpty ? 'deepseek-chat' : model,
       contextTokens: (j['contextTokens'] as num?)?.toInt() ?? 131072,
       configured: j['configured'] != false,
+      isDefault: j['isDefault'] != false,
       isActive: j['isActive'] == true,
     );
   }
 
   GlobalDefaultLlmInfo copyWith({
+    String? id,
     String? label,
     String? model,
     int? contextTokens,
     bool? configured,
+    bool? isDefault,
     bool? isActive,
   }) {
     return GlobalDefaultLlmInfo(
-      id: id,
+      id: id ?? this.id,
       label: label ?? this.label,
       model: model ?? this.model,
       contextTokens: contextTokens ?? this.contextTokens,
       configured: configured ?? this.configured,
+      isDefault: isDefault ?? this.isDefault,
       isActive: isActive ?? this.isActive,
     );
   }
@@ -193,6 +199,7 @@ class TavernUser {
     this.savedLlmModels = const [],
     this.activeSavedLlmId = '',
     this.globalDefaultLlm = GlobalDefaultLlmInfo.fallback,
+    this.globalDefaultLlms = const [],
     this.walletBalance = 0.0,
     this.llmChannelMode = 'custom',
     this.officialModelId = '',
@@ -215,7 +222,11 @@ class TavernUser {
   final List<SavedLlmModelItem> savedLlmModels;
   final String activeSavedLlmId;
   final GlobalDefaultLlmInfo globalDefaultLlm;
+  final List<GlobalDefaultLlmInfo> globalDefaultLlms;
   final double walletBalance;
+
+  List<GlobalDefaultLlmInfo> get effectiveGlobalDefaultLlms =>
+      globalDefaultLlms.isNotEmpty ? globalDefaultLlms : [globalDefaultLlm];
   final String llmChannelMode;
   final String officialModelId;
   final bool twoFactorEnabled;
@@ -259,6 +270,14 @@ class TavernUser {
       fallbackActive:
           channelMode != 'official' && !hasCustom && customModel.trim().isEmpty,
     );
+    final rawGlobals = json['globalDefaultLlms'];
+    final parsedGlobals = rawGlobals is List
+        ? rawGlobals
+            .whereType<Map<String, dynamic>>()
+            .map((e) => GlobalDefaultLlmInfo.fromJson(e))
+            .where((e) => e.model.isNotEmpty)
+            .toList()
+        : <GlobalDefaultLlmInfo>[parsedGlobal];
     return TavernUser(
       id: (json['id'] ?? '').toString(),
       nickname: (json['nickname'] ?? '旅人').toString(),
@@ -277,6 +296,7 @@ class TavernUser {
       savedLlmModels: parsedSaved,
       activeSavedLlmId: (json['activeSavedLlmId'] ?? '').toString().trim(),
       globalDefaultLlm: parsedGlobal,
+      globalDefaultLlms: parsedGlobals.isEmpty ? [parsedGlobal] : parsedGlobals,
       walletBalance: (json['walletBalance'] as num?)?.toDouble() ?? 0.0,
       llmChannelMode: channelMode,
       officialModelId: (json['officialModelId'] ?? '').toString(),
@@ -299,6 +319,7 @@ class TavernUser {
     List<SavedLlmModelItem>? savedLlmModels,
     String? activeSavedLlmId,
     GlobalDefaultLlmInfo? globalDefaultLlm,
+    List<GlobalDefaultLlmInfo>? globalDefaultLlms,
     double? walletBalance,
     String? llmChannelMode,
     String? officialModelId,
@@ -321,6 +342,7 @@ class TavernUser {
       savedLlmModels: savedLlmModels ?? this.savedLlmModels,
       activeSavedLlmId: activeSavedLlmId ?? this.activeSavedLlmId,
       globalDefaultLlm: globalDefaultLlm ?? this.globalDefaultLlm,
+      globalDefaultLlms: globalDefaultLlms ?? this.globalDefaultLlms,
       walletBalance: walletBalance ?? this.walletBalance,
       llmChannelMode: llmChannelMode ?? this.llmChannelMode,
       officialModelId: officialModelId ?? this.officialModelId,
@@ -951,15 +973,18 @@ class AuthController extends Notifier<AuthState> {
     );
   }
 
-  /// 一键切换为站长全局保存的兜底对话大模型（个人保存的所有模型卡片与状态完整保留）
-  Future<String?> useGlobalDefaultLlm() async {
+  /// 一键切换为站长全局保存的兜底对话大模型（支持指定站长展示的全局多模型之一）
+  Future<String?> useGlobalDefaultLlm({String? modelName}) async {
     final current = state.user;
     if (current == null) return '当前尚未登录';
+    final cleanModel = (modelName ?? '').trim();
 
     if (!current.isGuest && TavernApiClient.instance.hasToken) {
       try {
-        final res = await TavernApiClient.instance
-            .postJson('/api/auth/llm-models/use-global', {});
+        final res = await TavernApiClient.instance.postJson(
+          '/api/auth/llm-models/use-global',
+          {if (cleanModel.isNotEmpty) 'model': cleanModel},
+        );
         if (res['user'] is Map<String, dynamic>) {
           state = state.copyWith(user: TavernUser.fromJson(res['user']));
         }
@@ -971,12 +996,25 @@ class AuthController extends Notifier<AuthState> {
       }
     }
 
+    final targetModel = cleanModel.isNotEmpty
+        ? cleanModel
+        : current.globalDefaultLlm.model;
+    final updatedGlobals = current.effectiveGlobalDefaultLlms
+        .map((g) => g.copyWith(isActive: g.model == targetModel))
+        .toList();
+    final updatedUser = _reconcileLocalSavedLlm(
+      current,
+      current.savedLlmModels,
+      preferredActiveId: globalDefaultLlmId,
+      forceCustomChannel: true,
+    );
     state = state.copyWith(
-      user: _reconcileLocalSavedLlm(
-        current,
-        current.savedLlmModels,
-        preferredActiveId: globalDefaultLlmId,
-        forceCustomChannel: true,
+      user: updatedUser.copyWith(
+        globalDefaultLlm: updatedUser.globalDefaultLlm.copyWith(
+          model: targetModel,
+          isActive: true,
+        ),
+        globalDefaultLlms: updatedGlobals,
       ),
     );
     return null;
@@ -1227,6 +1265,11 @@ class AuthController extends Notifier<AuthState> {
     if (state.errorMessage != null) {
       state = state.copyWith(clearError: true);
     }
+  }
+
+  @visibleForTesting
+  void setUserForTest(TavernUser user) {
+    state = state.copyWith(user: user);
   }
 
   Future<void> logout() async {

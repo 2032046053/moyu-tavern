@@ -352,3 +352,123 @@ async def test_saved_tts_models_query_batch_toggle_and_fallback(monkeypatch):
                 db.commit()
             finally:
                 db.close()
+
+
+@pytest.mark.asyncio
+async def test_admin_system_llm_multi_model_query_save_and_user_switch(monkeypatch):
+    from pathlib import Path
+    from app.api import admin_routes
+    from app.core.config import get_settings
+    from app.models.entities import User
+
+    s = get_settings()
+    orig_base = s.llm_base_url
+    orig_key = s.llm_api_key
+    orig_model = s.llm_model
+    orig_models = s.llm_models
+    env_path = Path(admin_routes.__file__).resolve().parent.parent.parent / ".env"
+    had_env = env_path.is_file()
+    orig_env_text = env_path.read_text(encoding="utf-8") if had_env else None
+
+    async def fake_admin_query(base_url: str, api_key: str):
+        assert api_key == "sk-admin-global-9999"
+        return {
+            "baseUrl": base_url.rstrip("/"),
+            "models": [
+                {"id": "deepseek-v4-flash", "contextTokens": 131072},
+                {"id": "claude-sonnet-4", "contextTokens": 200000},
+                {"id": "gemini-2.5-pro", "contextTokens": 1000000},
+            ],
+        }
+
+    monkeypatch.setattr(admin_routes, "query_upstream_models", fake_admin_query)
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            admin_id, admin_headers = await _register_test_user(client)
+            db = SessionLocal()
+            try:
+                u = db.get(User, admin_id)
+                u.is_admin = True
+                db.commit()
+            finally:
+                db.close()
+
+            # 1. 站长保存全局默认网关与 Key（先只存 1 个默认模型）
+            put1 = await client.put(
+                "/api/admin/system-llm",
+                headers=admin_headers,
+                json={
+                    "llmBaseUrl": "https://relay.example.com/v1",
+                    "llmModel": "deepseek-v4-flash",
+                    "llmApiKey": "sk-admin-global-9999",
+                },
+            )
+            assert put1.status_code == 200, put1.text
+
+            # 2. 站长在密钥框留空的情况下查询该 Key 下的所有可用模型 -> 自动复用已存密钥
+            q_res = await client.post(
+                "/api/admin/system-llm/query",
+                headers=admin_headers,
+                json={"baseUrl": "", "apiKey": ""},
+            )
+            assert q_res.status_code == 200, q_res.text
+            assert [m["id"] for m in q_res.json()["models"]] == [
+                "deepseek-v4-flash",
+                "claude-sonnet-4",
+                "gemini-2.5-pro",
+            ]
+
+            # 3. 站长勾选多个模型对外展示（含默认 deepseek-v4-flash 与 claude-sonnet-4）
+            put2 = await client.put(
+                "/api/admin/system-llm",
+                headers=admin_headers,
+                json={
+                    "llmBaseUrl": "https://relay.example.com/v1",
+                    "llmModel": "deepseek-v4-flash",
+                    "llmModels": ["deepseek-v4-flash", "claude-sonnet-4"],
+                    "llmApiKey": "",
+                },
+            )
+            assert put2.status_code == 200, put2.text
+            assert put2.json()["llmModels"] == ["deepseek-v4-flash", "claude-sonnet-4"]
+
+            # 4. 普通用户在 /api/auth/me 可见全部展示模型，并可一键切换
+            _, user_headers = await _register_test_user(client)
+            me = (await client.get("/api/auth/me", headers=user_headers)).json()["user"]
+            assert [m["model"] for m in me["globalDefaultLlms"]] == [
+                "deepseek-v4-flash",
+                "claude-sonnet-4",
+            ]
+            assert me["globalDefaultLlm"]["model"] == "deepseek-v4-flash"
+
+            sw = await client.post(
+                "/api/auth/llm-models/use-global",
+                headers=user_headers,
+                json={"model": "claude-sonnet-4"},
+            )
+            assert sw.status_code == 200, sw.text
+            u_after = sw.json()["user"]
+            assert u_after["globalDefaultLlm"]["model"] == "claude-sonnet-4"
+            assert u_after["globalDefaultLlm"]["isActive"] is True
+            assert next(
+                m for m in u_after["globalDefaultLlms"] if m["model"] == "claude-sonnet-4"
+            )["isActive"] is True
+
+            # 5. 未被站长勾选展示的模型应被拒绝
+            bad = await client.post(
+                "/api/auth/llm-models/use-global",
+                headers=user_headers,
+                json={"model": "gemini-2.5-pro"},
+            )
+            assert bad.status_code == 400
+    finally:
+        s.llm_base_url = orig_base
+        s.llm_api_key = orig_key
+        s.llm_model = orig_model
+        s.llm_models = orig_models
+        if had_env and orig_env_text is not None:
+            env_path.write_text(orig_env_text, encoding="utf-8")
+        elif not had_env and env_path.is_file():
+            env_path.unlink()

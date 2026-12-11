@@ -246,5 +246,77 @@ void main() {
       expect(find.byKey(const Key('mobile_drawer_model_hub')), findsOneWidget);
       expect(find.text('模型与语音接口'), findsOneWidget);
     });
+
+    testWidgets('站长全局配置多个展示模型时，模型抽屉永久展示全部全局模型并支持一键切换',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final auth = container.read(authControllerProvider.notifier);
+      auth.enterAsGuest();
+      final cur = container.read(authControllerProvider).user!;
+      auth.setUserForTest(
+        cur.copyWith(
+          globalDefaultLlm: const GlobalDefaultLlmInfo(
+            model: 'deepseek-v4-flash',
+            isDefault: true,
+            isActive: true,
+          ),
+          globalDefaultLlms: const [
+            GlobalDefaultLlmInfo(
+              id: '__global_default__',
+              model: 'deepseek-v4-flash',
+              isDefault: true,
+              isActive: true,
+            ),
+            GlobalDefaultLlmInfo(
+              id: '__global_default__::claude-sonnet-4',
+              model: 'claude-sonnet-4',
+              isDefault: false,
+              isActive: false,
+            ),
+          ],
+        ),
+      );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+            home: const ModelHubScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('global_default_llm_card')), findsOneWidget);
+      expect(
+        find.byKey(const Key('global_default_llm_card_claude-sonnet-4')),
+        findsOneWidget,
+      );
+      expect(find.text('deepseek-v4-flash'), findsOneWidget);
+      expect(find.text('claude-sonnet-4'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('use_global_default_llm_btn_claude-sonnet-4')),
+      );
+      await tester.pumpAndSettle();
+
+      final updated = container.read(authControllerProvider).user!;
+      expect(updated.globalDefaultLlm.model, 'claude-sonnet-4');
+      expect(updated.globalDefaultLlm.isActive, isTrue);
+      expect(
+        updated.effectiveGlobalDefaultLlms
+            .firstWhere((m) => m.model == 'claude-sonnet-4')
+            .isActive,
+        isTrue,
+      );
+    });
   });
 }

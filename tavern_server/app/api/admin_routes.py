@@ -8,7 +8,11 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
-from ..core.config import get_settings
+from ..core.config import (
+    get_global_llm_models_list,
+    get_settings,
+    normalize_global_llm_models,
+)
 from ..core.database import get_db
 from ..core.security import hash_password, require_admin_user
 from ..engine.card_parser import (
@@ -110,7 +114,14 @@ class AdminSystemLlmRequest(BaseModel):
     llmBaseUrl: str
     llmApiKey: str = ""
     llmModel: str
+    llmModels: Optional[List[str]] = None
     clearApiKey: bool = False
+
+
+class AdminQueryUpstreamModelsRequest(BaseModel):
+    baseUrl: str = ""
+    apiKey: str = ""
+    modelId: str = ""
 
 
 # ───────────────────────── 1. 概览统计看板 ─────────────────────────
@@ -901,9 +912,21 @@ def admin_get_system_llm(_: User = Depends(require_admin_user)):
     return {
         "llmBaseUrl": s.llm_base_url,
         "llmModel": s.llm_model,
+        "llmModels": get_global_llm_models_list(s),
         "hasApiKey": bool(s.llm_api_key.strip()),
         "maskedApiKey": masked,
     }
+
+
+@router.post("/system-llm/query")
+async def admin_query_system_llm_models(
+    req: AdminQueryUpstreamModelsRequest,
+    _: User = Depends(require_admin_user),
+):
+    s = get_settings()
+    raw_url = req.baseUrl.strip() or (s.llm_base_url or "").strip()
+    api_key = req.apiKey.strip() or (s.llm_api_key or "").strip()
+    return await query_upstream_models(raw_url, api_key)
 
 
 @router.put("/system-llm")
@@ -914,6 +937,12 @@ def admin_update_system_llm(
     s = get_settings()
     s.llm_base_url = req.llmBaseUrl.strip() or s.llm_base_url
     s.llm_model = req.llmModel.strip() or s.llm_model
+    if req.llmModels is not None:
+        normalized_models = normalize_global_llm_models(req.llmModels, s.llm_model)
+        s.llm_models = ",".join(normalized_models)
+    else:
+        normalized_models = get_global_llm_models_list(s)
+        s.llm_models = ",".join(normalized_models)
     if req.clearApiKey:
         s.llm_api_key = ""
     elif req.llmApiKey.strip():
@@ -929,6 +958,7 @@ def admin_update_system_llm(
         "LLM_BASE_URL": s.llm_base_url,
         "LLM_API_KEY": s.llm_api_key,
         "LLM_MODEL": s.llm_model,
+        "LLM_MODELS": s.llm_models,
     }
     written_keys = set()
     new_lines: List[str] = []
@@ -974,12 +1004,6 @@ class AdminCreateVoucherRequest(BaseModel):
 
 class AdminToggleVoucherRequest(BaseModel):
     isActive: bool
-
-
-class AdminQueryUpstreamModelsRequest(BaseModel):
-    baseUrl: str = ""
-    apiKey: str = ""
-    modelId: str = ""
 
 
 class AdminUpsertOfficialModelRequest(BaseModel):
