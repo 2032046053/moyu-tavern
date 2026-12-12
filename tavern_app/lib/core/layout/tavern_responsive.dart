@@ -17,8 +17,42 @@ import '../../shared/widgets/theme_ambient_effects.dart';
 /// - 宽度 >= 960（desktop）：iPad / 安卓平板横屏与电脑桌面端剧场版（960~1179 为紧凑横屏平板模式，自动折叠左翼轨防挤压；>= 1180 完整展开；>= 1320 超宽三栏常驻）
 const double kTabletTavernBreakpoint = 600.0;
 const double kDesktopTavernBreakpoint = 960.0;
+const double kDesktopTier1024 = 1024.0;
 const double kCompactDesktopBreakpoint = 1180.0;
+const double kDesktopTier1280 = 1280.0;
 const double kUltraWideDesktopBreakpoint = 1320.0;
+const double kDesktopTier1440 = 1440.0;
+const double kDesktopTier1920 = 1920.0;
+
+/// 四档桌面端渐进最大工作台宽度（1024 / 1280 / 1440 / 1920+）
+double desktopProgressiveMaxWidth(double viewportWidth, {double requested = 1160}) {
+  if (viewportWidth < kDesktopTier1280) {
+    return math.min(requested, math.max(820.0, viewportWidth - 32.0));
+  }
+  if (viewportWidth < kDesktopTier1440) {
+    return math.min(math.max(requested, 1180.0), 1240.0);
+  }
+  if (viewportWidth < kDesktopTier1920) {
+    return math.min(math.max(requested, 1280.0), 1360.0);
+  }
+  return math.min(math.max(requested, 1440.0), 1560.0);
+}
+
+/// 四档桌面端外边距令牌
+double desktopOuterMargin(double viewportWidth) {
+  if (viewportWidth < kDesktopTier1280) return 16.0;
+  if (viewportWidth < kDesktopTier1440) return 20.0;
+  if (viewportWidth < kDesktopTier1920) return 24.0;
+  return 28.0;
+}
+
+/// 四档桌面端粒子密度预算（1024/1280/1440/1920+ -> 0/6/10/16）
+int desktopParticleBudget(double viewportWidth) {
+  if (viewportWidth < kDesktopTier1024) return 0;
+  if (viewportWidth < kDesktopTier1280) return 6;
+  if (viewportWidth < kDesktopTier1440) return 10;
+  return 16;
+}
 
 enum TavernLayoutClass { phone, tablet, desktop }
 
@@ -842,15 +876,20 @@ class DesktopPageStageWrapper extends ConsumerWidget {
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
     final desktopPrefs = ref.watch(desktopWorkspacePrefsProvider);
-    // Windows 原生桌面端彻底放开窄工作台束缚，扩展至最高 1480px 宽幅大屏工作室
+    final viewportWidth = MediaQuery.sizeOf(context).width;
+    // 按 1024 / 1280 / 1440 / 1920+ 四档断点渐进放大工作台，避免小桌面过密、超大屏过窄
     final effectiveMaxWidth = isWindowsDesktopApp
-        ? (maxWidth >= 900 ? math.max(maxWidth, 1480.0) : maxWidth)
+        ? (maxWidth >= 900
+            ? desktopProgressiveMaxWidth(viewportWidth, requested: maxWidth)
+            : maxWidth)
         : maxWidth;
+    final baseParticleBudget = desktopParticleBudget(viewportWidth);
     final stardustDensity = switch (desktopPrefs.fxProfile) {
-      DesktopFxProfile.cinematic => 24,
-      DesktopFxProfile.balanced => 12,
+      DesktopFxProfile.cinematic => baseParticleBudget,
+      DesktopFxProfile.balanced => (baseParticleBudget * 0.65).round(),
       DesktopFxProfile.calm => 0,
     };
+    final outerMargin = desktopOuterMargin(viewportWidth);
 
     return Stack(
       fit: StackFit.expand,
@@ -895,39 +934,40 @@ class DesktopPageStageWrapper extends ConsumerWidget {
             secondaryColor: tokens.secondaryAccent,
             isDark: tokens.isDark,
             density: stardustDensity,
-          ),
-        if (prefs.preset.ambientEffect != ThemeAmbientEffectType.none &&
-            prefs.effectLevel != AmbientEffectLevel.minimal)
+          )
+        else if (prefs.preset.ambientEffect != ThemeAmbientEffectType.none &&
+            prefs.effectLevel != AmbientEffectLevel.minimal &&
+            baseParticleBudget > 0)
           ThemeAmbientOverlay(
             effectType: prefs.preset.ambientEffect,
             primaryColor: tokens.accent,
             secondaryColor: tokens.secondaryAccent,
-            particleCount: 16,
+            particleCount: baseParticleBudget,
             isDark: tokens.isDark,
             level: prefs.effectLevel,
           ),
         SafeArea(
-          child: Center(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                isCompactDesktopLayout(context)
-                    ? 14
-                    : (isWindowsDesktopApp ? 18 : 26),
-                isCompactDesktopLayout(context)
-                    ? 12
-                    : (isWindowsDesktopApp ? 12 : 16),
-                isCompactDesktopLayout(context)
-                    ? 14
-                    : (isWindowsDesktopApp ? 18 : 26),
-                isCompactDesktopLayout(context)
-                    ? 12
-                    : (isWindowsDesktopApp ? 14 : 18),
-              ),
-              child: ConstrainedBox(
-                key: stageKey ?? const Key('desktop_stage_container'),
-                constraints: BoxConstraints(maxWidth: effectiveMaxWidth),
-                child: GlassSurface(
-                  blur: (prefs.glassBlur + 4).clamp(12.0, 22.0),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final safeMaxW = constraints.maxWidth.isFinite
+                  ? math.min(
+                      effectiveMaxWidth,
+                      math.max(320.0, constraints.maxWidth - outerMargin * 2),
+                    )
+                  : effectiveMaxWidth;
+              return Center(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    outerMargin,
+                    isCompactDesktopLayout(context) ? 12 : 14,
+                    outerMargin,
+                    isCompactDesktopLayout(context) ? 12 : 16,
+                  ),
+                  child: ConstrainedBox(
+                    key: stageKey ?? const Key('desktop_stage_container'),
+                    constraints: BoxConstraints(maxWidth: safeMaxW),
+                    child: GlassSurface(
+                      blur: (prefs.glassBlur).clamp(12.0, 16.0),
                   color: tokens.surfaceElevated.withOpacityCompat(
                     tokens.isDark
                         ? (isWindowsDesktopApp ? 0.76 : 0.82)
@@ -996,6 +1036,8 @@ class DesktopPageStageWrapper extends ConsumerWidget {
                 ),
               ),
             ),
+          );
+            },
           ),
         ),
       ],

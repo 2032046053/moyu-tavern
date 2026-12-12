@@ -7,8 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../theme/tavern_theme.dart';
 import 'desktop_window_helper.dart';
 
-/// Windows 原生桌面端无边框自定义顶栏高度（纤薄精致 38px，自然融入主题氛围）
-const double kDesktopCustomTitleBarHeight = 38.0;
+/// Windows 原生桌面端无边框自定义顶栏高度（统一 40px 精致黄金比例，自然融入主题氛围）
+const double kDesktopCustomTitleBarHeight = 40.0;
 
 /// Windows 原生桌面端全局无边框沉浸窗口外壳：
 /// - 仅在 Windows 原生桌面客户端（`isWindowsDesktopApp`）启用；Web / iPad / Android 端零开销直通 `child`
@@ -759,15 +759,15 @@ class _TitleBarIconBtnState extends State<_TitleBarIconBtn> {
           child: Padding(
             padding: EdgeInsets.symmetric(
               horizontal: widget.isDanger ? 3 : 2,
-              vertical: 4,
+              vertical: 3,
             ),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 130),
-              width: widget.isDanger ? 38 : 34,
-              height: kDesktopCustomTitleBarHeight - 8,
+              width: widget.isDanger ? 42 : 36,
+              height: kDesktopCustomTitleBarHeight - 6,
               decoration: BoxDecoration(
                 color: bg,
-                borderRadius: BorderRadius.circular(7),
+                borderRadius: BorderRadius.circular(8),
               ),
               alignment: Alignment.center,
               child: CustomPaint(

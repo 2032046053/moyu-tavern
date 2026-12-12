@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -222,15 +223,26 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
         : (_manualInspectorOpen ?? isUltraWideTavernDesktop(context));
 
     final stagePad = isCompactDesktop ? 10.0 : 14.0;
-    final minWingWidth = isCompactDesktop ? 236.0 : 260.0;
-    final defaultWingWidth = _cinemaFocusMode
-        ? (screenW * 0.37).clamp(320.0, 520.0)
+    const double minCentralWidth = 560.0;
+    final double inspectorWidth = showInspector ? 330.0 : 0.0;
+    final double availableForWingAndCenter =
+        screenW - stagePad * 2 - inspectorWidth - 16.0;
+    final double minWingWidth =
+        (screenW * 0.22).clamp(220.0, isCompactDesktop ? 248.0 : 272.0);
+    final double defaultWingWidth = _cinemaFocusMode
+        ? (screenW * 0.34).clamp(300.0, 480.0)
         : (isCompactDesktop
-            ? (screenW * 0.255).clamp(236.0, 296.0)
-            : (screenW * 0.265).clamp(276.0, 368.0));
-    final maxAllowedWingWidth = (screenW * 0.44).clamp(320.0, 580.0);
-    final portraitWingWidth = (_customPortraitWingWidth ?? defaultWingWidth)
+            ? (screenW * 0.25).clamp(220.0, 288.0)
+            : (screenW * 0.265).clamp(268.0, 360.0));
+    final double maxAllowedWingWidth = (_cinemaFocusMode
+            ? (screenW * 0.36).clamp(320.0, 520.0)
+            : (screenW * 0.32).clamp(280.0, 440.0))
+        .clamp(minWingWidth, math.max(minWingWidth, availableForWingAndCenter - minCentralWidth));
+    final double portraitWingWidth = (_customPortraitWingWidth ?? defaultWingWidth)
         .clamp(minWingWidth, maxAllowedWingWidth);
+    // 若扣除侧栏后中枢阅读宽度不足 560px，自动收起左翼立绘防挤压
+    final bool effectiveShowPortraitWing = _showPortraitWing &&
+        (availableForWingAndCenter - portraitWingWidth) >= minCentralWidth;
 
     // 桌面端大背景智能解析优先级（实现 1+3 双比例一键自动联动）：
     // 1. 当前角色专属手动设置的剧场背景（若选的是官方竖版动态立绘，自动切换为 16:9 横版大背景）
@@ -402,8 +414,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // 左翼：角色正常 9:16 竖版动态立绘专属舞台（支持可拖拽自由调宽 + 0 气泡遮挡！）
-                        if (_showPortraitWing) ...[
+                        // 左翼：角色正常 9:16 竖版动态立绘专属舞台（支持可拖拽自由调宽，且中枢宽度不足 560px 时自动收起防挤压）
+                        if (effectiveShowPortraitWing) ...[
                           AnimatedContainer(
                             duration: _customPortraitWingWidth != null
                                 ? Duration.zero
@@ -485,14 +497,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                           ),
                         ],
 
-                        // 中枢：黄金阅读宽度水晶清透剧场主舞台（Windows 桌面端放开至 900~960px 宽幅剧场流）
+                        // 中枢：黄金阅读宽度（maxWidth 820px）水晶清透剧场主舞台，与底部输入栏严格共轴
                         Expanded(
                           child: Center(
                             child: ConstrainedBox(
                               constraints: BoxConstraints(
-                                maxWidth: isWindowsDesktopApp
-                                    ? (_cinemaFocusMode ? 960 : 900)
-                                    : (_cinemaFocusMode ? 840 : 780),
+                                maxWidth: _cinemaFocusMode ? 860 : 820,
                               ),
                               child: DesktopPrismaticRim(
                                 primaryColor: activeChar.accentColor,

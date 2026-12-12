@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -75,8 +76,11 @@ Future<void> showDesktopCommandPalette({
   required Color borderColor,
   required bool isDark,
   String hintText = '搜索角色、世界书或执行桌面指令…',
-}) {
-  return showGeneralDialog<void>(
+}) async {
+  // 打开前记录原焦点，关闭后自动归还（避免键盘焦点丢失）
+  final FocusNode? previousFocus = FocusManager.instance.primaryFocus;
+  try {
+    await showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
     barrierLabel: '关闭星穹命令面板',
@@ -90,7 +94,7 @@ Future<void> showDesktopCommandPalette({
       return SafeArea(
         child: Center(
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
             child: _DesktopCommandPaletteDialog(
               entries: entries,
               accentColor: accentColor,
@@ -126,6 +130,15 @@ Future<void> showDesktopCommandPalette({
       );
     },
   );
+  } finally {
+    if (previousFocus != null && previousFocus.canRequestFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (previousFocus.canRequestFocus) {
+          previousFocus.requestFocus();
+        }
+      });
+    }
+  }
 }
 
 /// 内部星穹命令面板主体对话框组件
@@ -172,8 +185,8 @@ class _DesktopCommandPaletteDialogState
   /// 缓存的过滤后结果列表
   late List<DesktopPaletteEntry> _filteredEntries;
 
-  /// 预估单行高度，用于键盘上下移动时自动滚动可见区域
-  static const double _itemExtent = 62.0;
+  /// 统一固定单行高度（64px），保证键盘上下移动滚动零错位
+  static const double _itemExtent = 64.0;
 
   @override
   void initState() {
@@ -427,10 +440,15 @@ class _DesktopCommandPaletteDialogState
       alpha: widget.isDark ? 0.84 : 0.90,
     );
 
+    final Size viewport = MediaQuery.sizeOf(context);
+    final double dialogMaxW =
+        viewport.width < 1024 ? math.max(320.0, viewport.width - 32.0) : 720.0;
+    final double dialogMaxH = math.min(640.0, math.max(360.0, viewport.height - 64.0));
+
     return ConstrainedBox(
-      constraints: const BoxConstraints(
-        maxWidth: 680,
-        maxHeight: 540,
+      constraints: BoxConstraints(
+        maxWidth: dialogMaxW,
+        maxHeight: dialogMaxH,
       ),
       child: Material(
         key: const Key('desktop_command_palette_dialog'),

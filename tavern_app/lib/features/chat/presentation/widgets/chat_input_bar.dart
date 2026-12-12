@@ -352,25 +352,30 @@ class _ChatInputBarState extends State<ChatInputBar> {
                 secondChild: const SizedBox.shrink(),
               ),
 
-            // 主悬浮胶囊栏（语音按钮、输入框、发送按钮严格水平居中对齐，左右对称留白）
+            // 主悬浮胶囊栏（语音按钮、输入框、发送按钮严格水平居中对齐，桌面端 42px 舒适热区）
             GlassSurface(
               blur: widget.blur,
               color: tokens.surfaceElevated,
-              borderRadius: BorderRadius.circular(26),
-              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+              borderRadius: BorderRadius.circular(28),
+              padding: EdgeInsets.fromLTRB(
+                10,
+                _isDesktopOrWeb ? 7 : 6,
+                10,
+                _isDesktopOrWeb ? 7 : 6,
+              ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  // 左侧：语音 / 键盘模式切换按钮（固定 38x38 与右侧发送按钮等高居中）
+                  // 左侧：语音 / 键盘模式切换按钮（桌面端 42x42 / 移动端 38x38 与右侧发送按钮等高居中）
                   SizedBox(
-                    width: 38,
-                    height: 38,
+                    width: _isDesktopOrWeb ? 42 : 38,
+                    height: _isDesktopOrWeb ? 42 : 38,
                     child: IconButton(
                       key: const Key('toggle_voice_input_mode'),
                       padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 38,
-                        height: 38,
+                      constraints: BoxConstraints.tightFor(
+                        width: _isDesktopOrWeb ? 42 : 38,
+                        height: _isDesktopOrWeb ? 42 : 38,
                       ),
                       icon: Icon(
                         _isVoiceMode
@@ -516,28 +521,32 @@ class _ChatInputBarState extends State<ChatInputBar> {
                     const SizedBox(width: 4),
                   ],
 
-                  // 发送 / 停止按钮（固定 38x38 与左侧语音按钮水平居中对齐，右侧留出 10px 舒适边距）
+                  // 发送 / 停止按钮（桌面端 42x42 / 移动端 38x38 与左侧语音按钮水平居中对齐）
                   if (!_isVoiceMode || widget.isGenerating)
-                    GestureDetector(
-                      onTap:
-                          widget.isGenerating ? widget.onStop : _handleSubmit,
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        width: 38,
-                        height: 38,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: widget.isGenerating
-                              ? Colors.redAccent.withOpacityCompat(0.88)
-                              : widget.accentColor,
-                        ),
-                        alignment: Alignment.center,
-                        child: Icon(
-                          widget.isGenerating
-                              ? Icons.stop_rounded
-                              : Icons.arrow_upward_rounded,
-                          color: Colors.white,
-                          size: 20,
+                    Tooltip(
+                      message: widget.isGenerating ? '生成中，点击停止' : '发送消息 (Enter)',
+                      child: GestureDetector(
+                        onTap: widget.isGenerating
+                            ? widget.onStop
+                            : _handleSubmit,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          width: _isDesktopOrWeb ? 42 : 38,
+                          height: _isDesktopOrWeb ? 42 : 38,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: widget.isGenerating
+                                ? Colors.redAccent.withOpacityCompat(0.88)
+                                : widget.accentColor,
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            widget.isGenerating
+                                ? Icons.stop_rounded
+                                : Icons.arrow_upward_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
                         ),
                       ),
                     ),

@@ -22,7 +22,7 @@ class DesktopTiltSpotlightCard extends StatefulWidget {
     this.isDark = true,
     this.enabled = true,
     this.focused = false,
-    this.maxTilt = 0.042,
+    this.maxTilt = 0.022,
     this.onTap,
     this.onHoverChanged,
   });
@@ -77,8 +77,8 @@ class _DesktopTiltSpotlightCardState extends State<DesktopTiltSpotlightCard>
   /// 鼠标是否正悬停在卡片上方
   bool _isHovered = false;
 
-  /// 当前鼠标相对卡片左上角的局部坐标
-  Offset _localPointer = Offset.zero;
+  /// 当前鼠标相对卡片左上角的局部坐标（用 ValueNotifier 驱动局部重绘，告别整卡 setState）
+  final ValueNotifier<Offset> _pointerNotifier = ValueNotifier<Offset>(Offset.zero);
 
   /// 卡片最近一次渲染尺寸
   Size _cardSize = Size.zero;
@@ -117,6 +117,7 @@ class _DesktopTiltSpotlightCardState extends State<DesktopTiltSpotlightCard>
   @override
   void dispose() {
     _hoverController.dispose();
+    _pointerNotifier.dispose();
     super.dispose();
   }
 
@@ -133,35 +134,29 @@ class _DesktopTiltSpotlightCardState extends State<DesktopTiltSpotlightCard>
   /// 处理鼠标进入区域
   void _handlePointerEnter(PointerEvent event) {
     if (!widget.enabled) return;
-    setState(() {
-      _isHovered = true;
-      _localPointer = event.localPosition;
-      _updateTiltFromPosition(event.localPosition);
-    });
+    _isHovered = true;
+    _updateTiltFromPosition(event.localPosition);
+    _pointerNotifier.value = event.localPosition;
     _hoverController.forward();
     widget.onHoverChanged?.call(true);
   }
 
-  /// 处理鼠标在卡片内移动
+  /// 处理鼠标在卡片内移动（仅更新局部指针通知器，零整卡 setState）
   void _handlePointerHover(PointerEvent event) {
     if (!widget.enabled) return;
-    setState(() {
-      _localPointer = event.localPosition;
-      _updateTiltFromPosition(event.localPosition);
-    });
+    _updateTiltFromPosition(event.localPosition);
+    _pointerNotifier.value = event.localPosition;
   }
 
   /// 处理鼠标离开区域，记录当前角度并执行弹性回正
   void _handlePointerExit() {
     if (!_isHovered) return;
     final Offset current = _resolveCurrentTilt();
-    setState(() {
-      _isHovered = false;
-      _releaseStartTiltX = current.dx;
-      _releaseStartTiltY = current.dy;
-      _targetTiltX = 0.0;
-      _targetTiltY = 0.0;
-    });
+    _isHovered = false;
+    _releaseStartTiltX = current.dx;
+    _releaseStartTiltY = current.dy;
+    _targetTiltX = 0.0;
+    _targetTiltY = 0.0;
     _hoverController.reverse(from: 1.0);
     widget.onHoverChanged?.call(false);
   }
@@ -184,8 +179,15 @@ class _DesktopTiltSpotlightCardState extends State<DesktopTiltSpotlightCard>
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         return AnimatedBuilder(
-          animation: _easeAnimation,
-          builder: (BuildContext context, Widget? child) {
+          animation: Listenable.merge(<Listenable>[
+            _easeAnimation,
+            _pointerNotifier,
+          ]),
+          child: widget.child,
+          builder: (BuildContext context, Widget? cachedChild) {
+            final Offset localPointer = _pointerNotifier.value;
+            final bool activeNow =
+                widget.enabled && (_isHovered || widget.focused);
             final double hoverProgress =
                 widget.enabled ? _easeAnimation.value.clamp(0.0, 1.0) : 0.0;
             final double activeStrength = widget.focused
@@ -194,9 +196,9 @@ class _DesktopTiltSpotlightCardState extends State<DesktopTiltSpotlightCard>
 
             final Offset tilt =
                 widget.enabled ? _resolveCurrentTilt() : Offset.zero;
-            final double liftY = -3.0 * hoverProgress;
+            final double liftY = -2.5 * hoverProgress;
 
-            // 构造 3D 透视变换矩阵（中心对齐，包含轻微 Z 轴景深与微幅上浮）
+            // 构造克制的 3D 透视变换矩阵（中心对齐，轻微景深与上浮）
             final Matrix4 transform = Matrix4.identity()
               ..setEntry(3, 2, 0.0011)
               ..translateByDouble(0.0, liftY, 0.0, 1.0)
@@ -204,12 +206,9 @@ class _DesktopTiltSpotlightCardState extends State<DesktopTiltSpotlightCard>
               ..rotateY(tilt.dy);
 
             final double glowAlphaPrimary = widget.isDark
-                ? (0.24 * activeStrength)
-                : (0.16 * activeStrength);
-            final double glowAlphaSecondary = widget.isDark
-                ? (0.16 * activeStrength)
-                : (0.10 * activeStrength);
-            final double baseShadowAlpha = widget.isDark ? 0.36 : 0.08;
+                ? (0.20 * activeStrength)
+                : (0.12 * activeStrength);
+            final double baseShadowAlpha = widget.isDark ? 0.34 : 0.07;
 
             return Transform(
               transform: transform,
@@ -226,37 +225,26 @@ class _DesktopTiltSpotlightCardState extends State<DesktopTiltSpotlightCard>
                   onTap: widget.enabled ? widget.onTap : null,
                   child: _SizeReporter(
                     onSizeChanged: (Size size) => _cardSize = size,
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
+                    child: DecoratedBox(
                       decoration: BoxDecoration(
                         color: widget.surfaceColor,
                         borderRadius: radius,
                         boxShadow: <BoxShadow>[
-                          // 基础环境深度投影
+                          // 精致单层主投影（悬停时自然过渡为主色柔光，降低 GPU 模糊开销）
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: baseShadowAlpha),
+                            color: activeStrength > 0.05
+                                ? Color.lerp(
+                                    Colors.black
+                                        .withValues(alpha: baseShadowAlpha),
+                                    widget.accentColor
+                                        .withValues(alpha: glowAlphaPrimary),
+                                    activeStrength * 0.65,
+                                  )!
+                                : Colors.black
+                                    .withValues(alpha: baseShadowAlpha),
                             blurRadius: 18 + (8 * hoverProgress),
-                            offset: Offset(0, 8 + (4 * hoverProgress)),
+                            offset: Offset(0, 8 + (3 * hoverProgress)),
                           ),
-                          // 悬停或聚焦时的第一层主色调霓虹投影
-                          if (activeStrength > 0.01)
-                            BoxShadow(
-                              color: widget.accentColor
-                                  .withValues(alpha: glowAlphaPrimary),
-                              blurRadius: 22 * activeStrength,
-                              spreadRadius: 0.5 * activeStrength,
-                              offset: const Offset(-3, 4),
-                            ),
-                          // 悬停或聚焦时的第二层次色调霓虹投影
-                          if (activeStrength > 0.01)
-                            BoxShadow(
-                              color: widget.secondaryColor
-                                  .withValues(alpha: glowAlphaSecondary),
-                              blurRadius: 30 * activeStrength,
-                              spreadRadius: 1.0 * activeStrength,
-                              offset: const Offset(4, 6),
-                            ),
                         ],
                       ),
                       child: ClipRRect(
@@ -264,8 +252,8 @@ class _DesktopTiltSpotlightCardState extends State<DesktopTiltSpotlightCard>
                         child: Stack(
                           fit: StackFit.passthrough,
                           children: <Widget>[
-                            // 卡片主体内容
-                            widget.child,
+                            // 卡片主体内容（由 AnimatedBuilder.child 缓存，鼠标移动零重建）
+                            if (cachedChild != null) cachedChild,
 
                             // 内部前景光标追光光晕层（完全忽略指针事件）
                             if (widget.enabled && hoverProgress > 0.005)
@@ -274,7 +262,7 @@ class _DesktopTiltSpotlightCardState extends State<DesktopTiltSpotlightCard>
                                   child: RepaintBoundary(
                                     child: CustomPaint(
                                       painter: _CardSpotlightPainter(
-                                        pointer: _localPointer,
+                                        pointer: localPointer,
                                         accentColor: widget.accentColor,
                                         secondaryColor: widget.secondaryColor,
                                         intensity: hoverProgress,
@@ -295,9 +283,9 @@ class _DesktopTiltSpotlightCardState extends State<DesktopTiltSpotlightCard>
                                       baseBorderColor: widget.borderColor,
                                       accentColor: widget.accentColor,
                                       secondaryColor: widget.secondaryColor,
-                                      pointer: _localPointer,
+                                      pointer: localPointer,
                                       activeStrength:
-                                          isActive ? activeStrength : 0.0,
+                                          activeNow ? activeStrength : 0.0,
                                       isHovered: _isHovered && widget.enabled,
                                     ),
                                   ),
@@ -797,9 +785,16 @@ class _DesktopAmbientStardustStageState
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.enabled || _particles.isEmpty) {
+    final double vw = MediaQuery.sizeOf(context).width;
+    final int maxCap = vw < 1024
+        ? 0
+        : (vw < 1280 ? 6 : (vw < 1440 ? 10 : 16));
+    if (!widget.enabled || _particles.isEmpty || maxCap == 0) {
       return const SizedBox.shrink();
     }
+    final List<_StardustParticle> visibleParticles = _particles.length > maxCap
+        ? _particles.sublist(0, maxCap)
+        : _particles;
 
     final Offset clampedParallax = Offset(
       widget.parallax.dx.clamp(-1.0, 1.0),
@@ -819,7 +814,7 @@ class _DesktopAmbientStardustStageState
                 return CustomPaint(
                   size: Size.infinite,
                   painter: _StardustStagePainter(
-                    particles: _particles,
+                    particles: visibleParticles,
                     timeProgress: _ambientController.value,
                     parallax: smoothParallax,
                     primaryColor: widget.primaryColor,

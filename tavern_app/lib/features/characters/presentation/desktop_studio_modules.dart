@@ -124,9 +124,10 @@ class DesktopStudioHeroStage extends StatelessWidget {
         ? featured.desktopWideBackdropMeta
         : null;
 
+    final isCompactHero = MediaQuery.sizeOf(context).width < 1180;
     return Container(
       key: const Key('desktop_studio_hero_stage'),
-      height: 172,
+      height: isCompactHero ? 196 : 224,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
@@ -160,18 +161,18 @@ class DesktopStudioHeroStage extends StatelessWidget {
             maxDecodeWidth: 1920,
             alignment: const Alignment(0.15, -0.22),
           ),
-          // 2. 电影级非对称暗角渐变（右侧清晰透出高清立绘与光效）
+          // 2. 电影级非对称暗角渐变（左侧 70% 护字渐变确保高对比度，右侧清晰透出高清立绘与光效）
           DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.centerLeft,
                 end: Alignment.centerRight,
-                stops: const [0.0, 0.52, 0.82, 1.0],
+                stops: const [0.0, 0.45, 0.72, 1.0],
                 colors: [
-                  const Color(0xFF0A0D1C).withValues(alpha: 0.92),
-                  const Color(0xFF12162B).withValues(alpha: 0.72),
-                  featured.accentColor.withValues(alpha: 0.18),
-                  const Color(0xFF0A0D1C).withValues(alpha: 0.46),
+                  const Color(0xFF0A0D1C).withValues(alpha: 0.94),
+                  const Color(0xFF12162B).withValues(alpha: 0.78),
+                  featured.accentColor.withValues(alpha: 0.20),
+                  const Color(0xFF0A0D1C).withValues(alpha: 0.42),
                 ],
               ),
             ),
@@ -741,12 +742,28 @@ class DesktopStudioFilterConsole extends StatelessWidget {
                   ),
                 ),
 
-                // 右侧：轻量幽灵工具组（排序 + 一体化视图切换槽 + 档案开关 + 静谧计数）
+                // 右侧：轻量幽灵工具组（一键清筛 + 排序 + 一体化视图切换槽 + 档案开关 + 静谧计数）
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
+                    if (onlyPinned ||
+                        mediaFilter != DesktopMediaFilter.all ||
+                        selectedTag != '全部')
+                      _MiniToolChip(
+                        key: const Key('desktop_clear_filters_btn'),
+                        icon: Icons.filter_alt_off_rounded,
+                        label: '清除筛选',
+                        highlighted: true,
+                        tokens: tokens,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          onSelectPinnedOnly(false);
+                          onSelectMediaFilter(DesktopMediaFilter.all);
+                          onSelectTag('全部');
+                        },
+                      ),
                     _MiniToolChip(
                       key: const Key('desktop_sort_mode_btn'),
                       icon: Icons.sort_rounded,
