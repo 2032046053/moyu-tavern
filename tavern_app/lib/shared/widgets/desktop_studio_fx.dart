@@ -174,7 +174,6 @@ class _DesktopTiltSpotlightCardState extends State<DesktopTiltSpotlightCard>
   @override
   Widget build(BuildContext context) {
     final BorderRadius radius = BorderRadius.circular(widget.borderRadius);
-    final bool isActive = widget.enabled && (_isHovered || widget.focused);
 
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
