@@ -165,6 +165,9 @@ bool Win32Window::Show() {
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
                    SWP_FRAMECHANGED);
   SyncChildContentBounds();
+  if (child_content_ != nullptr) {
+    SetFocus(child_content_);
+  }
   NotifyWindowStateIfChanged(true);
   return shown;
 }
@@ -284,7 +287,25 @@ Win32Window::MessageHandler(HWND hwnd,
       return res;
     }
 
-    case WM_ACTIVATE:
+    case WM_ACTIVATE: {
+      // 保留 DefWindowProc 让 Windows TSF/IME 正常维护输入法激活状态，
+      // 仅在窗口激活（非 WA_INACTIVE）时将焦点转交给 FlutterView 子窗口。
+      const LRESULT res = DefWindowProc(hwnd, message, wparam, lparam);
+      if (LOWORD(wparam) != WA_INACTIVE && child_content_ != nullptr) {
+        SetFocus(child_content_);
+      }
+      return res;
+    }
+
+    case WM_SETFOCUS:
+      // 宿主窗口收到键盘焦点时立即转发给 FlutterView，确保中文输入法（TSF/IMM32）始终绑定到子视图
+      if (child_content_ != nullptr) {
+        SetFocus(child_content_);
+      }
+      return 0;
+
+    case WM_EXITSIZEMOVE:
+      // 拖动自定义无边框标题栏或缩放窗口结束后，立刻恢复 FlutterView 键盘焦点
       if (child_content_ != nullptr) {
         SetFocus(child_content_);
       }
@@ -378,6 +399,13 @@ LRESULT CALLBACK Win32Window::ChildHitTestSubclassProc(
     LPARAM const lparam) noexcept {
   auto* host =
       reinterpret_cast<Win32Window*>(GetPropW(window, kChildHostPropName));
+  if (host != nullptr &&
+      (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
+       message == WM_POINTERDOWN)) {
+    if (GetFocus() != window) {
+      SetFocus(window);
+    }
+  }
   if (host != nullptr && message == WM_NCHITTEST && host->window_handle_ &&
       !host->is_fullscreen_ && !IsZoomed(host->window_handle_)) {
     const POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
