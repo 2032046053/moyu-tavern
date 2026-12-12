@@ -23,12 +23,21 @@ void main() {
       final flutterWinCpp =
           File('windows/runner/flutter_window.cpp').readAsStringSync();
       final mainCpp = File('windows/runner/main.cpp').readAsStringSync();
+      final runnerCmake =
+          File('windows/runner/CMakeLists.txt').readAsStringSync();
 
       expect(win32Cpp, contains('WM_NCCALCSIZE'));
       expect(win32Cpp, contains('WM_NCACTIVATE'));
+      expect(
+        win32Cpp,
+        contains('DefWindowProc(hwnd, message, wparam, static_cast<LPARAM>(-1))'),
+      );
       expect(win32Cpp, contains('WM_NCPAINT'));
       expect(win32Cpp, contains('WM_ERASEBKGND'));
       expect(win32Cpp, contains('WM_NCHITTEST'));
+      expect(win32Cpp, contains('EnsureChildImeFocus'));
+      expect(win32Cpp, contains('ImmAssociateContextEx'));
+      expect(win32Cpp, contains('SetWindowSubclass'));
       expect(win32Cpp, contains('SWP_NOCOPYBITS'));
       expect(win32Cpp, contains('PostMessage(window_handle_, WM_NCLBUTTONDOWN'));
       expect(win32Cpp, contains('NotifyWindowStateIfChanged'));
@@ -38,6 +47,8 @@ void main() {
       expect(win32Cpp, contains('SetAlwaysOnTop'));
       expect(win32Cpp, contains('ToggleMaximize'));
       expect(mainCpp, contains('TerminateProcess'));
+      expect(runnerCmake, contains('imm32.lib'));
+      expect(runnerCmake, contains('comctl32.lib'));
 
       expect(flutterWinCpp, contains('"startDragging"'));
       expect(flutterWinCpp, contains('"minimize"'));
@@ -45,6 +56,7 @@ void main() {
       expect(flutterWinCpp, contains('"closeWindow"'));
       expect(flutterWinCpp, contains('"setAlwaysOnTop"'));
       expect(flutterWinCpp, contains('"getWindowState"'));
+      expect(flutterWinCpp, contains('"ensureImeFocus"'));
       expect(flutterWinCpp, contains('"windowStateChanged"'));
     });
 

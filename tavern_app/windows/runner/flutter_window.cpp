@@ -88,6 +88,9 @@ bool FlutterWindow::OnCreate() {
           state[flutter::EncodableValue("isAlwaysOnTop")] =
               flutter::EncodableValue(this->IsAlwaysOnTop());
           result->Success(flutter::EncodableValue(state));
+        } else if (method == "ensureImeFocus") {
+          result->Success(
+              flutter::EncodableValue(this->EnsureChildImeFocus(false)));
         } else {
           result->NotImplemented();
         }

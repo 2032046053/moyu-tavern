@@ -69,6 +69,10 @@ class Win32Window {
   bool SetAlwaysOnTop(bool on_top);
   bool IsAlwaysOnTop() const { return is_always_on_top_; }
 
+  // Ensure the hosted FlutterView holds Win32 keyboard focus and an active
+  // IMM32/TSF IME context (guards Chinese IMEs like Sogou & Microsoft Pinyin).
+  bool EnsureChildImeFocus(bool allow_non_foreground = false) noexcept;
+
   // Restore saved window bounds and maximized flag from registry if valid.
   void RestoreSavedPlacement();
 
@@ -113,7 +117,9 @@ class Win32Window {
       HWND const window,
       UINT const message,
       WPARAM const wparam,
-      LPARAM const lparam) noexcept;
+      LPARAM const lparam,
+      UINT_PTR const subclass_id,
+      DWORD_PTR const ref_data) noexcept;
 
   // Hit-test resize border around the frameless window.
   LRESULT HitTestResizeBorder(HWND hwnd, POINT screen_pt) const noexcept;
@@ -127,7 +133,7 @@ class Win32Window {
 
   // window handle for hosted content.
   HWND child_content_ = nullptr;
-  WNDPROC original_child_wndproc_ = nullptr;
+  bool child_subclassed_ = false;
 
   bool is_fullscreen_ = false;
   bool is_always_on_top_ = false;
@@ -136,8 +142,8 @@ class Win32Window {
   bool last_notified_maximized_ = false;
   bool last_notified_fullscreen_ = false;
   bool last_notified_always_on_top_ = false;
-  LONG saved_style_ = 0;
-  LONG saved_ex_style_ = 0;
+  LONG_PTR saved_style_ = 0;
+  LONG_PTR saved_ex_style_ = 0;
   WINDOWPLACEMENT saved_placement_{};
 
   void SaveCurrentPlacement();

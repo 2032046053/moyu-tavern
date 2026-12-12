@@ -158,6 +158,18 @@ Future<bool> setDesktopFullscreen(bool fullscreen) async {
   }
 }
 
+/// 通知 Windows 原生层核验 FlutterView 键盘焦点与 IMM32/TSF 输入法上下文（中文输入法兜底守护）
+Future<bool> ensureDesktopImeFocus() async {
+  if (!isWindowsDesktopApp) return false;
+  try {
+    final res =
+        await _desktopWindowChannel.invokeMethod<bool>('ensureImeFocus');
+    return res == true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// 测试期重置桌面窗口通道状态辅助方法
 void debugResetDesktopWindowState() {
   desktopFullscreenNotifier.value = false;
@@ -186,8 +198,10 @@ class DesktopShortcutScope extends StatefulWidget {
   State<DesktopShortcutScope> createState() => _DesktopShortcutScopeState();
 }
 
-class _DesktopShortcutScopeState extends State<DesktopShortcutScope> {
+class _DesktopShortcutScopeState extends State<DesktopShortcutScope>
+    with WidgetsBindingObserver {
   bool _registered = false;
+  FocusNode? _lastEditableFocusNode;
 
   @override
   void initState() {
@@ -195,6 +209,8 @@ class _DesktopShortcutScopeState extends State<DesktopShortcutScope> {
     if (isWindowsDesktopApp) {
       ensureDesktopWindowBridgeInitialized();
       HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+      FocusManager.instance.addListener(_handlePrimaryFocusChanged);
+      WidgetsBinding.instance.addObserver(this);
       _registered = true;
     }
   }
@@ -203,17 +219,47 @@ class _DesktopShortcutScopeState extends State<DesktopShortcutScope> {
   void dispose() {
     if (_registered) {
       HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
+      FocusManager.instance.removeListener(_handlePrimaryFocusChanged);
+      WidgetsBinding.instance.removeObserver(this);
     }
+    _lastEditableFocusNode = null;
     super.dispose();
   }
 
-  bool _isEditableFocused() {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        isWindowsDesktopApp &&
+        _isEditableFocused()) {
+      ensureDesktopImeFocus();
+    }
+  }
+
+  void _handlePrimaryFocusChanged() {
+    if (!isWindowsDesktopApp) return;
     final primary = FocusManager.instance.primaryFocus;
-    final ctx = primary?.context;
+    if (primary == null) {
+      _lastEditableFocusNode = null;
+      return;
+    }
+    if (_isEditableNode(primary)) {
+      if (!identical(primary, _lastEditableFocusNode)) {
+        _lastEditableFocusNode = primary;
+        ensureDesktopImeFocus();
+      }
+    } else {
+      _lastEditableFocusNode = null;
+    }
+  }
+
+  bool _isEditableNode(FocusNode? node) {
+    final ctx = node?.context;
     if (ctx == null) return false;
     return ctx.widget is EditableText ||
         ctx.findAncestorWidgetOfExactType<EditableText>() != null;
   }
+
+  bool _isEditableFocused() => _isEditableNode(FocusManager.instance.primaryFocus);
 
   bool _handleKeyEvent(KeyEvent event) {
     if (event is! KeyDownEvent) return false;

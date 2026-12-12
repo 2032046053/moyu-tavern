@@ -49,9 +49,10 @@ class _ChatInputBarState extends State<ChatInputBar> {
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (!isEnter) return KeyEventResult.ignored;
 
-    // Shift+Enter 换行；中文输入法正在选词（composing）时不拦截 Enter
+    // Shift+Enter 换行；中文输入法正在组字选词（非空 composing 区间）时不拦截 Enter
+    final composing = _controller.value.composing;
     if (HardwareKeyboard.instance.isShiftPressed ||
-        _controller.value.composing.isValid) {
+        (composing.isValid && !composing.isCollapsed)) {
       return KeyEventResult.ignored;
     }
 

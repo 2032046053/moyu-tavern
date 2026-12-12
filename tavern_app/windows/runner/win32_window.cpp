@@ -1,8 +1,10 @@
 #include "win32_window.h"
 
+#include <commctrl.h>
 #include <cstdint>
 #include <dwmapi.h>
 #include <flutter_windows.h>
+#include <imm.h>
 #include <windowsx.h>
 #ifdef IsMaximized
 #undef IsMaximized
@@ -25,8 +27,12 @@ namespace {
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
 
+#ifndef IACE_DEFAULT
+#define IACE_DEFAULT 0x0010
+#endif
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
-constexpr const wchar_t kChildHostPropName[] = L"MoyuTavernWin32Host";
+constexpr UINT_PTR kChildSubclassId = 0x4D54494Du;
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -165,9 +171,7 @@ bool Win32Window::Show() {
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
                    SWP_FRAMECHANGED);
   SyncChildContentBounds();
-  if (child_content_ != nullptr) {
-    SetFocus(child_content_);
-  }
+  EnsureChildImeFocus(true);
   NotifyWindowStateIfChanged(true);
   return shown;
 }
@@ -244,9 +248,13 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_NCACTIVATE: {
-      // 关键修复：阻止 DefWindowProc 在窗口激活/失焦或拖动时绘制经典浅蓝系统边框与旧红叉关闭按钮
+      // 关键修复（遵循 MSDN / Chromium / Electron 无边框标准）：
+      // 必须调用 DefWindowProc 并传入 lparam = -1：
+      // 1) lparam = -1 阻止系统重绘经典浅蓝边框与旧红叉按钮；
+      // 2) 完整保留 Windows 内部激活态更新与 TSF/IMM32（搜狗/微软拼音）激活通知链路，
+      //    彻底解决直接 return TRUE 吞掉 WM_NCACTIVATE 导致中文输入法弹不出、只能输入英文的问题。
       if (!is_fullscreen_ && !IsIconic(hwnd)) {
-        return TRUE;
+        return DefWindowProc(hwnd, message, wparam, static_cast<LPARAM>(-1));
       }
       break;
     }
@@ -276,6 +284,9 @@ Win32Window::MessageHandler(HWND hwnd,
 
     case WM_SIZE: {
       SyncChildContentBounds();
+      if (wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED) {
+        EnsureChildImeFocus(false);
+      }
       NotifyWindowStateIfChanged();
       return 0;
     }
@@ -288,28 +299,37 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE: {
-      // 保留 DefWindowProc 让 Windows TSF/IME 正常维护输入法激活状态，
-      // 仅在窗口激活（非 WA_INACTIVE）时将焦点转交给 FlutterView 子窗口。
-      const LRESULT res = DefWindowProc(hwnd, message, wparam, lparam);
-      if (LOWORD(wparam) != WA_INACTIVE && child_content_ != nullptr) {
-        SetFocus(child_content_);
+      if (LOWORD(wparam) != WA_INACTIVE) {
+        // 窗口激活且未最小化时直接把焦点与 IME 上下文交给 FlutterView 子窗口，
+        // 避免先经由 DefWindowProc(WM_ACTIVATE) 把焦点弹到父窗口再于 WM_SETFOCUS 中重入跳转，
+        // 彻底杜绝 TSF / 搜狗输入法上下文在嵌套焦点切换中失步。
+        if (HIWORD(wparam) == 0 && !IsIconic(hwnd)) {
+          EnsureChildImeFocus(true);
+        }
+        return 0;
       }
-      return res;
+      // 窗口失焦（WA_INACTIVE）交由默认处理，绝不抢占其他程序焦点
+      return DefWindowProc(hwnd, message, wparam, lparam);
     }
 
     case WM_SETFOCUS:
-      // 宿主窗口收到键盘焦点时立即转发给 FlutterView，确保中文输入法（TSF/IMM32）始终绑定到子视图
-      if (child_content_ != nullptr) {
-        SetFocus(child_content_);
-      }
+      // 若系统直接把键盘焦点落到顶层宿主窗口，立即转发给 FlutterView 并守护 IME 上下文
+      EnsureChildImeFocus(true);
       return 0;
 
     case WM_EXITSIZEMOVE:
-      // 拖动自定义无边框标题栏或缩放窗口结束后，立刻恢复 FlutterView 键盘焦点
-      if (child_content_ != nullptr) {
-        SetFocus(child_content_);
-      }
+      // 拖动自定义无边框标题栏或缩放窗口结束后，立刻恢复 FlutterView 键盘焦点与 IME 上下文
+      EnsureChildImeFocus(false);
       return 0;
+
+    case WM_CAPTURECHANGED: {
+      const LRESULT res = DefWindowProc(hwnd, message, wparam, lparam);
+      // 单击自定义标题栏未进入拖动即松开时未必触发 WM_EXITSIZEMOVE，此处兜底守护子视图输入焦点
+      if (lparam == 0) {
+        EnsureChildImeFocus(false);
+      }
+      return res;
+    }
 
     case WM_GETMINMAXINFO: {
       UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
@@ -338,11 +358,10 @@ Win32Window::MessageHandler(HWND hwnd,
 }
 
 void Win32Window::Destroy() {
-  if (child_content_ != nullptr && original_child_wndproc_ != nullptr) {
-    SetWindowLongPtr(child_content_, GWLP_WNDPROC,
-                     reinterpret_cast<LONG_PTR>(original_child_wndproc_));
-    RemovePropW(child_content_, kChildHostPropName);
-    original_child_wndproc_ = nullptr;
+  if (child_content_ != nullptr && child_subclassed_) {
+    RemoveWindowSubclass(child_content_, ChildHitTestSubclassProc,
+                         kChildSubclassId);
+    child_subclassed_ = false;
   }
   child_content_ = nullptr;
 
@@ -392,19 +411,46 @@ LRESULT Win32Window::HitTestResizeBorder(HWND hwnd,
   return HTCLIENT;
 }
 
+bool Win32Window::EnsureChildImeFocus(bool allow_non_foreground) noexcept {
+  if (!window_handle_ || !child_content_ || !IsWindow(child_content_) ||
+      IsIconic(window_handle_)) {
+    return false;
+  }
+  // 守护 FlutterView 的 IMM32/TSF 默认输入法上下文：若被意外分离则立即重新绑定
+  HIMC himc = ImmGetContext(child_content_);
+  if (himc == nullptr) {
+    ImmAssociateContextEx(child_content_, nullptr, IACE_DEFAULT);
+  } else {
+    ImmReleaseContext(child_content_, himc);
+  }
+  if (!allow_non_foreground && GetForegroundWindow() != window_handle_) {
+    return GetFocus() == child_content_;
+  }
+  if (GetFocus() != child_content_) {
+    SetFocus(child_content_);
+  }
+  return GetFocus() == child_content_;
+}
+
 LRESULT CALLBACK Win32Window::ChildHitTestSubclassProc(
     HWND const window,
     UINT const message,
     WPARAM const wparam,
-    LPARAM const lparam) noexcept {
-  auto* host =
-      reinterpret_cast<Win32Window*>(GetPropW(window, kChildHostPropName));
+    LPARAM const lparam,
+    UINT_PTR const subclass_id,
+    DWORD_PTR const ref_data) noexcept {
+  auto* host = reinterpret_cast<Win32Window*>(ref_data);
+  if (message == WM_NCDESTROY) {
+    RemoveWindowSubclass(window, ChildHitTestSubclassProc, subclass_id);
+    if (host != nullptr) {
+      host->child_subclassed_ = false;
+    }
+    return DefSubclassProc(window, message, wparam, lparam);
+  }
   if (host != nullptr &&
       (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
        message == WM_POINTERDOWN)) {
-    if (GetFocus() != window) {
-      SetFocus(window);
-    }
+    host->EnsureChildImeFocus(true);
   }
   if (host != nullptr && message == WM_NCHITTEST && host->window_handle_ &&
       !host->is_fullscreen_ && !IsZoomed(host->window_handle_)) {
@@ -413,11 +459,7 @@ LRESULT CALLBACK Win32Window::ChildHitTestSubclassProc(
       return HTTRANSPARENT;
     }
   }
-  if (host != nullptr && host->original_child_wndproc_ != nullptr) {
-    return CallWindowProc(host->original_child_wndproc_, window, message,
-                          wparam, lparam);
-  }
-  return DefWindowProc(window, message, wparam, lparam);
+  return DefSubclassProc(window, message, wparam, lparam);
 }
 
 void Win32Window::SyncChildContentBounds() noexcept {
@@ -429,6 +471,17 @@ void Win32Window::SyncChildContentBounds() noexcept {
   const int height = rect.bottom - rect.top;
   if (width <= 0 || height <= 0) {
     return;
+  }
+  RECT child_rect{};
+  if (GetWindowRect(child_content_, &child_rect)) {
+    POINT tl = {child_rect.left, child_rect.top};
+    POINT br = {child_rect.right, child_rect.bottom};
+    ScreenToClient(window_handle_, &tl);
+    ScreenToClient(window_handle_, &br);
+    if (tl.x == rect.left && tl.y == rect.top &&
+        (br.x - tl.x) == width && (br.y - tl.y) == height) {
+      return;
+    }
   }
   // 使用 SWP_NOCOPYBITS 防止拖动/缩放窗口时 Windows 将旧帧像素位图残影“带出”到新边缘
   SetWindowPos(child_content_, nullptr, rect.left, rect.top, width, height,
@@ -454,13 +507,12 @@ void Win32Window::NotifyWindowStateIfChanged(bool force) {
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
-  SetPropW(content, kChildHostPropName, reinterpret_cast<HANDLE>(this));
-  original_child_wndproc_ = reinterpret_cast<WNDPROC>(
-      SetWindowLongPtr(content, GWLP_WNDPROC,
-                       reinterpret_cast<LONG_PTR>(ChildHitTestSubclassProc)));
+  // 使用 Win32 标准安全子类化链 SetWindowSubclass，绝不破坏输入法(TSF/搜狗)或插件挂接的 WndProc 链
+  child_subclassed_ =
+      SetWindowSubclass(content, ChildHitTestSubclassProc, kChildSubclassId,
+                        reinterpret_cast<DWORD_PTR>(this)) != FALSE;
   SyncChildContentBounds();
-
-  SetFocus(child_content_);
+  EnsureChildImeFocus(true);
 }
 
 RECT Win32Window::GetClientArea() {
@@ -528,6 +580,7 @@ bool Win32Window::ToggleMaximize() {
   }
   ShowWindow(window_handle_, IsZoomed(window_handle_) ? SW_RESTORE : SW_MAXIMIZE);
   SyncChildContentBounds();
+  EnsureChildImeFocus(false);
   NotifyWindowStateIfChanged();
   return IsWindowMaximized();
 }
@@ -564,22 +617,24 @@ bool Win32Window::SetFullscreen(bool fullscreen) {
   if (fullscreen) {
     saved_placement_.length = sizeof(WINDOWPLACEMENT);
     GetWindowPlacement(window_handle_, &saved_placement_);
-    saved_style_ = GetWindowLong(window_handle_, GWL_STYLE);
-    saved_ex_style_ = GetWindowLong(window_handle_, GWL_EXSTYLE);
+    saved_style_ = GetWindowLongPtr(window_handle_, GWL_STYLE);
+    saved_ex_style_ = GetWindowLongPtr(window_handle_, GWL_EXSTYLE);
 
     MONITORINFO mi{};
     mi.cbSize = sizeof(MONITORINFO);
     HMONITOR monitor =
         MonitorFromWindow(window_handle_, MONITOR_DEFAULTTONEAREST);
     if (GetMonitorInfo(monitor, &mi)) {
-      SetWindowLong(
+      SetWindowLongPtr(
           window_handle_, GWL_STYLE,
-          saved_style_ & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX |
-                           WS_MAXIMIZEBOX | WS_SYSMENU));
-      SetWindowLong(
+          saved_style_ & ~static_cast<LONG_PTR>(
+                             WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX |
+                             WS_MAXIMIZEBOX | WS_SYSMENU));
+      SetWindowLongPtr(
           window_handle_, GWL_EXSTYLE,
-          saved_ex_style_ & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE |
-                              WS_EX_CLIENTEDGE | WS_EX_STATICEDGE));
+          saved_ex_style_ &
+              ~static_cast<LONG_PTR>(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE |
+                                     WS_EX_CLIENTEDGE | WS_EX_STATICEDGE));
       SetWindowPos(
           window_handle_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
           mi.rcMonitor.right - mi.rcMonitor.left,
@@ -588,8 +643,8 @@ bool Win32Window::SetFullscreen(bool fullscreen) {
       is_fullscreen_ = true;
     }
   } else {
-    SetWindowLong(window_handle_, GWL_STYLE, saved_style_);
-    SetWindowLong(window_handle_, GWL_EXSTYLE, saved_ex_style_);
+    SetWindowLongPtr(window_handle_, GWL_STYLE, saved_style_);
+    SetWindowLongPtr(window_handle_, GWL_EXSTYLE, saved_ex_style_);
     SetWindowPlacement(window_handle_, &saved_placement_);
     SetWindowPos(window_handle_, is_always_on_top_ ? HWND_TOPMOST : HWND_NOTOPMOST,
                  0, 0, 0, 0,
@@ -598,6 +653,7 @@ bool Win32Window::SetFullscreen(bool fullscreen) {
     is_fullscreen_ = false;
   }
   SyncChildContentBounds();
+  EnsureChildImeFocus(false);
   NotifyWindowStateIfChanged();
   return is_fullscreen_;
 }

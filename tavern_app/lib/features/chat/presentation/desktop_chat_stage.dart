@@ -306,8 +306,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             _togglePurePortraitShowcase,
         const SingleActivator(LogicalKeyboardKey.keyT, alt: true):
             _toggleCrystalBackdropMode,
-        const SingleActivator(LogicalKeyboardKey.escape):
-            _exitPurePortraitIfActive,
+        if (_purePortraitShowcase)
+          const SingleActivator(LogicalKeyboardKey.escape):
+              _exitPurePortraitIfActive,
       },
       child: Focus(
         autofocus: true,
