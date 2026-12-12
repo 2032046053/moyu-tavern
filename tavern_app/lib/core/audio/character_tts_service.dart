@@ -1432,7 +1432,7 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
 
     try {
       final travelerName =
-          (ref.read(authProvider).user?.nickname ?? '').trim();
+          (ref.read(authControllerProvider).user?.nickname ?? '').trim();
       final res = await TavernApiClient.instance.postJson(
         '/api/tts/synthesize',
         {
