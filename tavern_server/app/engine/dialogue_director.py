@@ -392,12 +392,50 @@ def _extract_trailing_attribution(after_segment: str, has_next_dialogue: bool) -
     return first_sentence[:50]
 
 
+_SPEAKER_TAG_END_RE = re.compile(r"(?:^|\n)\s*[\{｛]([^\}｝\n]{1,24})[\}｝]\s*$")
+
+
+def _normalize_speaker_key(name: str) -> str:
+    return re.sub(r"\s+", "", (name or "")).strip().lower()
+
+
+def _extract_trailing_speaker_tag(before_text: str) -> Tuple[str, str]:
+    """提取紧邻台词引号前的 `{说话人}` 标签，并从前置旁白中剥离。"""
+    m = _SPEAKER_TAG_END_RE.search(before_text or "")
+    if not m:
+        return (before_text or "").strip(), ""
+    speaker_name = m.group(1).strip()
+    cleaned_before = (before_text[: m.start()] or "").strip()
+    return cleaned_before, speaker_name
+
+
+def _resolve_speaker_role(
+    speaker_name: str,
+    *,
+    character_name: str = "",
+    traveler_name: str = "",
+) -> str:
+    tag_key = _normalize_speaker_key(speaker_name)
+    if not tag_key:
+        return "character"
+    char_key = _normalize_speaker_key(character_name)
+    trav_key = _normalize_speaker_key(traveler_name)
+    if trav_key and (tag_key == trav_key or trav_key in tag_key or tag_key in trav_key):
+        return "traveler"
+    if char_key and (tag_key == char_key or char_key in tag_key or tag_key in char_key):
+        return "character"
+    if tag_key in {"旅人", "玩家", "用户", "user", "traveler", "你"}:
+        return "traveler"
+    return "character"
+
+
 def direct_roleplay_speech(
     raw_text: str,
     *,
     mode: str = "dialogue_only",
     character_name: str = "",
     character_persona: str = "",
+    traveler_name: str = "",
     acting_style: str = "",
     max_chars: int = 1200,
 ) -> SpeechScript:
@@ -407,30 +445,36 @@ def direct_roleplay_speech(
     if not cleaned:
         return SpeechScript(mode=normalized_mode)
 
-    raw_chunks: List[Tuple[bool, str, str, str]] = []  # (is_dialogue, content, before_cue, trailing_cue)
+    raw_chunks: List[Tuple[bool, str, str, str, str, str]] = []  # (is_dialogue, content, before_cue, trailing_cue, speaker_role, speaker_name)
     matches = list(_DIALOGUE_QUOTE_RE.finditer(cleaned))
 
     if matches:
         cursor = 0
         for idx, m in enumerate(matches):
-            before = cleaned[cursor : m.start()].strip()
+            raw_before = cleaned[cursor : m.start()].strip()
+            before, speaker_name = _extract_trailing_speaker_tag(raw_before)
+            speaker_role = _resolve_speaker_role(
+                speaker_name,
+                character_name=character_name,
+                traveler_name=traveler_name,
+            )
             quote_text = next((g for g in m.groups() if g is not None), "").strip()
             has_next = idx + 1 < len(matches)
             next_start = matches[idx + 1].start() if has_next else len(cleaned)
             after_segment = cleaned[m.end() : next_start].strip()
             trailing_cue = _extract_trailing_attribution(after_segment, has_next_dialogue=has_next)
             if before:
-                raw_chunks.append((False, before, before, ""))
+                raw_chunks.append((False, before, before, "", "character", ""))
             if quote_text:
-                # 前置紧邻动作描写作为主导演线索，后置仅在明确回指本句时作为补充线索，杜绝相邻台词串戏
-                raw_chunks.append((True, quote_text, before[-160:], trailing_cue))
+                # 前置紧邻动作描写作为主导演出线索，后置仅在明确回指本句时作为补充线索，杜绝相邻台词串戏
+                raw_chunks.append((True, quote_text, before[-160:], trailing_cue, speaker_role, speaker_name))
             cursor = m.end()
         tail = cleaned[cursor:].strip()
         if tail:
-            raw_chunks.append((False, tail, tail, ""))
+            raw_chunks.append((False, tail, tail, "", "character", ""))
     else:
         # 没有引号（例如纯第一人称独白或直接口语回复）
-        raw_chunks.append((True, cleaned, cleaned, ""))
+        raw_chunks.append((True, cleaned, cleaned, "", "character", ""))
 
     dialogue_items = [c for c in raw_chunks if c[0]]
     fallback_to_full = False
@@ -447,7 +491,7 @@ def direct_roleplay_speech(
     total_chars = 0
     acting_hint = (acting_style or "").strip()
 
-    for is_dialogue, raw_seg, cue, trailing_cue in selected:
+    for is_dialogue, raw_seg, cue, trailing_cue, speaker_role, speaker_name in selected:
         spoken = _sanitize_spoken_line(raw_seg)
         if not spoken:
             continue
@@ -494,6 +538,8 @@ def direct_roleplay_speech(
                 edge_rate_delta=edge_rate,
                 edge_pitch_hz=edge_pitch,
                 stage_cue=cue[:120],
+                speaker_role=speaker_role,
+                speaker_name=speaker_name,
             )
         )
         if is_dialogue:
