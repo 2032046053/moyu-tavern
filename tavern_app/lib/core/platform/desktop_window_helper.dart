@@ -170,6 +170,22 @@ Future<bool> ensureDesktopImeFocus() async {
   }
 }
 
+/// 在 Windows 原生主 UI 线程预补充 COM STA 引用计数，抵消 media_kit 打包的
+/// libmpv-2.dll（ao_wasapi::hotplug_uninit）在销毁 Player 时误调用
+/// CoUninitialize() 导致主线程 STA 归零、搜狗/微软拼音永久失效的问题。
+Future<bool> retainDesktopComSta({int count = 1}) async {
+  if (!isWindowsDesktopApp) return false;
+  try {
+    final res = await _desktopWindowChannel.invokeMethod<bool>(
+      'retainComSta',
+      {'count': count.clamp(1, 8)},
+    );
+    return res == true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// 测试期重置桌面窗口通道状态辅助方法
 void debugResetDesktopWindowState() {
   desktopFullscreenNotifier.value = false;

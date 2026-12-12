@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 
+#include <cstdint>
 #include <optional>
 #include <variant>
 
@@ -91,6 +92,22 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "ensureImeFocus") {
           result->Success(
               flutter::EncodableValue(this->EnsureChildImeFocus(false)));
+        } else if (method == "retainComSta") {
+          int count = 1;
+          if (const auto* map =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = map->find(flutter::EncodableValue("count"));
+            if (it != map->end()) {
+              if (const auto* val32 = std::get_if<int32_t>(&it->second)) {
+                count = static_cast<int>(*val32);
+              } else if (const auto* val64 =
+                             std::get_if<int64_t>(&it->second)) {
+                count = static_cast<int>(*val64);
+              }
+            }
+          }
+          result->Success(
+              flutter::EncodableValue(this->RetainMainThreadComSta(count)));
         } else {
           result->NotImplemented();
         }

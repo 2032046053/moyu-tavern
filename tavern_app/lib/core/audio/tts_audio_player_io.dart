@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show TargetPlatform, VoidCallback, Valu
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import '../network/tavern_api_client.dart';
+import '../platform/desktop_window_helper.dart';
 
 const MethodChannel _ttsChannel = MethodChannel('icu.moyubooks.tavern/tts_audio');
 bool _handlerInstalled = false;
@@ -55,7 +56,11 @@ Future<void> _playWindowsTts({
   _pendingOnCompleted = onCompleted;
 
   try {
+    final isNewWinPlayer = _winTtsPlayer == null;
     final player = _winTtsPlayer ??= Player();
+    if (isNewWinPlayer) {
+      unawaited(retainDesktopComSta());
+    }
     await _winCompletedSub?.cancel();
     await _winErrorSub?.cancel();
 

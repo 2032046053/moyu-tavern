@@ -5,6 +5,7 @@
 #include <dwmapi.h>
 #include <flutter_windows.h>
 #include <imm.h>
+#include <ole2.h>
 #include <windowsx.h>
 #ifdef IsMaximized
 #undef IsMaximized
@@ -411,10 +412,37 @@ LRESULT Win32Window::HitTestResizeBorder(HWND hwnd,
   return HTCLIENT;
 }
 
+bool Win32Window::RetainMainThreadComSta(int count) noexcept {
+  if (count < 1) {
+    count = 1;
+  }
+  if (count > 8) {
+    count = 8;
+  }
+  bool ok = true;
+  for (int i = 0; i < count; ++i) {
+    const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(hr)) {
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 bool Win32Window::EnsureChildImeFocus(bool allow_non_foreground) noexcept {
   if (!window_handle_ || !child_content_ || !IsWindow(child_content_) ||
       IsIconic(window_handle_)) {
     return false;
+  }
+  // 兜底守护主 UI 线程 COM STA：若意外被第三方 DLL 扣穿归零则立刻重建 STA，
+  // 保障 TSF/IMM32（搜狗/微软拼音）可用。
+  APTTYPE apt_type = APTTYPE_CURRENT;
+  APTTYPEQUALIFIER apt_qualifier = APTTYPEQUALIFIER_NONE;
+  if (::CoGetApartmentType(&apt_type, &apt_qualifier) == CO_E_NOTINITIALIZED) {
+    if (FAILED(::OleInitialize(nullptr))) {
+      ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    }
+    RetainMainThreadComSta(8);
   }
   // 守护 FlutterView 的 IMM32/TSF 默认输入法上下文：若被意外分离则立即重新绑定
   HIMC himc = ImmGetContext(child_content_);

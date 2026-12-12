@@ -73,6 +73,10 @@ class Win32Window {
   // IMM32/TSF IME context (guards Chinese IMEs like Sogou & Microsoft Pinyin).
   bool EnsureChildImeFocus(bool allow_non_foreground = false) noexcept;
 
+  // Pre-credit COM STA refcount on the main UI thread before libmpv Player
+  // disposal triggers unbalanced CoUninitialize() in ao_wasapi::hotplug_uninit.
+  bool RetainMainThreadComSta(int count = 1) noexcept;
+
   // Restore saved window bounds and maximized flag from registry if valid.
   void RestoreSavedPlacement();
 

@@ -8,6 +8,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:tavern_portrait_host/tavern_portrait_host.dart';
 import 'package:webview_windows/webview_windows.dart';
+import '../../core/platform/desktop_window_helper.dart';
 import '../../core/platform/windows_media_cache.dart';
 import '../../features/characters/domain/portrait_media.dart';
 
@@ -217,6 +218,9 @@ class _WindowsLoopingVideoStageState extends State<_WindowsLoopingVideoStage> {
   void dispose() {
     _openGeneration++;
     _widthSub?.cancel();
+    // 预补充主 UI 线程 COM STA 引用计数，抵消 5 秒后 media_kit 在主线程执行
+    // mpv_terminate_destroy -> ao_wasapi::hotplug_uninit() 的非对称 CoUninitialize()
+    unawaited(retainDesktopComSta());
     _player.stop();
     _player.dispose();
     super.dispose();

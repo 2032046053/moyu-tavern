@@ -36,6 +36,8 @@ void main() {
       expect(win32Cpp, contains('WM_ERASEBKGND'));
       expect(win32Cpp, contains('WM_NCHITTEST'));
       expect(win32Cpp, contains('EnsureChildImeFocus'));
+      expect(win32Cpp, contains('RetainMainThreadComSta'));
+      expect(win32Cpp, contains('CoGetApartmentType'));
       expect(win32Cpp, contains('ImmAssociateContextEx'));
       expect(win32Cpp, contains('SetWindowSubclass'));
       expect(win32Cpp, contains('SWP_NOCOPYBITS'));
@@ -46,9 +48,12 @@ void main() {
       expect(win32Cpp, contains('StartDragging'));
       expect(win32Cpp, contains('SetAlwaysOnTop'));
       expect(win32Cpp, contains('ToggleMaximize'));
+      expect(mainCpp, contains('OleInitialize'));
+      expect(mainCpp, contains('kComStaGuardCushion'));
       expect(mainCpp, contains('TerminateProcess'));
       expect(runnerCmake, contains('imm32.lib'));
       expect(runnerCmake, contains('comctl32.lib'));
+      expect(runnerCmake, contains('ole32.lib'));
 
       expect(flutterWinCpp, contains('"startDragging"'));
       expect(flutterWinCpp, contains('"minimize"'));
@@ -57,6 +62,7 @@ void main() {
       expect(flutterWinCpp, contains('"setAlwaysOnTop"'));
       expect(flutterWinCpp, contains('"getWindowState"'));
       expect(flutterWinCpp, contains('"ensureImeFocus"'));
+      expect(flutterWinCpp, contains('"retainComSta"'));
       expect(flutterWinCpp, contains('"windowStateChanged"'));
     });
 
@@ -422,6 +428,31 @@ void main() {
         desktopProgressiveMaxWidth(1680, requested: 1120),
       );
       expect(find.text('3D 追光高定卡片'), findsOneWidget);
+    });
+
+    testWidgets('retainDesktopComSta 正确调用原生 retainComSta 通道并安全限幅',
+        (WidgetTester tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      const channel = MethodChannel('icu.moyubooks.tavern/desktop_window');
+      final receivedCounts = <int>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'retainComSta') {
+          final args = call.arguments as Map?;
+          receivedCounts.add((args?['count'] as int?) ?? 0);
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      expect(await retainDesktopComSta(), isTrue);
+      expect(await retainDesktopComSta(count: 99), isTrue);
+      expect(receivedCounts, [1, 8]);
     });
   });
 }

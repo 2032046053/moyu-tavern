@@ -1,6 +1,7 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
+#include <ole2.h>
 
 #include <chrono>
 #include <thread>
@@ -16,9 +17,22 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
-  // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  // Initialize full OLE/COM STA on the main UI thread (aligned with Chrome /
+  // Telegram / Explorer so TSF & IMM32 Chinese IMEs like Sogou and Microsoft
+  // Pinyin operate in a healthy STA).
+  // Additionally pre-credit a 32-ref STA cushion to protect against older
+  // libmpv-2.dll builds (pre-mpv commit 4dfee616, bundled by media_kit) whose
+  // ao_wasapi::hotplug_uninit() unconditionally calls CoUninitialize() on the
+  // main UI thread during mpv_terminate_destroy(), which otherwise drains
+  // cComInits to 0 and permanently kills Chinese IMEs.
+  constexpr int kComStaGuardCushion = 32;
+  const HRESULT ole_hr = ::OleInitialize(nullptr);
+  if (FAILED(ole_hr)) {
+    ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  }
+  for (int i = 0; i < kComStaGuardCushion; ++i) {
+    ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  }
 
   flutter::DartProject project(L"data");
 
@@ -56,7 +70,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // 主消息循环退出后显式释放窗口与 Flutter 引擎；同时挂接 1.8s 守护看门狗，
   // 防止第三方音视频 DLL（如 libmpv）在 DllMain 卸载阶段死锁导致后台僵尸进程持续占用 CPU/内存。
   window.Destroy();
-  ::CoUninitialize();
+  if (SUCCEEDED(ole_hr)) {
+    ::OleUninitialize();
+  } else {
+    ::CoUninitialize();
+  }
   std::thread([]() {
     std::this_thread::sleep_for(std::chrono::milliseconds(1800));
     ::TerminateProcess(::GetCurrentProcess(), EXIT_SUCCESS);
