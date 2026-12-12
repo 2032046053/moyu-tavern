@@ -405,7 +405,10 @@ void main() {
       final stageBox = tester.widget<ConstrainedBox>(
         find.byKey(const Key('desktop_stage_container')),
       );
-      expect(stageBox.constraints.maxWidth, 1480.0);
+      expect(
+        stageBox.constraints.maxWidth,
+        desktopProgressiveMaxWidth(1680, requested: 1120),
+      );
       expect(find.text('3D 追光高定卡片'), findsOneWidget);
     });
   });
