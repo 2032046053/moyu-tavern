@@ -225,10 +225,12 @@ class _CharacterVoiceStudioSheet extends ConsumerStatefulWidget {
 class _CharacterVoiceStudioSheetState
     extends ConsumerState<_CharacterVoiceStudioSheet> {
   late String _selectedPresetId;
+  late String _selectedTravelerPresetId;
   late double _speed;
   late VoiceReadMode _readMode;
   late final TextEditingController _actingStyleCtrl;
   late final TextEditingController _customVoiceIdCtrl;
+  String _editingRole = 'character'; // 'character' | 'traveler'
   String _genderFilter = 'all'; // 'all' | 'female' | 'male'
   bool _saving = false;
 
@@ -237,10 +239,25 @@ class _CharacterVoiceStudioSheetState
     super.initState();
     final eff = widget.character.effectiveVoiceConfig;
     _selectedPresetId = eff.voicePresetId;
+    final charPreset = VoicePresetOption.byId(_selectedPresetId);
+    _selectedTravelerPresetId = eff.travelerVoicePresetId.isNotEmpty
+        ? eff.travelerVoicePresetId
+        : (charPreset.gender == 'male' ? 'gentle_healer' : 'sunny_boy_male');
     _speed = eff.speed;
     _readMode = ref.read(characterVoiceProvider).preferredReadMode;
     _actingStyleCtrl = TextEditingController(text: eff.actingStyle);
     _customVoiceIdCtrl = TextEditingController(text: eff.customVoiceId);
+  }
+
+  String get _activeRolePresetId =>
+      _editingRole == 'traveler' ? _selectedTravelerPresetId : _selectedPresetId;
+
+  void _setActiveRolePresetId(String id) {
+    if (_editingRole == 'traveler') {
+      _selectedTravelerPresetId = id;
+    } else {
+      _selectedPresetId = id;
+    }
   }
 
   @override
@@ -252,6 +269,7 @@ class _CharacterVoiceStudioSheetState
 
   CharacterVoiceConfig _buildCurrentConfig() => CharacterVoiceConfig(
         voicePresetId: _selectedPresetId,
+        travelerVoicePresetId: _selectedTravelerPresetId,
         customVoiceId: _customVoiceIdCtrl.text.trim(),
         actingStyle: _actingStyleCtrl.text.trim(),
         readMode: _readMode,
@@ -281,15 +299,18 @@ class _CharacterVoiceStudioSheetState
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          '已为「${widget.character.name}」绑定声线：${VoicePresetOption.byId(_selectedPresetId).label}',
+          '已保存声线：角色「${VoicePresetOption.byId(_selectedPresetId).label}」 · 旅人「${VoicePresetOption.byId(_selectedTravelerPresetId).label}」',
         ),
       ),
     );
   }
 
   Future<void> _auditionCurrent({String? overridePresetId}) async {
+    final targetPreset = overridePresetId ?? _activeRolePresetId;
     final cfg = _buildCurrentConfig().copyWith(
-      voicePresetId: overridePresetId ?? _selectedPresetId,
+      voicePresetId: targetPreset,
+      customVoiceId: _editingRole == 'traveler' ? '' : _customVoiceIdCtrl.text.trim(),
+      actingStyle: _editingRole == 'traveler' ? '' : _actingStyleCtrl.text.trim(),
     );
     final err = await ref.read(characterVoiceProvider.notifier).auditionVoice(
           voiceConfig: cfg,
@@ -498,12 +519,49 @@ class _CharacterVoiceStudioSheetState
 
                     const SizedBox(height: 16),
 
-                    // 2. 10 套精选二次元角色声线原型
+                    // 2. 角色 / 旅人双声线切换 + 10 套精选声线原型
+                    SegmentedButton<String>(
+                      showSelectedIcon: false,
+                      style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                        padding: WidgetStatePropertyAll(
+                          EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                      ),
+                      segments: [
+                        ButtonSegment(
+                          value: 'character',
+                          label: Text(
+                            '角色声线 · ${VoicePresetOption.byId(_selectedPresetId).label}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12.2),
+                          ),
+                          icon: const Icon(Icons.face_3_rounded, size: 15),
+                        ),
+                        ButtonSegment(
+                          value: 'traveler',
+                          label: Text(
+                            '旅人声线 · ${VoicePresetOption.byId(_selectedTravelerPresetId).label}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12.2),
+                          ),
+                          icon: const Icon(Icons.person_rounded, size: 15),
+                        ),
+                      ],
+                      selected: {_editingRole},
+                      onSelectionChanged: (s) =>
+                          setState(() => _editingRole = s.first),
+                    ),
+                    const SizedBox(height: 10),
                     Row(
                       children: [
                         Expanded(
                           child: Text(
-                            '选择角色声线原型（点 ▶ 可试听）',
+                            _editingRole == 'traveler'
+                                ? '选择旅人（你自己）声线（点 ▶ 可试听）'
+                                : '选择角色声线原型（点 ▶ 可试听）',
                             style: TextStyle(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w800,
@@ -541,7 +599,7 @@ class _CharacterVoiceStudioSheetState
                           spacing: 10,
                           runSpacing: 9,
                           children: presets.map((p) {
-                            final selected = _selectedPresetId == p.id;
+                            final selected = _activeRolePresetId == p.id;
                             final auditionId = '__audition_${p.id}';
                             final isTesting = voiceState.isBusyFor(auditionId);
                             return SizedBox(
@@ -549,7 +607,7 @@ class _CharacterVoiceStudioSheetState
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(14),
                                 onTap: () =>
-                                    setState(() => _selectedPresetId = p.id),
+                                    setState(() => _setActiveRolePresetId(p.id)),
                                 child: AnimatedContainer(
                                   duration: const Duration(milliseconds: 160),
                                   padding: const EdgeInsets.fromLTRB(
@@ -647,7 +705,7 @@ class _CharacterVoiceStudioSheetState
                                         visualDensity: VisualDensity.compact,
                                         onPressed: () {
                                           setState(
-                                            () => _selectedPresetId = p.id,
+                                            () => _setActiveRolePresetId(p.id),
                                           );
                                           _auditionCurrent(
                                             overridePresetId: p.id,

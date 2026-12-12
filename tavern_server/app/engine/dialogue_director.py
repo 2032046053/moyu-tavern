@@ -18,16 +18,20 @@ from typing import Any, Dict, List, Optional, Tuple
 
 # ───────────────────────── 清洗正则 ─────────────────────────
 
+_DETAILS_BLOCK_RE = re.compile(
+    r"<details\b[^>]*>[\s\S]*?</details>",
+    re.IGNORECASE,
+)
 _THINK_BLOCK_RE = re.compile(
-    r"<(?:think|thought|thinking|reasoning|analysis|reflection|思考|推理|审查|合理性审查)[^>]*>[\s\S]*?</(?:think|thought|thinking|reasoning|analysis|reflection|思考|推理|审查|合理性审查)>",
+    r"<(?:think|thought|thinking|reasoning|analysis|reflection|cot|scratchpad|inner_monologue|思考|推理|思维链|内心独白|审查|合理性审查)[^>]*>[\s\S]*?</(?:think|thought|thinking|reasoning|analysis|reflection|cot|scratchpad|inner_monologue|思考|推理|思维链|内心独白|审查|合理性审查)>",
     re.IGNORECASE,
 )
 _UNCLOSED_THINK_RE = re.compile(
-    r"^[\s\S]*?</(?:think|thought|thinking|reasoning|analysis|reflection|思考|推理)>",
+    r"^[\s\S]*?</(?:think|thought|thinking|reasoning|analysis|reflection|cot|scratchpad|思考|推理|思维链)>",
     re.IGNORECASE,
 )
 _STATUS_BLOCK_RE = re.compile(
-    r"<(?:status|status_bar|statusbar|状态栏|属性栏|好感栏|系统提示|system)[^>]*>[\s\S]*?</(?:status|status_bar|statusbar|状态栏|属性栏|好感栏|系统提示|system)>",
+    r"<(?:status|status_bar|statusbar|状态栏|属性栏|好感栏|小剧场|记忆|系统提示|system)[^>]*>[\s\S]*?</(?:status|status_bar|statusbar|状态栏|属性栏|好感栏|小剧场|记忆|系统提示|system)>",
     re.IGNORECASE,
 )
 _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
@@ -236,6 +240,8 @@ class DirectedSegment:
     edge_rate_delta: int
     edge_pitch_hz: int
     stage_cue: str = ""  # 触发情绪判断的相邻动作线索
+    speaker_role: str = "character"  # "character" | "traveler"
+    speaker_name: str = ""
 
 
 @dataclass
@@ -253,10 +259,11 @@ class SpeechScript:
 
 
 def clean_roleplay_text(raw_text: str) -> str:
-    """剥离思考过程、状态栏、OOC 注释、代码块与装饰符，只保留干净剧情正文。"""
+    """剥离思考过程、折叠块、状态栏、OOC 注释、代码块与装饰符，只保留干净剧情正文。"""
     text = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = _DETAILS_BLOCK_RE.sub("", text)
     text = _THINK_BLOCK_RE.sub("", text)
-    if re.search(r"</(?:think|thought|thinking|reasoning|思考|推理)>", text, re.IGNORECASE):
+    if re.search(r"</(?:think|thought|thinking|reasoning|cot|scratchpad|思考|推理|思维链)>", text, re.IGNORECASE):
         text = _UNCLOSED_THINK_RE.sub("", text)
     text = _STATUS_BLOCK_RE.sub("", text)
     text = _CODE_FENCE_RE.sub("", text)

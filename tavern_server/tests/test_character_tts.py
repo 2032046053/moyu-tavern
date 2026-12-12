@@ -88,6 +88,27 @@ def test_dialogue_director_extracts_quotes_cleans_meta_and_directs_emotions():
     assert "今晚的月色真温柔" in plain.spoken_text
 
 
+def test_dialogue_director_strips_details_cot_and_splits_character_traveler_speakers():
+    raw_reply = """<details><summary>思维链</summary>「这段折叠思考里的台词绝对不能被念出来」</details>
+<cot>「内部推理也不该读」</cot>
+{星野奏} 「太……太深了……」
+{兽兽} 「是你的腰自己沉下来的。」
+"""
+    script = direct_roleplay_speech(
+        raw_reply,
+        mode="dialogue_only",
+        character_name="星野 奏",
+        traveler_name="兽兽",
+    )
+    assert len(script.segments) == 2
+    assert "折叠思考" not in script.spoken_text
+    assert "内部推理" not in script.spoken_text
+    assert script.segments[0].speaker_role == "character"
+    assert script.segments[0].speaker_name == "星野奏"
+    assert script.segments[1].speaker_role == "traveler"
+    assert script.segments[1].speaker_name == "兽兽"
+
+
 def test_voice_preset_inference_matches_character_archetypes():
     assert tts_service.infer_default_voice_preset(name="夜魅·卡蜜拉", title="暗夜怪盗女王") == "velvet_queen"
     assert tts_service.infer_default_voice_preset(name="裴玄衣", title="古风病弱美人世子") == "ancient_noble_male"

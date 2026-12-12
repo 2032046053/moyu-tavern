@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../network/tavern_api_client.dart';
+import '../../features/auth/presentation/auth_controller.dart';
 import '../../features/characters/domain/character.dart';
 import 'tts_audio_player.dart';
 
@@ -34,6 +35,7 @@ extension VoiceReadModeExt on VoiceReadMode {
 class CharacterVoiceConfig {
   const CharacterVoiceConfig({
     this.voicePresetId = '',
+    this.travelerVoicePresetId = '',
     this.customVoiceId = '',
     this.actingStyle = '',
     this.readMode = VoiceReadMode.dialogueOnly,
@@ -43,6 +45,7 @@ class CharacterVoiceConfig {
   static const CharacterVoiceConfig empty = CharacterVoiceConfig();
 
   final String voicePresetId;
+  final String travelerVoicePresetId;
   final String customVoiceId;
   final String actingStyle;
   final VoiceReadMode readMode;
@@ -50,6 +53,7 @@ class CharacterVoiceConfig {
 
   bool get isCustomized =>
       voicePresetId.trim().isNotEmpty ||
+      travelerVoicePresetId.trim().isNotEmpty ||
       customVoiceId.trim().isNotEmpty ||
       actingStyle.trim().isNotEmpty ||
       speed != 1.0 ||
@@ -60,6 +64,8 @@ class CharacterVoiceConfig {
     final rawSpeed = (json['speed'] as num?)?.toDouble() ?? 1.0;
     return CharacterVoiceConfig(
       voicePresetId: (json['voicePresetId'] ?? '').toString().trim(),
+      travelerVoicePresetId:
+          (json['travelerVoicePresetId'] ?? '').toString().trim(),
       customVoiceId: (json['customVoiceId'] ?? '').toString().trim(),
       actingStyle: (json['actingStyle'] ?? '').toString().trim(),
       readMode: VoiceReadModeExt.fromApi(json['readMode']?.toString()),
@@ -69,6 +75,7 @@ class CharacterVoiceConfig {
 
   Map<String, dynamic> toJson() => {
         'voicePresetId': voicePresetId,
+        'travelerVoicePresetId': travelerVoicePresetId,
         'customVoiceId': customVoiceId,
         'actingStyle': actingStyle,
         'readMode': readMode.apiValue,
@@ -77,6 +84,7 @@ class CharacterVoiceConfig {
 
   CharacterVoiceConfig copyWith({
     String? voicePresetId,
+    String? travelerVoicePresetId,
     String? customVoiceId,
     String? actingStyle,
     VoiceReadMode? readMode,
@@ -84,6 +92,8 @@ class CharacterVoiceConfig {
   }) {
     return CharacterVoiceConfig(
       voicePresetId: voicePresetId ?? this.voicePresetId,
+      travelerVoicePresetId:
+          travelerVoicePresetId ?? this.travelerVoicePresetId,
       customVoiceId: customVoiceId ?? this.customVoiceId,
       actingStyle: actingStyle ?? this.actingStyle,
       readMode: readMode ?? this.readMode,
@@ -1421,6 +1431,8 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
     }
 
     try {
+      final travelerName =
+          (ref.read(authProvider).user?.nickname ?? '').trim();
       final res = await TavernApiClient.instance.postJson(
         '/api/tts/synthesize',
         {
@@ -1428,6 +1440,7 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
           'characterId': character.id,
           'characterName': character.name,
           'characterPersona': character.systemPersona,
+          if (travelerName.isNotEmpty) 'travelerName': travelerName,
           'mode': mode.apiValue,
           'voiceConfig': effectiveVoice.toJson(),
         },

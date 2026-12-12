@@ -376,6 +376,7 @@ class SynthesizeSpeechRequest(BaseModel):
     characterId: Optional[str] = None
     characterName: Optional[str] = None
     characterPersona: Optional[str] = None
+    travelerName: Optional[str] = None
     mode: Optional[str] = None  # "dialogue_only" | "full_story"
     voiceConfig: Optional[Dict[str, Any]] = None
 
@@ -390,6 +391,7 @@ class AuditionVoiceRequest(BaseModel):
 
 class UpdateCharacterVoiceRequest(BaseModel):
     voicePresetId: str = "sakura_genki"
+    travelerVoicePresetId: str = ""
     customVoiceId: str = ""
     actingStyle: str = ""
     readMode: str = "dialogue_only"
@@ -828,6 +830,8 @@ async def synthesize_dialogue_audio(
     )
     char_name = (req.characterName or (char.name if char else "") or "角色").strip()
     char_persona = (req.characterPersona or (char.system_persona if char else "")).strip()
+    traveler_name = (req.travelerName or current_user.nickname or "").strip()
+    traveler_gender = (getattr(current_user, "gender", "") or "").strip()
 
     official_cfg = get_official_tts_config(db)
     user_cfg = _get_user_tts_config(current_user)
@@ -836,6 +840,8 @@ async def synthesize_dialogue_audio(
             raw_text=req.text,
             character_name=char_name,
             character_persona=char_persona,
+            traveler_name=traveler_name,
+            traveler_gender=traveler_gender,
             voice_config=effective_voice,
             read_mode=req.mode,
             official_tts_cfg=official_cfg,

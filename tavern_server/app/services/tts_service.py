@@ -15,12 +15,14 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
+import wave
 import httpx
 
 from ..core.config import get_settings
@@ -238,6 +240,22 @@ def infer_default_voice_preset(
     return "sakura_genki"
 
 
+def infer_default_traveler_voice_preset(
+    gender: str = "",
+    character_preset_id: str = "",
+) -> str:
+    """根据旅人性别与角色声线自动推断默认旅人声线（默认选男声，避免与女角色撞声）。"""
+    g = (gender or "").strip().lower()
+    if g in ("female", "f", "女"):
+        return "gentle_healer" if character_preset_id != "gentle_healer" else "cool_ice_maiden"
+    if g in ("male", "m", "男"):
+        return "sunny_boy_male" if character_preset_id != "sunny_boy_male" else "deep_duke_male"
+    char_preset = VOICE_PRESET_MAP.get(character_preset_id)
+    if char_preset and char_preset.gender == "male":
+        return "gentle_healer"
+    return "sunny_boy_male"
+
+
 def normalize_voice_config(
     raw: Optional[Dict[str, Any]],
     *,
@@ -251,6 +269,11 @@ def normalize_voice_config(
     preset_id = str(data.get("voicePresetId") or data.get("voice_preset_id") or "").strip()
     if preset_id not in VOICE_PRESET_MAP:
         preset_id = infer_default_voice_preset(name, title, tags, persona)
+    traveler_preset_id = str(
+        data.get("travelerVoicePresetId") or data.get("traveler_voice_preset_id") or ""
+    ).strip()
+    if traveler_preset_id and traveler_preset_id not in VOICE_PRESET_MAP:
+        traveler_preset_id = ""
     custom_voice_id = str(data.get("customVoiceId") or data.get("custom_voice_id") or "").strip()[:160]
     acting_style = str(data.get("actingStyle") or data.get("acting_style") or "").strip()[:240]
     read_mode = str(data.get("readMode") or data.get("read_mode") or "dialogue_only").strip()
@@ -263,6 +286,7 @@ def normalize_voice_config(
     speed = round(max(0.75, min(1.35, speed)), 2)
     return {
         "voicePresetId": preset_id,
+        "travelerVoicePresetId": traveler_preset_id,
         "customVoiceId": custom_voice_id,
         "actingStyle": acting_style,
         "readMode": read_mode,
@@ -700,17 +724,70 @@ async def _synthesize_edge_tts(
     return merged, "audio/mpeg"
 
 
+def _concat_audio_segments(parts: List[Tuple[bytes, str]]) -> Tuple[bytes, str]:
+    """拼接多段音频（支持 MP3 直接帧拼接与 WAV 无损 PCM 合并）。"""
+    valid = [(b, m) for b, m in parts if b and len(b) >= 64]
+    if not valid:
+        raise RuntimeError("未能生成有效音频分段")
+    if len(valid) == 1:
+        return valid[0]
+    first_mime = (valid[0][1] or "audio/mpeg").lower()
+    if "wav" in first_mime and all("wav" in (m or "").lower() for _, m in valid):
+        try:
+            out_buf = io.BytesIO()
+            params = None
+            with wave.open(out_buf, "wb") as w_out:
+                for raw_bytes, _ in valid:
+                    with wave.open(io.BytesIO(raw_bytes), "rb") as w_in:
+                        if params is None:
+                            params = w_in.getparams()
+                            w_out.setparams(params)
+                        w_out.writeframes(w_in.readframes(w_in.getnframes()))
+            return out_buf.getvalue(), "audio/wav"
+        except Exception:
+            pass
+    return b"".join(b for b, _ in valid), "audio/mpeg"
+
+
+def _split_script_by_speaker(script: SpeechScript) -> List[Tuple[str, SpeechScript]]:
+    """将连续相同 speaker_role 的分镜合并为子脚本，供双声线交替合成。"""
+    groups: List[Tuple[str, List[Any]]] = []
+    for seg in script.segments:
+        role = getattr(seg, "speaker_role", "character") or "character"
+        if groups and groups[-1][0] == role:
+            groups[-1][1].append(seg)
+        else:
+            groups.append((role, [seg]))
+
+    result: List[Tuple[str, SpeechScript]] = []
+    for role, segs in groups:
+        sub = SpeechScript(
+            mode=script.mode,
+            segments=segs,
+            primary_emotion_code=segs[0].emotion_code,
+            primary_emotion_label=segs[0].emotion_label,
+            spoken_text="\n".join(s.text for s in segs),
+            openai_instructions=script.openai_instructions,
+            dialogue_count=sum(1 for s in segs if s.is_dialogue),
+            fallback_to_full=script.fallback_to_full,
+        )
+        result.append((role, sub))
+    return result
+
+
 async def synthesize_character_speech(
     *,
     raw_text: str,
     character_name: str = "",
     character_persona: str = "",
+    traveler_name: str = "",
+    traveler_gender: str = "",
     voice_config: Optional[Dict[str, Any]] = None,
     read_mode: Optional[str] = None,
     official_tts_cfg: Optional[Dict[str, Any]] = None,
     user_tts_cfg: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """统一执行「台词导演 → 缓存命中检查 → 多引擎情感合成 → 落盘返回元数据」。"""
+    """统一执行「台词导演 → 缓存命中检查 → 多引擎情感合成（支持角色/旅人双声线） → 落盘返回元数据」。"""
     norm_voice = normalize_voice_config(
         voice_config,
         name=character_name,
@@ -718,31 +795,45 @@ async def synthesize_character_speech(
     )
     effective_mode = read_mode if read_mode in VALID_READ_MODES else norm_voice["readMode"]
     preset = VOICE_PRESET_MAP.get(norm_voice["voicePresetId"], VOICE_PRESETS[0])
+    traveler_preset_id = norm_voice.get("travelerVoicePresetId") or infer_default_traveler_voice_preset(
+        gender=traveler_gender,
+        character_preset_id=preset.id,
+    )
+    traveler_preset = VOICE_PRESET_MAP.get(traveler_preset_id, VOICE_PRESET_MAP["sunny_boy_male"])
 
     script = direct_roleplay_speech(
         raw_text,
         mode=effective_mode,
         character_name=character_name,
         character_persona=character_persona,
+        traveler_name=traveler_name,
         acting_style=norm_voice["actingStyle"],
     )
     if not script.segments or not script.spoken_text.strip():
         raise ValueError("当前消息中没有可供朗读的有效台词内容")
+
+    has_traveler_lines = any(
+        getattr(s, "speaker_role", "character") == "traveler" for s in script.segments
+    )
 
     provider_cfg, cfg_source = resolve_effective_tts_config(official_tts_cfg, user_tts_cfg)
     requested_provider = provider_cfg["provider"]
 
     cache_key = _build_cache_key(
         {
-            "v": 1,
+            "v": 2,
             "provider": requested_provider,
             "model": provider_cfg.get("model", ""),
             "voicePresetId": preset.id,
+            "travelerVoicePresetId": traveler_preset.id if has_traveler_lines else "",
             "customVoiceId": norm_voice["customVoiceId"],
             "actingStyle": norm_voice["actingStyle"],
             "speed": norm_voice["speed"],
             "mode": effective_mode,
-            "segments": [(s.text, s.emotion_code, s.gemini_style) for s in script.segments],
+            "segments": [
+                (s.text, s.emotion_code, s.gemini_style, getattr(s, "speaker_role", "character"))
+                for s in script.segments
+            ],
         }
     )
 
@@ -764,21 +855,45 @@ async def synthesize_character_speech(
             "configSource": cfg_source,
             "voicePresetId": preset.id,
             "voiceLabel": preset.label,
+            "travelerVoicePresetId": traveler_preset.id,
+            "travelerVoiceLabel": traveler_preset.label,
             "cached": True,
             "fallbackNotice": "",
         }
 
     actual_provider = requested_provider
     fallback_notice = ""
+    traveler_voice_cfg = {
+        **norm_voice,
+        "voicePresetId": traveler_preset.id,
+        "customVoiceId": "",
+        "actingStyle": "",
+    }
+
+    async def _run_single(
+        p: str,
+        sub_script: SpeechScript,
+        seg_preset: VoicePreset,
+        seg_voice_cfg: Dict[str, Any],
+    ) -> Tuple[bytes, str]:
+        if p == "gemini":
+            return await _synthesize_gemini_tts(sub_script, seg_preset, seg_voice_cfg, provider_cfg)
+        if p == "openai":
+            return await _synthesize_openai_compatible_tts(sub_script, seg_preset, seg_voice_cfg, provider_cfg)
+        if p == "fish":
+            return await _synthesize_fish_audio_tts(sub_script, seg_preset, seg_voice_cfg, provider_cfg)
+        return await _synthesize_edge_tts(sub_script, seg_preset, seg_voice_cfg)
 
     async def _run_provider(p: str) -> Tuple[bytes, str]:
-        if p == "gemini":
-            return await _synthesize_gemini_tts(script, preset, norm_voice, provider_cfg)
-        if p == "openai":
-            return await _synthesize_openai_compatible_tts(script, preset, norm_voice, provider_cfg)
-        if p == "fish":
-            return await _synthesize_fish_audio_tts(script, preset, norm_voice, provider_cfg)
-        return await _synthesize_edge_tts(script, preset, norm_voice)
+        if not has_traveler_lines:
+            return await _run_single(p, script, preset, norm_voice)
+        chunks: List[Tuple[bytes, str]] = []
+        for role, sub_script in _split_script_by_speaker(script):
+            if role == "traveler":
+                chunks.append(await _run_single(p, sub_script, traveler_preset, traveler_voice_cfg))
+            else:
+                chunks.append(await _run_single(p, sub_script, preset, norm_voice))
+        return _concat_audio_segments(chunks)
 
     try:
         audio_bytes, mime_type = await _run_provider(requested_provider)
@@ -786,7 +901,7 @@ async def synthesize_character_speech(
         if requested_provider != "edge" and provider_cfg.get("fallbackToEdge", True):
             # 高级云端 TTS 异常时自动回退免费微软神经语音，保证玩家绝不“哑巴”
             try:
-                audio_bytes, mime_type = await _synthesize_edge_tts(script, preset, norm_voice)
+                audio_bytes, mime_type = await _run_provider("edge")
                 actual_provider = "edge"
                 fallback_notice = f"云端 {requested_provider} 语音暂时不可用，已自动切换为内置神经语音演播"
             except Exception:
@@ -809,6 +924,8 @@ async def synthesize_character_speech(
         "configSource": cfg_source,
         "voicePresetId": preset.id,
         "voiceLabel": preset.label,
+        "travelerVoicePresetId": traveler_preset.id,
+        "travelerVoiceLabel": traveler_preset.label,
         "cached": False,
         "fallbackNotice": fallback_notice,
     }
