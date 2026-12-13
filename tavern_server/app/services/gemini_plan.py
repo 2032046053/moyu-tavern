@@ -1,0 +1,350 @@
+"""Per-process Gemini (Antigravity) subscription connection for the local launcher only.
+
+Routes character dialogue through the local Google Antigravity CLI (`agy`),
+billing against the user's Gemini subscription quota instead of API credits.
+
+Mirrors app.services.chatgpt_plan for ChatGPT subscriptions; both expose the same
+`connect` / `for_user` / `stream` surface so llm_client can branch to either.
+
+The `agy` model catalog is fetched dynamically via `agy models` (format:
+"<model-id>\\t<display-name>"), so it stays correct whether the user is on the
+official Google subscription or a custom relay base URL.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+from dataclasses import dataclass, field
+from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence
+
+
+@dataclass(frozen=True)
+class GeminiPlan:
+    user_id: str
+    model: str
+    effort: str = "auto"
+
+
+_connection: Optional[GeminiPlan] = None
+
+
+def connect(plan: GeminiPlan) -> None:
+    """Register the per-process Gemini subscription connection (one per process)."""
+    global _connection
+    if _connection is not None or not all((plan.user_id, plan.model)):
+        raise RuntimeError("无效或重复的本地 Gemini 授权")
+    _connection = plan
+
+
+def for_user(user: Any) -> Optional[GeminiPlan]:
+    if _connection and getattr(user, "id", None) == _connection.user_id:
+        return _connection
+    return None
+
+
+def resolve_agy() -> str:
+    """Locate the agy executable, preferring an explicit env override then PATH."""
+    explicit = os.environ.get("MOYU_AGY_BIN", "").strip()
+    if explicit:
+        return explicit
+    found = shutil.which("agy")
+    if found:
+        return found
+    if os.name == "nt":
+        for candidate in (
+            os.path.expandvars(r"%LOCALAPPDATA%\agy\bin\agy.exe"),
+            os.path.expandvars(r"%APPDATA%\npm\agy.cmd"),
+        ):
+            if os.path.exists(candidate):
+                return candidate
+    return "agy"
+
+
+async def _run_agy(args: Sequence[str], stdin_text: Optional[str] = None,
+                   timeout: float = 60.0) -> tuple[int, str, str]:
+    """Run agy and return (returncode, stdout, stderr)."""
+    cmd = resolve_agy()
+    proc = await asyncio.create_subprocess_exec(
+        cmd, *args,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(
+            proc.communicate(input=stdin_text.encode("utf-8") if stdin_text is not None else None),
+            timeout=timeout,
+        )
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise
+    return proc.returncode, out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace")
+
+
+async def agy_available() -> tuple[bool, str]:
+    """Probe whether agy is installed and signed in."""
+    try:
+        code, out, err = await _run_agy(["login", "--status"], timeout=30)
+        if code != 0:
+            return False, (err.strip() or out.strip() or f"agy 返回码 {code}")
+        return True, ""
+    except FileNotFoundError:
+        return False, "未找到 agy 命令行工具，请先在客户端下载并登录"
+    except asyncio.TimeoutError:
+        return False, "agy 响应超时"
+    except Exception as exc:  # noqa: BLE001
+        return False, f"agy 检查失败：{type(exc).__name__}"
+
+
+async def list_models() -> List[Dict[str, Any]]:
+    """Fetch the live model catalog from `agy models`.
+
+    Each entry is {"model": "<id>", "name": "<display-name>", "effort": "<suffix-or-auto>"}.
+    """
+    try:
+        code, out, err = await _run_agy(["models"], timeout=60)
+    except FileNotFoundError:
+        return []
+    except asyncio.TimeoutError:
+        return []
+    if code != 0:
+        return []
+    models: List[Dict[str, Any]] = []
+    for raw in out.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("Fetching"):
+            continue
+        parts = line.split("\t", 1)
+        if not parts:
+            continue
+        model = parts[0].strip()
+        if not model:
+            continue
+        name = parts[1].strip() if len(parts) > 1 else model
+        models.append({"model": model, "name": name, "effort": _effort_from_id(model)})
+    return models
+
+
+def _effort_from_id(model: str) -> str:
+    lower = model.lower()
+    for level in ("xhigh", "high", "medium", "low"):
+        if lower.endswith("-" + level) or lower.endswith(level):
+            return level
+    return "auto"
+
+
+async def query_usage() -> Dict[str, Any]:
+    """Query the Gemini subscription quota snapshot from `agy usage --json`.
+
+    Returns normalized fields consumed by the frontend floating pill:
+      - remaining_5h_fraction: 0..1 remaining 5-hour limit (for the Gemini group)
+      - remaining_weekly_fraction: 0..1 remaining weekly limit
+      - groups: raw bucket list (fallback for richer display)
+    """
+    try:
+        code, out, err = await _run_agy(["usage", "--output-format", "json"], timeout=60)
+    except (FileNotFoundError, asyncio.TimeoutError):
+        return {"error": "额度查询失败", "raw": None}
+    if code != 0:
+        return {"error": (err.strip() or "额度查询失败"), "raw": None}
+    try:
+        raw = json.loads(out)
+    except json.JSONDecodeError:
+        return {"error": "额度数据解析失败", "raw": out}
+    return _normalize_usage(raw)
+
+
+def _normalize_usage(raw: Any) -> Dict[str, Any]:
+    """Normalize `agy usage --json` into stable pill fields."""
+    if not isinstance(raw, dict):
+        return {"error": "额度数据异常", "raw": raw}
+    data = raw.get("command", {}).get("data", {}) if isinstance(raw.get("command"), dict) else {}
+    groups = data.get("groups") if isinstance(data, dict) else None
+    five_h: Optional[float] = None
+    weekly: Optional[float] = None
+    buckets_out: List[Dict[str, Any]] = []
+
+    if isinstance(groups, list):
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            for bucket in group.get("buckets", []) or []:
+                if not isinstance(bucket, dict):
+                    continue
+                window = str(bucket.get("window") or "").lower()
+                frac = bucket.get("remaining_fraction")
+                entry = {
+                    "id": bucket.get("id"),
+                    "name": bucket.get("name"),
+                    "window": window,
+                    "remaining_fraction": frac,
+                }
+                buckets_out.append(entry)
+                # 优先取 Gemini 组（第一组）的额度；后续组若缺失则回填
+                if window == "5h" and five_h is None:
+                    five_h = _as_float(frac)
+                elif window == "weekly" and weekly is None:
+                    weekly = _as_float(frac)
+
+    return {
+        "remaining_5h_fraction": five_h,
+        "remaining_weekly_fraction": weekly,
+        "buckets": buckets_out,
+        "raw": raw,
+    }
+
+
+def _as_float(value: Any) -> Optional[float]:
+    try:
+        if value is None:
+            return None
+        f = float(value)
+        return f if 0.0 <= f <= 1.0 else f / 100.0 if f <= 100.0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def build_prompt(messages: Sequence[Dict[str, str]]) -> str:
+    """Flatten OpenAI-format messages into a plain conversational prompt for agy."""
+    system_parts: List[str] = []
+    conversation: List[str] = []
+    trailing_prefill = ""
+
+    for idx, msg in enumerate(messages):
+        if not msg or not isinstance(msg, dict):
+            continue
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            content = "\n".join(
+                p.get("text", "") for p in content
+                if isinstance(p, dict) and p.get("type") == "text" and p.get("text")
+            )
+        content = str(content or "").strip()
+        if not content:
+            continue
+        role = msg.get("role")
+        if role in ("system", "developer"):
+            system_parts.append(content)
+        elif role == "user":
+            conversation.append(f"User: {content}")
+        elif role == "assistant":
+            if idx == len(messages) - 1:
+                trailing_prefill = content
+            else:
+                conversation.append(f"Assistant: {content}")
+
+    sections: List[str] = []
+    if system_parts:
+        sections.append("[System Instructions]\n" + "\n\n".join(system_parts))
+    if conversation:
+        sections.append("[Chat History]\n" + "\n\n".join(conversation))
+    if trailing_prefill:
+        sections.append("[Continue from the following assistant start]\nAssistant: " + trailing_prefill)
+    else:
+        sections.append("Assistant:")
+    return "\n\n".join(sections)
+
+
+async def stream(
+    plan: GeminiPlan,
+    messages: Sequence[Dict[str, str]],
+    usage: Optional[Dict[str, Any]],
+    on_payload: Any,
+) -> AsyncGenerator[str, None]:
+    """Stream character dialogue from agy, yielding text deltas.
+
+    Parses agy's `--output-format stream-json` line protocol:
+      - {"event":"step_update","step_update":{"text_delta":..., "usage":{...}}}
+      - {"event":"result","result":{"status":..., "usage":{...}}}
+    """
+    prompt = build_prompt(messages)
+    cmd = resolve_agy()
+    args: List[str] = [
+        "--model", plan.model,
+        "--output-format", "stream-json",
+        "--input-format", "text",
+        "--disable-slash-commands",
+        "--dangerously-skip-permissions",
+    ]
+
+    if on_payload is not None:
+        on_payload({"model": plan.model, "prompt": prompt})
+
+    proc = await asyncio.create_subprocess_exec(
+        cmd, *args,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+    try:
+        proc.stdin.write(prompt.encode("utf-8"))
+        await proc.stdin.drain()
+        proc.stdin.close()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+
+    final_usage: Dict[str, Any] = {}
+    yielded = False
+
+    try:
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                break
+            text = line.decode("utf-8", errors="replace").strip()
+            if not text.startswith("{"):
+                continue
+            try:
+                event = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            if event.get("event") == "step_update" and isinstance(event.get("step_update"), dict):
+                step = event["step_update"]
+                delta = step.get("text_delta")
+                if isinstance(delta, str) and delta:
+                    yielded = True
+                    yield delta
+                u = step.get("usage")
+                if isinstance(u, dict):
+                    _merge_usage(final_usage, u)
+            elif event.get("event") == "result" and isinstance(event.get("result"), dict):
+                result = event["result"]
+                u = result.get("usage")
+                if isinstance(u, dict):
+                    _merge_usage(final_usage, u)
+                if result.get("status") in ("ERROR", "error"):
+                    err = result.get("error") or "Gemini 返回错误"
+                    raise RuntimeError(str(err))
+    finally:
+        err = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
+        await proc.wait()
+
+    if proc.returncode != 0 and not yielded:
+        raise RuntimeError(err or f"agy 退出码 {proc.returncode}，请检查登录与额度")
+
+    if not yielded:
+        raise RuntimeError("Gemini 未返回可用文本，请检查登录状态与订阅额度")
+
+    if usage is not None:
+        prompt_tokens = int(final_usage.get("input_tokens") or 0)
+        completion_tokens = int(final_usage.get("output_tokens") or 0)
+        reasoning_tokens = int(final_usage.get("thinking_tokens") or 0)
+        cached_tokens = int(final_usage.get("cache_read_tokens") or 0)
+        usage.update(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+            cached_tokens=cached_tokens,
+            completion_tokens_details={"reasoning_tokens": reasoning_tokens},
+            finish_reason="stop",
+        )
+
+
+def _merge_usage(target: Dict[str, Any], source: Dict[str, Any]) -> None:
+    for key in ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens"):
+        if key in source and source[key] is not None:
+            target[key] = source[key]

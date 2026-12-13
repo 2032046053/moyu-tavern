@@ -2,7 +2,7 @@ import asyncio
 import json
 from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
-from . import chatgpt_plan
+from . import chatgpt_plan, gemini_plan
 from .native_llm import native_request, native_chunk
 from ..core.config import get_settings
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
@@ -200,6 +200,13 @@ async def stream_llm_completion(
         if official_model is not None:
             raise RuntimeError("订阅通道与付费模型冲突，已停止生成")
         async for delta in chatgpt_plan.stream(plan, messages, usage_out, on_payload):
+            yield delta
+        return
+    gemini = gemini_plan.for_user(user)
+    if gemini:
+        if official_model is not None:
+            raise RuntimeError("订阅通道与付费模型冲突，已停止生成")
+        async for delta in gemini_plan.stream(gemini, messages, usage_out, on_payload):
             yield delta
         return
     if official_model is not None:

@@ -474,6 +474,11 @@ jobs:
           python -m PyInstaller --onedir --name MoyuPlan --collect-all uvicorn --hidden-import sqlalchemy.dialects.sqlite --hidden-import jwt.algorithms --distpath ../tavern_app/build/windows/x64/runner/Release desktop_plan.py
           python check_desktop_plan.py ../tavern_app/build/windows/x64/runner/Release/MoyuPlan/MoyuPlan.exe
 
+      - name: Bundle local Gemini service for Windows
+        working-directory: tavern_server
+        run: |
+          python -m PyInstaller --onedir --name MoyuGemini --collect-all uvicorn --hidden-import sqlalchemy.dialects.sqlite --hidden-import jwt.algorithms --distpath ../tavern_app/build/windows/x64/runner/Release desktop_gemini.py
+
       - name: Package Portable ZIP & Inno Setup Installer in Parallel
         shell: pwsh
         run: |
