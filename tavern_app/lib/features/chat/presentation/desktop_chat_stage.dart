@@ -60,11 +60,30 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   Timer? _inspectorAnimTimer;
   final ValueNotifier<Offset> _pointerParallaxNotifier =
       ValueNotifier<Offset>(Offset.zero);
+  final ScrollController _chatScrollController = ScrollController();
+  bool _showScrollToBottom = false;
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
 
   CharacterVoiceController? _voiceCtrl;
+
+  void _onChatScroll() {
+    if (!_chatScrollController.hasClients) return;
+    final shouldShow = _chatScrollController.offset > 120;
+    if (shouldShow != _showScrollToBottom && mounted) {
+      setState(() => _showScrollToBottom = shouldShow);
+    }
+  }
+
+  void _scrollToBottom() {
+    if (!_chatScrollController.hasClients) return;
+    _chatScrollController.animateTo(
+      0,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   void _triggerWingAnimation() {
     _wingAnimTimer?.cancel();
@@ -95,11 +114,14 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   void initState() {
     super.initState();
     _voiceCtrl = ref.read(characterVoiceProvider.notifier);
+    _chatScrollController.addListener(_onChatScroll);
     desktopLiveDragResizingNotifier.addListener(_handleLiveDragEnd);
   }
 
   @override
   void dispose() {
+    _chatScrollController.removeListener(_onChatScroll);
+    _chatScrollController.dispose();
     desktopLiveDragResizingNotifier.removeListener(_handleLiveDragEnd);
     _wingAnimTimer?.cancel();
     _inspectorAnimTimer?.cancel();
@@ -704,10 +726,14 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                               // 中部对话流（100% 共享 ChatMessageItem 与全部操作能力，隔离 RepaintBoundary 防侧栏动画连带重绘）
                               Expanded(
                                 child: RepaintBoundary(
-                                  child: GestureDetector(
-                                    onTap: () => FocusScope.of(context).unfocus(),
-                                    child: ListView.builder(
-                                    reverse: true,
+                                  child: Stack(
+                                    children: [
+                                      GestureDetector(
+                                        onTap: () =>
+                                            FocusScope.of(context).unfocus(),
+                                        child: ListView.builder(
+                                          controller: _chatScrollController,
+                                          reverse: true,
                                     addAutomaticKeepAlives: false,
                                     physics: const BouncingScrollPhysics(),
                                     padding: const EdgeInsets.fromLTRB(
@@ -862,24 +888,168 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 .isPlayingMessage(msg.id)
                                             ? voiceState.emotionLabel
                                             : '',
+                                        streamingPatchListenable: msg.isStreaming
+                                            ? controller.streamingPatchNotifier
+                                            : null,
                                       );
                                     },
                                   ),
                                 ),
-                              ),
+                                      if (_showScrollToBottom)
+                                        Positioned(
+                                          right: 18,
+                                          bottom: 16,
+                                          child: Material(
+                                            color: tokens.surfaceElevated
+                                                .withOpacityCompat(0.94),
+                                            elevation: 4,
+                                            shadowColor: Colors.black
+                                                .withOpacityCompat(0.24),
+                                            shape: StadiumBorder(
+                                              side: BorderSide(
+                                                color: activeChar.accentColor
+                                                    .withOpacityCompat(0.45),
+                                              ),
+                                            ),
+                                            child: InkWell(
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                              onTap: _scrollToBottom,
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 13,
+                                                  vertical: 8,
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      session.isGenerating
+                                                          ? Icons
+                                                              .auto_awesome_rounded
+                                                          : Icons.south_rounded,
+                                                      size: 15,
+                                                      color: activeChar
+                                                          .accentColor,
+                                                    ),
+                                                    const SizedBox(width: 6),
+                                                    Text(
+                                                      session.isGenerating
+                                                          ? '正在生成，回到底部'
+                                                          : '回到底部',
+                                                      style: TextStyle(
+                                                        fontSize: 12,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        color:
+                                                            tokens.primaryText,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
                               ),
 
-                              // 底部创作输入台（支持 Enter 发送 / Shift+Enter 换行 + 快捷符号 + 语音）
+                              if (session.streamError != null &&
+                                  session.streamError!.trim().isNotEmpty)
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 7,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: tokens.surfaceElevated
+                                          .withOpacityCompat(0.94),
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(
+                                        color: activeChar.accentColor
+                                            .withOpacityCompat(0.45),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.wifi_off_rounded,
+                                          size: 16,
+                                          color: activeChar.accentColor,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            session.streamError!,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: tokens.primaryText,
+                                            ),
+                                          ),
+                                        ),
+                                        TextButton(
+                                          style: TextButton.styleFrom(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                          ),
+                                          onPressed: session.isGenerating
+                                              ? null
+                                              : controller
+                                                  .regenerateLastAssistantMessage,
+                                          child: const Text('重新生成'),
+                                        ),
+                                        IconButton(
+                                          tooltip: '关闭提示',
+                                          visualDensity: VisualDensity.compact,
+                                          constraints:
+                                              const BoxConstraints.tightFor(
+                                            width: 30,
+                                            height: 30,
+                                          ),
+                                          padding: EdgeInsets.zero,
+                                          onPressed:
+                                              controller.clearStreamError,
+                                          icon: Icon(
+                                            Icons.close_rounded,
+                                            size: 16,
+                                            color: tokens.secondaryText,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+
+                              // 底部创作输入台（支持 Enter 发送 / Shift+Enter 换行 + 按角色草稿持久化 + 语音）
                               ChatInputBar(
+                                draftKey: activeChar.id,
                                 isGenerating: session.isGenerating,
                                 accentColor: activeChar.accentColor,
                                 blur: prefs.glassBlur,
-                                onSend: controller.sendUserMessage,
-                                onSendVoice: (sec, path) =>
-                                    controller.sendVoiceMessage(
-                                  durationSec: sec,
-                                  filePath: path,
-                                ),
+                                onSend: (text) {
+                                  controller.sendUserMessage(text);
+                                  WidgetsBinding.instance.addPostFrameCallback(
+                                    (_) => _scrollToBottom(),
+                                  );
+                                },
+                                onSendVoice: (sec, path) {
+                                  controller.sendVoiceMessage(
+                                    durationSec: sec,
+                                    filePath: path,
+                                  );
+                                  WidgetsBinding.instance.addPostFrameCallback(
+                                    (_) => _scrollToBottom(),
+                                  );
+                                },
                                 onStop: controller.stopGeneration,
                               ),
                             ],

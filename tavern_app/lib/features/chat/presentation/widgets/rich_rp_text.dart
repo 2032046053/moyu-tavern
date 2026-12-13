@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/layout/tavern_responsive.dart';
@@ -128,6 +129,55 @@ class RichRpText extends StatelessWidget {
       LinkedHashMap<String, List<RpProseToken>>();
   static const int _maxSegmentCacheSize = 160;
   static const int _maxProseTokenCacheSize = 240;
+  static const int _maxSegmentCacheChars = 240000;
+  static const int _maxProseTokenCacheChars = 240000;
+  static int _segmentCacheChars = 0;
+  static int _proseTokenCacheChars = 0;
+
+  static final RegExp _streamingTagScanRe = RegExp(
+    r'<(/?)(details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场|style|script)\b[^>]*>',
+    caseSensitive: false,
+  );
+
+  @visibleForTesting
+  static ({String stablePrefix, String activeTail}) splitStreamingPrefixForTest(
+    String rawInput,
+  ) {
+    var boundary = rawInput.lastIndexOf('\n\n');
+    if (boundary <= 0) {
+      return (stablePrefix: '', activeTail: rawInput);
+    }
+    final openStack = <({String tag, int start})>[];
+    final prefixSlice = rawInput.substring(0, boundary);
+    for (final m in _streamingTagScanRe.allMatches(prefixSlice)) {
+      final isClosing = m.group(1) == '/';
+      final tag = m.group(2)!.toLowerCase();
+      if (isClosing) {
+        for (var i = openStack.length - 1; i >= 0; i--) {
+          if (openStack[i].tag == tag) {
+            openStack.removeRange(i, openStack.length);
+            break;
+          }
+        }
+      } else {
+        openStack.add((tag: tag, start: m.start));
+      }
+    }
+    if (openStack.isNotEmpty) {
+      final outermostStart = openStack.first.start;
+      if (outermostStart <= 0) {
+        return (stablePrefix: '', activeTail: rawInput);
+      }
+      boundary = rawInput.substring(0, outermostStart).lastIndexOf('\n\n');
+      if (boundary <= 0) {
+        return (stablePrefix: '', activeTail: rawInput);
+      }
+    }
+    return (
+      stablePrefix: rawInput.substring(0, boundary),
+      activeTail: rawInput.substring(boundary + 2),
+    );
+  }
 
   /// 纯函数分词入口（便于单测直接校验对话/内心旁白/正文三元切分）
   static List<RpProseToken> tokenizeProse(String prose) {
@@ -213,25 +263,36 @@ class RichRpText extends StatelessWidget {
         .trim();
   }
 
-  List<_RpSegment> _parseSegmentsCached(String rawInput) {
-    if (!isStreaming) {
+  List<_RpSegment> _parseSegmentsCached(
+    String rawInput, {
+    bool allowCache = true,
+    bool trimUnclosedTail = false,
+  }) {
+    if (allowCache) {
       final cached = _segmentCache.remove(rawInput);
       if (cached != null) {
         _segmentCache[rawInput] = cached;
         return cached;
       }
     }
-    final parsed = _parseSegments(rawInput);
-    if (!isStreaming && rawInput.length <= 40000) {
+    final parsed = _parseSegments(rawInput, trimUnclosedTail: trimUnclosedTail);
+    if (allowCache && rawInput.length <= 40000) {
       _segmentCache[rawInput] = parsed;
-      while (_segmentCache.length > _maxSegmentCacheSize) {
-        _segmentCache.remove(_segmentCache.keys.first);
+      _segmentCacheChars += rawInput.length;
+      while (_segmentCache.length > _maxSegmentCacheSize ||
+          _segmentCacheChars > _maxSegmentCacheChars) {
+        final key = _segmentCache.keys.first;
+        _segmentCacheChars -= key.length;
+        _segmentCache.remove(key);
       }
     }
     return parsed;
   }
 
-  List<_RpSegment> _parseSegments(String rawInput) {
+  List<_RpSegment> _parseSegments(
+    String rawInput, {
+    bool trimUnclosedTail = false,
+  }) {
     var cleaned = rawInput
         .replaceAll(_htmlCommentRe, '')
         .replaceAll(_htmlNoiseBlockRe, '');
@@ -300,7 +361,7 @@ class RichRpText extends StatelessWidget {
     if (cursor < cleaned.length) {
       var tail = cleaned.substring(cursor);
       // 流式输出时隐藏尾部尚未闭合的 <details / <thinking / <cot 等标签，避免闪烁
-      if (isStreaming) {
+      if (trimUnclosedTail) {
         final unclosed = _unclosedTailRe.firstMatch(tail);
         if (unclosed != null) {
           tail = tail.substring(0, unclosed.start);
@@ -315,8 +376,8 @@ class RichRpText extends StatelessWidget {
     return segments;
   }
 
-  List<RpProseToken> _tokenizeProseCached(String prose) {
-    if (!isStreaming) {
+  List<RpProseToken> _tokenizeProseCached(String prose, {bool allowCache = true}) {
+    if (allowCache) {
       final cached = _proseTokenCache.remove(prose);
       if (cached != null) {
         _proseTokenCache[prose] = cached;
@@ -324,10 +385,12 @@ class RichRpText extends StatelessWidget {
       }
     }
     final tokens = tokenizeProse(prose);
-    if (!isStreaming && prose.length <= 24000) {
+    if (allowCache && prose.length <= 24000) {
       _proseTokenCache[prose] = tokens;
-      while (_proseTokenCache.length > _maxProseTokenCacheSize) {
-        _proseTokenCache.remove(_proseTokenCache.keys.first);
+      _proseTokenCacheChars += prose.length;
+      while (_proseTokenCache.length > _maxProseTokenCacheSize || _proseTokenCacheChars > _maxProseTokenCacheChars) {
+        final key = _proseTokenCache.keys.first; _proseTokenCacheChars -= key.length;
+        _proseTokenCache.remove(key);
       }
     }
     return tokens;
@@ -378,13 +441,28 @@ class RichRpText extends StatelessWidget {
     required TextStyle resolvedProseStyle,
     required TextStyle resolvedDialogueStyle,
     required TextStyle resolvedThoughtStyle,
+    bool allowTokenCache = true,
   }) {
     final tokens = context.tavernTokens;
     final emphasisStyle = resolvedProseStyle.copyWith(
       fontWeight: FontWeight.w700,
     );
 
-    final parsedTokens = _tokenizeProseCached(prose);
+    final List<RpProseToken> parsedTokens;
+    if (!allowTokenCache && isStreaming) {
+      final split = splitStreamingPrefixForTest(prose);
+      if (split.stablePrefix.isNotEmpty) {
+        parsedTokens = <RpProseToken>[
+          ..._tokenizeProseCached(split.stablePrefix, allowCache: true),
+          const RpProseToken('\n\n', RpProseTokenKind.prose),
+          ..._tokenizeProseCached(split.activeTail, allowCache: false),
+        ];
+      } else {
+        parsedTokens = _tokenizeProseCached(prose, allowCache: false);
+      }
+    } else {
+      parsedTokens = _tokenizeProseCached(prose, allowCache: allowTokenCache);
+    }
     final spans = <InlineSpan>[
       for (final tok in parsedTokens)
         switch (tok.kind) {
@@ -487,10 +565,36 @@ class RichRpText extends StatelessWidget {
             resolvedProseStyle: resolvedProseStyle,
             resolvedDialogueStyle: resolvedDialogueStyle,
             resolvedThoughtStyle: resolvedThoughtStyle,
+            allowTokenCache: !isStreaming,
           );
         }
 
-        final segments = _parseSegmentsCached(text);
+        final streamSplit =
+            isStreaming ? splitStreamingPrefixForTest(text) : null;
+        final stableSegments = streamSplit == null
+            ? _parseSegmentsCached(
+                text,
+                allowCache: !isStreaming,
+                trimUnclosedTail: isStreaming,
+              )
+            : (streamSplit.stablePrefix.isNotEmpty
+                ? _parseSegmentsCached(
+                    streamSplit.stablePrefix,
+                    allowCache: true,
+                    trimUnclosedTail: false,
+                  )
+                : const <_RpSegment>[]);
+        final tailSegments = streamSplit == null
+            ? const <_RpSegment>[]
+            : (streamSplit.activeTail.isNotEmpty
+                ? _parseSegmentsCached(
+                    streamSplit.activeTail,
+                    allowCache: false,
+                    trimUnclosedTail: true,
+                  )
+                : const <_RpSegment>[]);
+        final segments = <_RpSegment>[...stableSegments, ...tailSegments];
+        final stableSegmentCount = stableSegments.length;
         if (segments.isEmpty) {
           if (isStreaming) {
             return Text(
@@ -533,6 +637,7 @@ class RichRpText extends StatelessWidget {
                   resolvedProseStyle: resolvedProseStyle,
                   resolvedDialogueStyle: resolvedDialogueStyle,
                   resolvedThoughtStyle: resolvedThoughtStyle,
+                  allowTokenCache: !isStreaming || i < stableSegmentCount,
                 ),
             ],
           ],

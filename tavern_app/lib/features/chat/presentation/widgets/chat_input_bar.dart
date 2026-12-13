@@ -2,9 +2,119 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
+
+/// 按角色隔离的聊天草稿存储（内存即时同步 + SharedPreferences 300ms 防抖异步持久化）
+class ChatDraftStore {
+  ChatDraftStore._();
+
+  static final ChatDraftStore instance = ChatDraftStore._();
+  static const String _keyPrefix = 'tavern_chat_draft_';
+
+  SharedPreferences? _prefs;
+  final Map<String, String> _memory = <String, String>{};
+  final Map<String, Timer> _timers = <String, Timer>{};
+
+  String _storageKey(String key) => '$_keyPrefix$key';
+
+  Future<SharedPreferences?> _loadPrefs() async {
+    if (_prefs != null) return _prefs;
+    try {
+      _prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      // 测试环境或插件不可用时优雅降级为纯内存
+    }
+    return _prefs;
+  }
+
+  Future<String> read(String key) async {
+    final normalized = key.trim();
+    if (normalized.isEmpty) return '';
+    if (_memory.containsKey(normalized)) {
+      return _memory[normalized]!;
+    }
+    final prefs = await _loadPrefs();
+    final persisted = prefs?.getString(_storageKey(normalized));
+    if (persisted != null) {
+      _memory[normalized] = persisted;
+      return persisted;
+    }
+    return '';
+  }
+
+  void writeDebounced(String key, String value) {
+    final normalized = key.trim();
+    if (normalized.isEmpty) return;
+    if (value.isEmpty) {
+      _memory.remove(normalized);
+    } else {
+      _memory[normalized] = value;
+    }
+    _timers.remove(normalized)?.cancel();
+    _timers[normalized] = Timer(const Duration(milliseconds: 300), () async {
+      _timers.remove(normalized);
+      final prefs = await _loadPrefs();
+      try {
+        if (prefs != null) {
+          if (value.isEmpty) {
+            await prefs.remove(_storageKey(normalized));
+          } else {
+            await prefs.setString(_storageKey(normalized), value);
+          }
+        }
+      } catch (_) {}
+    });
+  }
+
+  /// 立即写入内存并异步落盘（不创建延迟 Timer，供组件 dispose 阶段安全调用）
+  void flushImmediately(String key, String value) {
+    final normalized = key.trim();
+    if (normalized.isEmpty) return;
+    _timers.remove(normalized)?.cancel();
+    if (value.isEmpty) {
+      if (!_memory.containsKey(normalized)) return;
+      _memory.remove(normalized);
+    } else {
+      _memory[normalized] = value;
+    }
+    Future<void>(() async {
+      final prefs = await _loadPrefs();
+      try {
+        if (prefs != null) {
+          if (value.isEmpty) {
+            await prefs.remove(_storageKey(normalized));
+          } else {
+            await prefs.setString(_storageKey(normalized), value);
+          }
+        }
+      } catch (_) {}
+    });
+  }
+
+  Future<void> remove(String key) async {
+    final normalized = key.trim();
+    if (normalized.isEmpty) return;
+    _timers.remove(normalized)?.cancel();
+    _memory.remove(normalized);
+    try {
+      final prefs = await _loadPrefs();
+      await prefs?.remove(_storageKey(normalized));
+    } catch (_) {}
+  }
+
+  @visibleForTesting
+  void resetForTest() {
+    for (final timer in _timers.values) {
+      timer.cancel();
+    }
+    _timers.clear();
+    _memory.clear();
+    _prefs = null;
+  }
+}
 
 /// 底部悬浮毛玻璃胶囊输入栏（支持文字 RP 快捷符号 + 语音录制发送双模式）
 class ChatInputBar extends StatefulWidget {
@@ -16,6 +126,7 @@ class ChatInputBar extends StatefulWidget {
     required this.onSend,
     required this.onSendVoice,
     required this.onStop,
+    this.draftKey,
   });
 
   final bool isGenerating;
@@ -24,6 +135,7 @@ class ChatInputBar extends StatefulWidget {
   final ValueChanged<String> onSend;
   final void Function(int durationSec, String? filePath) onSendVoice;
   final VoidCallback onStop;
+  final String? draftKey;
 
   @override
   State<ChatInputBar> createState() => _ChatInputBarState();
@@ -66,9 +178,61 @@ class _ChatInputBarState extends State<ChatInputBar> {
   bool _cancelOnRelease = false;
   int _recordSeconds = 0;
   Timer? _recordTimer;
+  String? _loadedDraftKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onDraftChanged);
+    _loadDraft(widget.draftKey);
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatInputBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.draftKey != widget.draftKey) {
+      final prevKey = oldWidget.draftKey?.trim();
+      if (prevKey != null && prevKey.isNotEmpty) {
+        ChatDraftStore.instance.writeDebounced(prevKey, _controller.text);
+      }
+      _controller.removeListener(_onDraftChanged);
+      _controller.value = TextEditingValue.empty;
+      _controller.addListener(_onDraftChanged);
+      _loadDraft(widget.draftKey);
+    }
+  }
+
+  Future<void> _loadDraft(String? key) async {
+    final normalized = key?.trim();
+    _loadedDraftKey = normalized;
+    if (normalized == null || normalized.isEmpty) return;
+
+    final draft = await ChatDraftStore.instance.read(normalized);
+    if (!mounted || _loadedDraftKey != normalized) return;
+    if (_controller.text.isNotEmpty && draft.isEmpty) return;
+    if (_controller.text == draft) return;
+
+    _controller.removeListener(_onDraftChanged);
+    _controller.value = TextEditingValue(
+      text: draft,
+      selection: TextSelection.collapsed(offset: draft.length),
+    );
+    _controller.addListener(_onDraftChanged);
+  }
+
+  void _onDraftChanged() {
+    final key = _loadedDraftKey;
+    if (key == null || key.isEmpty) return;
+    ChatDraftStore.instance.writeDebounced(key, _controller.text);
+  }
 
   @override
   void dispose() {
+    _controller.removeListener(_onDraftChanged);
+    final key = _loadedDraftKey;
+    if (key != null && key.isNotEmpty) {
+      ChatDraftStore.instance.flushImmediately(key, _controller.text);
+    }
     _recordTimer?.cancel();
     _controller.dispose();
     _focusNode.dispose();
@@ -145,10 +309,16 @@ class _ChatInputBarState extends State<ChatInputBar> {
   }
 
   void _handleSubmit() {
+    final composing = _controller.value.composing;
+    if (composing.isValid && !composing.isCollapsed) return;
     final text = _controller.text.trim();
     if (text.isEmpty) return;
     widget.onSend(text);
     _controller.clear();
+    final key = _loadedDraftKey;
+    if (key != null && key.isNotEmpty) {
+      ChatDraftStore.instance.remove(key);
+    }
   }
 
   Future<void> _beginRecording() async {

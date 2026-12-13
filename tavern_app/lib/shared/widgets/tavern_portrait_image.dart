@@ -1,7 +1,7 @@
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../core/layout/tavern_responsive.dart';
 import '../../core/network/tavern_api_client.dart';
@@ -12,11 +12,33 @@ import '../../core/theme/tavern_theme.dart';
 import '../../features/characters/domain/portrait_media.dart';
 import 'dynamic_portrait_platform.dart';
 
-// 轻量 Base64 Data-URI 字节缓存，避免同一张离线/自定义立绘在重建时反复 base64Decode
+// 字节预算 Base64 Data-URI LRU 缓存（单图 <= 8MB，总字节 <= 48MB，最多 24 条，拒绝超长 >12MB 字符串）
+const int _maxDecodedDataUriBytes = 8 * 1024 * 1024;
+const int _decodedDataUriBudgetBytes = 48 * 1024 * 1024;
+const int _maxDataUriChars = 12 * 1024 * 1024;
+const int _maxDecodedDataUriEntries = 24;
+
 final LinkedHashMap<String, Uint8List> _decodedDataUriCache =
     LinkedHashMap<String, Uint8List>();
+int _decodedDataUriCacheBytes = 0;
+
+void _trimDecodedDataUriCache() {
+  while ((_decodedDataUriCacheBytes > _decodedDataUriBudgetBytes ||
+          _decodedDataUriCache.length > _maxDecodedDataUriEntries) &&
+      _decodedDataUriCache.isNotEmpty) {
+    final oldestKey = _decodedDataUriCache.keys.first;
+    final removed = _decodedDataUriCache.remove(oldestKey);
+    if (removed != null) {
+      _decodedDataUriCacheBytes -= removed.length;
+    }
+  }
+  if (_decodedDataUriCacheBytes < 0) {
+    _decodedDataUriCacheBytes = 0;
+  }
+}
 
 Uint8List? _decodeDataUriCached(String dataUri) {
+  if (dataUri.length > _maxDataUriChars) return null;
   final cached = _decodedDataUriCache.remove(dataUri);
   if (cached != null) {
     _decodedDataUriCache[dataUri] = cached;
@@ -26,13 +48,59 @@ Uint8List? _decodeDataUriCached(String dataUri) {
   if (commaIdx == -1) return null;
   try {
     final bytes = base64Decode(dataUri.substring(commaIdx + 1));
+    if (bytes.length > _maxDecodedDataUriBytes) return null;
     _decodedDataUriCache[dataUri] = bytes;
-    while (_decodedDataUriCache.length > 24) {
-      _decodedDataUriCache.remove(_decodedDataUriCache.keys.first);
-    }
+    _decodedDataUriCacheBytes += bytes.length;
+    _trimDecodedDataUriCache();
     return bytes;
   } catch (_) {
     return null;
+  }
+}
+
+@visibleForTesting
+Uint8List? decodeDataUriForTest(String dataUri) => _decodeDataUriCached(dataUri);
+
+@visibleForTesting
+void clearDecodedDataUriCacheForTest() {
+  _decodedDataUriCache.clear();
+  _decodedDataUriCacheBytes = 0;
+}
+
+@visibleForTesting
+int decodedDataUriCacheBytesForTest() => _decodedDataUriCacheBytes;
+
+@visibleForTesting
+int decodedDataUriCacheCountForTest() => _decodedDataUriCache.length;
+
+/// 大厅网格动态 MP4 立绘全局并发配额协调器（防止滑过卡片或 Web 网格同时拉起多路硬件解码器）
+class PortraitVideoQuota {
+  PortraitVideoQuota._();
+
+  static final PortraitVideoQuota instance = PortraitVideoQuota._();
+
+  int _activeCount = 0;
+  int _maxConcurrent = 1;
+
+  int get activeCount => _activeCount;
+  int get maxConcurrent => _maxConcurrent;
+
+  bool acquire() {
+    if (_activeCount >= _maxConcurrent) return false;
+    _activeCount++;
+    return true;
+  }
+
+  void release() {
+    if (_activeCount > 0) {
+      _activeCount--;
+    }
+  }
+
+  @visibleForTesting
+  void resetForTest({int maxConcurrent = 1}) {
+    _activeCount = 0;
+    _maxConcurrent = maxConcurrent < 1 ? 1 : maxConcurrent;
   }
 }
 

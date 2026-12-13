@@ -2505,6 +2505,48 @@ class _DesktopCharacterPosterCard extends StatefulWidget {
 class _DesktopCharacterPosterCardState
     extends State<_DesktopCharacterPosterCard> {
   bool _hovered = false;
+  Timer? _videoDebounceTimer;
+  bool _videoQuotaAcquired = false;
+
+  void _setHovered(bool hovering) {
+    _videoDebounceTimer?.cancel();
+    if (!hovering) {
+      if (_videoQuotaAcquired) {
+        PortraitVideoQuota.instance.release();
+        _videoQuotaAcquired = false;
+      }
+      if (_hovered && mounted) {
+        setState(() => _hovered = false);
+      }
+      return;
+    }
+
+    widget.onHover();
+    if (!_hovered && mounted) {
+      setState(() => _hovered = true);
+    }
+    if (widget.character.effectivePortraitType != PortraitMediaType.video ||
+        _videoQuotaAcquired) {
+      return;
+    }
+    // 悬停防抖 260ms 后再申请全局唯一网格视频配额，防止快速掠过卡片频繁启停 libmpv / HTML5 视频解码器
+    _videoDebounceTimer = Timer(const Duration(milliseconds: 260), () {
+      if (!mounted || !_hovered || _videoQuotaAcquired) return;
+      if (PortraitVideoQuota.instance.acquire()) {
+        setState(() => _videoQuotaAcquired = true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _videoDebounceTimer?.cancel();
+    if (_videoQuotaAcquired) {
+      PortraitVideoQuota.instance.release();
+      _videoQuotaAcquired = false;
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2515,7 +2557,7 @@ class _DesktopCharacterPosterCardState
     final cardInner = Stack(
       fit: StackFit.expand,
       children: [
-        // 高清立绘（Windows 端网格卡片静止展示 2K 首帧封面，悬停单卡时实时激活 MP4 动态播放，杜绝十几路视频并发爆内存）
+        // 高清立绘（桌面端与 Web 端网格静止展示高清首帧封面，悬停停顿 260ms 且获得全局配额后才激活单路 MP4 动态播放）
         AnimatedScale(
           scale: _hovered ? 1.055 : 1.0,
           duration: const Duration(milliseconds: 360),
@@ -2525,7 +2567,7 @@ class _DesktopCharacterPosterCardState
                 TavernPortraitImage.seraphinaPortrait,
             portraitType: c.effectivePortraitType,
             portraitMeta: c.verticalPortraitMeta,
-            enableVideo: !isWindowsDesktopApp || _hovered,
+            enableVideo: _videoQuotaAcquired,
             enableLive2d: false,
             maxDecodeWidth: 960,
             alignment: const Alignment(0, -0.45),
@@ -2794,10 +2836,7 @@ class _DesktopCharacterPosterCardState
           isDark: true,
           focused: widget.focused || widget.pinned,
           onTap: widget.onTap,
-          onHoverChanged: (hovering) {
-            setState(() => _hovered = hovering);
-            if (hovering) widget.onHover();
-          },
+          onHoverChanged: _setHovered,
           child: cardInner,
         ),
       );
@@ -2810,10 +2849,7 @@ class _DesktopCharacterPosterCardState
         borderRadius: BorderRadius.circular(22),
         maxTiltDeg: 4.8,
         hoverElevationY: -6.0,
-        onHoverChanged: (hovering) {
-          setState(() => _hovered = hovering);
-          if (hovering) widget.onHover();
-        },
+        onHoverChanged: _setHovered,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
           child: GestureDetector(

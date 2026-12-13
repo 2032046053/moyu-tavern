@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
@@ -17,6 +18,10 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
   final _codeCtrl = TextEditingController();
   bool _loading = true;
   bool _redeeming = false;
+  String? _loadError;
+  String? _switchingModelId;
+  String _transactionFilter = 'all';
+  final Set<String> _expandedTransactions = <String>{};
   double _balance = 0.0;
   double _totalRecharged = 0.0;
   double _totalSpent = 0.0;
@@ -24,6 +29,22 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
   String _officialModelId = '';
   List<Map<String, dynamic>> _officialModels = [];
   List<Map<String, dynamic>> _transactions = [];
+
+  static const Map<String, String> _transactionFilters = {
+    'all': '全部',
+    'usage': '消耗',
+    'recharge': '充值',
+    'voucher': '兑换券',
+    'gift': '赠送',
+    'refund': '退款',
+  };
+
+  List<Map<String, dynamic>> get _visibleTransactions {
+    if (_transactionFilter == 'all') return _transactions;
+    return _transactions
+        .where((tx) => (tx['txType'] ?? '').toString() == _transactionFilter)
+        .toList();
+  }
 
   @override
   void initState() {
@@ -39,10 +60,18 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
 
   Future<void> _loadSummary() async {
     if (!TavernApiClient.instance.hasToken) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _loadError = null;
+        });
+      }
       return;
     }
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
     try {
       final res = await TavernApiClient.instance.getJson('/api/wallet/summary');
       if (!mounted) return;
@@ -58,11 +87,46 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
         _transactions = (res['transactions'] as List? ?? const [])
             .whereType<Map<String, dynamic>>()
             .toList();
+        _loadError = null;
       });
       ref.read(authControllerProvider.notifier).refreshProfile();
-    } catch (_) {
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() => _loadError = '钱包账单加载失败：${e.message}');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _loadError = '网络异常，钱包账单加载失败，请检查网络后重试');
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _confirmRedeem() async {
+    final code = _codeCtrl.text.trim();
+    if (code.isEmpty || _redeeming) return;
+    final tail =
+        code.length > 4 ? '****${code.substring(code.length - 4)}' : code;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('确认核销兑换券'),
+        content: Text('即将兑换券码：$code（尾号 $tail）\n\n核销成功后金额即时入账且不可撤销，是否继续？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认兑换'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _handleRedeem();
     }
   }
 
@@ -96,20 +160,87 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
   }
 
   Future<void> _selectOfficialModel(String modelId, String displayName) async {
-    final err = await ref
-        .read(authControllerProvider.notifier)
-        .selectLlmChannel(channelMode: 'official', officialModelId: modelId);
-    if (!mounted) return;
-    if (err != null) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
-      return;
+    if (_switchingModelId != null) return;
+    setState(() => _switchingModelId = modelId);
+    try {
+      final err = await ref
+          .read(authControllerProvider.notifier)
+          .selectLlmChannel(channelMode: 'official', officialModelId: modelId);
+      if (!mounted) return;
+      if (err != null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(err)));
+        return;
+      }
+      setState(() {
+        _channelMode = 'official';
+        _officialModelId = modelId;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已切换为官方自带模型：$displayName（将从钱包按量扣费）')),
+      );
+    } finally {
+      if (mounted) setState(() => _switchingModelId = null);
     }
-    setState(() {
-      _channelMode = 'official';
-      _officialModelId = modelId;
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已切换为官方自带模型：$displayName（将从钱包按量扣费）')),
+  }
+
+  Widget _buildLoadErrorCard(TavernThemeTokens tokens) {
+    return Container(
+      key: const Key('wallet_load_error_card'),
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: tokens.surfaceElevated,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.redAccent.withOpacityCompat(0.5)),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.error_outline_rounded,
+            color: Colors.redAccent,
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              _loadError ?? '钱包数据加载失败',
+              style: TextStyle(fontSize: 12.6, color: tokens.primaryText),
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton.tonal(
+            onPressed: _loading ? null : _loadSummary,
+            child: const Text('重试'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTransactionFilterBar(TavernThemeTokens tokens) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final entry in _transactionFilters.entries)
+          ChoiceChip(
+            label: Text(
+              entry.value,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: _transactionFilter == entry.key
+                    ? FontWeight.w700
+                    : FontWeight.w500,
+              ),
+            ),
+            selected: _transactionFilter == entry.key,
+            visualDensity: VisualDensity.compact,
+            onSelected: (_) {
+              setState(() => _transactionFilter = entry.key);
+            },
+          ),
+      ],
     );
   }
 
@@ -291,7 +422,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                     borderRadius: BorderRadius.circular(11),
                   ),
                 ),
-                onPressed: _redeeming ? null : _handleRedeem,
+                onPressed: _redeeming ? null : _confirmRedeem,
                 child: Text(_redeeming ? '兑换中…' : '兑换'),
               ),
             ],
@@ -313,6 +444,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
     final cachePrice = (m['cachedInputPricePerM'] as num?)?.toDouble() ?? 0.0;
     final outPrice = (m['outputPricePerM'] as num?)?.toDouble() ?? 0.0;
     final isActive = _channelMode == 'official' && _officialModelId == id;
+    final isSwitching = _switchingModelId == id;
 
     return Container(
       padding: const EdgeInsets.all(13),
@@ -389,9 +521,16 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
               disabledForegroundColor: tokens.accent,
               visualDensity: VisualDensity.compact,
             ),
-            onPressed:
-                isActive ? null : () => _selectOfficialModel(id, name),
-            child: Text(isActive ? '使用中 ✓' : '选用'),
+            onPressed: (isActive || _switchingModelId != null)
+                ? null
+                : () => _selectOfficialModel(id, name),
+            child: isSwitching
+                ? const SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(isActive ? '使用中 ✓' : '选用'),
           ),
         ],
       ),
@@ -411,85 +550,178 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
     final promptTok = (tx['promptTokens'] as num?)?.toInt() ?? 0;
     final cachedTok = (tx['cachedTokens'] as num?)?.toInt() ?? 0;
     final compTok = (tx['completionTokens'] as num?)?.toInt() ?? 0;
+    final txId = (tx['id'] ?? tx['transactionId'] ?? '').toString().trim();
+    final createdAt = (tx['createdAt'] ?? '').toString().trim();
+    final expandKey =
+        txId.isNotEmpty ? txId : '${txType}_${createdAt}_${amount}_$balAfter';
+    final expanded = _expandedTransactions.contains(expandKey);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: tokens.surfaceElevated,
         borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: tokens.glassBorder),
+        border: Border.all(
+          color: expanded
+              ? tokens.accent.withOpacityCompat(0.45)
+              : tokens.glassBorder,
+        ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(13),
+        onTap: () {
+          setState(() {
+            if (expanded) {
+              _expandedTransactions.remove(expandKey);
+            } else {
+              _expandedTransactions.add(expandKey);
+            }
+          });
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Text(
-                  desc.isNotEmpty ? desc : _txTypeLabel(txType),
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: tokens.primaryText,
-                  ),
-                ),
-              ),
-              Text(
-                '${amount >= 0 ? "+" : ""}¥${amount.toStringAsFixed(isUsage ? 6 : 2)}',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w800,
-                  color: amount >= 0
-                      ? const Color(0xFF10B981)
-                      : const Color(0xFFEF4444),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                '余额 ¥${balAfter.toStringAsFixed(4)}',
-                style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
-              ),
-              if (isUsage)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 1.5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cacheHit
-                        ? const Color(0xFF10B981).withOpacityCompat(0.16)
-                        : tokens.glassBorder,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    cacheHit ? '⚡ 缓存命中 $cachedTok tok' : '未命中缓存',
-                    style: TextStyle(
-                      fontSize: 11.6,
-                      fontWeight: FontWeight.w600,
-                      color: cacheHit
-                          ? const Color(0xFF10B981)
-                          : tokens.secondaryText,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      desc.isNotEmpty ? desc : _txTypeLabel(txType),
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.primaryText,
+                      ),
                     ),
                   ),
+                  Text(
+                    '${amount >= 0 ? "+" : ""}¥${amount.toStringAsFixed(isUsage ? 6 : 2)}',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                      color: amount >= 0
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFFEF4444),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    expanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 16,
+                    color: tokens.secondaryText,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '余额 ¥${balAfter.toStringAsFixed(4)}',
+                    style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
+                  ),
+                  if (isUsage)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cacheHit
+                            ? const Color(0xFF10B981).withOpacityCompat(0.16)
+                            : tokens.glassBorder,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        cacheHit ? '⚡ 缓存命中 $cachedTok tok' : '未命中缓存',
+                        style: TextStyle(
+                          fontSize: 11.6,
+                          fontWeight: FontWeight.w600,
+                          color: cacheHit
+                              ? const Color(0xFF10B981)
+                              : tokens.secondaryText,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (isUsage) ...[
+                const SizedBox(height: 3),
+                Text(
+                  '输入 $promptTok (缓存 $cachedTok) | 输出 $compTok Token',
+                  style: TextStyle(fontSize: 12.2, color: tokens.secondaryText),
                 ),
+              ],
+              if (expanded) ...[
+                const Divider(height: 16),
+                Text(
+                  '类型：${_txTypeLabel(txType)}',
+                  style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                ),
+                if (createdAt.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    '时间：$createdAt',
+                    style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                  ),
+                ],
+                if (isUsage) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    '输入 Token：$promptTok | 缓存命中：$cachedTok | 输出 Token：$compTok',
+                    style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                  ),
+                ],
+                if (txId.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '流水号：$txId',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '复制流水号',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 28,
+                          height: 28,
+                        ),
+                        padding: EdgeInsets.zero,
+                        icon: Icon(
+                          Icons.copy_rounded,
+                          size: 15,
+                          color: tokens.accent,
+                        ),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: txId));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('流水号已复制到剪贴板'),
+                              duration: Duration(seconds: 2),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ],
             ],
           ),
-          if (isUsage) ...[
-            const SizedBox(height: 3),
-            Text(
-              '输入 $promptTok (缓存 $cachedTok) | 输出 $compTok Token',
-              style: TextStyle(fontSize: 12.2, color: tokens.secondaryText),
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }
@@ -646,6 +878,8 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                             ),
                             padding: const EdgeInsets.only(right: 4, bottom: 20),
                             children: [
+                              if (_loadError != null)
+                                _buildLoadErrorCard(tokens),
                               Text(
                                 '官方自带模型（按实际 Token 扣减钱包余额）',
                                 style: TextStyle(
@@ -662,6 +896,9 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                                     child: CircularProgressIndicator(),
                                   ),
                                 )
+                              else if (_loadError != null &&
+                                  _officialModels.isEmpty)
+                                const SizedBox.shrink()
                               else if (_officialModels.isEmpty)
                                 Container(
                                   padding: const EdgeInsets.all(16),
@@ -718,15 +955,17 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                                 ),
                               const SizedBox(height: 20),
                               Text(
-                                '收支与调用扣费明细 (${_transactions.length})',
+                                '收支与调用扣费明细 (${_visibleTransactions.length}/${_transactions.length})',
                                 style: TextStyle(
                                   fontSize: 14.5,
                                   fontWeight: FontWeight.w800,
                                   color: tokens.primaryText,
                                 ),
                               ),
+                              const SizedBox(height: 8),
+                              _buildTransactionFilterBar(tokens),
                               const SizedBox(height: 10),
-                              if (_transactions.isEmpty)
+                              if (_visibleTransactions.isEmpty)
                                 Container(
                                   padding: const EdgeInsets.symmetric(
                                     vertical: 28,
@@ -740,7 +979,9 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                                   ),
                                   child: Center(
                                     child: Text(
-                                      '暂无钱包流水记录',
+                                      _transactions.isEmpty
+                                          ? '暂无钱包流水记录'
+                                          : '当前筛选条件下暂无流水记录',
                                       style: TextStyle(
                                         color: tokens.secondaryText,
                                       ),
@@ -748,7 +989,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                                   ),
                                 )
                               else
-                                ..._transactions.map(
+                                ..._visibleTransactions.map(
                                   (tx) => _buildTransactionTile(tokens, tx),
                                 ),
                             ],
@@ -791,6 +1032,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                   ),
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 36),
                   children: [
+                    if (_loadError != null) _buildLoadErrorCard(tokens),
                     _buildBalanceCard(tokens),
                     const SizedBox(height: 16),
                     _buildRedeemCard(tokens),
@@ -811,6 +1053,8 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                           child: CircularProgressIndicator(),
                         ),
                       )
+                    else if (_loadError != null && _officialModels.isEmpty)
+                      const SizedBox.shrink()
                     else if (_officialModels.isEmpty)
                       Container(
                         padding: const EdgeInsets.all(16),
@@ -836,7 +1080,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                       ),
                     const SizedBox(height: 18),
                     Text(
-                      '收支与调用扣费明细 (${_transactions.length})',
+                      '收支与调用扣费明细 (${_visibleTransactions.length}/${_transactions.length})',
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
@@ -844,18 +1088,22 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    if (_transactions.isEmpty)
+                    _buildTransactionFilterBar(tokens),
+                    const SizedBox(height: 8),
+                    if (_visibleTransactions.isEmpty)
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 24),
                         child: Center(
                           child: Text(
-                            '暂无钱包流水记录',
+                            _transactions.isEmpty
+                                ? '暂无钱包流水记录'
+                                : '当前筛选条件下暂无流水记录',
                             style: TextStyle(color: tokens.secondaryText),
                           ),
                         ),
                       )
                     else
-                      ..._transactions.map(
+                      ..._visibleTransactions.map(
                         (tx) => _buildTransactionTile(tokens, tx),
                       ),
                   ],

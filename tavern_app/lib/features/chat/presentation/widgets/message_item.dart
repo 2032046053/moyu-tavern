@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../../../../core/audio/voice_service.dart';
 import '../../../../core/layout/tavern_responsive.dart';
@@ -6,6 +7,7 @@ import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../characters/domain/portrait_media.dart';
 import '../../domain/chat_message.dart';
+import '../chat_controller.dart';
 import 'character_voice_sheet.dart';
 import 'rich_rp_text.dart';
 import 'status_bar_card.dart';
@@ -33,6 +35,7 @@ class ChatMessageItem extends StatelessWidget {
     this.isVoiceLoading = false,
     this.isVoicePlaying = false,
     this.voiceEmotionLabel = '',
+    this.streamingPatchListenable,
   });
 
   final ChatMessage message;
@@ -54,6 +57,44 @@ class ChatMessageItem extends StatelessWidget {
   final bool isVoiceLoading;
   final bool isVoicePlaying;
   final String voiceEmotionLabel;
+  final ValueListenable<StreamingMessagePatch?>? streamingPatchListenable;
+
+  Widget _buildRichText({
+    required String text,
+    required double fontSize,
+    required double lineHeight,
+    required bool isStreaming,
+    bool isUserMessage = false,
+    TavernFontPreset? globalFontPreset,
+    RpTextStyleConfig? proseStyle,
+    RpTextStyleConfig? dialogueStyle,
+    RpTextStyleConfig? thoughtStyle,
+  }) {
+    Widget buildFor(String resolvedText) => RichRpText(
+          text: resolvedText,
+          fontSize: fontSize,
+          lineHeight: lineHeight,
+          isStreaming: isStreaming,
+          isUserMessage: isUserMessage,
+          globalFontPreset: globalFontPreset,
+          proseStyle: proseStyle,
+          dialogueStyle: dialogueStyle,
+          thoughtStyle: thoughtStyle,
+        );
+    final listenable = streamingPatchListenable;
+    if (!isStreaming || !message.isStreaming || listenable == null) {
+      return buildFor(text);
+    }
+    return ValueListenableBuilder<StreamingMessagePatch?>(
+      valueListenable: listenable,
+      builder: (_, patch, __) {
+        final active = patch != null &&
+            patch.messageId == message.id &&
+            patch.branchIndex == message.activeBranchIndex;
+        return buildFor(active ? patch.content : text);
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -126,7 +167,7 @@ class ChatMessageItem extends StatelessWidget {
             ),
             child: message.isVoice
                 ? _VoiceMessageBubbleBody(message: message)
-                : RichRpText(
+                : _buildRichText(
                     text: message.content,
                     fontSize: prefs.fontSize,
                     lineHeight: prefs.lineHeight,
@@ -205,7 +246,7 @@ class ChatMessageItem extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 9),
-          RichRpText(
+          _buildRichText(
             text: message.content,
             fontSize: prefs.proseStyle.fontSize,
             lineHeight: prefs.lineHeight,
@@ -316,7 +357,7 @@ class ChatMessageItem extends StatelessWidget {
                       if (message.isVoice)
                         _VoiceMessageBubbleBody(message: message)
                       else
-                        RichRpText(
+                        _buildRichText(
                           text: message.content,
                           fontSize: prefs.proseStyle.fontSize,
                           lineHeight: prefs.lineHeight,

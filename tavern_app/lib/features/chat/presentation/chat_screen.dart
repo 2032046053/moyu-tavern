@@ -33,16 +33,38 @@ class ChatScreen extends ConsumerStatefulWidget {
 
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   final TavernLive2dController _live2dController = TavernLive2dController();
+  final ScrollController _chatScrollController = ScrollController();
   CharacterVoiceController? _voiceCtrl;
+  bool _showScrollToBottom = false;
 
   @override
   void initState() {
     super.initState();
     _voiceCtrl = ref.read(characterVoiceProvider.notifier);
+    _chatScrollController.addListener(_onChatScroll);
+  }
+
+  void _onChatScroll() {
+    if (!_chatScrollController.hasClients) return;
+    final shouldShow = _chatScrollController.offset > 120;
+    if (shouldShow != _showScrollToBottom && mounted) {
+      setState(() => _showScrollToBottom = shouldShow);
+    }
+  }
+
+  void _scrollToBottom() {
+    if (!_chatScrollController.hasClients) return;
+    _chatScrollController.animateTo(
+      0,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   @override
   void dispose() {
+    _chatScrollController.removeListener(_onChatScroll);
+    _chatScrollController.dispose();
     _voiceCtrl?.stopOnLeaveRoom();
     _live2dController.dispose();
     super.dispose();
@@ -341,18 +363,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               ),
             ),
 
-            // 聊天内容区
+            // 聊天内容区（挂载滚动锚点 + 离底「回到底部」悬浮胶囊）
             Expanded(
-              child: GestureDetector(
-                onTap: () => FocusScope.of(context).unfocus(),
-                child: ListView.builder(
-                  reverse: true,
-                  addAutomaticKeepAlives: false,
-                  physics: const BouncingScrollPhysics(),
-                  padding: const EdgeInsets.only(top: 10, bottom: 14),
-                  itemCount:
-                      messages.length + (session.hasMoreHistory ? 1 : 0),
-                  itemBuilder: (context, reversedIndex) {
+              child: Stack(
+                children: [
+                  GestureDetector(
+                    onTap: () => FocusScope.of(context).unfocus(),
+                    child: ListView.builder(
+                      controller: _chatScrollController,
+                      reverse: true,
+                      addAutomaticKeepAlives: false,
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.only(top: 10, bottom: 14),
+                      itemCount:
+                          messages.length + (session.hasMoreHistory ? 1 : 0),
+                      itemBuilder: (context, reversedIndex) {
                     if (session.hasMoreHistory &&
                         reversedIndex == messages.length) {
                       return Padding(
@@ -472,22 +497,149 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       voiceEmotionLabel: voiceState.isPlayingMessage(msg.id)
                           ? voiceState.emotionLabel
                           : '',
+                      streamingPatchListenable: msg.isStreaming
+                          ? controller.streamingPatchNotifier
+                          : null,
                     );
                   },
                 ),
               ),
+                  if (_showScrollToBottom)
+                    Positioned(
+                      right: 16,
+                      bottom: 14,
+                      child: Material(
+                        color: tokens.surfaceElevated.withOpacityCompat(0.94),
+                        elevation: 4,
+                        shadowColor: Colors.black.withOpacityCompat(0.24),
+                        shape: StadiumBorder(
+                          side: BorderSide(
+                            color: activeChar.accentColor
+                                .withOpacityCompat(0.45),
+                          ),
+                        ),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: _scrollToBottom,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 13,
+                              vertical: 8,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  session.isGenerating
+                                      ? Icons.auto_awesome_rounded
+                                      : Icons.south_rounded,
+                                  size: 15,
+                                  color: activeChar.accentColor,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  session.isGenerating
+                                      ? '正在生成，回到底部'
+                                      : '回到底部',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
 
-            // 底部悬浮输入栏（支持文字与语音双模发送）
+            if (session.streamError != null &&
+                session.streamError!.trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.surfaceElevated.withOpacityCompat(0.94),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: activeChar.accentColor.withOpacityCompat(0.45),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.wifi_off_rounded,
+                        size: 16,
+                        color: activeChar.accentColor,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          session.streamError!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: session.isGenerating
+                            ? null
+                            : controller.regenerateLastAssistantMessage,
+                        child: const Text('重新生成'),
+                      ),
+                      IconButton(
+                        tooltip: '关闭提示',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 30,
+                          height: 30,
+                        ),
+                        padding: EdgeInsets.zero,
+                        onPressed: controller.clearStreamError,
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+            // 底部悬浮输入栏（支持按角色草稿持久化与文字/语音双模发送）
             ChatInputBar(
+              draftKey: activeChar.id,
               isGenerating: session.isGenerating,
               accentColor: activeChar.accentColor,
               blur: prefs.glassBlur,
-              onSend: controller.sendUserMessage,
-              onSendVoice: (sec, path) => controller.sendVoiceMessage(
-                durationSec: sec,
-                filePath: path,
-              ),
+              onSend: (text) {
+                controller.sendUserMessage(text);
+                WidgetsBinding.instance
+                    .addPostFrameCallback((_) => _scrollToBottom());
+              },
+              onSendVoice: (sec, path) {
+                controller.sendVoiceMessage(
+                  durationSec: sec,
+                  filePath: path,
+                );
+                WidgetsBinding.instance
+                    .addPostFrameCallback((_) => _scrollToBottom());
+              },
               onStop: controller.stopGeneration,
             ),
           ],

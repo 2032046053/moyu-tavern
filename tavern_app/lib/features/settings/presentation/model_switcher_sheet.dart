@@ -61,7 +61,10 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
   List<Map<String, dynamic>> _officialModels = [];
   double _walletBalance = 0.0;
   bool _loading = false;
+  String? _switchingKey;
   String? _error;
+
+  bool _isSwitching(String key) => _switchingKey == key;
 
   @override
   void initState() {
@@ -106,27 +109,81 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
   }
 
   Future<void> _selectOfficialModel(String omId, String displayName) async {
-    final err = await ref
-        .read(authControllerProvider.notifier)
-        .selectLlmChannel(channelMode: 'official', officialModelId: omId);
-    if (!mounted) return;
-    if (err != null) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
-      return;
+    final key = 'official:$omId';
+    if (_switchingKey != null) return;
+
+    Map<String, dynamic>? matched;
+    for (final m in _officialModels) {
+      if ((m['id'] ?? '').toString() == omId) {
+        matched = m;
+        break;
+      }
     }
-    if (widget.characterId != null && widget.characterId!.isNotEmpty) {
-      await ref
-          .read(chatSessionProvider(widget.characterId!).notifier)
-          .refreshRemoteSession();
-    }
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('已切换为官方自带模型：$displayName'),
-        duration: const Duration(seconds: 2),
+    final inP = (matched?['inputPricePerM'] as num?)?.toDouble() ?? 0.0;
+    final cacheP =
+        (matched?['cachedInputPricePerM'] as num?)?.toDouble() ?? 0.0;
+    final outP = (matched?['outputPricePerM'] as num?)?.toDouble() ?? 0.0;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('切换官方模型：$displayName'),
+        content: Text(
+          '作用域：对当前账号全部角色会话生效（将从本地钱包余额按量扣费）\n\n'
+          '输入：¥$inP / 百万 Token\n'
+          '缓存命中：¥$cacheP / 百万 Token\n'
+          '输出：¥$outP / 百万 Token\n'
+          '当前钱包余额：¥${_walletBalance.toStringAsFixed(2)}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认切换'),
+          ),
+        ],
       ),
     );
-    Navigator.of(context).pop(displayName);
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _switchingKey = key;
+      _error = null;
+    });
+    try {
+      final err = await ref
+          .read(authControllerProvider.notifier)
+          .selectLlmChannel(channelMode: 'official', officialModelId: omId);
+      if (!mounted) return;
+      if (err != null) {
+        setState(() => _error = err);
+        return;
+      }
+      if (widget.characterId != null && widget.characterId!.isNotEmpty) {
+        await ref
+            .read(chatSessionProvider(widget.characterId!).notifier)
+            .refreshRemoteSession();
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已切换为官方自带模型：$displayName（全局账号生效）'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+      Navigator.of(context).pop(displayName);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = '模型切换失败：$e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _switchingKey = null);
+      }
+    }
   }
 
   @override
@@ -173,29 +230,40 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
   }
 
   Future<void> _selectGlobalDefaultModel(GlobalDefaultLlmInfo globalLlm) async {
+    final key = 'global:${globalLlm.model}';
+    if (_switchingKey != null) return;
     if (widget.saveImmediately) {
-      final err = await ref
-          .read(authControllerProvider.notifier)
-          .useGlobalDefaultLlm(modelName: globalLlm.model);
-      if (!mounted) return;
-      if (err != null) {
+      setState(() {
+        _switchingKey = key;
+        _error = null;
+      });
+      try {
+        final err = await ref
+            .read(authControllerProvider.notifier)
+            .useGlobalDefaultLlm(modelName: globalLlm.model);
+        if (!mounted) return;
+        if (err != null) {
+          setState(() => _error = err);
+          return;
+        }
+        if (widget.characterId != null && widget.characterId!.isNotEmpty) {
+          await ref
+              .read(chatSessionProvider(widget.characterId!).notifier)
+              .refreshRemoteSession();
+        }
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(err)),
+          SnackBar(
+            content: Text('已切换为全局保存模型兜底：${globalLlm.model}'),
+            duration: const Duration(seconds: 2),
+          ),
         );
+      } catch (e) {
+        if (mounted) setState(() => _error = '模型切换失败：$e');
         return;
+      } finally {
+        if (mounted) setState(() => _switchingKey = null);
       }
-      if (widget.characterId != null && widget.characterId!.isNotEmpty) {
-        await ref
-            .read(chatSessionProvider(widget.characterId!).notifier)
-            .refreshRemoteSession();
-      }
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已切换为全局保存模型兜底：${globalLlm.model}'),
-          duration: const Duration(seconds: 2),
-        ),
-      );
     }
     if (mounted) {
       Navigator.of(context).pop(globalLlm.model);
@@ -203,29 +271,40 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
   }
 
   Future<void> _selectSavedModelItem(SavedLlmModelItem item) async {
+    final key = 'saved:${item.id}';
+    if (_switchingKey != null) return;
     if (widget.saveImmediately) {
-      final err = await ref
-          .read(authControllerProvider.notifier)
-          .updateSavedLlmModel(item.id, activate: true);
-      if (!mounted) return;
-      if (err != null) {
+      setState(() {
+        _switchingKey = key;
+        _error = null;
+      });
+      try {
+        final err = await ref
+            .read(authControllerProvider.notifier)
+            .updateSavedLlmModel(item.id, activate: true);
+        if (!mounted) return;
+        if (err != null) {
+          setState(() => _error = err);
+          return;
+        }
+        if (widget.characterId != null && widget.characterId!.isNotEmpty) {
+          await ref
+              .read(chatSessionProvider(widget.characterId!).notifier)
+              .refreshRemoteSession();
+        }
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(err)),
+          SnackBar(
+            content: Text('已切换对话模型为 ${item.model}（${item.hostSummary}）'),
+            duration: const Duration(seconds: 2),
+          ),
         );
+      } catch (e) {
+        if (mounted) setState(() => _error = '模型切换失败：$e');
         return;
+      } finally {
+        if (mounted) setState(() => _switchingKey = null);
       }
-      if (widget.characterId != null && widget.characterId!.isNotEmpty) {
-        await ref
-            .read(chatSessionProvider(widget.characterId!).notifier)
-            .refreshRemoteSession();
-      }
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已切换对话模型为 ${item.model}（${item.hostSummary}）'),
-          duration: const Duration(seconds: 2),
-        ),
-      );
     }
     if (mounted) {
       Navigator.of(context).pop(item.model);
@@ -234,30 +313,40 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
 
   Future<void> _selectModel(String modelId) async {
     final clean = modelId.trim();
-    if (clean.isEmpty) return;
+    if (clean.isEmpty || _switchingKey != null) return;
+    final key = 'model:$clean';
     if (widget.saveImmediately) {
-      final err = await ref
-          .read(authControllerProvider.notifier)
-          .switchActiveModel(clean);
-      if (!mounted) return;
-      if (err != null) {
+      setState(() {
+        _switchingKey = key;
+        _error = null;
+      });
+      try {
+        final err = await ref
+            .read(authControllerProvider.notifier)
+            .switchActiveModel(clean);
+        if (!mounted) return;
+        if (err != null) {
+          setState(() => _error = err);
+          return;
+        }
+        if (widget.characterId != null && widget.characterId!.isNotEmpty) {
+          await ref
+              .read(chatSessionProvider(widget.characterId!).notifier)
+              .refreshRemoteSession();
+        }
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(err)),
+          SnackBar(
+            content: Text('已切换对话模型为 $clean'),
+            duration: const Duration(seconds: 2),
+          ),
         );
+      } catch (e) {
+        if (mounted) setState(() => _error = '模型切换失败：$e');
         return;
+      } finally {
+        if (mounted) setState(() => _switchingKey = null);
       }
-      if (widget.characterId != null && widget.characterId!.isNotEmpty) {
-        await ref
-            .read(chatSessionProvider(widget.characterId!).notifier)
-            .refreshRemoteSession();
-      }
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('已切换对话模型为 $clean'),
-          duration: const Duration(seconds: 2),
-        ),
-      );
     }
     if (mounted) {
       Navigator.of(context).pop(clean);
@@ -379,14 +468,38 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                 ),
               ),
               if (_error != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                  child: Text(
-                    _error!,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Colors.redAccent,
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.redAccent.withOpacityCompat(0.10),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: Colors.redAccent.withOpacityCompat(0.35),
                     ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.error_outline_rounded,
+                        size: 16,
+                        color: Colors.redAccent,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.redAccent,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               if (widget.saveImmediately)
@@ -445,17 +558,27 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                               .map((entry) {
                             final idx = entry.key;
                             final gm = entry.value;
+                            final switching =
+                                _isSwitching('global:${gm.model}');
                             return ChoiceChip(
                               key: idx == 0
                                   ? const Key('switcher_global_default_llm_chip')
                                   : Key('switcher_global_default_llm_chip_${gm.model}'),
-                              avatar: Icon(
-                                Icons.shield_rounded,
-                                size: 15,
-                                color: gm.isActive
-                                    ? tokens.accent
-                                    : tokens.secondaryText,
-                              ),
+                              avatar: switching
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : Icon(
+                                      Icons.shield_rounded,
+                                      size: 15,
+                                      color: gm.isActive
+                                          ? tokens.accent
+                                          : tokens.secondaryText,
+                                    ),
                               label: Text(
                                 '${gm.model} · 全局兜底',
                                 style: TextStyle(
@@ -467,7 +590,9 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                               ),
                               selected: gm.isActive,
                               visualDensity: VisualDensity.compact,
-                              onSelected: (_) => _selectGlobalDefaultModel(gm),
+                              onSelected: _switchingKey != null
+                                  ? null
+                                  : (_) => _selectGlobalDefaultModel(gm),
                             );
                           }),
                           ..._officialModels.map((om) {
@@ -478,7 +603,17 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                             final isSelected =
                                 user?.llmChannelMode == 'official' &&
                                 user?.officialModelId == id;
+                            final switching = _isSwitching('official:$id');
                             return ChoiceChip(
+                              avatar: switching
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : null,
                               label: Text(
                                 '$dName (¥$inP/M)',
                                 style: TextStyle(
@@ -490,8 +625,9 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                               ),
                               selected: isSelected,
                               visualDensity: VisualDensity.compact,
-                              onSelected: (_) =>
-                                  _selectOfficialModel(id, dName),
+                              onSelected: _switchingKey != null
+                                  ? null
+                                  : (_) => _selectOfficialModel(id, dName),
                             );
                           }),
                         ],
@@ -542,17 +678,27 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                             !globalLlm.isActive &&
                             (item.isActive ||
                                 item.id == user?.activeSavedLlmId);
+                        final switching = _isSwitching('saved:${item.id}');
                         return ListTile(
                           dense: true,
-                          leading: Icon(
-                            isSelected
-                                ? Icons.check_circle_rounded
-                                : Icons.auto_awesome_outlined,
-                            size: 19,
-                            color: isSelected
-                                ? tokens.accent
-                                : tokens.secondaryText,
-                          ),
+                          enabled: _switchingKey == null || switching,
+                          leading: switching
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Icon(
+                                  isSelected
+                                      ? Icons.check_circle_rounded
+                                      : Icons.auto_awesome_outlined,
+                                  size: 19,
+                                  color: isSelected
+                                      ? tokens.accent
+                                      : tokens.secondaryText,
+                                ),
                           title: Text(
                             item.model,
                             maxLines: 1,
@@ -592,7 +738,9 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                               ),
                             ),
                           ),
-                          onTap: () => _selectSavedModelItem(item),
+                          onTap: _switchingKey != null
+                              ? null
+                              : () => _selectSavedModelItem(item),
                         );
                       },
                     ),
@@ -633,8 +781,19 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                           ),
                           const SizedBox(width: 8),
                           FilledButton(
-                            onPressed: () => _selectModel(_customCtrl.text),
-                            child: const Text('应用'),
+                            onPressed: _switchingKey != null
+                                ? null
+                                : () => _selectModel(_customCtrl.text),
+                            child: _switchingKey != null &&
+                                    _switchingKey!.startsWith('model:')
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Text('应用'),
                           ),
                         ],
                       ),
@@ -651,16 +810,27 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                     itemBuilder: (context, index) {
                       final m = filtered[index];
                       final isSelected = m.id == activeModel;
+                      final switching = _isSwitching('model:${m.id}');
                       return ListTile(
                         dense: true,
-                        leading: Icon(
-                          isSelected
-                              ? Icons.check_circle_rounded
-                              : Icons.auto_awesome_outlined,
-                          size: 19,
-                          color:
-                              isSelected ? tokens.accent : tokens.secondaryText,
-                        ),
+                        enabled: _switchingKey == null || switching,
+                        leading: switching
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : Icon(
+                                isSelected
+                                    ? Icons.check_circle_rounded
+                                    : Icons.auto_awesome_outlined,
+                                size: 19,
+                                color: isSelected
+                                    ? tokens.accent
+                                    : tokens.secondaryText,
+                              ),
                         title: Text(
                           m.id,
                           style: TextStyle(
@@ -688,7 +858,9 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                             ),
                           ),
                         ),
-                        onTap: () => _selectModel(m.id),
+                        onTap: _switchingKey != null
+                            ? null
+                            : () => _selectModel(m.id),
                       );
                     },
                   ),
