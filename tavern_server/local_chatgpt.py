@@ -106,6 +106,12 @@ def authorize(user_id):
     return grant["access_token"]
 
 
+def available_models(access):
+    response = httpx.get(RESOURCE + "/models", headers={"Authorization": "Bearer " + access}, timeout=20)
+    response.raise_for_status()
+    return [m for m in response.json()["models"] if m.get("visibility") == "list" and m.get("slug")]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("email", help="本地酒馆账号邮箱")
@@ -120,9 +126,7 @@ def main():
     print("手动记忆草稿和已启用的自动摘要也会消耗套餐额度。")
     print("请在 ChatGPT 中检查额度及额外点数使用设置。退出本进程即可断开。")
     access = authorize(uid)
-    response = httpx.get(RESOURCE + "/models", headers={"Authorization": "Bearer " + access}, timeout=20)
-    response.raise_for_status()
-    models = [m for m in response.json()["models"] if m.get("visibility") == "list" and m.get("slug")]
+    models = available_models(access)
     if not models:
         raise SystemExit("当前账户无可选模型")
     for number, model in enumerate(models, 1):

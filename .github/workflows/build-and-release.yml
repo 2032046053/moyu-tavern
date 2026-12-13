@@ -463,6 +463,17 @@ jobs:
           flutter pub get
           flutter build windows --release --dart-define=MOYU_BUILD_NUMBER=${{ github.run_number }}
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Bundle local ChatGPT service for Windows
+        working-directory: tavern_server
+        run: |
+          python -m pip install -r requirements-chatgpt.txt pyinstaller==6.22.3
+          python -m PyInstaller --onedir --name MoyuPlan --collect-all uvicorn --hidden-import sqlalchemy.dialects.sqlite --hidden-import jwt.algorithms --distpath ../tavern_app/build/windows/x64/runner/Release desktop_plan.py
+          python check_desktop_plan.py ../tavern_app/build/windows/x64/runner/Release/MoyuPlan/MoyuPlan.exe
+
       - name: Package Portable ZIP & Inno Setup Installer in Parallel
         shell: pwsh
         run: |

@@ -29,6 +29,13 @@ class TavernApiClient {
 
   String _baseUrl = defaultBaseUrl;
   String? _accessToken;
+  String? _planModel;
+  String? get planModel => _planModel;
+
+  void startLocalPlan(int port, String ticket, String model) {
+    _planModel = model;
+    configure(baseUrl: 'http://127.0.0.1:$port', accessToken: ticket);
+  }
 
   String get baseUrl => _baseUrl;
   String? get accessToken => _accessToken;

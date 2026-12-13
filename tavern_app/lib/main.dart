@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/android_update.dart';
 import 'core/platform/desktop_media_init.dart';
+import 'core/platform/plan_stub.dart' if (dart.library.io) 'core/platform/plan_window.dart';
+import 'core/network/tavern_api_client.dart';
 import 'core/platform/desktop_palette_launcher.dart';
 import 'core/platform/desktop_window_chrome.dart';
 import 'core/platform/desktop_window_helper.dart';
@@ -17,7 +19,7 @@ import 'core/theme/tavern_theme.dart';
 import 'core/windows_update.dart';
 import 'shared/widgets/desktop_cinema_fx.dart';
 
-void main() {
+void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
   ensureDesktopMediaInitialized();
   // 限制全局图片内存纹理池上限：
@@ -52,7 +54,8 @@ void main() {
       systemNavigationBarColor: Colors.transparent,
     ),
   );
-  runApp(const ProviderScope(child: TavernApp()));
+  const app = ProviderScope(child: TavernApp());
+  if (!startPlanWindow(args, app)) runApp(app);
 }
 
 class TavernApp extends ConsumerStatefulWidget {
@@ -68,7 +71,7 @@ class _TavernAppState extends ConsumerState<TavernApp> {
   @override
   void initState() {
     super.initState();
-    if (supportsWindowsUpdate && kWindowsBuildNumber > 0) {
+    if (TavernApiClient.instance.planModel == null && supportsWindowsUpdate && kWindowsBuildNumber > 0) {
       _winUpdateTimer = Timer(const Duration(seconds: 3), () {
         if (mounted) {
           checkWindowsUpdate();

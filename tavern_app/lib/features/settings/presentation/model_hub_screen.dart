@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
+import '../../../core/platform/desktop_window_helper.dart' show closeDesktopWindow;
+import '../../../core/platform/plan_stub.dart' if (dart.library.io) '../../../core/platform/plan_window.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
 
@@ -2588,6 +2590,48 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           tabBar,
+          if (supportsPlan && _activeTab == 0)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.computer_outlined),
+              title: const Text('ChatGPT 订阅'),
+              subtitle: Text(TavernApiClient.instance.planModel == null
+                  ? '使用 ChatGPT 登录本机酒馆'
+                  : '本机已连接  ${TavernApiClient.instance.planModel}'),
+              trailing: Icon(TavernApiClient.instance.planModel == null
+                  ? Icons.open_in_new : Icons.link_off),
+              onTap: () async {
+                final local = TavernApiClient.instance.planModel != null;
+                final accepted = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: Text(local ? '断开本次连接？' : '打开本机酒馆？'),
+                    content: Text(local
+                        ? '本机窗口将关闭，聊天记录保留在这台电脑上。'
+                        : '本机记录与云端分开保存。角色设定、聊天和已开启的摘要会发送给 OpenAI 并消耗套餐额度。请在 ChatGPT 中检查额外点数设置。'),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+                      FilledButton(onPressed: () => Navigator.pop(ctx, true),
+                          child: Text(local ? '断开并关闭' : '使用 ChatGPT 登录')),
+                    ],
+                  ),
+                );
+                if (accepted != true || !context.mounted) return;
+                if (local) {
+                  await closeDesktopWindow();
+                  return;
+                }
+                try {
+                  await openPlanWindow();
+                } catch (_) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('无法打开本机窗口，请检查安装包是否完整')),
+                    );
+                  }
+                }
+              },
+            ),
           if (user == null || user.isGuest) ...[
             const SizedBox(height: 12),
             _buildGuestNoticeBanner(tokens),

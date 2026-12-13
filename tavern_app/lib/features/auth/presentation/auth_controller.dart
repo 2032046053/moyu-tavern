@@ -409,7 +409,10 @@ class AuthController extends Notifier<AuthState> {
   Future<void> _tryRestoreSavedSession() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedToken = prefs.getString(_tokenPrefsKey);
+      final api = TavernApiClient.instance;
+      final savedToken = api.planModel == null
+          ? prefs.getString(_tokenPrefsKey)
+          : api.accessToken;
       if (savedToken == null || savedToken.isEmpty) return;
 
       TavernApiClient.instance.configure(accessToken: savedToken);
