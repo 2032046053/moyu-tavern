@@ -478,6 +478,7 @@ jobs:
         working-directory: tavern_server
         run: |
           python -m PyInstaller --onedir --name MoyuGemini --collect-all uvicorn --hidden-import sqlalchemy.dialects.sqlite --hidden-import jwt.algorithms --distpath ../tavern_app/build/windows/x64/runner/Release desktop_gemini.py
+          python check_desktop_plan.py ../tavern_app/build/windows/x64/runner/Release/MoyuGemini/MoyuGemini.exe
 
       - name: Package Portable ZIP & Inno Setup Installer in Parallel
         shell: pwsh

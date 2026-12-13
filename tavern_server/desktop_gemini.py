@@ -71,8 +71,6 @@ def serve(user_id, model, effort):
 
 
 def main():
-    from app.services.gemini_plan import list_models
-
     home = Path(os.environ["LOCALAPPDATA"]) / "MoyuTavern" / "Gemini"
     home.mkdir(parents=True, exist_ok=True)
     os.chdir(home)
@@ -85,12 +83,17 @@ def main():
         serve("offline", "offline", "low")
         return
 
+    from app.services.gemini_plan import list_models
+
     usage, hint = asyncio.run(_probe())
     if usage is None:
         emit(error="未能连接反重力 CLI（agy）。请先安装 agy 并完成 Google / Gemini 登录", reason=hint or "unknown")
         return
 
     models = asyncio.run(list_models())
+    if not models:
+        emit(error="未获取到可用的 Gemini 模型列表，请检查 agy 登录与网络状态")
+        return
     emit(models=[m["name"] for m in models])
     emit(usage=usage)
 

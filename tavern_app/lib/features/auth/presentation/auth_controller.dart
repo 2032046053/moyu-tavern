@@ -410,7 +410,7 @@ class AuthController extends Notifier<AuthState> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final api = TavernApiClient.instance;
-      final savedToken = api.planModel == null
+      final savedToken = api.planKind == null
           ? prefs.getString(_tokenPrefsKey)
           : api.accessToken;
       if (savedToken == null || savedToken.isEmpty) return;

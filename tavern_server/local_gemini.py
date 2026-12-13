@@ -16,7 +16,7 @@ from sqlalchemy import inspect, select
 
 from app.core.database import SessionLocal, engine
 from app.models.entities import User
-from app.services.gemini_plan import GEMINI_MODELS, GeminiPlan, agy_available, connect
+from app.services.gemini_plan import GeminiPlan, agy_available, connect, list_models
 
 
 def main():
@@ -38,13 +38,17 @@ def main():
     print("仅本次运行生效。该账号角色对话将发送到 Google Gemini，使用 Antigravity 订阅额度，覆盖酒馆模型选择。")
     print("请在 Gemini / Antigravity 中检查订阅额度与使用设置。退出本进程即可断开。")
 
-    for number, entry in enumerate(GEMINI_MODELS, 1):
+    models = asyncio.run(list_models())
+    if not models:
+        raise SystemExit("未获取到可用的 Gemini 模型列表，请检查 agy 登录与网络状态")
+
+    for number, entry in enumerate(models, 1):
         print(number, entry["name"], entry["model"])
     choice = int(input("选择模型编号并回车启用订阅通道："))
-    if not 1 <= choice <= len(GEMINI_MODELS):
+    if not 1 <= choice <= len(models):
         raise SystemExit("模型编号无效")
 
-    entry = GEMINI_MODELS[choice - 1]
+    entry = models[choice - 1]
     connect(GeminiPlan(uid, entry["model"], entry["effort"]))
     uvicorn.run("app.main:app", host="127.0.0.1", port=8000, proxy_headers=False)
 

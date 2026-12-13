@@ -71,7 +71,7 @@ class _TavernAppState extends ConsumerState<TavernApp> {
   @override
   void initState() {
     super.initState();
-    if (TavernApiClient.instance.planModel == null && supportsWindowsUpdate && kWindowsBuildNumber > 0) {
+    if (TavernApiClient.instance.planKind == null && supportsWindowsUpdate && kWindowsBuildNumber > 0) {
       _winUpdateTimer = Timer(const Duration(seconds: 3), () {
         if (mounted) {
           checkWindowsUpdate();

@@ -9,17 +9,41 @@ import 'desktop_window_helper.dart';
 import 'agy_provision.dart';
 
 bool get supportsPlan => Platform.isWindows;
-Process? _window;
+Process? _chatGptWindow;
+Process? _geminiWindow;
+
+/// 解析本机订阅子进程可执行路径（PyInstaller --onedir 产物各自位于独立同名目录）
+String resolvePlanWorkerExecutablePath(
+  String appDirPath, {
+  required bool isGemini,
+}) {
+  final sep = Platform.pathSeparator;
+  final cleanDir = appDirPath.endsWith(sep)
+      ? appDirPath.substring(0, appDirPath.length - 1)
+      : appDirPath;
+  final exeName = isGemini ? 'MoyuGemini' : 'MoyuPlan';
+  return '$cleanDir$sep$exeName$sep$exeName.exe';
+}
 
 Future<void> openPlanWindow({bool gemini = false}) async {
-  if (_window != null) return;
+  if (gemini ? _geminiWindow != null : _chatGptWindow != null) return;
   final arg = gemini ? '--moyu-gemini-plan' : '--moyu-plan';
   final window = await Process.start(Platform.resolvedExecutable, [arg],
       workingDirectory: File(Platform.resolvedExecutable).parent.path,
       mode: ProcessStartMode.detachedWithStdio);
-  _window = window;
+  if (gemini) {
+    _geminiWindow = window;
+  } else {
+    _chatGptWindow = window;
+  }
   unawaited(window.stderr.drain<void>());
-  unawaited(window.stdout.drain<void>().whenComplete(() => _window = null));
+  unawaited(window.stdout.drain<void>().whenComplete(() {
+    if (gemini) {
+      if (_geminiWindow == window) _geminiWindow = null;
+    } else {
+      if (_chatGptWindow == window) _chatGptWindow = null;
+    }
+  }));
 }
 
 bool startPlanWindow(List<String> args, Widget app) {
@@ -27,7 +51,8 @@ bool startPlanWindow(List<String> args, Widget app) {
   final isGemini = args.contains('--moyu-gemini-plan');
   final isChatGpt = args.contains('--moyu-plan');
   if (!isGemini && !isChatGpt) return false;
-  SharedPreferences.setPrefix('flutter.localPlan.');
+  SharedPreferences.setPrefix(
+      isGemini ? 'flutter.localGemini.' : 'flutter.localPlan.');
   runApp(_PlanWindow(app, isGemini: isGemini));
   return true;
 }
@@ -77,10 +102,11 @@ class _PlanWindowState extends State<_PlanWindow> {
           : '请在浏览器中登录 ChatGPT 并允许使用套餐额度';
     });
     try {
-      // Gemini 通道：首次使用时按需下载并校验 agy CLI
+      Map<String, String>? workerEnv;
+      // Gemini 通道：按需下载 agy CLI，并在未登录时自动拉起浏览器授权
       if (widget.isGemini) {
-        final installed = await isAgyInstalled();
-        if (!installed) {
+        var agyExe = await resolveAgyExecutable();
+        if (agyExe == null) {
           if (!mounted) return;
           setState(() {
             status = '正在下载反重力 CLI（agy），请稍候…';
@@ -92,10 +118,11 @@ class _PlanWindowState extends State<_PlanWindow> {
               });
             }
           });
-          if (!ok) {
+          agyExe = ok ? await resolveAgyExecutable() : null;
+          if (!ok || agyExe == null) {
             if (mounted) {
               setState(() {
-                error = '反重力 CLI（agy）下载失败，请检查网络后重试';
+                error = '反重力 CLI（agy）下载失败，请检查网络或代理后重试';
               });
             }
             return;
@@ -103,11 +130,50 @@ class _PlanWindowState extends State<_PlanWindow> {
         }
         if (!mounted) return;
         setState(() {
+          status = '正在检查反重力 CLI（agy）登录状态…';
+        });
+        final (signedIn, _) = await agyLoginStatus(executable: agyExe);
+        if (!signedIn) {
+          if (!mounted) return;
+          setState(() {
+            status = '正在打开浏览器登录 Google / Antigravity 账号，请在浏览器中完成授权…';
+          });
+          final loginSummary = await agyLogin(executable: agyExe);
+          final (signedInAfter, _) = await agyLoginStatus(executable: agyExe);
+          if (!signedInAfter) {
+            if (mounted) {
+              setState(() {
+                error = loginSummary.isNotEmpty
+                    ? '反重力 CLI（agy）尚未完成登录：$loginSummary'
+                    : '尚未完成反重力 CLI（agy）登录，请点击「重新授权」并在浏览器完成登录';
+              });
+            }
+            return;
+          }
+        }
+        workerEnv = {'MOYU_AGY_BIN': agyExe};
+        if (!mounted) return;
+        setState(() {
           status = '正在启动本机 Gemini 服务并读取订阅额度…';
         });
       }
       final dir = File(Platform.resolvedExecutable).parent;
-      final child = await Process.start('${dir.path}/MoyuPlan/$_exeName.exe', []);
+      final exePath =
+          resolvePlanWorkerExecutablePath(dir.path, isGemini: widget.isGemini);
+      if (!await File(exePath).exists()) {
+        if (mounted) {
+          setState(() {
+            error = '未找到本机服务组件（$_exeName.exe），请重新安装最新版 Windows 客户端';
+          });
+        }
+        return;
+      }
+      final child = await Process.start(
+        exePath,
+        const [],
+        workingDirectory: File(exePath).parent.path,
+        environment: workerEnv,
+      );
       if (!mounted) {
         child.kill();
         return;
@@ -123,13 +189,21 @@ class _PlanWindowState extends State<_PlanWindow> {
           continue;
         }
         if (event.containsKey('error')) {
-          setState(() => error = event['error'] as String);
+          final msg = event['error']?.toString() ?? '连接失败';
+          final reason = event['reason']?.toString().trim() ?? '';
+          setState(() => error = reason.isNotEmpty ? '$msg（$reason）' : msg);
           stop();
           return;
         }
         if (event.containsKey('models')) {
+          final parsedModels = List<String>.from(event['models'] as List);
+          if (parsedModels.isEmpty) {
+            setState(() => error = '未获取到可用模型列表，请检查登录状态、网络和订阅额度后重试');
+            stop();
+            return;
+          }
           setState(() {
-            models = List<String>.from(event['models'] as List);
+            models = parsedModels;
             status = '选择本次对话使用的模型';
           });
         }
@@ -187,6 +261,7 @@ class _PlanWindowState extends State<_PlanWindow> {
               onTap: () {
                 if (models.isEmpty) return;
                 worker?.stdin.writeln(i);
+                unawaited(worker?.stdin.flush() ?? Future<void>.value());
                 setState(() {
                   models = [];
                   status = '正在打开订阅酒馆';

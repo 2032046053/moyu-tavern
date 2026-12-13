@@ -15,9 +15,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from pathlib import Path
 import shutil
-from dataclasses import dataclass, field
+import subprocess
+import tempfile
+from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence
+
+_STREAM_LINE_LIMIT = 4 * 1024 * 1024  # 4 MiB，防止长剧情 JSON 行触发 64 KiB LimitOverrunError
 
 
 @dataclass(frozen=True)
@@ -62,16 +67,42 @@ def resolve_agy() -> str:
     return "agy"
 
 
+def _safe_agy_cwd() -> str:
+    """为 agy 进程提供独立的空工作目录，避免误扫描本地 SQLite 数据目录。"""
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    base = (Path(local_app) / "MoyuTavern" / "Gemini" / "workspace") if local_app else (
+        Path(tempfile.gettempdir()) / "moyu-tavern-agy-workspace"
+    )
+    base.mkdir(parents=True, exist_ok=True)
+    return str(base)
+
+
+async def _spawn_agy(args: Sequence[str], *, cwd: Optional[str] = None) -> asyncio.subprocess.Process:
+    """跨平台启动 agy 子进程：兼容 Windows .cmd 包装脚本、隐藏黑窗并放大行缓冲。"""
+    cmd = resolve_agy()
+    exec_argv: List[str]
+    if os.name == "nt" and cmd.lower().endswith((".cmd", ".bat")):
+        exec_argv = ["cmd.exe", "/c", cmd, *args]
+    else:
+        exec_argv = [cmd, *args]
+
+    kwargs: Dict[str, Any] = {
+        "stdin": asyncio.subprocess.PIPE,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+        "limit": _STREAM_LINE_LIMIT,
+    }
+    if cwd:
+        kwargs["cwd"] = cwd
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return await asyncio.create_subprocess_exec(*exec_argv, **kwargs)
+
+
 async def _run_agy(args: Sequence[str], stdin_text: Optional[str] = None,
                    timeout: float = 60.0) -> tuple[int, str, str]:
     """Run agy and return (returncode, stdout, stderr)."""
-    cmd = resolve_agy()
-    proc = await asyncio.create_subprocess_exec(
-        cmd, *args,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    proc = await _spawn_agy(args)
     try:
         out, err = await asyncio.wait_for(
             proc.communicate(input=stdin_text.encode("utf-8") if stdin_text is not None else None),
@@ -261,24 +292,18 @@ async def stream(
       - {"event":"result","result":{"status":..., "usage":{...}}}
     """
     prompt = build_prompt(messages)
-    cmd = resolve_agy()
     args: List[str] = [
         "--model", plan.model,
         "--output-format", "stream-json",
         "--input-format", "text",
         "--disable-slash-commands",
-        "--dangerously-skip-permissions",
     ]
 
     if on_payload is not None:
         on_payload({"model": plan.model, "prompt": prompt})
 
-    proc = await asyncio.create_subprocess_exec(
-        cmd, *args,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    proc = await _spawn_agy(args, cwd=_safe_agy_cwd())
+    stderr_task = asyncio.create_task(proc.stderr.read())
 
     try:
         proc.stdin.write(prompt.encode("utf-8"))
@@ -289,11 +314,14 @@ async def stream(
 
     final_usage: Dict[str, Any] = {}
     yielded = False
+    normal_eof = False
+    err = ""
 
     try:
         while True:
             line = await proc.stdout.readline()
             if not line:
+                normal_eof = True
                 break
             text = line.decode("utf-8", errors="replace").strip()
             if not text.startswith("{"):
@@ -317,11 +345,34 @@ async def stream(
                 if isinstance(u, dict):
                     _merge_usage(final_usage, u)
                 if result.get("status") in ("ERROR", "error"):
-                    err = result.get("error") or "Gemini 返回错误"
-                    raise RuntimeError(str(err))
+                    err_msg = result.get("error") or "Gemini 返回错误"
+                    raise RuntimeError(str(err_msg))
+                if not yielded and isinstance(result.get("response"), str) and result["response"]:
+                    yielded = True
+                    yield result["response"]
     finally:
-        err = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()
-        await proc.wait()
+        if normal_eof:
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5.0)
+            except asyncio.TimeoutError:
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                await proc.wait()
+        else:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await proc.wait()
+        try:
+            err_bytes = await stderr_task
+            err = err_bytes.decode("utf-8", errors="replace").strip()
+        except Exception:
+            err = ""
 
     if proc.returncode != 0 and not yielded:
         raise RuntimeError(err or f"agy 退出码 {proc.returncode}，请检查登录与额度")

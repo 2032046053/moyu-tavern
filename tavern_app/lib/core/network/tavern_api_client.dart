@@ -40,13 +40,23 @@ class TavernApiClient {
   String? get planKind => _geminiModel != null ? 'gemini' : (_planModel != null ? 'chatgpt' : null);
 
   void startLocalPlan(int port, String ticket, String model) {
+    _geminiModel = null;
+    _geminiQuota = null;
     _planModel = model;
     configure(baseUrl: 'http://127.0.0.1:$port', accessToken: ticket);
   }
   void startLocalGeminiPlan(int port, String ticket, String model, Map<String, dynamic>? quota) {
+    _planModel = null;
     _geminiModel = model;
     _geminiQuota = quota;
     configure(baseUrl: 'http://127.0.0.1:$port', accessToken: ticket);
+  }
+  void clearLocalPlan() {
+    _planModel = null;
+    _geminiModel = null;
+    _geminiQuota = null;
+    _baseUrl = defaultBaseUrl;
+    _accessToken = null;
   }
 
   String get baseUrl => _baseUrl;

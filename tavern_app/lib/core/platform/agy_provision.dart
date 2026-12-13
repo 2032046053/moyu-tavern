@@ -22,15 +22,37 @@ String agyInstallPath() {
   return '$local${Platform.pathSeparator}agy${Platform.pathSeparator}bin${Platform.pathSeparator}agy.exe';
 }
 
-/// 是否已存在本地 agy 可执行文件
-Future<bool> isAgyInstalled() async {
+/// 解析本地已安装的 agy 可执行文件实际路径（优先官方默认位置，其次 PATH 中的可执行文件）
+Future<String?> resolveAgyExecutable() async {
   try {
-    if (await File(agyInstallPath()).exists()) return true;
+    final defaultPath = agyInstallPath();
+    if (await File(defaultPath).exists()) return defaultPath;
     final which = await Process.run('where', ['agy']);
-    return which.exitCode == 0;
-  } catch (_) {
-    return false;
-  }
+    if (which.exitCode == 0) {
+      final candidates = (which.stdout as String)
+          .split(RegExp(r'\r?\n'))
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      for (final path in candidates) {
+        if (path.toLowerCase().endsWith('.exe') && await File(path).exists()) {
+          return path;
+        }
+      }
+      for (final path in candidates) {
+        if (await File(path).exists()) return path;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+/// 是否已存在本地 agy 可执行文件
+Future<bool> isAgyInstalled() async => (await resolveAgyExecutable()) != null;
+
+bool _needsWindowsShell(String exe) {
+  final lower = exe.toLowerCase();
+  return lower.endsWith('.cmd') || lower.endsWith('.bat');
 }
 
 class AgyManifest {
@@ -121,20 +143,30 @@ Future<bool> downloadAgy({
 
 /// 驱动 `agy login`（弹系统浏览器完成 Google 授权）。
 /// 返回 stdout/stderr 摘要，供上层提示。
-Future<String> agyLogin() async {
-  final exe = await isAgyInstalled() ? agyInstallPath() : 'agy';
-  final proc = await Process.start(exe, ['login']);
-  final out = await proc.stdout.transform(utf8.decoder).join();
-  final err = await proc.stderr.transform(utf8.decoder).join();
+Future<String> agyLogin({String? executable}) async {
+  final exe = executable ?? await resolveAgyExecutable() ?? 'agy';
+  final proc = await Process.start(
+    exe,
+    ['login'],
+    runInShell: _needsWindowsShell(exe),
+  );
+  final outFuture = proc.stdout.transform(utf8.decoder).join();
+  final errFuture = proc.stderr.transform(utf8.decoder).join();
   await proc.exitCode;
-  return (out + err).trim();
+  final out = await outFuture;
+  final err = await errFuture;
+  return '$out\n$err'.trim();
 }
 
 /// 查询 `agy login --status`；返回 (是否已登录, 账号信息)。
-Future<(bool, String)> agyLoginStatus() async {
-  final exe = await isAgyInstalled() ? agyInstallPath() : 'agy';
+Future<(bool, String)> agyLoginStatus({String? executable}) async {
+  final exe = executable ?? await resolveAgyExecutable() ?? 'agy';
   try {
-    final proc = await Process.run(exe, ['login', '--status']);
+    final proc = await Process.run(
+      exe,
+      ['login', '--status'],
+      runInShell: _needsWindowsShell(exe),
+    );
     return (proc.exitCode == 0, (proc.stdout as String).trim());
   } catch (_) {
     return (false, '');
