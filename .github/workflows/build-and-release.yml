@@ -30,7 +30,7 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "build_client=true" >> "$GITHUB_OUTPUT"
-          elif git rev-parse HEAD~1 >/dev/null 2>&1 && ! git diff --name-only HEAD~1 HEAD | grep -q '^tavern_app/'; then
+          elif git rev-parse HEAD~1 >/dev/null 2>&1 && ! git diff --name-only HEAD~1 HEAD | grep -Eq '^(tavern_app/|tavern_server/(desktop_|local_|app/services/(chatgpt_plan|gemini_plan|llm_client)\.py))'; then
             echo "build_client=false" >> "$GITHUB_OUTPUT"
           else
             echo "build_client=true" >> "$GITHUB_OUTPUT"

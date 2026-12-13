@@ -199,15 +199,23 @@ async def stream_llm_completion(
     if plan:
         if official_model is not None:
             raise RuntimeError("订阅通道与付费模型冲突，已停止生成")
-        async for delta in chatgpt_plan.stream(plan, messages, usage_out, on_payload):
-            yield delta
+        inner = chatgpt_plan.stream(plan, messages, usage_out, on_payload)
+        try:
+            async for delta in inner:
+                yield delta
+        finally:
+            await inner.aclose()
         return
     gemini = gemini_plan.for_user(user)
     if gemini:
         if official_model is not None:
             raise RuntimeError("订阅通道与付费模型冲突，已停止生成")
-        async for delta in gemini_plan.stream(gemini, messages, usage_out, on_payload):
-            yield delta
+        inner = gemini_plan.stream(gemini, messages, usage_out, on_payload)
+        try:
+            async for delta in inner:
+                yield delta
+        finally:
+            await inner.aclose()
         return
     if official_model is not None:
         base_url = (official_model.base_url or "").strip().rstrip("/")
