@@ -736,13 +736,14 @@ class _SubscriptionQuotaPillOverlayState
                 final canDrag = prefs.moveMode != QuotaPillMoveMode.dockPreset;
 
                 const panelWidth = 318.0;
-                const panelApproxHeight = 356.0;
+                final safeTop =
+                    widget.isFullscreen ? 12.0 : widget.titleBarHeight + 8.0;
+                final spaceBelow = viewport.height -
+                    (effectiveOffset.dy + _measuredPillSize.height + 20.0);
+                final spaceAbove = effectiveOffset.dy - safeTop - 16.0;
+                final openBelow = spaceBelow >= spaceAbove;
                 final maxPanelHeight =
-                    (viewport.height - (widget.isFullscreen ? 24.0 : widget.titleBarHeight + 24.0))
-                        .clamp(220.0, 460.0);
-                final openBelow =
-                    effectiveOffset.dy + _measuredPillSize.height + panelApproxHeight + 16 <=
-                        viewport.height;
+                    (openBelow ? spaceBelow : spaceAbove).clamp(180.0, 520.0);
                 final panelLeft = (effectiveOffset.dx +
                         _measuredPillSize.width -
                         panelWidth)
@@ -752,9 +753,12 @@ class _SubscriptionQuotaPillOverlayState
                 );
                 final panelTop = openBelow
                     ? (effectiveOffset.dy + _measuredPillSize.height + 8.0)
-                    : (effectiveOffset.dy - panelApproxHeight - 8.0).clamp(
-                        widget.isFullscreen ? 12.0 : widget.titleBarHeight + 8.0,
-                        (viewport.height - 180.0).clamp(12.0, double.infinity),
+                    : null;
+                final panelBottom = openBelow
+                    ? null
+                    : (viewport.height - effectiveOffset.dy + 8.0).clamp(
+                        12.0,
+                        (viewport.height - safeTop).clamp(12.0, double.infinity),
                       );
 
                 return Stack(
@@ -881,6 +885,7 @@ class _SubscriptionQuotaPillOverlayState
                       Positioned(
                         left: panelLeft,
                         top: panelTop,
+                        bottom: panelBottom,
                         width: panelWidth,
                         child: TweenAnimationBuilder<double>(
                           tween: Tween<double>(begin: 0.0, end: 1.0),
