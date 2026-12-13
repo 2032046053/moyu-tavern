@@ -465,3 +465,59 @@ def test_status_extraction_prefers_last_valid_and_tolerates_quirks():
     prose2, status2 = extract_clean_reply_and_status(raw_unclosed)
     assert status2 is not None and status2["affinity"] == 81
     assert prose2 == "她点了点头。"
+
+
+def test_builtin_presets_use_plain_prose_and_upgrade_legacy_seed():
+    import json
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.core.database import Base
+    from app.engine.preset_engine import build_builtin_presets
+    from app.models.entities import PromptPreset
+    from app.services.seed_data import seed_defaults_if_empty
+
+    builtins = build_builtin_presets()
+    assert len(builtins) == 3
+    for preset in builtins:
+        main = next(p for p in preset["prompts"] if p["identifier"] == "main_system")
+        assert "*星号包裹" not in main["content"]
+        assert "*星号描写" not in main["content"]
+        assert "不要用星号包裹整段正文" in main["content"]
+        assert "括号" in main["content"]
+
+    # 模拟旧库已存在含老版本星号指令的官方预设，确认 seed_defaults_if_empty 平滑升级
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        legacy_prompts = [
+            {
+                "identifier": "main_system",
+                "name": "主系统指令与排版规范",
+                "role": "system",
+                "enabled": True,
+                "is_slot": False,
+                "injection_position": 0,
+                "injection_depth": 0,
+                "content": "1. 使用 *星号包裹动作、神态、环境与心理描写*，使用「直角引号包裹角色说出的台词」。",
+            }
+        ]
+        db.add(
+            PromptPreset(
+                id="preset_default",
+                owner_id=None,
+                name="墨屿通用 · 平衡沉浸",
+                description="旧版",
+                sampling_json="{}",
+                prompts_json=json.dumps(legacy_prompts, ensure_ascii=False),
+                is_official=True,
+            )
+        )
+        db.commit()
+
+        seed_defaults_if_empty(db)
+
+        upgraded = db.get(PromptPreset, "preset_default")
+        assert upgraded is not None
+        assert "*星号包裹" not in upgraded.prompts_json
+        assert "不要用星号包裹整段正文" in upgraded.prompts_json
+

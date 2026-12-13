@@ -163,9 +163,16 @@ def seed_defaults_if_empty(db: Session) -> None:
         db.add_all(wb_defaults)
         db.commit()
 
-    # 幂等补齐官方内置提示词预设（支持存量数据库无损升级）
+    # 幂等补齐并平滑升级官方内置提示词预设（支持存量数据库无损升级）
+    legacy_asterisk_markers = (
+        "*星号包裹动作、神态、环境与心理描写*",
+        "*星号包裹光影、气味、肢体微动作与呼吸停顿*",
+        "*星号描写动作、表情与环境*",
+    )
     for preset in build_builtin_presets():
-        if not db.get(PromptPreset, preset["id"]):
+        prompts_payload = json.dumps(preset["prompts"], ensure_ascii=False)
+        existing = db.get(PromptPreset, preset["id"])
+        if not existing:
             db.add(
                 PromptPreset(
                     id=preset["id"],
@@ -173,8 +180,14 @@ def seed_defaults_if_empty(db: Session) -> None:
                     name=preset["name"],
                     description=preset["description"],
                     sampling_json=json.dumps(preset["sampling"], ensure_ascii=False),
-                    prompts_json=json.dumps(preset["prompts"], ensure_ascii=False),
+                    prompts_json=prompts_payload,
                     is_official=True,
                 )
             )
+        elif (
+            existing.is_official
+            and existing.owner_id is None
+            and any(m in (existing.prompts_json or "") for m in legacy_asterisk_markers)
+        ):
+            existing.prompts_json = prompts_payload
     db.commit()

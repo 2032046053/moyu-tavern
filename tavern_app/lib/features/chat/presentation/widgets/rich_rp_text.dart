@@ -6,8 +6,8 @@ import '../../../../core/layout/tavern_responsive.dart';
 import '../../../../core/theme/tavern_theme.dart';
 
 /// 剧情正文分词类型：
-/// - `prose`：普通正文/叙述描写
-/// - `thought`：内心旁白与星号动作（`*动作*`、`(角色：*内心*)`、`（角色：内心）`、独立括号内心）
+/// - `prose`：普通正文/叙述描写（含 AI 以单星号 `*...*` 包裹的动作/环境叙述，自动剥离外层星号并保留内部对话与重点高亮）
+/// - `thought`：括号内心旁白（`(角色：*内心*)`、`（角色：内心）`、独立成行括号内心、`(*内心*)`）
 /// - `dialogue`：人物对话（`「…」` / `『…』` / `“…”`）
 /// - `emphasis`：`**重点强调**`（归属正文族内等粗加粗）
 enum RpProseTokenKind {
@@ -58,18 +58,24 @@ class RichRpText extends StatelessWidget {
   /// 按优先级严格匹配：
   /// 1. 人物对话引号：`「...」` / `『...』` / `“...”`
   /// 2. 括号内含星号内心：`(角色：*内心*)` / `（角色：*内心*）` / `(*内心*)`（整句归为内心旁白并剥离内部 `*`）
-  /// 3. 含冒号标识的括号内心独白：`(白露·绯羽：反正刚才……)` / `（内心：……）`（排除 `((OOC))`）
-  /// 4. 独立成行的长心理独白括号（>=6 字符，排除 `((OOC))`）
+  /// 3. 含冒号标识的括号内心独白：`(白露·绯羽：反正刚才……)` / `（内心：……）`（排除 `((OOC))` / `(OOC: ...)`）
+  /// 4. 独立成行的心理独白括号（>=4 字符，排除 `((OOC))` / `(OOC: ...)`）
   /// 5. 双星号强调：`**重点**`
-  /// 6. 单星号动作/内心：`*动作或内心*`
+  /// 6. 单星号叙述/动作段落：`*环境或动作叙述*`（剥离外层星号并按正文递归分词，绝不误判为斜体内心旁白）
   static final RegExp _tokenPattern = RegExp(
     r'(「[^」]+」|『[^』]+』|“[^”]+”)|'
-    r'([\(（](?!\()[^\n\)）*]{0,28}\*[^*\n]+\*[\)）](?!\)))|'
-    r'((?<!\()[\(（](?!\()[^\n\)）]{1,24}[：:][^\n\)）]{2,}[\)）](?!\)))|'
-    r'((?:^|(?<=\n))[ \t]*[\(（](?!\()[^\n\)）]{6,}[\)）](?!\))(?=[ \t]*(?:\n|$)))|'
+    r'((?<![\(（])[\(（](?![\(（])[^\n\)）*]{0,28}\*[^*\n]+\*[^\n\)）]*[\)）](?![\)）]))|'
+    r'((?<![\(（])[\(（](?![\(（])[^\n\)）]{1,24}[：:][^\n\)）]{2,}[\)）](?![\)）]))|'
+    r'((?:^|(?<=\n))[ \t]*[\(（](?![\(（])[^\n\)）]{4,}[\)）](?![\)）])(?=[ \t]*(?:\n|$)))|'
     r'(\*\*[^*\n]+\*\*)|'
-    r'((?<!\*)\*(?!\*)[^*\n]+?(?<!\*)\*(?!\*))',
+    r'((?<!\*)\*(?!\*)(?!\s)(?:[^*\n]|\*\*[^*\n]+\*\*)+?(?<!\s)(?<!\*)\*(?!\*))',
   );
+
+  static final RegExp _oocParentheticalRe = RegExp(
+    r'^[ \t]*[\(（][ \t]*ooc(?:\b|[\s：:，,.\)）])',
+    caseSensitive: false,
+  );
+  static final RegExp _pairedAsteriskRe = RegExp(r'\*([^*\n]+)\*');
 
   static final RegExp _htmlCommentRe = RegExp(r'<!--[\s\S]*?-->');
 
@@ -181,6 +187,31 @@ class RichRpText extends StatelessWidget {
 
   /// 纯函数分词入口（便于单测直接校验对话/内心旁白/正文三元切分）
   static List<RpProseToken> tokenizeProse(String prose) {
+    final rawTokens = _tokenizeProseInternal(prose, depth: 0);
+    if (rawTokens.length <= 1) return rawTokens;
+
+    // 合并相邻普通正文片段，避免剥离外层单星号后产生冗余 TextSpan
+    final merged = <RpProseToken>[rawTokens.first];
+    for (var i = 1; i < rawTokens.length; i++) {
+      final curr = rawTokens[i];
+      final prev = merged.last;
+      if (prev.kind == RpProseTokenKind.prose &&
+          curr.kind == RpProseTokenKind.prose) {
+        merged[merged.length - 1] = RpProseToken(
+          '${prev.text}${curr.text}',
+          RpProseTokenKind.prose,
+        );
+      } else {
+        merged.add(curr);
+      }
+    }
+    return merged;
+  }
+
+  static List<RpProseToken> _tokenizeProseInternal(
+    String prose, {
+    required int depth,
+  }) {
     final tokens = <RpProseToken>[];
     var cursor = 0;
     for (final match in _tokenPattern.allMatches(prose)) {
@@ -197,24 +228,49 @@ class RichRpText extends StatelessWidget {
         tokens.add(RpProseToken(match.group(1)!, RpProseTokenKind.dialogue));
       } else if (match.group(2) != null) {
         // 括号内含星号内心：如 (白露·绯羽：*反正刚才……*) -> 剥离星号，整句走内心旁白样式
-        final raw = match.group(2)!.replaceAll('*', '');
-        tokens.add(RpProseToken(raw, RpProseTokenKind.thought));
+        final seg = match.group(2)!;
+        if (_oocParentheticalRe.hasMatch(seg)) {
+          tokens.add(RpProseToken(seg, RpProseTokenKind.prose));
+        } else {
+          final raw = seg.replaceAll('*', '');
+          tokens.add(RpProseToken(raw, RpProseTokenKind.thought));
+        }
       } else if (match.group(3) != null) {
         // 含角色名/冒号的括号内心独白：如 (白露·绯羽：反正刚才……)
-        tokens.add(RpProseToken(match.group(3)!, RpProseTokenKind.thought));
+        final seg = match.group(3)!;
+        if (_oocParentheticalRe.hasMatch(seg)) {
+          tokens.add(RpProseToken(seg, RpProseTokenKind.prose));
+        } else {
+          final cleaned = seg.contains('*')
+              ? seg.replaceAllMapped(_pairedAsteriskRe, (m) => m.group(1)!)
+              : seg;
+          tokens.add(RpProseToken(cleaned, RpProseTokenKind.thought));
+        }
       } else if (match.group(4) != null) {
         // 独立成行的括号内心独白
-        tokens.add(RpProseToken(match.group(4)!, RpProseTokenKind.thought));
+        final seg = match.group(4)!;
+        if (_oocParentheticalRe.hasMatch(seg)) {
+          tokens.add(RpProseToken(seg, RpProseTokenKind.prose));
+        } else {
+          final cleaned = seg.contains('*')
+              ? seg.replaceAllMapped(_pairedAsteriskRe, (m) => m.group(1)!)
+              : seg;
+          tokens.add(RpProseToken(cleaned, RpProseTokenKind.thought));
+        }
       } else if (match.group(5) != null) {
         // **重点强调**
         final seg = match.group(5)!;
         final inner = seg.length > 4 ? seg.substring(2, seg.length - 2) : seg;
         tokens.add(RpProseToken(inner, RpProseTokenKind.emphasis));
       } else if (match.group(6) != null) {
-        // *动作或内心*
+        // *叙述/动作段落*：剥离外层单星号并按正文递归分词，保留内部「对话」、**重点**与(括号内心)
         final seg = match.group(6)!;
         final inner = seg.length > 2 ? seg.substring(1, seg.length - 1) : seg;
-        tokens.add(RpProseToken(inner, RpProseTokenKind.thought));
+        if (depth < 2 && inner.isNotEmpty) {
+          tokens.addAll(_tokenizeProseInternal(inner, depth: depth + 1));
+        } else {
+          tokens.add(RpProseToken(inner, RpProseTokenKind.prose));
+        }
       }
       cursor = match.end;
     }

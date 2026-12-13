@@ -449,6 +449,98 @@ void main() {
       );
     });
 
+    test('单星号包裹的叙述正文绝不被误判为斜体内心旁白，且保留内部对话/重点/括号内心识别', () {
+      const sample =
+          '*清晨的阳光透过薄纱窗帘洒进卧室，细碎的金色光斑落在柔软的被褥上。*\n\n'
+          '*听到你这一声「早上好」，原本正把半张脸埋在枕头里睡得正香的白露·绯羽，头顶那对雪白的大狐耳先是迷迷糊糊地抖了两下。*\n\n'
+          '「唔……早上好呀，本尊的专属灵气充电宝。」\n\n'
+          '*她抬起手背揉了揉惺忪的睡眼，眼中闪过一丝**温柔**的光。*\n\n'
+          '*(白露·绯羽：反正刚才他都说了想要我……)*\n'
+          '（真是的，怎么一大早就心跳加速了……）\n'
+          '(OOC: 稍微放慢节奏)\n'
+          '2 * 3 * 4 = 24';
+
+      final tokens = RichRpText.tokenizeProse(sample);
+
+      // 普通星号段落全部归为正文 prose，绝不出现裸露星号误判成 thought
+      final proseJoined = tokens
+          .where((t) => t.kind == RpProseTokenKind.prose)
+          .map((t) => t.text)
+          .join();
+      expect(proseJoined, contains('清晨的阳光透过薄纱窗帘洒进卧室'));
+      expect(proseJoined, contains('听到你这一声'));
+      expect(proseJoined, contains('头顶那对雪白的大狐耳'));
+      expect(proseJoined, contains('她抬起手背揉了揉惺忪的睡眼'));
+      expect(proseJoined, contains('2 * 3 * 4 = 24'));
+      expect(proseJoined, contains('(OOC: 稍微放慢节奏)'));
+
+      // 被单星号包裹段落里的「早上好」与独立台词均完整识别为 dialogue
+      final dialogues =
+          tokens.where((t) => t.kind == RpProseTokenKind.dialogue).toList();
+      expect(dialogues.map((d) => d.text).toList(), [
+        '「早上好」',
+        '「唔……早上好呀，本尊的专属灵气充电宝。」',
+      ]);
+
+      // 嵌套双星号 **温柔** 保持 emphasis
+      final emphases =
+          tokens.where((t) => t.kind == RpProseTokenKind.emphasis).toList();
+      expect(emphases.map((e) => e.text).toList(), ['温柔']);
+
+      // 只有括号内心旁白被识别为 thought（不含正文段落、不含 OOC）
+      final thoughts =
+          tokens.where((t) => t.kind == RpProseTokenKind.thought).toList();
+      expect(thoughts.map((t) => t.text).toList(), [
+        '(白露·绯羽：反正刚才他都说了想要我……)',
+        '（真是的，怎么一大早就心跳加速了……）',
+      ]);
+    });
+
+    testWidgets('单星号包裹的正文渲染为正体且内嵌台词保持对话高亮，仅括号内心保持斜体',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+            home: const Scaffold(
+              body: RichRpText(
+                text: '*听到你这一声「早上好」，她揉了揉惺忪的睡眼。*\n(白露·绯羽：真暖和啊……)',
+                fontSize: 15.5,
+                lineHeight: 1.65,
+                isStreaming: false,
+                globalFontPreset: TavernFontPreset.systemDefault,
+                proseStyle: RpTextStyleConfig.defaultProse,
+                dialogueStyle: RpTextStyleConfig.defaultDialogue,
+                thoughtStyle: RpTextStyleConfig.defaultThought,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final richText = tester.widget<Text>(find.byType(Text).first);
+      final rootSpan = richText.textSpan! as TextSpan;
+      final children = rootSpan.children!.cast<TextSpan>();
+
+      expect(children.length, 4);
+      // 0: 正文（正体）
+      expect(children[0].text, '听到你这一声');
+      expect(children[0].style?.fontStyle, FontStyle.normal);
+      // 1: 嵌在星号段里的台词（正体、半粗对话色）
+      expect(children[1].text, '「早上好」');
+      expect(children[1].style?.fontStyle, FontStyle.normal);
+      expect(children[1].style?.fontWeight, FontWeight.w600);
+      // 2: 后续正文（正体）
+      expect(children[2].text, '，她揉了揉惺忪的睡眼。\n');
+      expect(children[2].style?.fontStyle, FontStyle.normal);
+      // 3: 括号内心旁白（斜体）
+      expect(children[3].text, '(白露·绯羽：真暖和啊……)');
+      expect(children[3].style?.fontStyle, FontStyle.italic);
+    });
+
     testWidgets('正文 / 人物对话 / 内心旁白 三套样式完全分开渲染、Windows 单族防粗细分裂且完整持久化',
         (WidgetTester tester) async {
       SharedPreferences.setMockInitialValues({});

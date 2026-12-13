@@ -22,9 +22,9 @@ extension RpTextRoleMeta on RpTextRole {
       };
 
   String get description => switch (this) {
-        RpTextRole.prose => '场景描写、动作叙述与常规剧情文字',
+        RpTextRole.prose => '场景描写、动作叙述与常规剧情文字（自动规整 *星号正文*）',
         RpTextRole.dialogue => '「引号」『双引号』“对话” 等角色说出的台词',
-        RpTextRole.thought => '*星号旁白*、(角色：内心独白) 等心理与细微动作',
+        RpTextRole.thought => '(角色：内心独白)、（心理旁白）等括号内心活动与状态栏心声',
       };
 }
 
