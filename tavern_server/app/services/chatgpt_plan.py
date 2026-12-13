@@ -1,17 +1,171 @@
 """Per-process ChatGPT plan connection for the local launcher only."""
+import asyncio
 import json
+import re
+import threading
+import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 import httpx
 
 RESOURCE = "https://api.openai.com/v1"
+ISSUER = "https://auth.openai.com"
+TOKEN_URL = ISSUER + "/api/accounts/oauth/token"
+DIRECT = "chatgpt.tokens.use.direct"
+_INVALID_REFRESH = {
+    "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
+    "refresh_token_invalidated", "refresh_token_reused",
+}
+
+
+class PlanError(RuntimeError):
+    """Safe to display over the local bridge."""
+
+    def __init__(self, message, *, reauthorize=False):
+        super().__init__(message)
+        self.reauthorize = reauthorize
+
+
+@dataclass(frozen=True, repr=False)
+class _Tokens:
+    access: str
+    refresh: str | None = None
+    refresh_at: float | None = None
+
+    @classmethod
+    def from_grant(cls, grant, previous_refresh=None):
+        access = grant.get("access_token")
+        refresh = grant.get("refresh_token") or previous_refresh
+        if not isinstance(access, str) or not access.strip() or (refresh and not isinstance(refresh, str)):
+            raise PlanError("ChatGPT 返回的授权凭据无效，请重新授权", reauthorize=True)
+        refresh_at = None
+        if grant.get("expires_in") is not None:
+            try:
+                now = time.time()
+                expires = now + int(grant["expires_in"])
+                refresh_at = expires - 60
+                earliest = int(grant.get("earliest_refresh_at") or 0)
+                refresh_at = min(expires, max(refresh_at, earliest))
+            except (TypeError, ValueError, OverflowError):
+                # An unusable expiry hint must not discard a rotated refresh token.
+                pass
+        return cls(access, refresh, refresh_at)
+
+
+def _json_object(response):
+    try:
+        data = response.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _error_details(data, tokens, request_id=None):
+    # Handle API errors, direct admission {"detail": ...}, and OAuth errors.
+    error = data.get("error")
+    fields = error if isinstance(error, dict) else data
+    code = fields.get("code") or (error if isinstance(error, str) else None)
+    message = fields.get("message") or data.get("error_description") or data.get("detail")
+    parts = [code, fields.get("type"), fields.get("param"), message, request_id]
+    detail = " · ".join(dict.fromkeys(p for p in parts if isinstance(p, str) and p))
+    for secret in (tokens.access, tokens.refresh):
+        if secret:
+            detail = detail.replace(secret, "[已隐藏]")
+    detail = re.sub(r"(?i)\bBearer\s+\S+|\beyJ[\w.-]+", "[已隐藏]", detail)
+    detail = " ".join(detail.split())[:500]
+    return code if isinstance(code, str) else None, f"（{detail}）" if detail else ""
+
+
+def response_error(response, tokens, *, refreshing=False):
+    status = response.status_code
+    code, detail = _error_details(_json_object(response), tokens, response.headers.get("x-request-id"))
+    if refreshing and status in (400, 401) and code in _INVALID_REFRESH:
+        return PlanError(f"ChatGPT 刷新凭据已失效（HTTP {status}），请重新授权{detail}", reauthorize=True)
+    if status == 403:
+        reason = {
+            "subscription_sharing_user_not_eligible": "当前账号或工作区不允许使用 ChatGPT 套餐",
+            "subscription_sharing_route_not_supported": "当前套餐通道不支持此接口",
+            "chatpass_v2_scope_not_authorized": "当前授权范围不允许此操作",
+            "chatpass_v2_invalid_authorization_context": "当前授权上下文不允许此操作",
+        }.get(code, "访问被拒绝，请检查模型权限、授权范围、地区或工作区策略")
+    elif refreshing:
+        reason = "客户端配置无效" if code == "invalid_client" else "刷新授权失败，请稍后重试"
+    elif status == 401:
+        reason = "身份或套餐授权校验失败，请核对账号并重新授权"
+    elif status == 429:
+        reason = "额度或请求频率受限，请稍后再试"
+    else:
+        reason = "请求失败"
+    return PlanError(f"ChatGPT {reason}（HTTP {status}）{detail}", reauthorize=status == 401 and not refreshing)
+
+
+class PlanSession:
+    """One in-memory credential set shared by the model picker and all streams."""
+
+    def __init__(self, grant, client_id=None, account_id=None):
+        self.client_id = client_id
+        self.account_id = account_id
+        self._tokens = _Tokens.from_grant(grant)
+        if self._tokens.refresh and not client_id:
+            raise PlanError("ChatGPT 刷新授权缺少客户端标识，请重新授权", reauthorize=True)
+        self._lock = threading.Lock()
+        self._invalid = None
+
+    def headers(self, tokens, *, streaming=False):
+        headers = {"Authorization": "Bearer " + tokens.access,
+                   "Accept": "text/event-stream" if streaming else "application/json"}
+        if self.account_id:
+            headers["ChatGPT-Account-Id"] = self.account_id
+        return headers
+
+    def current(self):
+        with self._lock:
+            if self._invalid:
+                raise PlanError(self._invalid, reauthorize=True)
+            tokens = self._tokens
+        if tokens.refresh and tokens.refresh_at is not None and time.time() >= tokens.refresh_at:
+            return self.refresh(tokens)
+        return tokens
+
+    def refresh(self, previous):
+        # Compare snapshots, even if the provider reissues the same access string.
+        # The lock also covers rotation after cancellation of an awaiting stream.
+        with self._lock:
+            if self._invalid:
+                raise PlanError(self._invalid, reauthorize=True)
+            if self._tokens is not previous:
+                return self._tokens
+            try:
+                response = httpx.post(TOKEN_URL, timeout=20, data={
+                    "grant_type": "refresh_token", "client_id": self.client_id,
+                    "refresh_token": previous.refresh, "resource": RESOURCE,
+                })
+                if response.status_code != 200:
+                    raise response_error(response, previous, refreshing=True)
+                grant = _json_object(response)
+                if "scope" in grant and (not isinstance(grant["scope"], str) or DIRECT not in grant["scope"].split()):
+                    raise PlanError("ChatGPT 刷新后缺少套餐使用权限，请重新授权", reauthorize=True)
+                self._tokens = _Tokens.from_grant(grant, previous.refresh)
+            except httpx.HTTPError:
+                raise PlanError("ChatGPT 刷新授权时网络异常，请稍后重试") from None
+            except PlanError as exc:
+                if exc.reauthorize:
+                    self._invalid = str(exc)
+                    self._tokens = _Tokens("")
+                raise
+            return self._tokens
+
+
+def session_for(access):
+    return access if isinstance(access, PlanSession) else PlanSession({"access_token": access})
 
 
 @dataclass(frozen=True)
 class LocalPlan:
     user_id: str
     model: str
-    access: str = field(repr=False)
+    access: str | PlanSession = field(repr=False)
 
 
 _connection: LocalPlan | None = None
@@ -40,44 +194,57 @@ def request_body(model, messages):
     return {"model": model, "input": items, "store": False, "stream": True}
 
 
+@asynccontextmanager
+async def _open_stream(session, body):
+    # The launcher also uses this synchronous session before uvicorn starts.
+    # Run refresh off the event loop, including the lock protecting rotation.
+    tokens = await asyncio.to_thread(session.current)
+    async with httpx.AsyncClient(timeout=120) as client:
+        for attempt in range(2):
+            async with client.stream("POST", RESOURCE + "/responses", json=body,
+                                     headers=session.headers(tokens, streaming=True)) as response:
+                if response.status_code == 200:
+                    yield response, tokens
+                    return
+                await response.aread()
+                if response.status_code != 401 or attempt or not tokens.refresh:
+                    raise response_error(response, tokens)
+            # Retry only before any SSE content could have been delivered.
+            tokens = await asyncio.to_thread(session.refresh, tokens)
+
+
 async def stream(plan, messages, usage, on_payload):
     body = request_body(plan.model, messages)
     if on_payload:
         on_payload(body)
-    async with httpx.AsyncClient(timeout=120) as client:
-        async with client.stream("POST", RESOURCE + "/responses", json=body,
-                                 headers={"Authorization": "Bearer " + plan.access}) as response:
-            if response.status_code in (401, 403):
-                raise RuntimeError("ChatGPT 未授权或授权过期，请重新启动本地订阅服务并授权")
-            if response.status_code == 429:
-                raise RuntimeError("ChatGPT 额度或请求频率受限，请稍后再试")
-            if response.status_code != 200:
-                raise RuntimeError(f"ChatGPT 请求失败（{response.status_code}）")
-            has_text = False
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    event = json.loads(data)
-                except json.JSONDecodeError:
-                    raise RuntimeError("ChatGPT 返回的数据不完整，请重新生成") from None
-                kind = event.get("type")
-                if kind in ("response.output_text.delta", "response.refusal.delta"):
-                    delta = event["delta"]
-                    has_text = has_text or bool(delta.strip())
-                    yield delta
-                elif kind in ("response.failed", "response.incomplete", "error"):
-                    raise RuntimeError("ChatGPT 未完成本次回复，请检查授权和额度")
-                elif kind == "response.completed":
-                    if not has_text:
-                        raise RuntimeError("ChatGPT 未返回可用文本，请重新生成")
-                    counts = event["response"].get("usage") or {}
-                    if usage is not None:
-                        usage.update(prompt_tokens=counts.get("input_tokens", 0),
-                                     completion_tokens=counts.get("output_tokens", 0),
-                                     cached_tokens=(counts.get("input_tokens_details") or {}).get("cached_tokens", 0))
-                    return
-    raise RuntimeError("ChatGPT 回复中断，未收到完成事件")
+    async with _open_stream(session_for(plan.access), body) as (response, tokens):
+        has_text = False
+        async for line in response.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                event = json.loads(data)
+            except json.JSONDecodeError:
+                raise PlanError("ChatGPT 返回的数据不完整，请重新生成") from None
+            kind = event.get("type")
+            if kind in ("response.output_text.delta", "response.refusal.delta"):
+                delta = event["delta"]
+                has_text = has_text or bool(delta.strip())
+                yield delta
+            elif kind in ("response.failed", "response.incomplete", "error"):
+                error_data = event.get("response") or event
+                _, detail = _error_details(error_data, tokens, response.headers.get("x-request-id"))
+                raise PlanError(f"ChatGPT 未完成本次回复{detail}")
+            elif kind == "response.completed":
+                if not has_text:
+                    raise PlanError("ChatGPT 未返回可用文本，请重新生成")
+                counts = event["response"].get("usage") or {}
+                if usage is not None:
+                    usage.update(prompt_tokens=counts.get("input_tokens", 0),
+                                 completion_tokens=counts.get("output_tokens", 0),
+                                 cached_tokens=(counts.get("input_tokens_details") or {}).get("cached_tokens", 0))
+                return
+    raise PlanError("ChatGPT 回复中断，未收到完成事件")

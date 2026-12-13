@@ -18,10 +18,11 @@ from sqlalchemy import inspect, select
 
 from app.core.database import SessionLocal, engine
 from app.models.entities import User
-from app.services.chatgpt_plan import RESOURCE, LocalPlan, connect
+from app.services.chatgpt_plan import (
+    DIRECT, ISSUER, RESOURCE, TOKEN_URL, LocalPlan, PlanError, PlanSession, connect,
+    response_error, session_for,
+)
 
-ISSUER = "https://auth.openai.com"
-DIRECT = "chatgpt.tokens.use.direct"
 DYNAMIC = "dynamic_agent_client"
 
 
@@ -35,7 +36,8 @@ def callback(params, state, previous):
     return client, params["code"][0]
 
 
-def authorize(user_id):
+def authorize(user_id, *, with_session=False):
+    """Launchers request a shared session. Legacy callers receive the access string."""
     folder = Path("data/local-chatgpt")
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     host = folder / "host"
@@ -75,11 +77,13 @@ def authorize(user_id):
 
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         redirect = f"http://127.0.0.1:{server.server_port}/auth/callback"
-        params = dict(client_id=previous or DYNAMIC, agent_name_hint="Moyu Tavern",
+        params = dict(client_id=previous or DYNAMIC,
                       ext_agent_host_id=host.read_text().strip(), response_type="code",
                       redirect_uri=redirect, resource=RESOURCE, state=state, nonce=nonce,
                       scope="openid profile email offline_access resource.invoke " + DIRECT,
                       code_challenge_method="S256", code_challenge=challenge)
+        if not previous:
+            params["agent_name_hint"] = "Moyu Tavern"
         if not webbrowser.open(ISSUER + "/api/accounts/authorize?" + urlencode(params)):
             raise ValueError("无法打开系统浏览器")
         deadline = time.monotonic() + 180
@@ -89,26 +93,40 @@ def authorize(user_id):
     if not result or not result[0]:
         raise ValueError("授权已取消或超时")
     client, code = result[0]
-    response = httpx.post(ISSUER + "/api/accounts/oauth/token", timeout=20,
+    response = httpx.post(TOKEN_URL, timeout=20,
                           data=dict(grant_type="authorization_code", client_id=client, code=code,
                                     redirect_uri=redirect, code_verifier=verifier, resource=RESOURCE))
     response.raise_for_status()
     grant = response.json()
     if DIRECT not in grant.get("scope", "").split():
-        raise ValueError("未授予 ChatGPT 套餐使用权限")
+        raise PlanError("未授予 ChatGPT 套餐使用权限，请重新授权并允许使用套餐", reauthorize=True)
     token = grant["id_token"]
     key = jwt.PyJWKClient(ISSUER + "/.well-known/jwks.json", timeout=10).get_signing_key_from_jwt(token)
     identity = jwt.decode(token, key.key, algorithms=["RS256"], audience=client, issuer=ISSUER,
                           options={"require": ["sub", "exp", "nonce", "iat"]})
     if identity["nonce"] != nonce or (previous and saved["sub"] != identity["sub"]):
         raise ValueError("授权身份不匹配")
+    # Only trust claims from the verified ID token, never decode the access token.
+    auth = identity.get("https://api.openai.com/auth")
+    account = identity.get("chatgpt_account_id")
+    if not account and isinstance(auth, dict):
+        account = auth.get("chatgpt_account_id")
+    if account and (not isinstance(account, str) or not account.isascii() or not account.isprintable()):
+        raise ValueError("ChatGPT 账号标识无效")
+    session = PlanSession(grant, client, account)
     profile.write_text(json.dumps({"sub": identity["sub"], "client_id": client}))
-    return grant["access_token"]
+    return session if with_session else grant["access_token"]
 
 
 def available_models(access):
-    response = httpx.get(RESOURCE + "/models", headers={"Authorization": "Bearer " + access}, timeout=20)
-    response.raise_for_status()
+    session = session_for(access)
+    tokens = session.current()
+    response = httpx.get(RESOURCE + "/models", headers=session.headers(tokens), timeout=20)
+    if response.status_code == 401 and tokens.refresh:
+        tokens = session.refresh(tokens)
+        response = httpx.get(RESOURCE + "/models", headers=session.headers(tokens), timeout=20)
+    if response.status_code != 200:
+        raise response_error(response, tokens)
     return [m for m in response.json()["models"] if m.get("visibility") == "list" and m.get("slug")]
 
 
@@ -125,7 +143,7 @@ def main():
     print("仅本次运行生效。该账号角色对话将发送到 OpenAI，使用 ChatGPT 套餐，覆盖酒馆模型选择。")
     print("手动记忆草稿和已启用的自动摘要也会消耗套餐额度。")
     print("请在 ChatGPT 中检查额度及额外点数使用设置。退出本进程即可断开。")
-    access = authorize(uid)
+    access = authorize(uid, with_session=True)
     models = available_models(access)
     if not models:
         raise SystemExit("当前账户无可选模型")
@@ -143,5 +161,5 @@ if __name__ == "__main__":
         main()
     except (httpx.HTTPError, jwt.PyJWTError, KeyError, json.JSONDecodeError) as exc:
         raise SystemExit(f"ChatGPT 连接或验证失败（{type(exc).__name__}），未启动服务") from None
-    except ValueError as exc:
+    except (PlanError, ValueError) as exc:
         raise SystemExit(str(exc)) from None

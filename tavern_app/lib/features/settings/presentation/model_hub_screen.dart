@@ -2704,9 +2704,9 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                                             borderRadius:
                                                 BorderRadius.circular(999),
                                           ),
-                                          child: const Text(
-                                            '已直连',
-                                            style: TextStyle(
+                                          child: Text(
+                                            subState.needsChatGptReconnect ? '需重连' : '已直连',
+                                            style: const TextStyle(
                                               fontSize: 10.5,
                                               fontWeight: FontWeight.w700,
                                               color: Color(0xFF10B981),

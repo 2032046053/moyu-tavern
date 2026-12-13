@@ -7,6 +7,8 @@ import socket
 import sys
 import threading
 
+from app.services.chatgpt_plan import PlanError
+
 
 def emit(**event):
     print(json.dumps(event, ensure_ascii=True), flush=True)
@@ -66,12 +68,14 @@ def serve_bridge(access, models):
     from fastapi.responses import StreamingResponse
     from pydantic import BaseModel
     import uvicorn
-    from app.services.chatgpt_plan import LocalPlan, stream as stream_chatgpt
+    from app.services.chatgpt_plan import LocalPlan, session_for, stream as stream_chatgpt
 
     if not models:
         emit(error="当前套餐没有可用模型")
         return
 
+    # Every model selection and request in this process shares token rotation.
+    session = session_for(access)
     catalog = [
         {"slug": m["slug"], "name": m.get("display_name") or m["slug"]}
         for m in models
@@ -96,7 +100,7 @@ def serve_bridge(access, models):
         async def event_gen():
             usage = {}
             inner = stream_chatgpt(
-                LocalPlan("bridge", req.model.strip() or catalog[0]["slug"], access),
+                LocalPlan("bridge", req.model.strip() or catalog[0]["slug"], session),
                 req.messages,
                 usage,
                 None,
@@ -105,8 +109,15 @@ def serve_bridge(access, models):
                 async for delta in inner:
                     yield f"event: chunk\ndata: {json.dumps({'delta': delta}, ensure_ascii=False)}\n\n"
                 yield f"event: done\ndata: {json.dumps({'usage': usage}, ensure_ascii=False)}\n\n"
-            except Exception as exc:
-                yield f"event: error\ndata: {json.dumps({'message': str(exc)}, ensure_ascii=False)}\n\n"
+            except PlanError as exc:
+                payload = {"message": str(exc)}
+                if exc.reauthorize:
+                    payload["reauthorize"] = True
+                yield f"event: error\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            except (ValueError, KeyError, TypeError):
+                yield 'event: error\ndata: {"message":"ChatGPT 订阅请求或响应格式无效，请检查文本消息"}\n\n'
+            except Exception:
+                yield 'event: error\ndata: {"message":"ChatGPT 桥接请求失败，请检查网络后重试"}\n\n'
             finally:
                 await inner.aclose()
 
@@ -151,20 +162,23 @@ def main():
         if "--self-test" in args:
             serve_bridge("offline", [{"slug": "offline", "display_name": "offline"}])
             return
-        access = authorize("windows-local")
+        access = authorize("windows-local", with_session=True)
         serve_bridge(access, available_models(access))
         return
 
     if sys.argv[1:] == ["--self-test"]:
         serve("offline", [{"slug": "offline"}])
         return
-    access = authorize("windows-local")
+    access = authorize("windows-local", with_session=True)
     serve(access, available_models(access))
 
 
 if __name__ == "__main__":
     try:
         main()
+    except PlanError as exc:
+        emit(error=str(exc))
+        sys.exit(1)
     except Exception as exc:
         emit(error="未能连接 ChatGPT，请检查网络、授权和套餐权限后重试", reason=type(exc).__name__)
         sys.exit(1)

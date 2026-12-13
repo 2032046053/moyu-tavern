@@ -27,6 +27,7 @@ class LocalSubscriptionManager {
 
   // ChatGPT 无窗口本机桥接状态（复用 MoyuPlan.exe --bridge）
   Process? _bridgeProc;
+  int _bridgeGeneration = 0;
   int? _bridgePort;
   String? _bridgeTicket;
   http.Client? _activeBridgeHttp;
@@ -49,6 +50,7 @@ class LocalSubscriptionManager {
   }
 
   void _stopChatGptBridge() {
+    _bridgeGeneration++;
     _activeBridgeHttp?.close();
     _activeBridgeHttp = null;
     try {
@@ -58,6 +60,11 @@ class LocalSubscriptionManager {
     _bridgeProc = null;
     _bridgePort = null;
     _bridgeTicket = null;
+    // Keep routing local until the user explicitly switches away. Clearing the
+    // catalog makes the subscription dialog start a fresh browser authorization.
+    if (state.isChatGpt && state.models.isNotEmpty) {
+      stateNotifier.value = state.copyWith(models: const []);
+    }
   }
 
   Future<LocalConnectResult> connectGemini({
@@ -198,6 +205,7 @@ class LocalSubscriptionManager {
     }
 
     _stopChatGptBridge();
+    final generation = _bridgeGeneration;
     onStatus('请在弹出的浏览器中登录 ChatGPT 并允许使用订阅额度…');
 
     final proc = await Process.start(
@@ -205,6 +213,10 @@ class LocalSubscriptionManager {
       const ['--bridge'],
       workingDirectory: File(exePath).parent.path,
     );
+    if (generation != _bridgeGeneration) {
+      proc.kill();
+      throw const LocalSubscriptionException('本次 ChatGPT 连接已取消');
+    }
     _bridgeProc = proc;
     unawaited(proc.stderr.drain<void>());
 
@@ -216,6 +228,7 @@ class LocalSubscriptionManager {
         await for (final line in proc.stdout
             .transform(utf8.decoder)
             .transform(const LineSplitter())) {
+          if (_bridgeProc != proc) break;
           Map<String, dynamic> event;
           try {
             event = jsonDecode(line) as Map<String, dynamic>;
@@ -249,7 +262,10 @@ class LocalSubscriptionManager {
             }
             onStatus('授权完成，正在准备本机推理桥接…');
           }
-          if (event['port'] is int && event['ticket'] is String) {
+          if (event['bridge'] == true &&
+              event['port'] is int &&
+              event['ticket'] is String &&
+              (event['ticket'] as String).isNotEmpty) {
             _bridgePort = event['port'] as int;
             _bridgeTicket = event['ticket'] as String;
             if (!readyCompleter.isCompleted) {
@@ -261,12 +277,6 @@ class LocalSubscriptionManager {
           readyCompleter.completeError(
             const LocalSubscriptionException('ChatGPT 授权已取消或本机桥接已退出'),
           );
-        } else if (_bridgeProc == proc && stateNotifier.value.isChatGpt) {
-          // 桥接进程意外退出时自动切回未连接状态，避免后续请求卡死
-          _bridgeProc = null;
-          _bridgePort = null;
-          _bridgeTicket = null;
-          stateNotifier.value = const LocalSubscriptionState.disconnected();
         }
       } catch (e) {
         if (!readyCompleter.isCompleted) {
@@ -274,17 +284,22 @@ class LocalSubscriptionManager {
             LocalSubscriptionException('连接 ChatGPT 桥接失败：$e'),
           );
         }
+      } finally {
+        if (_bridgeProc == proc) _stopChatGptBridge();
       }
     }());
 
     try {
       await readyCompleter.future.timeout(const Duration(minutes: 5));
     } catch (e) {
-      _stopChatGptBridge();
+      if (_bridgeProc == proc) _stopChatGptBridge();
       if (e is LocalSubscriptionException) rethrow;
       throw const LocalSubscriptionException('等待 ChatGPT 授权超时，请重试');
     }
 
+    if (_bridgeProc != proc) {
+      throw const LocalSubscriptionException('本机 ChatGPT 桥接已退出，请重新接入');
+    }
     if (models.isEmpty) {
       _stopChatGptBridge();
       throw const LocalSubscriptionException('当前 ChatGPT 套餐未返回可用模型');
@@ -477,8 +492,9 @@ class LocalSubscriptionManager {
   ) async* {
     final port = _bridgePort;
     final ticket = _bridgeTicket;
-    if (port == null || ticket == null) {
-      throw const LocalSubscriptionException('本机 ChatGPT 桥接未就绪，请重新接入');
+    const reconnect = '请在模型选择中点击「接入 ChatGPT 订阅」重新授权';
+    if (port == null || ticket == null || state.needsChatGptReconnect) {
+      throw const LocalSubscriptionException('本机 ChatGPT 桥接未就绪，$reconnect');
     }
     _streamAborted = false;
     final client = http.Client();
@@ -495,6 +511,10 @@ class LocalSubscriptionManager {
       req.body = jsonEncode({'model': modelId, 'messages': messages});
 
       final resp = await client.send(req);
+      if (resp.statusCode == 401) {
+        if (_bridgeTicket == ticket) _stopChatGptBridge();
+        throw const LocalSubscriptionException('本机 ChatGPT 桥接凭证无效，$reconnect');
+      }
       if (resp.statusCode != 200) {
         throw LocalSubscriptionException('本机 ChatGPT 桥接返回 HTTP ${resp.statusCode}');
       }
@@ -502,6 +522,7 @@ class LocalSubscriptionManager {
       String currentEvent = 'message';
       final dataBuf = StringBuffer();
       var yielded = false;
+      var completed = false;
       Map<String, dynamic>? usageMap;
 
       await for (final line in resp.stream
@@ -520,6 +541,7 @@ class LocalSubscriptionManager {
                   yield LocalStreamEvent.delta(d);
                 }
               } else if (currentEvent == 'done') {
+                completed = true;
                 final u = payload['usage'];
                 if (u is Map) {
                   final pTok = (u['prompt_tokens'] as num?)?.toInt();
@@ -535,9 +557,12 @@ class LocalSubscriptionManager {
                 }
                 break;
               } else if (currentEvent == 'error') {
-                throw LocalSubscriptionException(
-                  payload['message']?.toString() ?? 'ChatGPT 订阅生成失败',
-                );
+                final message = payload['message']?.toString() ?? 'ChatGPT 订阅生成失败';
+                if (payload['reauthorize'] == true) {
+                  if (_bridgeTicket == ticket) _stopChatGptBridge();
+                  throw LocalSubscriptionException('$message。$reconnect');
+                }
+                throw LocalSubscriptionException(message);
               }
             }
           }
@@ -550,6 +575,9 @@ class LocalSubscriptionManager {
         }
       }
 
+      if (!_streamAborted && !completed) {
+        throw const LocalSubscriptionException('ChatGPT 桥接连接中断，请重试');
+      }
       if (!_streamAborted && !yielded) {
         throw const LocalSubscriptionException('ChatGPT 订阅未返回可用文本');
       }

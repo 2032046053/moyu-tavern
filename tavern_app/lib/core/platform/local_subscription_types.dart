@@ -72,6 +72,7 @@ class LocalSubscriptionState {
   bool get isGemini => kind == LocalSubscriptionKind.gemini && activeModel != null;
   bool get isChatGpt =>
       kind == LocalSubscriptionKind.chatgpt && activeModel != null;
+  bool get needsChatGptReconnect => isChatGpt && models.isEmpty;
 
   String get activeModelId => activeModel?.id ?? '';
   String get activeModelName => activeModel?.name ?? activeModel?.id ?? '';

@@ -550,9 +550,11 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                                 const SizedBox(width: 6),
                                 Expanded(
                                   child: Text(
-                                    subState.isActive
-                                        ? '本机直连已启用：${subState.kind.shortBadge} · ${subState.activeModelName}'
-                                        : '本机订阅通道（原客户端直连，不扣钱包）',
+                                    subState.needsChatGptReconnect
+                                        ? '本机 ChatGPT 需重新接入'
+                                        : subState.isActive
+                                            ? '本机直连已启用：${subState.kind.shortBadge} · ${subState.activeModelName}'
+                                            : '本机订阅通道（原客户端直连，不扣钱包）',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(

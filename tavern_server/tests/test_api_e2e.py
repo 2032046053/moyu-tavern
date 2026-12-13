@@ -830,15 +830,33 @@ async def test_full_tavern_backend_e2e_flow(monkeypatch):
         # 同一账号保留已选的付费渠道，本地订阅发言与重生成均不应产生钱包流水。
         from app.services import chatgpt_plan
 
-        async def subscription_reply(plan, messages, usage, on_payload):
-            assert plan.user_id == player_id
-            assert any("本地订阅测试" in msg["content"] for msg in messages)
-            yield "local-plan-reply"
+        attempts = []
+
+        def subscription_reply(request):
+            assert str(request.url) == chatgpt_plan.RESOURCE + "/responses"
+            payload = json.loads(request.content)
+            assert payload["model"] == "test-plan"
+            assert any("本地订阅测试" in msg["content"] for msg in payload["input"])
+            attempts.append(request.headers["authorization"])
+            if len(attempts) == 1:
+                return httpx.Response(401, json={"detail": "expired"})
+            return httpx.Response(200, text=(
+                'data: {"type":"response.output_text.delta","delta":"local-plan-reply"}\n\n'
+                'data: {"type":"response.completed","response":{}}\n\n'
+            ))
+
+        def renew(url, data, **kwargs):
+            assert url == chatgpt_plan.TOKEN_URL and data["refresh_token"] == "mock-refresh"
+            return httpx.Response(200, json={"access_token": "renewed", "refresh_token": "rotated"})
 
         with monkeypatch.context() as patch:
+            session = chatgpt_plan.PlanSession({"access_token": "dummy", "refresh_token": "mock-refresh"}, "issued")
             patch.setattr(chatgpt_plan, "_connection",
-                          chatgpt_plan.LocalPlan(player_id, "test-plan", "dummy"))
-            patch.setattr(chatgpt_plan, "stream", subscription_reply)
+                          chatgpt_plan.LocalPlan(player_id, "test-plan", session))
+            async_client = httpx.AsyncClient
+            patch.setattr(httpx, "AsyncClient", lambda **kw: async_client(
+                transport=httpx.MockTransport(subscription_reply), **kw))
+            patch.setattr(httpx, "post", renew)
             for action, body in (("messages", {"content": "本地订阅测试"}), ("regenerate", {})):
                 reply = await client.post(f"/api/chats/{chat_id}/{action}",
                                           headers=player_new_headers, json=body)
@@ -847,6 +865,8 @@ async def test_full_tavern_backend_e2e_flow(monkeypatch):
                                           params={"token": relogin.json()["accessToken"]})
                 assert "event: done" in stream.text and "local-plan-reply" in stream.text
                 assert "billing_summary" not in stream.text
+                assert "mock-refresh" not in stream.text and "renewed" not in stream.text
+            assert attempts == ["Bearer dummy", "Bearer renewed", "Bearer renewed"]
             after = (await client.get("/api/wallet/summary", headers=player_new_headers)).json()
             assert after["balance"] == wallet_sum.json()["balance"]
             assert after["transactions"] == wallet_sum.json()["transactions"]
