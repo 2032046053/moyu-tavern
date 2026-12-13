@@ -2,6 +2,7 @@ import asyncio
 import json
 from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
+from . import chatgpt_plan
 from .native_llm import native_request, native_chunk
 from ..core.config import get_settings
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
@@ -194,6 +195,13 @@ async def stream_llm_completion(
     default_location: str = "酒馆吧台前",
 ) -> AsyncGenerator[str, None]:
     """调用任何 OpenAI 兼容 /chat/completions 流式接口；支持官方自带模型与实时缓存命中 Token 统计。"""
+    plan = chatgpt_plan.for_user(user)
+    if plan:
+        if official_model is not None:
+            raise RuntimeError("订阅通道与付费模型冲突，已停止生成")
+        async for delta in chatgpt_plan.stream(plan, messages, usage_out, on_payload):
+            yield delta
+        return
     if official_model is not None:
         base_url = (official_model.base_url or "").strip().rstrip("/")
         api_key = (official_model.api_key or "").strip()

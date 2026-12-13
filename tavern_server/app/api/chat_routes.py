@@ -37,6 +37,7 @@ from ..models.entities import (
 )
 from ..services.rolling_memory import rolling_memory
 from ..services.wallet_holds import reserve, release_hold, recover_expired
+from ..services import chatgpt_plan
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion, transcribe_voice_bytes
 from ..workers.generation_hub import generation_hub
 
@@ -101,6 +102,8 @@ def _resolve_active_official_model(
     db: Session,
     current_user: User,
 ) -> Optional[OfficialModel]:
+    if chatgpt_plan.for_user(current_user):
+        return None
     if (current_user.llm_channel_mode or "custom") != "official":
         return None
     if current_user.official_model_id:
@@ -122,7 +125,11 @@ def _resolve_context_budget(
     session: ChatSession,
 ) -> Dict[str, Any]:
     official_model = _resolve_active_official_model(db, current_user)
-    if official_model is not None:
+    plan = chatgpt_plan.for_user(current_user)
+    if plan:
+        active_model = plan.model
+        model_limit = infer_model_context_tokens(active_model)
+    elif official_model is not None:
         active_model = official_model.display_name or official_model.model_name
         model_limit = int(
             official_model.context_limit_tokens
@@ -146,7 +153,7 @@ def _resolve_context_budget(
         "autoContextLimit": auto_mode,
         "maxContextChars": max(8000, int(effective_limit * 2.0)),
         "officialModel": official_model,
-        "channelMode": "official" if official_model is not None else "custom",
+        "channelMode": "chatgpt_plan" if plan else ("official" if official_model is not None else "custom"),
     }
 
 
@@ -583,7 +590,7 @@ async def draft_memory(chat_id: str, current_user: User = Depends(get_current_us
                        db: Session = Depends(get_db)):
     session = _persona_session(db, current_user, chat_id)
     model = _resolve_active_official_model(db, current_user)
-    if not (model.api_key if model else resolve_llm_credentials(current_user)[1]).strip():
+    if not chatgpt_plan.for_user(current_user) and not (model.api_key if model else resolve_llm_credentials(current_user)[1]).strip():
         raise HTTPException(status_code=409, detail="当前模型尚未配置密钥")
     if model:
         recover_expired(db, current_user.id)
@@ -686,7 +693,7 @@ async def _merge_archived(chat_id, user_id):
                 return
             user = db.get(User, user_id)
             model = _resolve_active_official_model(db, user)
-            if not (model.api_key if model else resolve_llm_credentials(user)[1]).strip():
+            if not chatgpt_plan.for_user(user) and not (model.api_key if model else resolve_llm_credentials(user)[1]).strip():
                 return
             rows = db.scalars(select(ChatMessageEntity).where(ChatMessageEntity.chat_id == chat_id)
                               .order_by(ChatMessageEntity.seq.asc())).all()

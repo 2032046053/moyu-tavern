@@ -18,7 +18,9 @@ class TavernApiClient {
   TavernApiClient._();
   static final TavernApiClient instance = TavernApiClient._();
 
-  static const String defaultBaseUrl = 'https://tavern.moyubooks.icu';
+  static const String defaultBaseUrl = bool.fromEnvironment('MOYU_LOCAL_PLAN')
+      ? 'http://127.0.0.1:8000'
+      : 'https://tavern.moyubooks.icu';
 
   // 复用持久化 HTTP 客户端（启用 TCP/TLS Keep-Alive 连接复用，减少频繁握手）
   final http.Client _client = http.Client();

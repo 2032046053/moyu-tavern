@@ -1,0 +1,2 @@
+-r requirements.txt
+pyjwt[crypto]>=2.9.0,<3.0.0

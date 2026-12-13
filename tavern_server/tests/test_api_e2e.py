@@ -827,6 +827,30 @@ async def test_full_tavern_backend_e2e_flow(monkeypatch):
         assert len(usage_txs) >= 1
         assert usage_txs[0]["promptTokens"] > 0
 
+        # 同一账号保留已选的付费渠道，本地订阅发言与重生成均不应产生钱包流水。
+        from app.services import chatgpt_plan
+
+        async def subscription_reply(plan, messages, usage, on_payload):
+            assert plan.user_id == player_id
+            assert any("本地订阅测试" in msg["content"] for msg in messages)
+            yield "local-plan-reply"
+
+        with monkeypatch.context() as patch:
+            patch.setattr(chatgpt_plan, "_connection",
+                          chatgpt_plan.LocalPlan(player_id, "test-plan", "dummy"))
+            patch.setattr(chatgpt_plan, "stream", subscription_reply)
+            for action, body in (("messages", {"content": "本地订阅测试"}), ("regenerate", {})):
+                reply = await client.post(f"/api/chats/{chat_id}/{action}",
+                                          headers=player_new_headers, json=body)
+                assert reply.status_code == 200, reply.text
+                stream = await client.get(f"/api/tasks/{reply.json()['taskId']}/stream",
+                                          params={"token": relogin.json()["accessToken"]})
+                assert "event: done" in stream.text and "local-plan-reply" in stream.text
+                assert "billing_summary" not in stream.text
+            after = (await client.get("/api/wallet/summary", headers=player_new_headers)).json()
+            assert after["balance"] == wallet_sum.json()["balance"]
+            assert after["transactions"] == wallet_sum.json()["transactions"]
+
         fin_ov = await client.get("/api/admin/wallet/overview", headers=admin_headers)
         assert fin_ov.status_code == 200
         fin_sum = fin_ov.json()["summary"]
@@ -1546,11 +1570,12 @@ def test_per_book_scan_and_token_budget():
 
 
 @pytest.mark.asyncio
-async def test_automatic_incremental_summary(monkeypatch):
+@pytest.mark.parametrize("with_plan", [False, True])
+async def test_automatic_incremental_summary(monkeypatch, with_plan):
     from app.api import chat_routes
     from app.models.entities import ChatSession, ChatMessageEntity, User
     with SessionLocal() as db:
-        user = User(email="auto-summary@example.test", password_hash="demo",nickname="测试旅人")
+        user = User(email=f"auto-summary-{with_plan}@example.test", password_hash="demo",nickname="测试旅人")
         db.add(user)
         db.flush()
         session = ChatSession(user_id=user.id, character_id="test-memory",
@@ -1567,7 +1592,12 @@ async def test_automatic_incremental_summary(monkeypatch):
         calls.append(prompts[1]["content"])
         return f"第{len(calls)}次摘要", None
     monkeypatch.setattr(chat_routes, "_generate_summary", fake_summary)
-    monkeypatch.setattr(chat_routes, "resolve_llm_credentials", lambda u: ("","fixture",""))
+    if with_plan:
+        from app.services import chatgpt_plan
+        monkeypatch.setattr(chatgpt_plan, "_connection", chatgpt_plan.LocalPlan(uid, "test", "dummy"))
+        monkeypatch.setattr(chat_routes, "resolve_llm_credentials", lambda u: pytest.fail("unexpected fallback"))
+    else:
+        monkeypatch.setattr(chat_routes, "resolve_llm_credentials", lambda u: ("","fixture",""))
     for _ in range(3):
         await chat_routes._merge_archived(cid, uid)
     assert len(calls) == 2 and "第1次摘要" in calls[1] and "剧情2" in calls[1]
