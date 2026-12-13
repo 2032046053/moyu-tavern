@@ -461,6 +461,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
         if (hostCtx.mounted) {
           Navigator.pop(hostCtx);
         }
+        messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
             content: Text(
@@ -468,6 +469,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                   ? '已免费下载《${activeBook.title}》，配套角色「${res.characterName}」已加入你的书架！'
                   : '已免费下载《${activeBook.title}》到你的账号，可在任意聊天右侧抽屉开启！',
             ),
+            duration: const Duration(seconds: 2),
           ),
         );
       } catch (e) {
@@ -713,6 +715,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                 userId: userId,
                 bookId: book.id,
               );
+      messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
         SnackBar(
           content: Text(

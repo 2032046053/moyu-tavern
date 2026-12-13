@@ -21,14 +21,18 @@ void main() {
       expect(fnEnd, greaterThan(fnStart));
       final fnBody = src.substring(fnStart, fnEnd);
 
-      // 定位 else 分支（退出全屏路径）
+      // 定位 else 分支（退出全屏路径），去除行注释再校验真实语句先后顺序
       final elseIdx = fnBody.indexOf('} else {');
       expect(elseIdx, greaterThan(0));
-      final exitBranch = fnBody.substring(elseIdx);
+      final exitBranch = fnBody
+          .substring(elseIdx)
+          .replaceAll(RegExp(r'//[^\n]*'), '');
 
       final resetFlagIdx = exitBranch.indexOf('is_fullscreen_ = false;');
-      final restoreStyleIdx = exitBranch.indexOf('SetWindowLongPtr(window_handle_, GWL_STYLE');
-      final restorePlacementIdx = exitBranch.indexOf('SetWindowPlacement(window_handle_');
+      final restoreStyleIdx =
+          exitBranch.indexOf('SetWindowLongPtr(window_handle_, GWL_STYLE');
+      final restorePlacementIdx =
+          exitBranch.indexOf('SetWindowPlacement(window_handle_');
       final frameChangedIdx = exitBranch.indexOf('SWP_FRAMECHANGED');
 
       expect(resetFlagIdx, greaterThan(0));
