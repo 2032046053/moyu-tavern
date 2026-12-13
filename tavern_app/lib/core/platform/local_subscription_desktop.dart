@@ -24,6 +24,7 @@ class LocalSubscriptionManager {
   String? _agyExe;
   Process? _activeAgyProc;
   bool _streamAborted = false;
+  int _streamGeneration = 0;
 
   // ChatGPT 无窗口本机桥接状态（复用 MoyuPlan.exe --bridge）
   Process? _bridgeProc;
@@ -31,6 +32,15 @@ class LocalSubscriptionManager {
   int? _bridgePort;
   String? _bridgeTicket;
   http.Client? _activeBridgeHttp;
+
+  bool get isChatGptBridgeReady =>
+      _bridgeProc != null && _bridgePort != null && _bridgeTicket != null;
+
+  void cancelPendingConnect() {
+    if (!state.isChatGpt && _bridgeProc != null) {
+      _stopChatGptBridge();
+    }
+  }
 
   bool _needsShell(String exe) {
     final lower = exe.toLowerCase();
@@ -311,15 +321,19 @@ class LocalSubscriptionManager {
     );
   }
 
-  void activateChatGpt(
+  bool activateChatGpt(
     LocalSubscriptionModel model, {
     required List<LocalSubscriptionModel> allModels,
   }) {
+    if (!isChatGptBridgeReady || allModels.isEmpty) {
+      return false;
+    }
     stateNotifier.value = LocalSubscriptionState(
       kind: LocalSubscriptionKind.chatgpt,
       activeModel: model,
       models: allModels,
     );
+    return true;
   }
 
   void selectModel(LocalSubscriptionModel model) {
@@ -353,6 +367,7 @@ class LocalSubscriptionManager {
     }
     _agyExe = exe;
     _streamAborted = false;
+    final myStreamGen = ++_streamGeneration;
 
     final prompt = buildLocalAgyPrompt(messages);
     final args = <String>[
@@ -371,6 +386,10 @@ class LocalSubscriptionManager {
       workingDirectory: _safeAgyWorkspace().path,
       runInShell: _needsShell(exe),
     );
+    if (_streamAborted || myStreamGen != _streamGeneration) {
+      proc.kill();
+      return;
+    }
     _activeAgyProc = proc;
 
     final stderrFuture = proc.stderr
@@ -385,13 +404,14 @@ class LocalSubscriptionManager {
 
     final finalUsage = <String, dynamic>{};
     var yielded = false;
+    var sawResultEvent = false;
     var normalEof = false;
 
     try {
       await for (final rawLine in proc.stdout
           .transform(utf8.decoder)
           .transform(const LineSplitter())) {
-        if (_streamAborted) break;
+        if (_streamAborted || myStreamGen != _streamGeneration) break;
         final text = rawLine.trim();
         if (!text.startsWith('{')) continue;
         Map<String, dynamic> event;
@@ -412,6 +432,7 @@ class LocalSubscriptionManager {
             _mergeAgyUsage(finalUsage, step['usage'] as Map);
           }
         } else if (eventName == 'result' && event['result'] is Map) {
+          sawResultEvent = true;
           final res = event['result'] as Map;
           if (res['usage'] is Map) {
             _mergeAgyUsage(finalUsage, res['usage'] as Map);
@@ -428,7 +449,7 @@ class LocalSubscriptionManager {
           }
         }
       }
-      normalEof = !_streamAborted;
+      normalEof = !_streamAborted && myStreamGen == _streamGeneration;
     } finally {
       if (_activeAgyProc == proc) _activeAgyProc = null;
       if (!normalEof) {
@@ -445,17 +466,25 @@ class LocalSubscriptionManager {
     );
     final errText = (await stderrFuture).trim();
 
-    if (!_streamAborted) {
-      if (exitCode != 0 && !yielded) {
-        throw LocalSubscriptionException(
-          errText.isNotEmpty ? errText : 'agy 退出码 $exitCode，请检查登录状态与订阅额度',
-        );
-      }
-      if (!yielded) {
-        throw const LocalSubscriptionException(
-          'Gemini 订阅未返回可用文本，请检查登录状态与额度',
-        );
-      }
+    if (_streamAborted || myStreamGen != _streamGeneration) {
+      return;
+    }
+    if (exitCode != 0) {
+      throw LocalSubscriptionException(
+        errText.isNotEmpty
+            ? 'Gemini 订阅异常中断（退出码 $exitCode）：$errText'
+            : 'Gemini 订阅异常中断（退出码 $exitCode），请检查登录状态与订阅额度',
+      );
+    }
+    if (!sawResultEvent && yielded) {
+      throw const LocalSubscriptionException(
+        'Gemini 订阅回复未正常结束（连接中断），请重新生成',
+      );
+    }
+    if (!yielded) {
+      throw const LocalSubscriptionException(
+        'Gemini 订阅未返回可用文本，请检查登录状态与额度',
+      );
     }
 
     final promptTokens = (finalUsage['input_tokens'] as num?)?.toInt();
@@ -497,6 +526,7 @@ class LocalSubscriptionManager {
       throw const LocalSubscriptionException('本机 ChatGPT 桥接未就绪，$reconnect');
     }
     _streamAborted = false;
+    final myStreamGen = ++_streamGeneration;
     final client = http.Client();
     _activeBridgeHttp = client;
 
@@ -528,7 +558,7 @@ class LocalSubscriptionManager {
       await for (final line in resp.stream
           .transform(utf8.decoder)
           .transform(const LineSplitter())) {
-        if (_streamAborted) break;
+        if (_streamAborted || myStreamGen != _streamGeneration) break;
         if (line.isEmpty) {
           if (dataBuf.isNotEmpty) {
             final payload = jsonDecode(dataBuf.toString());
@@ -575,10 +605,13 @@ class LocalSubscriptionManager {
         }
       }
 
-      if (!_streamAborted && !completed) {
+      if (_streamAborted || myStreamGen != _streamGeneration) {
+        return;
+      }
+      if (!completed) {
         throw const LocalSubscriptionException('ChatGPT 桥接连接中断，请重试');
       }
-      if (!_streamAborted && !yielded) {
+      if (!yielded) {
         throw const LocalSubscriptionException('ChatGPT 订阅未返回可用文本');
       }
       yield LocalStreamEvent.done(usage: usageMap);
@@ -590,6 +623,7 @@ class LocalSubscriptionManager {
 
   void abortActiveStream() {
     _streamAborted = true;
+    _streamGeneration++;
     _activeAgyProc?.kill();
     _activeAgyProc = null;
     _activeBridgeHttp?.close();

@@ -14,6 +14,10 @@ class LocalSubscriptionManager {
 
   LocalSubscriptionState get state => stateNotifier.value;
 
+  bool get isChatGptBridgeReady => false;
+
+  void cancelPendingConnect() {}
+
   Future<LocalConnectResult> connectGemini({
     required void Function(String status) onStatus,
   }) async {
@@ -33,10 +37,11 @@ class LocalSubscriptionManager {
     String accountSummary = '',
   }) {}
 
-  void activateChatGpt(
+  bool activateChatGpt(
     LocalSubscriptionModel model, {
     required List<LocalSubscriptionModel> allModels,
-  }) {}
+  }) =>
+      false;
 
   void selectModel(LocalSubscriptionModel model) {}
 

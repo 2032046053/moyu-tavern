@@ -212,6 +212,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                         bytes,
                                         allowMalformed: true,
                                       );
+                                      if (!ctx.mounted) return;
                                       setSheetState(() {
                                         pickedFileJson = decoded;
                                         pickedFileName = f.name;
@@ -364,7 +365,9 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                         );
                                       }
                                     } catch (e) {
-                                      setSheetState(() => importing = false);
+                                      if (ctx.mounted) {
+                                        setSheetState(() => importing = false);
+                                      }
                                       if (mounted) {
                                         ScaffoldMessenger.of(context)
                                             .showSnackBar(
@@ -490,6 +493,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                         bytes,
                                         allowMalformed: true,
                                       );
+                                      if (!ctx.mounted) return;
                                       setSheetState(() {
                                         pickedFileJson = decoded;
                                         pickedFileName = f.name;
@@ -619,17 +623,31 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                     if (payload.isEmpty) return;
                                     setSheetState(() => importing = true);
                                     try {
+                                      // 若当前预设存在未保存修改，先落盘保留后再导入正则，防止覆盖丢失修改
+                                      PromptPresetModel targetPreset = current;
+                                      if (_dirty) {
+                                        targetPreset = await ref
+                                            .read(presetLibraryProvider.notifier)
+                                            .savePreset(current);
+                                        if (mounted) {
+                                          setState(() {
+                                            _editing = targetPreset;
+                                            _dirty = false;
+                                          });
+                                        }
+                                      }
                                       final res = await ref
                                           .read(presetLibraryProvider.notifier)
                                           .importRegexJson(
-                                            current.id,
+                                            targetPreset.id,
                                             payload,
                                             replace: replaceExisting,
                                           );
-                                      if (!sheetCtx.mounted) return;
-                                      Navigator.pop(sheetCtx);
-                                      _selectPreset(res.preset);
+                                      if (sheetCtx.mounted) {
+                                        Navigator.pop(sheetCtx);
+                                      }
                                       if (mounted) {
+                                        _selectPreset(res.preset);
                                         final cloneNote = res.clonedFromOfficial
                                             ? '（官方预设已另存为个人副本）'
                                             : '';
@@ -643,7 +661,9 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                         );
                                       }
                                     } catch (e) {
-                                      setSheetState(() => importing = false);
+                                      if (ctx.mounted) {
+                                        setSheetState(() => importing = false);
+                                      }
                                       if (mounted) {
                                         ScaffoldMessenger.of(context)
                                             .showSnackBar(

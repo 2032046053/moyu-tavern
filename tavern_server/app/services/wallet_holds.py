@@ -1,8 +1,25 @@
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import delete, update
+from sqlalchemy import Numeric, cast, delete, func, update
 
 from ..engine.model_context import estimate_messages_tokens
 from ..models.entities import User, WalletHold, WalletTransaction
+
+
+def apply_wallet_delta(db, user_id, delta):
+    """在调用方事务内原子增减余额，扣款时同时检查可用余额。"""
+    balance = func.coalesce(User.wallet_balance, 0)
+    updated = balance + delta
+    if db.get_bind().dialect.name == "postgresql":
+        # PostgreSQL 的两参数 round 只接受 numeric。
+        updated = cast(updated, Numeric)
+    stmt = update(User).where(User.id == user_id)
+    if delta < 0:
+        stmt = stmt.where(balance >= -delta)
+    result = db.execute(
+        stmt.values(wallet_balance=func.round(updated, 6))
+        .execution_options(synchronize_session=False)
+    )
+    return result.rowcount == 1
 
 
 def _return_holds(db, *conditions, record=True):
@@ -10,8 +27,9 @@ def _return_holds(db, *conditions, record=True):
     rows = db.execute(delete(WalletHold).where(*conditions)
                       .returning(WalletHold.user_id, WalletHold.amount, WalletHold.request_id)).all()
     for user_id, amount, request_id in rows:
-        db.execute(update(User).where(User.id == user_id)
-                   .values(wallet_balance=User.wallet_balance + amount))
+        if not apply_wallet_delta(db, user_id, amount):
+            # SQLite 旧库可能没有启用外键检查，删除孤儿预留后继续恢复其余用户。
+            continue
         if record:
             user = db.get(User, user_id)
             db.refresh(user)
@@ -41,9 +59,7 @@ def reserve(db, user_id, request_id, model, messages, max_output):
     if amount <= 0:
         return False
     recover_expired(db, user_id)
-    result = db.execute(update(User).where(User.id == user_id, User.wallet_balance >= amount)
-                        .values(wallet_balance=User.wallet_balance - amount))
-    if result.rowcount != 1:
+    if not apply_wallet_delta(db, user_id, -amount):
         db.rollback()
         raise ValueError("余额不足以预留本次请求，请减少最大回复长度或充值")
     db.add(WalletHold(request_id=request_id, user_id=user_id, amount=amount,

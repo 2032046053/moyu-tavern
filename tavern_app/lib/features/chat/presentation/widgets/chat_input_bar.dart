@@ -7,7 +7,7 @@ import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
 
-/// 按角色隔离的聊天草稿存储（内存即时同步 + SharedPreferences 300ms 防抖异步持久化）
+/// 按账号和角色隔离的聊天草稿存储（内存即时同步 + SharedPreferences 300ms 防抖异步持久化）
 class ChatDraftStore {
   ChatDraftStore._();
 
@@ -30,94 +30,105 @@ class ChatDraftStore {
     return _prefs;
   }
 
+  int _epoch = 0;
+  Future<void> _pendingWrites = Future.value();
+  final ValueNotifier<int> _cleared = ValueNotifier<int>(0);
+
   Future<String> read(String key) async {
     final normalized = key.trim();
     if (normalized.isEmpty) return '';
-    if (_memory.containsKey(normalized)) {
-      return _memory[normalized]!;
-    }
+    final cached = _memory[normalized];
+    if (cached != null) return cached;
+    final epoch = _epoch;
+    await _pendingWrites;
     final prefs = await _loadPrefs();
-    final persisted = prefs?.getString(_storageKey(normalized));
-    if (persisted != null) {
-      _memory[normalized] = persisted;
-      return persisted;
-    }
-    return '';
+    if (epoch != _epoch) return '';
+    return _memory.putIfAbsent(
+      normalized,
+      () => prefs?.getString(_storageKey(normalized)) ?? '',
+    );
+  }
+
+  // 串行落盘。登出先使排队中的写入失效，再清除已经提交的写入。
+  Future<void> _enqueue(Future<void> Function(SharedPreferences) action) {
+    return _pendingWrites = _pendingWrites.then((_) async {
+      final prefs = await _loadPrefs();
+      if (prefs != null) await action(prefs);
+    }).catchError((Object error) {
+      debugPrint('聊天草稿存储失败：$error');
+    });
+  }
+
+  Future<void> _persist(String key, String value) {
+    final epoch = _epoch;
+    return _enqueue((prefs) async {
+      if (epoch != _epoch || _memory[key] != value) return;
+      if (value.isEmpty) {
+        await prefs.remove(_storageKey(key));
+      } else {
+        await prefs.setString(_storageKey(key), value);
+      }
+    });
   }
 
   void writeDebounced(String key, String value) {
-    final normalized = key.trim();
-    if (normalized.isEmpty) return;
-    if (value.isEmpty) {
-      _memory.remove(normalized);
-    } else {
-      _memory[normalized] = value;
-    }
-    _timers.remove(normalized)?.cancel();
-    _timers[normalized] = Timer(const Duration(milliseconds: 300), () async {
-      _timers.remove(normalized);
-      final prefs = await _loadPrefs();
-      try {
-        if (prefs != null) {
-          if (value.isEmpty) {
-            await prefs.remove(_storageKey(normalized));
-          } else {
-            await prefs.setString(_storageKey(normalized), value);
-          }
-        }
-      } catch (_) {}
+    key = key.trim();
+    if (key.isEmpty) return;
+    _memory[key] = value;
+    _timers.remove(key)?.cancel();
+    _timers[key] = Timer(const Duration(milliseconds: 300), () {
+      _timers.remove(key);
+      unawaited(_persist(key, value));
     });
   }
 
-  /// 立即写入内存并异步落盘（不创建延迟 Timer，供组件 dispose 阶段安全调用）
   void flushImmediately(String key, String value) {
-    final normalized = key.trim();
-    if (normalized.isEmpty) return;
-    _timers.remove(normalized)?.cancel();
-    if (value.isEmpty) {
-      if (!_memory.containsKey(normalized)) return;
-      _memory.remove(normalized);
-    } else {
-      _memory[normalized] = value;
-    }
-    Future<void>(() async {
-      final prefs = await _loadPrefs();
-      try {
-        if (prefs != null) {
-          if (value.isEmpty) {
-            await prefs.remove(_storageKey(normalized));
-          } else {
-            await prefs.setString(_storageKey(normalized), value);
-          }
-        }
-      } catch (_) {}
-    });
+    key = key.trim();
+    if (key.isEmpty) return;
+    _timers.remove(key)?.cancel();
+    _memory[key] = value;
+    unawaited(_persist(key, value));
   }
 
   Future<void> remove(String key) async {
-    final normalized = key.trim();
-    if (normalized.isEmpty) return;
-    _timers.remove(normalized)?.cancel();
-    _memory.remove(normalized);
-    try {
-      final prefs = await _loadPrefs();
-      await prefs?.remove(_storageKey(normalized));
-    } catch (_) {}
+    key = key.trim();
+    if (key.isEmpty) return;
+    _timers.remove(key)?.cancel();
+    _memory[key] = '';
+    await _persist(key, '');
   }
 
-  @visibleForTesting
-  void resetForTest() {
+  Future<void> clearAll() {
+    _resetMemory();
+    _cleared.value++;
+    return _enqueue((prefs) async {
+      final keys = prefs.getKeys().where((key) => key.startsWith(_keyPrefix));
+      await Future.wait(keys.map(prefs.remove));
+    });
+  }
+
+  void _resetMemory() {
+    _epoch++;
     for (final timer in _timers.values) {
       timer.cancel();
     }
     _timers.clear();
     _memory.clear();
+  }
+
+  @visibleForTesting
+  void resetForTest() {
+    _resetMemory();
     _prefs = null;
   }
 }
 
 /// 底部悬浮毛玻璃胶囊输入栏（支持文字 RP 快捷符号 + 语音录制发送双模式）
 class ChatInputBar extends StatefulWidget {
+  static Future<void> clearAllDrafts() async {
+    await ChatDraftStore.instance.clearAll();
+  }
+
   const ChatInputBar({
     super.key,
     required this.isGenerating,
@@ -179,10 +190,18 @@ class _ChatInputBarState extends State<ChatInputBar> {
   int _recordSeconds = 0;
   Timer? _recordTimer;
   String? _loadedDraftKey;
+  int _draftRevision = 0;
+  bool _draftChanged = false;
+  int _recordingEpoch = 0;
+  bool _startingRecording = false;
+
+  // 原生录音器为单例，旧页面的异步启动和取消必须先于下一次启动完成。
+  static Future<void> _recorderIdle = Future.value();
 
   @override
   void initState() {
     super.initState();
+    ChatDraftStore.instance._cleared.addListener(_clearInput);
     _controller.addListener(_onDraftChanged);
     _loadDraft(widget.draftKey);
   }
@@ -191,24 +210,37 @@ class _ChatInputBarState extends State<ChatInputBar> {
   void didUpdateWidget(covariant ChatInputBar oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.draftKey != widget.draftKey) {
-      final prevKey = oldWidget.draftKey?.trim();
-      if (prevKey != null && prevKey.isNotEmpty) {
-        ChatDraftStore.instance.writeDebounced(prevKey, _controller.text);
-      }
-      _controller.removeListener(_onDraftChanged);
-      _controller.value = TextEditingValue.empty;
-      _controller.addListener(_onDraftChanged);
+      _flushDraft();
+      _clearInput();
       _loadDraft(widget.draftKey);
     }
   }
 
+  void _flushDraft() {
+    final key = _loadedDraftKey;
+    if (_draftChanged && key != null && key.isNotEmpty) {
+      ChatDraftStore.instance.flushImmediately(key, _controller.text);
+    }
+    _draftChanged = false;
+  }
+
+  void _clearInput() {
+    _cancelRecording();
+    _draftRevision++;
+    _draftChanged = false;
+    _controller.removeListener(_onDraftChanged);
+    _controller.value = TextEditingValue.empty;
+    _controller.addListener(_onDraftChanged);
+  }
+
   Future<void> _loadDraft(String? key) async {
+    final revision = ++_draftRevision;
     final normalized = key?.trim();
     _loadedDraftKey = normalized;
     if (normalized == null || normalized.isEmpty) return;
 
     final draft = await ChatDraftStore.instance.read(normalized);
-    if (!mounted || _loadedDraftKey != normalized) return;
+    if (!mounted || revision != _draftRevision || _loadedDraftKey != normalized) return;
     if (_controller.text.isNotEmpty && draft.isEmpty) return;
     if (_controller.text == draft) return;
 
@@ -221,6 +253,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
   }
 
   void _onDraftChanged() {
+    _draftRevision++;
+    _draftChanged = true;
     final key = _loadedDraftKey;
     if (key == null || key.isEmpty) return;
     ChatDraftStore.instance.writeDebounced(key, _controller.text);
@@ -228,23 +262,25 @@ class _ChatInputBarState extends State<ChatInputBar> {
 
   @override
   void dispose() {
+    ChatDraftStore.instance._cleared.removeListener(_clearInput);
     _controller.removeListener(_onDraftChanged);
-    final key = _loadedDraftKey;
-    if (key != null && key.isNotEmpty) {
-      ChatDraftStore.instance.flushImmediately(key, _controller.text);
-    }
-    _recordTimer?.cancel();
+    _flushDraft();
+    _cancelRecording();
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
   }
 
   Future<void> _quickReplies() async {
+    final key = _loadedDraftKey;
+    final epoch = ChatDraftStore.instance._epoch;
+    bool isCurrent() => mounted && key == _loadedDraftKey &&
+        epoch == ChatDraftStore.instance._epoch;
     final api = TavernApiClient.instance;
     const path = '/api/quick-replies';
     try {
       final data = await api.getJson(path);
-      if (!mounted) return;
+      if (!isCurrent()) return;
       final draft = _controller.text.trim();
       final action = await showDialog<({String kind, String value})>(
         context: context,
@@ -268,7 +304,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
           ],
         ),
       );
-      if (action == null || !mounted) return;
+      if (action == null || !isCurrent()) return;
       if (action.kind == 'save') {
         await api.postJson(path, {'content': action.value});
       } else if (action.kind == 'delete') {
@@ -284,7 +320,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
         _focusNode.requestFocus();
       }
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+      if (isCurrent()) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
     }
   }
 
@@ -313,18 +349,45 @@ class _ChatInputBarState extends State<ChatInputBar> {
     if (composing.isValid && !composing.isCollapsed) return;
     final text = _controller.text.trim();
     if (text.isEmpty) return;
+    if (widget.isGenerating) return;
     widget.onSend(text);
     _controller.clear();
     final key = _loadedDraftKey;
     if (key != null && key.isNotEmpty) {
-      ChatDraftStore.instance.remove(key);
+      _draftChanged = false;
+      unawaited(ChatDraftStore.instance.remove(key));
     }
   }
 
-  Future<void> _beginRecording() async {
-    if (_isRecording || widget.isGenerating) return;
+  void _cancelRecording() {
+    _recordingEpoch++;
+    _recordTimer?.cancel();
+    _recordTimer = null;
+    _startingRecording = false;
+    _isRecording = false;
+    _cancelOnRelease = false;
+    final pending = _recorderIdle;
+    final cancel = VoiceService.instance.cancelRecording();
+    _recorderIdle = Future.wait([pending, cancel]).then((_) {});
+  }
+
+  void _beginRecording() {
+    if (_startingRecording || _isRecording || widget.isGenerating) return;
+    _startingRecording = true;
+    final epoch = ++_recordingEpoch;
     HapticFeedback.mediumImpact();
+    _recorderIdle = _recorderIdle.then((_) => _startRecording(epoch));
+  }
+
+  Future<void> _startRecording(int epoch) async {
+    if (!mounted || epoch != _recordingEpoch) return;
     final ok = await VoiceService.instance.startRecording();
+    if (!mounted || epoch != _recordingEpoch || widget.isGenerating) {
+      if (mounted && epoch == _recordingEpoch) _startingRecording = false;
+      await VoiceService.instance.cancelRecording();
+      return;
+    }
+    _startingRecording = false;
     if (!ok) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -342,7 +405,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
 
     _recordTimer?.cancel();
     _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
+      if (!mounted || epoch != _recordingEpoch) return;
       setState(() => _recordSeconds++);
       if (_recordSeconds >= 60) {
         _finishRecording(cancelled: false);
@@ -351,7 +414,12 @@ class _ChatInputBarState extends State<ChatInputBar> {
   }
 
   Future<void> _finishRecording({required bool cancelled}) async {
+    if (_startingRecording) {
+      _cancelRecording();
+      return;
+    }
     if (!_isRecording) return;
+    final epoch = ++_recordingEpoch;
     _recordTimer?.cancel();
     _recordTimer = null;
 
@@ -362,12 +430,15 @@ class _ChatInputBarState extends State<ChatInputBar> {
     });
 
     if (cancelled) {
-      await VoiceService.instance.cancelRecording();
+      _cancelRecording();
       return;
     }
 
     HapticFeedback.lightImpact();
-    final path = await VoiceService.instance.stopRecording();
+    final stop = VoiceService.instance.stopRecording();
+    _recorderIdle = stop.then((_) {});
+    final path = await stop;
+    if (!mounted || epoch != _recordingEpoch || widget.isGenerating) return;
     widget.onSendVoice(elapsed, path);
   }
 

@@ -266,5 +266,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       expect(tester.takeException(), isNull);
     });
+
+    test('activateChatGpt refuses to activate stale catalog when bridge is not live', () {
+      localSubscriptionManager.disconnect();
+      final activated = localSubscriptionManager.activateChatGpt(
+        const LocalSubscriptionModel(id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra'),
+        allModels: const [
+          LocalSubscriptionModel(id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra'),
+        ],
+      );
+      expect(activated, isFalse);
+      expect(localSubscriptionManager.state.isActive, isFalse);
+    });
   });
 }

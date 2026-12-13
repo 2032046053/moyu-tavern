@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -27,7 +28,7 @@ Future<String?> resolveAgyExecutable() async {
   try {
     final defaultPath = agyInstallPath();
     if (await File(defaultPath).exists()) return defaultPath;
-    final which = await Process.run('where', ['agy']);
+    final which = await Process.run('where', ['agy']).timeout(const Duration(seconds: 10));
     if (which.exitCode == 0) {
       final candidates = (which.stdout as String)
           .split(RegExp(r'\r?\n'))
@@ -141,34 +142,68 @@ Future<bool> downloadAgy({
   }
 }
 
-/// 驱动 `agy login`（弹系统浏览器完成 Google 授权）。
-/// 返回 stdout/stderr 摘要，供上层提示。
-Future<String> agyLogin({String? executable}) async {
-  final exe = executable ?? await resolveAgyExecutable() ?? 'agy';
-  final proc = await Process.start(
-    exe,
-    ['login'],
-    runInShell: _needsWindowsShell(exe),
-  );
-  final outFuture = proc.stdout.transform(utf8.decoder).join();
-  final errFuture = proc.stderr.transform(utf8.decoder).join();
-  await proc.exitCode;
-  final out = await outFuture;
-  final err = await errFuture;
-  return '$out\n$err'.trim();
+/// 同一次授权的所有命令一起取消。超时也要终止进程，不能只放弃等待。
+class AgyCommands {
+  final _running = <Process>{};
+  bool _cancelled = false;
+
+  void cancel() {
+    _cancelled = true;
+    for (final process in _running) {
+      process.kill();
+    }
+  }
+
+  Future<ProcessResult> run(
+    String exe,
+    List<String> arguments, {
+    Duration timeout = const Duration(minutes: 1),
+  }) async {
+    Process? started;
+    var expired = false;
+    Future<ProcessResult> execute() async {
+      if (_cancelled) throw const ProcessException('agy', [], '已取消授权');
+      final proc = await Process.start(exe, arguments, runInShell: _needsWindowsShell(exe));
+      started = proc;
+      if (_cancelled || expired) {
+        proc.kill();
+        throw const ProcessException('agy', [], '已取消授权');
+      }
+      _running.add(proc);
+      try {
+        const decoder = Utf8Decoder(allowMalformed: true);
+        final output = await Future.wait<Object>([
+          proc.exitCode,
+          proc.stdout.transform(decoder).join(),
+          proc.stderr.transform(decoder).join(),
+        ], eagerError: true);
+        return ProcessResult(proc.pid, output[0] as int, output[1], output[2]);
+      } finally {
+        _running.remove(proc);
+        proc.kill();
+      }
+    }
+
+    return execute().timeout(timeout, onTimeout: () {
+      expired = true;
+      started?.kill();
+      throw TimeoutException('agy ${arguments.first} 超时，请重试', timeout);
+    });
+  }
 }
 
-/// 查询 `agy login --status`；返回 (是否已登录, 账号信息)。
-Future<(bool, String)> agyLoginStatus({String? executable}) async {
+Future<String> agyLogin({String? executable, AgyCommands? commands}) async {
   final exe = executable ?? await resolveAgyExecutable() ?? 'agy';
-  try {
-    final proc = await Process.run(
-      exe,
-      ['login', '--status'],
-      runInShell: _needsWindowsShell(exe),
-    );
-    return (proc.exitCode == 0, (proc.stdout as String).trim());
-  } catch (_) {
-    return (false, '');
-  }
+  final result = await (commands ?? AgyCommands()).run(
+    exe, const ['login'], timeout: const Duration(minutes: 5),
+  );
+  return '${result.stdout}\n${result.stderr}'.trim();
+}
+
+Future<(bool, String)> agyLoginStatus({String? executable, AgyCommands? commands}) async {
+  final exe = executable ?? await resolveAgyExecutable() ?? 'agy';
+  final result = await (commands ?? AgyCommands()).run(
+    exe, const ['login', '--status'], timeout: const Duration(seconds: 20),
+  );
+  return (result.exitCode == 0, (result.stdout as String).trim());
 }

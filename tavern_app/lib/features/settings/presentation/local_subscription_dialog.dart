@@ -37,11 +37,16 @@ class _LocalSubscriptionDialogState extends State<_LocalSubscriptionDialog> {
 
   bool get _isGemini => widget.kind == LocalSubscriptionKind.gemini;
 
+  bool _activated = false;
+
   @override
   void initState() {
     super.initState();
+    localSubscriptionManager.stateNotifier.addListener(_onManagerStateChanged);
     final current = localSubscriptionManager.state;
-    if (current.kind == widget.kind && current.models.isNotEmpty) {
+    if (current.kind == widget.kind &&
+        current.models.isNotEmpty &&
+        (_isGemini || localSubscriptionManager.isChatGptBridgeReady)) {
       _models = current.models;
       _quota = current.quota;
       _accountSummary = current.accountSummary;
@@ -50,8 +55,26 @@ class _LocalSubscriptionDialogState extends State<_LocalSubscriptionDialog> {
     }
   }
 
+  void _onManagerStateChanged() {
+    if (!mounted) return;
+    if (!_isGemini &&
+        !_loading &&
+        _models.isNotEmpty &&
+        !localSubscriptionManager.isChatGptBridgeReady) {
+      setState(() {
+        _models = const [];
+        _error = '本机 ChatGPT 桥接已断开，请重新点击连接并授权';
+      });
+    }
+  }
+
   @override
   void dispose() {
+    localSubscriptionManager.stateNotifier
+        .removeListener(_onManagerStateChanged);
+    if (!_activated) {
+      localSubscriptionManager.cancelPendingConnect();
+    }
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -102,11 +125,19 @@ class _LocalSubscriptionDialogState extends State<_LocalSubscriptionDialog> {
         accountSummary: _accountSummary,
       );
     } else {
-      localSubscriptionManager.activateChatGpt(
+      final ok = localSubscriptionManager.activateChatGpt(
         model,
         allModels: _models,
       );
+      if (!ok) {
+        setState(() {
+          _models = const [];
+          _error = '本机 ChatGPT 桥接已失效，请重新完成浏览器授权后再选择模型';
+        });
+        return;
+      }
     }
+    _activated = true;
     Navigator.of(context).pop(true);
   }
 

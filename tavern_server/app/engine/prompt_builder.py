@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 from .model_context import enforce_prompt_budget, estimate_messages_tokens
 from .history_memory import build_history_memory
 from .lorebook_engine import resolve_lorebook_zones
-from .macro_and_status import apply_regex_scripts, card_prompt_filters, clean_prompt_history, expand_macros, extract_card_regex_scripts
+from .macro_and_status import apply_regex_scripts, clean_prompt_history, expand_macros, split_card_prompt_scripts
 from .preset_engine import get_default_preset_dict, normalize_prompts
 
 # 分块截断步长（每次超限时按固定 8 条消息 = 4 轮对话整块丢弃，避免逐条挤出导致前缀平移击穿 KV Cache）
@@ -167,6 +167,7 @@ def build_tavern_messages(
     macro_anchor=None,
     idle_seconds=None,
     input_limit: Optional[int] = None,
+    preview_only: bool = False,
     zone_usage: Optional[dict] = None,
     preset: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, str]]:
@@ -276,9 +277,10 @@ def build_tavern_messages(
         _append_or_merge_prefix(prefix_messages, "system", "【本会话剧情记忆】\n" + memory_note.strip())
 
     # 历史消息清理 + 确定性分块截断
-    clean_history = clean_prompt_history(history, keep_recent=keep_status, filters=card_prompt_filters(raw_card_json, regex_rules))
+    filters, card_scripts = split_card_prompt_scripts(raw_card_json, regex_rules)
+    clean_history = clean_prompt_history(history, keep_recent=keep_status, filters=filters)
     preset_scripts = (active_preset.get("sampling") or {}).get("regex_scripts") if isinstance(active_preset.get("sampling"), dict) else None
-    all_regex_scripts = [*(preset_scripts or ()), *extract_card_regex_scripts(raw_card_json)]
+    all_regex_scripts = [*(preset_scripts or ()), *card_scripts]
     if all_regex_scripts:
         # 预设与角色卡自带正则：清理发送给模型的历史（旧回复里残留的推理/审查块）
         total_hist = len(clean_history)
@@ -289,14 +291,17 @@ def build_tavern_messages(
                 item["content"], all_regex_scripts, placement=place, for_prompt=True,
                 depth=depth, char_name=char_name, user_name=user_name,
             ) or item["content"]
+    # 本轮检索结果随用户输入变化，放在历史之后、预设后置指令之前。
+    recalled_messages = []
     if archived_history:
         query = next((m["content"] for m in reversed(clean_history) if m["role"] == "user"), "")
-        archived = clean_prompt_history(archived_history, keep_recent=0, filters=card_prompt_filters(raw_card_json, regex_rules))
+        archived = clean_prompt_history(archived_history, keep_recent=0, filters=filters)
         excerpt = build_history_memory(archived, query, 750)
         if excerpt:
-            _append_or_merge_prefix(prefix_messages, "system", excerpt)
+            recalled_messages.append({"role": "system", "content": excerpt})
     fixed_overhead = (
         sum(len(m["content"]) for m in prefix_messages)
+        + sum(len(m["content"]) for m in recalled_messages)
         + sum(len(m["content"]) for m in suffix_messages)
         + sum(len(item[3]) for item in depth_injections)
     )
@@ -313,7 +318,7 @@ def build_tavern_messages(
         excerpt = build_history_memory(archived, query, min(room, reserve))
         if excerpt:
             selected_history = candidate_history
-            _append_or_merge_prefix(prefix_messages, "system", excerpt)
+            recalled_messages.append({"role": "system", "content": excerpt})
 
     # 深度注入（Depth Injection）：
     # 先合并同一 depth + 同一 role 的注入块，再按 depth 从大到小插入（避免下标偏移）
@@ -332,7 +337,7 @@ def build_tavern_messages(
             insert_at = max(0, len(history_stream) - d)
             history_stream[insert_at:insert_at] = items_to_insert
 
-    messages = prefix_messages + history_stream + suffix_messages
+    messages = prefix_messages + history_stream + recalled_messages + suffix_messages
     if not messages:
         messages = [
             {
@@ -346,7 +351,13 @@ def build_tavern_messages(
         protected = {id(m) for m in messages if id(m) not in history_ids}
         if selected_history:
             protected.add(id(selected_history[-1]))
-        messages = enforce_prompt_budget(messages, input_limit, protected)
+        try:
+            messages = enforce_prompt_budget(messages, input_limit, protected)
+        except ValueError:
+            if not preview_only:
+                raise
+            # 仅预览最小必需输入的实际开销，生成时仍严格执行预算。
+            messages = [m for m in messages if id(m) in protected]
     if zone_usage is not None:
         for m in messages:
             zone = "prefix" if id(m) in prefix_ids else "history" if id(m) in history_ids else "dynamic"

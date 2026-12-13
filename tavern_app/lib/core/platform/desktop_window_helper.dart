@@ -15,6 +15,11 @@ final ValueNotifier<bool> desktopFullscreenNotifier = ValueNotifier<bool>(false)
 final ValueNotifier<bool> desktopMaximizedNotifier = ValueNotifier<bool>(false);
 final ValueNotifier<bool> desktopAlwaysOnTopNotifier =
     ValueNotifier<bool>(false);
+final ValueNotifier<bool> desktopCommandPaletteOpenNotifier =
+    ValueNotifier<bool>(false);
+
+/// 可选的 ESC 键拦截器（返回 true 表示已被最上层视图/纯享模式消费，不再同步退出全屏）。
+bool Function()? desktopEscapeInterceptor;
 
 /// 桌面窗口是否正处于缩放/最大化/还原过渡中（含 Win32 实时拖边与指标变化 150ms 防抖窗口）。
 /// 活跃期间自动启用 GPU 轻量直通（跳过离屏 BackdropFilter 重建、暂停装饰粒子动画、
@@ -412,9 +417,20 @@ class _DesktopShortcutScopeState extends State<DesktopShortcutScope>
       return true;
     }
 
-    if (key == LogicalKeyboardKey.escape && desktopFullscreenNotifier.value) {
-      setDesktopFullscreen(false);
-      return false;
+    if (key == LogicalKeyboardKey.escape) {
+      // 命令面板打开时优先由命令面板自行消费 ESC，禁止同时退出全屏
+      if (desktopCommandPaletteOpenNotifier.value) {
+        return false;
+      }
+      // 纯享模式等局部上层视图优先消费 ESC
+      final interceptor = desktopEscapeInterceptor;
+      if (interceptor != null && interceptor()) {
+        return true;
+      }
+      if (desktopFullscreenNotifier.value) {
+        setDesktopFullscreen(false);
+        return true;
+      }
     }
 
     final ctrl = HardwareKeyboard.instance.isControlPressed;

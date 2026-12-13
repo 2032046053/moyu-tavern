@@ -22,7 +22,11 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence
 
+from .native_llm import merge_token_usage, token_count
+
 _STREAM_LINE_LIMIT = 4 * 1024 * 1024  # 4 MiB，防止长剧情 JSON 行触发 64 KiB LimitOverrunError
+_STREAM_TIMEOUT = 300.0
+_EXIT_TIMEOUT = 5.0
 
 
 @dataclass(frozen=True)
@@ -99,6 +103,20 @@ async def _spawn_agy(args: Sequence[str], *, cwd: Optional[str] = None) -> async
     return await asyncio.create_subprocess_exec(*exec_argv, **kwargs)
 
 
+async def _stop_agy(proc) -> None:
+    if proc.returncode is not None:
+        return
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        pass
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=_EXIT_TIMEOUT)
+    except asyncio.TimeoutError:
+        # 子进程或包装脚本持有管道时也不能无限等待。
+        pass
+
+
 async def _run_agy(args: Sequence[str], stdin_text: Optional[str] = None,
                    timeout: float = 60.0) -> tuple[int, str, str]:
     """Run agy and return (returncode, stdout, stderr)."""
@@ -108,10 +126,8 @@ async def _run_agy(args: Sequence[str], stdin_text: Optional[str] = None,
             proc.communicate(input=stdin_text.encode("utf-8") if stdin_text is not None else None),
             timeout=timeout,
         )
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise
+    finally:
+        await _stop_agy(proc)
     return proc.returncode, out.decode("utf-8", errors="replace"), err.decode("utf-8", errors="replace")
 
 
@@ -258,7 +274,10 @@ def build_prompt(messages: Sequence[Dict[str, str]]) -> str:
             continue
         role = msg.get("role")
         if role in ("system", "developer"):
-            system_parts.append(content)
+            if conversation:
+                conversation.append(f"[System Instructions]\n{content}")
+            else:
+                system_parts.append(content)
         elif role == "user":
             conversation.append(f"User: {content}")
         elif role == "assistant":
@@ -277,6 +296,14 @@ def build_prompt(messages: Sequence[Dict[str, str]]) -> str:
     else:
         sections.append("Assistant:")
     return "\n\n".join(sections)
+
+
+async def _write_prompt(stdin, prompt: str) -> None:
+    try:
+        stdin.write(prompt.encode("utf-8"))
+        await stdin.drain()
+    finally:
+        stdin.close()
 
 
 async def stream(
@@ -302,26 +329,22 @@ async def stream(
     if on_payload is not None:
         on_payload({"model": plan.model, "prompt": prompt})
 
-    proc = await _spawn_agy(args, cwd=_safe_agy_cwd())
-    stderr_task = asyncio.create_task(proc.stderr.read())
-
-    try:
-        proc.stdin.write(prompt.encode("utf-8"))
-        await proc.stdin.drain()
-        proc.stdin.close()
-    except (BrokenPipeError, ConnectionResetError):
-        pass
-
     final_usage: Dict[str, Any] = {}
     yielded = False
-    normal_eof = False
-    err = ""
-
+    succeeded = False
+    tasks = []
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _STREAM_TIMEOUT
+    proc = await asyncio.wait_for(_spawn_agy(args, cwd=_safe_agy_cwd()), timeout=_STREAM_TIMEOUT)
     try:
+        # 写入长提示词时同时消费两条输出管道，避免双方等待缓冲区腾空。
+        writer = asyncio.create_task(_write_prompt(proc.stdin, prompt))
+        tasks.append(writer)
+        stderr_task = asyncio.create_task(proc.stderr.read())
+        tasks.append(stderr_task)
         while True:
-            line = await proc.stdout.readline()
+            line = await asyncio.wait_for(proc.stdout.readline(), timeout=deadline - loop.time())
             if not line:
-                normal_eof = True
                 break
             text = line.decode("utf-8", errors="replace").strip()
             if not text.startswith("{"):
@@ -330,6 +353,8 @@ async def stream(
                 event = json.loads(text)
             except json.JSONDecodeError:
                 continue
+            if event.get("event") == "error":
+                raise RuntimeError(str(event.get("error") or "Gemini 返回错误"))
             if event.get("event") == "step_update" and isinstance(event.get("step_update"), dict):
                 step = event["step_update"]
                 delta = step.get("text_delta")
@@ -344,58 +369,51 @@ async def stream(
                 u = result.get("usage")
                 if isinstance(u, dict):
                     _merge_usage(final_usage, u)
-                if result.get("status") in ("ERROR", "error"):
-                    err_msg = result.get("error") or "Gemini 返回错误"
+                if str(result.get("status")).upper() != "SUCCESS" or result.get("error"):
+                    err_msg = result.get("error") or "Gemini 回复中断，未收到成功终态"
                     raise RuntimeError(str(err_msg))
+                succeeded = True
                 if not yielded and isinstance(result.get("response"), str) and result["response"]:
                     yielded = True
                     yield result["response"]
+        exit_task = asyncio.create_task(proc.wait())
+        tasks.append(exit_task)
+        _, pending = await asyncio.wait(tasks, timeout=min(_EXIT_TIMEOUT, deadline - loop.time()))
+        if pending:
+            raise asyncio.TimeoutError
+        code = exit_task.result()
+        if code != 0:
+            err = stderr_task.result().decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"agy 退出码 {code}：{err or '请检查登录与额度'}")
+        writer.result()
+    except asyncio.TimeoutError as exc:
+        raise RuntimeError("Gemini 生成或退出超时，回复已中断") from exc
+    except (BrokenPipeError, ConnectionResetError) as exc:
+        raise RuntimeError("Gemini 输入管道中断，提示词未完整发送") from exc
     finally:
-        if normal_eof:
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
-                if proc.returncode is None:
-                    try:
-                        proc.kill()
-                    except ProcessLookupError:
-                        pass
-                await proc.wait()
-        else:
-            if proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-            await proc.wait()
-        try:
-            err_bytes = await stderr_task
-            err = err_bytes.decode("utf-8", errors="replace").strip()
-        except Exception:
-            err = ""
+        for task in tasks:
+            task.cancel()
+        await _stop_agy(proc)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
-    if proc.returncode != 0 and not yielded:
-        raise RuntimeError(err or f"agy 退出码 {proc.returncode}，请检查登录与额度")
-
+    if not succeeded:
+        raise RuntimeError("Gemini 回复中断，未收到成功终态")
     if not yielded:
         raise RuntimeError("Gemini 未返回可用文本，请检查登录状态与订阅额度")
 
     if usage is not None:
-        prompt_tokens = int(final_usage.get("input_tokens") or 0)
-        completion_tokens = int(final_usage.get("output_tokens") or 0)
-        reasoning_tokens = int(final_usage.get("thinking_tokens") or 0)
-        cached_tokens = int(final_usage.get("cache_read_tokens") or 0)
-        usage.update(
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=prompt_tokens + completion_tokens,
-            cached_tokens=cached_tokens,
-            completion_tokens_details={"reasoning_tokens": reasoning_tokens},
-            finish_reason="stop",
-        )
+        merge_token_usage(usage, prompt=final_usage.get("input_tokens"),
+                          completion=final_usage.get("output_tokens"),
+                          cached=final_usage.get("cache_read_tokens"))
+        if "input_tokens" in final_usage and "output_tokens" in final_usage:
+            usage["total_tokens"] = final_usage["input_tokens"] + final_usage["output_tokens"]
+        if "thinking_tokens" in final_usage:
+            usage["completion_tokens_details"] = {"reasoning_tokens": final_usage["thinking_tokens"]}
+        usage["finish_reason"] = "stop"
 
 
 def _merge_usage(target: Dict[str, Any], source: Dict[str, Any]) -> None:
     for key in ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens"):
-        if key in source and source[key] is not None:
-            target[key] = source[key]
+        count = token_count(source.get(key))
+        if count is not None:
+            target[key] = count

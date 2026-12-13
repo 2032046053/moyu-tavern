@@ -56,6 +56,8 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
   String? _llmQueryNotice;
   List<LlmModelOption> _llmCandidateModels = [];
   final Set<String> _llmSelectedIds = {};
+  int _llmQuerySeq = 0;
+  String? _llmQueriedBaseUrl;
 
   // ── 配音大模型接口表单与多选状态 ──
   String _ttsProvider = 'openai';
@@ -71,6 +73,8 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
   String? _ttsQueryNotice;
   List<TtsModelQueryOption> _ttsCandidateModels = [];
   final Set<String> _ttsSelectedIds = {};
+  int _ttsQuerySeq = 0;
+  String? _ttsQueriedBaseUrl;
   List<Map<String, dynamic>> _officialGlobalLlmModels = [];
 
   @override
@@ -106,9 +110,15 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     _ttsCandidateModels =
         CharacterVoiceController.suggestedModelsForProvider(_ttsProvider);
 
+    _llmBaseUrlCtrl.addListener(_onLlmBaseUrlChanged);
+    _ttsBaseUrlCtrl.addListener(_onTtsBaseUrlChanged);
+
     Future.microtask(() async {
+      if (!mounted) return;
       await ref.read(authControllerProvider.notifier).refreshProfile();
+      if (!mounted) return;
       await ref.read(characterVoiceProvider.notifier).refreshEngineStatus();
+      if (!mounted) return;
       await _loadOfficialGlobalLlmModels();
       if (!mounted) return;
       final refreshedUser = ref.read(authControllerProvider).user;
@@ -160,6 +170,9 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
       _showToast(err);
       return;
     }
+    if (localSubscriptionManager.state.isActive) {
+      localSubscriptionManager.disconnect();
+    }
     final globalModel = (modelName ?? '').trim().isNotEmpty
         ? modelName!.trim()
         : (ref.read(authControllerProvider).user?.globalDefaultLlm.model ??
@@ -179,6 +192,9 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     if (err != null) {
       _showToast(err);
       return;
+    }
+    if (localSubscriptionManager.state.isActive) {
+      localSubscriptionManager.disconnect();
     }
     _showToast('已切换为全局官方模型：$displayName');
   }
@@ -218,8 +234,37 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     }
   }
 
+  void _onLlmBaseUrlChanged() {
+    final current = _llmBaseUrlCtrl.text.trim();
+    if (_llmQueriedBaseUrl != null && _llmQueriedBaseUrl != current) {
+      _llmQuerySeq++;
+      setState(() {
+        _llmQueriedBaseUrl = null;
+        _llmCandidateModels = [];
+        _llmSelectedIds.clear();
+        _llmQueryNotice = '接口地址已修改，请重新查询可用模型';
+      });
+    }
+  }
+
+  void _onTtsBaseUrlChanged() {
+    final current = _ttsBaseUrlCtrl.text.trim();
+    if (_ttsQueriedBaseUrl != null && _ttsQueriedBaseUrl != current) {
+      _ttsQuerySeq++;
+      setState(() {
+        _ttsQueriedBaseUrl = null;
+        _ttsCandidateModels =
+            CharacterVoiceController.suggestedModelsForProvider(_ttsProvider);
+        _ttsSelectedIds.clear();
+        _ttsQueryNotice = '配音接口地址已修改，请重新查询可用模型';
+      });
+    }
+  }
+
   @override
   void dispose() {
+    _llmBaseUrlCtrl.removeListener(_onLlmBaseUrlChanged);
+    _ttsBaseUrlCtrl.removeListener(_onTtsBaseUrlChanged);
     _llmBaseUrlCtrl.dispose();
     _llmApiKeyCtrl.dispose();
     _llmSearchCtrl.dispose();
@@ -261,6 +306,9 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
 
   Future<void> _queryLlmModels() async {
     if (_llmQuerying) return;
+    final reqSeq = ++_llmQuerySeq;
+    final reqBaseUrl = _llmBaseUrlCtrl.text.trim();
+    final reqApiKey = _llmApiKeyCtrl.text.trim();
     setState(() {
       _llmQuerying = true;
       _llmQueryNotice = null;
@@ -268,17 +316,26 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     final res = await ref
         .read(authControllerProvider.notifier)
         .fetchAvailableLlmModels(
-          baseUrl: _llmBaseUrlCtrl.text.trim(),
-          apiKey: _llmApiKeyCtrl.text.trim(),
+          baseUrl: reqBaseUrl,
+          apiKey: reqApiKey,
         );
     if (!mounted) return;
+    if (reqSeq != _llmQuerySeq || _llmBaseUrlCtrl.text.trim() != reqBaseUrl) {
+      setState(() => _llmQuerying = false);
+      return;
+    }
     setState(() {
       _llmQuerying = false;
       if (res.error != null) {
         _llmQueryNotice = res.error;
       } else {
-        if (res.baseUrl != null && res.baseUrl!.isNotEmpty) {
-          _llmBaseUrlCtrl.text = res.baseUrl!;
+        final effectiveUrl =
+            (res.baseUrl != null && res.baseUrl!.isNotEmpty)
+                ? res.baseUrl!.trim()
+                : reqBaseUrl;
+        _llmQueriedBaseUrl = effectiveUrl;
+        if (effectiveUrl != _llmBaseUrlCtrl.text.trim()) {
+          _llmBaseUrlCtrl.text = effectiveUrl;
         }
         _llmCandidateModels = res.models;
         _llmSelectedIds.clear();
@@ -341,6 +398,9 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
       _showToast(res.error!);
       return;
     }
+    if (localSubscriptionManager.state.isActive) {
+      localSubscriptionManager.disconnect();
+    }
     setState(() {
       _llmSelectedIds.clear();
     });
@@ -374,6 +434,9 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
       _showToast(err);
       return;
     }
+    if (localSubscriptionManager.state.isActive) {
+      localSubscriptionManager.disconnect();
+    }
     _showToast('已切换当前对话模型为：${item.model}');
   }
 
@@ -396,6 +459,8 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
   void _switchTtsProvider(String nextProvider) {
     if (_ttsProvider == nextProvider) return;
     final oldDefault = _ttsDefaultBaseUrls[_ttsProvider] ?? '';
+    _ttsQuerySeq++;
+    _ttsQueriedBaseUrl = null;
     setState(() {
       _ttsProvider = nextProvider;
       if (_ttsBaseUrlCtrl.text.trim().isEmpty ||
@@ -411,6 +476,10 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
 
   Future<void> _queryTtsModels() async {
     if (_ttsQuerying) return;
+    final reqSeq = ++_ttsQuerySeq;
+    final reqProvider = _ttsProvider;
+    final reqBaseUrl = _ttsBaseUrlCtrl.text.trim();
+    final reqApiKey = _ttsApiKeyCtrl.text.trim();
     setState(() {
       _ttsQuerying = true;
       _ttsQueryNotice = null;
@@ -418,18 +487,29 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     final res = await ref
         .read(characterVoiceProvider.notifier)
         .queryUserTtsModels(
-          provider: _ttsProvider,
-          baseUrl: _ttsBaseUrlCtrl.text.trim(),
-          apiKey: _ttsApiKeyCtrl.text.trim(),
+          provider: reqProvider,
+          baseUrl: reqBaseUrl,
+          apiKey: reqApiKey,
         );
     if (!mounted) return;
+    if (reqSeq != _ttsQuerySeq ||
+        _ttsProvider != reqProvider ||
+        _ttsBaseUrlCtrl.text.trim() != reqBaseUrl) {
+      setState(() => _ttsQuerying = false);
+      return;
+    }
     setState(() {
       _ttsQuerying = false;
       if (res.error != null) {
         _ttsQueryNotice = res.error;
       } else {
-        if (res.baseUrl != null && res.baseUrl!.isNotEmpty) {
-          _ttsBaseUrlCtrl.text = res.baseUrl!;
+        final effectiveUrl =
+            (res.baseUrl != null && res.baseUrl!.isNotEmpty)
+                ? res.baseUrl!.trim()
+                : reqBaseUrl;
+        _ttsQueriedBaseUrl = effectiveUrl;
+        if (effectiveUrl != _ttsBaseUrlCtrl.text.trim()) {
+          _ttsBaseUrlCtrl.text = effectiveUrl;
         }
         _ttsCandidateModels = res.models;
         _ttsSelectedIds.clear();

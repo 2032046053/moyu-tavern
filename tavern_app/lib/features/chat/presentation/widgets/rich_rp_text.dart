@@ -87,11 +87,11 @@ class RichRpText extends StatelessWidget {
 
   /// 仅清理被旧版截断的未闭合样式头到下一个结构标签为止，绝不一路吞到文末正文
   static final RegExp _unclosedStyleBlockRe = RegExp(
-    r'<(?:style|script)\b[^>]*>[\s\S]*?(?=<(?:details|summary|now_plot|content|story|text|正文)\b)',
+    r'<(?:style|script)(?=[\s/>])[^>]*>[\s\S]*?(?=<(?:details|summary|now_plot|content|story|text|正文)(?=[\s/>]))',
     caseSensitive: false,
   );
   static final RegExp _htmlWrapperTagRe = RegExp(
-    r'</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|small|label|hr|img|now_plot|plot|content|story|body_text|main_text|正文)\b[^>]*>',
+    r'</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|small|label|hr|img|now_plot|plot|content|story|body_text|main_text|正文)(?=[\s/>])[^>]*>',
     caseSensitive: false,
   );
   static final RegExp _emptyFenceRe = RegExp(
@@ -100,10 +100,10 @@ class RichRpText extends StatelessWidget {
   );
   static final RegExp _multiBlankLineRe = RegExp(r'\n{3,}');
 
-  /// 匹配 `<details>...</details>` 或常见预设/角色卡折叠标签块
+  /// 匹配 `<details>...</details>` 或常见预设/角色卡折叠标签块（兼容中英文标签名，不依赖 ASCII `\b`）
   static final RegExp _collapsibleBlockRe = RegExp(
-    r'<details\b[^>]*>([\s\S]*?)</details>|'
-    r'<(think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场)\b[^>]*>([\s\S]*?)</\2>',
+    r'<details(?=[\s/>])[^>]*>([\s\S]*?)</details\s*>|'
+    r'<(think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场)(?=[\s/>])[^>]*>([\s\S]*?)</\2\s*>',
     caseSensitive: false,
   );
 
@@ -124,7 +124,7 @@ class RichRpText extends StatelessWidget {
   static final RegExp _closeDetailsTagRe =
       RegExp(r'</details\s*>', caseSensitive: false);
   static final RegExp _unclosedTailRe = RegExp(
-    r'<(?:details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|scratchpad|memory|update|stat|状态栏|小剧场|思考|草稿|审查|记忆)\b[^>]*$',
+    r'<(?:details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|状态栏|小剧场|思考|草稿|审查|记忆|内心|剧场)(?=[\s/>]|$)[^>]*$',
     caseSensitive: false,
   );
 
@@ -141,7 +141,7 @@ class RichRpText extends StatelessWidget {
   static int _proseTokenCacheChars = 0;
 
   static final RegExp _streamingTagScanRe = RegExp(
-    r'<(/?)(details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场|style|script)\b[^>]*>',
+    r'<(/?)(details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场|style|script)(?=[\s/>])[^>]*>',
     caseSensitive: false,
   );
 
@@ -227,12 +227,12 @@ class RichRpText extends StatelessWidget {
         // 人物对话引号
         tokens.add(RpProseToken(match.group(1)!, RpProseTokenKind.dialogue));
       } else if (match.group(2) != null) {
-        // 括号内含星号内心：如 (白露·绯羽：*反正刚才……*) -> 剥离星号，整句走内心旁白样式
+        // 括号内含星号内心：如 (白露·绯羽：*反正刚才……*) -> 仅剥离成对格式星号，保留算式乘号
         final seg = match.group(2)!;
         if (_oocParentheticalRe.hasMatch(seg)) {
           tokens.add(RpProseToken(seg, RpProseTokenKind.prose));
         } else {
-          final raw = seg.replaceAll('*', '');
+          final raw = seg.replaceAllMapped(_pairedAsteriskRe, (m) => m.group(1)!);
           tokens.add(RpProseToken(raw, RpProseTokenKind.thought));
         }
       } else if (match.group(3) != null) {

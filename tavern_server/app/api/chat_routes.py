@@ -56,12 +56,14 @@ class SendMessageRequest(BaseModel):
 
 class PrepareLocalMessageRequest(BaseModel):
     content: str
+    clientRequestId: Optional[str] = Field(default=None, min_length=1, max_length=128)
     voiceDurationSec: Optional[int] = None
     localModel: str = ""
     localContextLimit: Optional[int] = None
 
 
 class PrepareLocalRegenerateRequest(BaseModel):
+    clientRequestId: Optional[str] = Field(default=None, min_length=1, max_length=128)
     localModel: str = ""
     localContextLimit: Optional[int] = None
 
@@ -208,11 +210,14 @@ def _digest(history):
     return hashlib.sha256(json.dumps(history, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
-def _bounded_messages(budget, preset, **kwargs):
+def _prompt_input_limit(budget, preset):
     output = int((preset.get("sampling") or {}).get("max_tokens") or 2048)
+    return max(0, min(budget["contextLimitTokens"], budget["modelContextLimit"]) - output)
+
+
+def _bounded_messages(budget, preset, **kwargs):
     try:
-        return build_tavern_messages(input_limit=max(0, min(budget["contextLimitTokens"], budget["modelContextLimit"]) - output),
-                                     preset=preset, **kwargs)
+        return build_tavern_messages(input_limit=_prompt_input_limit(budget, preset), preset=preset, **kwargs)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -894,7 +899,7 @@ def get_or_create_chat_session(
         active_hist = history_pairs[archived_count:]
         archived_hist = history_pairs[:archived_count]
 
-    preview_prompt = _bounded_messages(budget, preset_dict, zone_usage=zone_usage,
+    preview_prompt = _bounded_messages(budget, preset_dict, zone_usage=zone_usage, preview_only=True,
         **_macro_times(msgs),
         char_name=character.name,
         char_title=character.title,
@@ -915,8 +920,11 @@ def get_or_create_chat_session(
         max_context_chars=budget["maxContextChars"],
     )
     used_tokens = estimate_messages_tokens(preview_prompt)
+    input_limit = _prompt_input_limit(budget, preset_dict)
+    preview_budget = {"contextInputLimitTokens": input_limit, "contextBudgetExceeded": used_tokens > input_limit}
     if preview:
         return {"messages": preview_prompt, "estimatedTokens": used_tokens, "zoneTokens": zone_usage,
+                **preview_budget,
                 "note": session.memory_note, "version": session.memory_version,
                 "memoryOptions": opts.model_dump(), "archivedCount": archived_count}
 
@@ -936,6 +944,7 @@ def get_or_create_chat_session(
             "contextLimitTokens": budget["contextLimitTokens"],
             "autoContextLimit": budget["autoContextLimit"],
             "contextTokensUsed": used_tokens,
+            **preview_budget,
         },
         "messages": returned_msgs,
         "hasMore": has_more,
@@ -1313,6 +1322,31 @@ def _resolve_local_subscription_budget(
     }
 
 
+def _claim_local_prepare(db, chat_id, req):
+    key = req.clientRequestId
+    if key is None:
+        return None, None
+    payload = req.model_dump(exclude={"clientRequestId"})
+    payload["localModel"] = req.localModel.strip()
+    if isinstance(req, PrepareLocalMessageRequest):
+        payload["content"] = req.content.strip()
+        operation = "prepare_message"
+    else:
+        operation = "prepare_regenerate"
+    fingerprint = _request_fingerprint(operation, payload)
+    replay = _replay_request(db, chat_id, key, fingerprint)
+    if replay is not None:
+        return None, replay
+    return _claim_request(db, chat_id, key, fingerprint)
+
+
+def _commit_local_prepare(db, receipt, response):
+    if receipt is not None:
+        receipt.response_json = json.dumps(response, ensure_ascii=False)
+    db.commit()
+    return response
+
+
 @router.post("/chats/{chat_id}/messages/prepare")
 async def prepare_local_chat_message(
     chat_id: str,
@@ -1332,6 +1366,10 @@ async def prepare_local_chat_message(
     clean_content = req.content.strip()
     if not clean_content:
         raise HTTPException(status_code=400, detail="消息内容不能为空")
+
+    receipt, replay = _claim_local_prepare(db, chat_id, req)
+    if replay is not None:
+        return replay
 
     max_seq = (
         db.scalar(
@@ -1417,16 +1455,15 @@ async def prepare_local_chat_message(
         max_context_chars=budget["maxContextChars"],
     )
     used_tokens = estimate_messages_tokens(prompt_messages)
-    db.commit()
 
-    return {
+    return _commit_local_prepare(db, receipt, {
         "userMessage": _serialize_message(user_msg),
         "assistantMessage": _serialize_message(ai_msg),
         "branchIndex": 0,
         "promptMessages": prompt_messages,
         "contextTokensUsed": used_tokens,
         "contextLimitTokens": budget["contextLimitTokens"],
-    }
+    })
 
 
 @router.post("/chats/{chat_id}/regenerate/prepare")
@@ -1444,6 +1481,10 @@ async def prepare_local_regenerate(
     character = db.get(Character, session.character_id)
     if not character:
         raise HTTPException(status_code=404, detail="角色不存在")
+
+    receipt, replay = _claim_local_prepare(db, chat_id, req)
+    if replay is not None:
+        return replay
 
     all_msgs = db.scalars(
         select(ChatMessageEntity)
@@ -1506,18 +1547,16 @@ async def prepare_local_regenerate(
     used_tokens = estimate_messages_tokens(prompt_messages)
 
     target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
-    target_msg.active_branch_index = new_branch_idx
+    # 客户端在新分支上展示流式内容，数据库保留原选中分支，直到新回复提交。
     target_msg.status = "generating"
-    db.commit()
-    db.refresh(target_msg)
 
-    return {
-        "assistantMessage": _serialize_message(target_msg),
+    return _commit_local_prepare(db, receipt, {
+        "assistantMessage": {**_serialize_message(target_msg), "activeBranchIndex": new_branch_idx},
         "branchIndex": new_branch_idx,
         "promptMessages": prompt_messages,
         "contextTokensUsed": used_tokens,
         "contextLimitTokens": budget["contextLimitTokens"],
-    }
+    })
 
 
 @router.post("/chats/{chat_id}/messages/{message_id}/commit-local")
@@ -1562,7 +1601,9 @@ def commit_local_chat_reply(
 
     parsed_status: Optional[Dict[str, Any]] = None
     raw_content = req.rawContent or ""
-    if req_status == "done" and raw_content.strip():
+    if req_status == "done" and not raw_content.strip():
+        req_status = "error"
+    if req_status == "done":
         clean_prose, parsed_status = extract_clean_reply_and_status(
             raw_content,
             default_location=character.initial_location,
@@ -1592,12 +1633,22 @@ def commit_local_chat_reply(
     b_idx = max(0, int(req.branchIndex))
     while len(branches) <= b_idx:
         branches.append("")
-    branches[b_idx] = clean_prose
+    active = b_idx
+    empty_error = req_status == "error" and not raw_content.strip()
+    if empty_error:
+        # 兼容旧版 prepare 已将空分支设为活动分支的记录。
+        previous = msg.active_branch_index
+        if 0 <= previous < len(branches) and branches[previous].strip():
+            active = previous
+        else:
+            active = next((i for i in reversed(range(b_idx)) if branches[i].strip()), b_idx)
+    if not empty_error or not branches[b_idx].strip():
+        branches[b_idx] = clean_prose
     msg.branches_json = json.dumps(branches, ensure_ascii=False)
-    msg.active_branch_index = b_idx
+    msg.active_branch_index = active
     msg.status = req_status
-    if parsed_status is not None:
-        msg.status_json = json.dumps(parsed_status, ensure_ascii=False)
+    if req_status == "done":
+        msg.status_data_json = json.dumps(parsed_status, ensure_ascii=False) if parsed_status is not None else ""
     session.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(msg)
@@ -1810,13 +1861,13 @@ async def stream_generation_task(
     task_id: str,
     token: Optional[str] = Query(default=None),
     authorization: Optional[str] = Header(None),
-    db: Session = Depends(get_db),
 ):
     """SSE 实时订阅生成任务增量输出（支持 Header Bearer 或 ?token= 鉴权）。"""
     credential = token or (authorization[7:] if authorization and authorization.startswith("Bearer ") else "")
     uid = decode_access_token(credential) if credential else None
-    if not uid or not db.get(User, uid):
-        raise HTTPException(status_code=401, detail="无效的访问令牌")
+    with SessionLocal() as db:
+        if not uid or not db.get(User, uid):
+            raise HTTPException(status_code=401, detail="无效的访问令牌")
     task = generation_hub.get_task(task_id)
     if not task or task.owner_id != uid:
         raise HTTPException(status_code=404, detail="任务不存在")

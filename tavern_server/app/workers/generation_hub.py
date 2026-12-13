@@ -4,7 +4,6 @@ from time import monotonic
 import hashlib
 from types import SimpleNamespace
 from sqlalchemy import update
-from sqlalchemy.exc import IntegrityError
 from dataclasses import dataclass, field
 import json
 from typing import Any, AsyncGenerator, Dict, List, Optional
@@ -23,6 +22,42 @@ from ..services.llm_client import stream_llm_completion
 # 流式吐字正则重算与 SSE 广播节流窗口（秒）：兼顾 ~18fps 顺滑打字机与高并发低 CPU/带宽
 _STREAM_EMIT_INTERVAL_SEC = 0.055
 _STREAM_EMIT_FAST_SEC = 0.025
+
+
+@dataclass(frozen=True)
+class OfficialModelSnapshot:
+    id: str
+    display_name: str
+    model_name: str
+    base_url: str
+    api_key: str = field(repr=False)
+    input_price_per_m: float
+    cached_input_price_per_m: float
+    output_price_per_m: float
+
+    @property
+    def has_api_key(self) -> bool:
+        return bool(self.api_key.strip())
+
+    @classmethod
+    def from_model(cls, model: OfficialModel):
+        return cls(
+            id=model.id, display_name=model.display_name or "", model_name=model.model_name or "",
+            base_url=model.base_url or "", api_key=model.api_key or "",
+            input_price_per_m=model.input_price_per_m or 0.0,
+            cached_input_price_per_m=model.cached_input_price_per_m or 0.0,
+            output_price_per_m=model.output_price_per_m or 0.0,
+        )
+
+
+def _usage_count(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        return None
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return count if count >= 0 else None
 
 
 @dataclass
@@ -102,6 +137,13 @@ class GenerationHub:
         user_name: str = "",
     ) -> GenerationTaskState:
         task_id = task_id or f"tsk_{uuid.uuid4().hex[:16]}"
+        # 在调度前冻结调用凭据与报价，预留、请求和结算共享同一份快照。
+        model_snapshot = None
+        if official_model_id:
+            with SessionLocal() as db:
+                model = db.get(OfficialModel, official_model_id)
+                if model is not None:
+                    model_snapshot = OfficialModelSnapshot.from_model(model)
         task_state = GenerationTaskState(
             task_id=task_id,
             message_id=message_id,
@@ -121,6 +163,7 @@ class GenerationHub:
                 enable_status_bar=enable_status_bar,
                 fallback_affinity=fallback_affinity,
                 official_model_id=official_model_id,
+                model_snapshot=model_snapshot,
                 extra_regex_scripts=extra_regex_scripts,
                 user_name=user_name,
             )
@@ -204,54 +247,35 @@ class GenerationHub:
         enable_status_bar: bool,
         fallback_affinity: int,
         official_model_id: Optional[str] = None,
+        model_snapshot: Optional[OfficialModelSnapshot] = None,
         extra_regex_scripts: Optional[List[Dict[str, Any]]] = None,
         user_name: str = "",
     ) -> None:
         held = False
-        has_official_model = False
         user_snapshot: Optional[Any] = None
-        model_snapshot: Optional[Any] = None
         try:
             task_state.started = True
             if task_state.aborted:
                 raise asyncio.CancelledError
 
-            # 阶段 1（毫秒级短连接）：读取模型/密钥快照并预留费用，随后立即关闭 DB 连接。
-            # 这样哪怕数百人同时流式对话，流式等待期间数据库连接占用也为 0，彻底避免连接池耗尽。
-            init_db = SessionLocal()
-            try:
+            if official_model_id and model_snapshot is None:
+                raise ValueError("官方模型已不存在")
+            # 流式等待期间不持有数据库连接。无密钥的演示请求无需冻结余额。
+            with SessionLocal() as init_db:
                 user = init_db.get(User, user_id)
-                official_model = (
-                    init_db.get(OfficialModel, official_model_id)
-                    if official_model_id
-                    else None
+                if user is None:
+                    raise ValueError("用户已不存在")
+                user_snapshot = SimpleNamespace(
+                    id=user.id,
+                    custom_llm_base_url=user.custom_llm_base_url or "",
+                    custom_llm_api_key=user.custom_llm_api_key or "",
+                    custom_llm_model=user.custom_llm_model or "",
                 )
-                if user is not None:
-                    user_snapshot = SimpleNamespace(
-                        id=user.id,
-                        custom_llm_base_url=user.custom_llm_base_url or "",
-                        custom_llm_api_key=user.custom_llm_api_key or "",
-                        custom_llm_model=user.custom_llm_model or "",
-                    )
-                if official_model is not None:
-                    has_official_model = True
-                    model_snapshot = SimpleNamespace(
-                        id=official_model.id,
-                        display_name=official_model.display_name or "",
-                        model_name=official_model.model_name or "",
-                        base_url=official_model.base_url or "",
-                        api_key=official_model.api_key or "",
-                    )
+                if model_snapshot is not None and model_snapshot.has_api_key:
                     held = reserve(
-                        init_db,
-                        user_id,
-                        task_state.task_id,
-                        official_model,
-                        prompt_messages,
+                        init_db, user_id, task_state.task_id, model_snapshot, prompt_messages,
                         int((sampling or {}).get("max_tokens") or 2048),
                     )
-            finally:
-                init_db.close()
 
             usage_out: Dict[str, Any] = {}
             prev_len = 0
@@ -355,13 +379,10 @@ class GenerationHub:
 
             task_state.display_text = clean_prose
             task_state.status_data = parsed_status
-            task_state.finished = True
-
-            # 阶段 3（毫秒级短连接）：持久化最终回复与结算官方模型扣费
-            billing_info: Optional[Dict[str, Any]] = None
-            finish_db = SessionLocal()
-            try:
-                self._persist_message(
+            # 仅当本任务仍拥有活动分支时，才将最终回复与钱包结算一起提交。
+            billing_info = None
+            with SessionLocal.begin() as finish_db:
+                saved = self._persist_message(
                     db=finish_db,
                     message_id=task_state.message_id,
                     branch_index=task_state.branch_index,
@@ -369,24 +390,26 @@ class GenerationHub:
                     msg_status="done",
                     status_data=parsed_status,
                 )
-
-                if has_official_model and official_model_id:
+                if not saved:
+                    raise ValueError("消息或活动分支已更新，本次生成未结算")
+                if model_snapshot is not None:
                     fresh_user = finish_db.get(User, user_id)
-                    fresh_model = finish_db.get(OfficialModel, official_model_id)
-                    if fresh_user is not None and fresh_model is not None:
-                        billing_info = self.charge_official_usage(
-                            request_id=task_state.task_id,
-                            held=held,
-                            db=finish_db,
-                            user=fresh_user,
-                            official_model=fresh_model,
-                            prompt_messages=prompt_messages,
-                            raw_completion=task_state.raw_buffer,
-                            usage_out=usage_out,
-                        )
-                        held = False
-            finally:
-                finish_db.close()
+                    if fresh_user is None:
+                        raise ValueError("用户已不存在")
+                    billing_info = self.charge_official_usage(
+                        request_id=task_state.task_id,
+                        held=held,
+                        db=finish_db,
+                        user=fresh_user,
+                        official_model=model_snapshot,
+                        prompt_messages=prompt_messages,
+                        raw_completion=task_state.raw_buffer,
+                        usage_out=usage_out,
+                        commit=False,
+                    )
+            held = False
+            task_state.finished = True
+            task_state.billing = billing_info
 
             done_payload: Dict[str, Any] = {
                 "content": clean_prose,
@@ -394,14 +417,12 @@ class GenerationHub:
             }
             if billing_info is not None:
                 await self._broadcast(task_state, "billing_summary", billing_info)
-                task_state.billing = billing_info
                 done_payload["billing"] = billing_info
 
             await self._broadcast(task_state, "done", done_payload)
         except asyncio.CancelledError:
             task_state.finished = True
-            cancel_db = SessionLocal()
-            try:
+            with SessionLocal.begin() as cancel_db:
                 self._persist_message(
                     db=cancel_db,
                     message_id=task_state.message_id,
@@ -410,8 +431,6 @@ class GenerationHub:
                     msg_status="aborted",
                     status_data=None,
                 )
-            finally:
-                cancel_db.close()
             await self._broadcast(
                 task_state,
                 "done",
@@ -421,18 +440,15 @@ class GenerationHub:
             err_msg = f"生成异常：{exc}"
             task_state.error = err_msg
             task_state.finished = True
-            err_db = SessionLocal()
-            try:
+            with SessionLocal.begin() as err_db:
                 self._persist_message(
                     db=err_db,
                     message_id=task_state.message_id,
                     branch_index=task_state.branch_index,
-                    content=task_state.display_text or f"*{err_msg}*",
+                    content=f"*{err_msg}*",
                     msg_status="error",
                     status_data=None,
                 )
-            finally:
-                err_db.close()
             await self._broadcast(task_state, "error", {"message": err_msg})
         finally:
             try:
@@ -458,25 +474,30 @@ class GenerationHub:
         content: str,
         msg_status: str,
         status_data: Optional[Dict[str, Any]],
-    ) -> None:
+    ) -> bool:
         entity = db.get(ChatMessageEntity, message_id)
-        if not entity:
-            return
-        try:
-            branches = json.loads(entity.branches_json)
-            if not isinstance(branches, list):
-                branches = [""]
-        except Exception:
-            branches = [""]
-        while len(branches) <= branch_index:
-            branches.append("")
+        if not entity or entity.active_branch_index != branch_index or entity.status != "generating":
+            return False
+        branches = json.loads(entity.branches_json)
+        if not isinstance(branches, list) or not 0 <= branch_index < len(branches) or branches[branch_index]:
+            return False
         branches[branch_index] = content
-        entity.branches_json = json.dumps(branches, ensure_ascii=False)
-        entity.active_branch_index = branch_index
-        entity.status = msg_status
+        values = dict(branches_json=json.dumps(branches, ensure_ascii=False), status=msg_status)
         if status_data is not None:
-            entity.status_data_json = json.dumps(status_data, ensure_ascii=False)
-        db.commit()
+            values["status_data_json"] = json.dumps(status_data, ensure_ascii=False)
+        # 重生成、切换分支或手动编辑可能发生在读取之后，写入时再次比对。
+        result = db.execute(
+            update(ChatMessageEntity)
+            .where(
+                ChatMessageEntity.id == message_id,
+                ChatMessageEntity.active_branch_index == branch_index,
+                ChatMessageEntity.status == "generating",
+                ChatMessageEntity.branches_json == entity.branches_json,
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        return result.rowcount == 1
 
     @staticmethod
     def charge_official_usage(
@@ -485,19 +506,30 @@ class GenerationHub:
         request_id: str,
         held: bool = False,
         user: User,
-        official_model: OfficialModel,
+        official_model: OfficialModel | OfficialModelSnapshot,
         prompt_messages: List[Dict[str, str]],
         raw_completion: str,
-        usage_out: Dict[str, int],
-    ) -> Dict[str, Any]:
-        prompt_tokens = int(
-            usage_out.get("prompt_tokens", estimate_messages_tokens(prompt_messages))
-        )
-        cached_tokens = min(prompt_tokens, int(usage_out.get("cached_tokens") or 0))
-        completion_tokens = int(
-            usage_out.get("completion_tokens", estimate_text_tokens(raw_completion))
-        )
-        non_cached = max(0, prompt_tokens - cached_tokens)
+        usage_out: Dict[str, Any],
+        commit: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """独立摘要调用默认提交，生成任务由外层回复事务统一提交。"""
+        if isinstance(official_model, OfficialModel):
+            official_model = OfficialModelSnapshot.from_model(official_model)
+        if usage_out.get("is_demo") or not official_model.has_api_key:
+            if held:
+                release_hold(db, user.id, request_id, record=False)
+                if commit:
+                    db.commit()
+            return None
+
+        prompt_tokens = _usage_count(usage_out.get("prompt_tokens"))
+        if prompt_tokens is None:
+            prompt_tokens = estimate_messages_tokens(prompt_messages)
+        completion_tokens = _usage_count(usage_out.get("completion_tokens"))
+        if completion_tokens is None:
+            completion_tokens = estimate_text_tokens(raw_completion)
+        cached_tokens = min(prompt_tokens, _usage_count(usage_out.get("cached_tokens")) or 0)
+        non_cached = prompt_tokens - cached_tokens
 
         cost = (
             (non_cached / 1_000_000.0) * float(official_model.input_price_per_m or 0.0)
@@ -508,17 +540,33 @@ class GenerationHub:
         )
         cost = round(max(0.0, cost), 6)
 
-        # 使用现有流水主键去重，让余额扣减与流水记录在同一个事务提交。
+        # 释放预留时会锁住钱包行。未预留的请求也先取写锁，再检查幂等流水和余额。
         tx_id = "use_" + hashlib.sha256((user.id + ":" + request_id).encode()).hexdigest()[:40]
+        reserved = 0.0
+        if held:
+            hold = db.get(WalletHold, request_id)
+            reserved = hold.amount if hold else 0.0
+            released = release_hold(db, user.id, request_id, record=False)
+        else:
+            db.execute(update(User).where(User.id == user.id).values(wallet_balance=User.wallet_balance))
         previous = db.get(WalletTransaction, tx_id)
         if previous is not None:
-            return GenerationHub._billing_receipt(previous, official_model.display_name)
+            receipt = GenerationHub._billing_receipt(previous, official_model.display_name)
+            if commit:
+                db.commit()
+            return receipt
+        if held and not released:
+            raise ValueError("预留已过期，未重复扣费")
+        db.refresh(user)
+        available = max(0.0, round(float(user.wallet_balance or 0.0), 6))
+        charged = min(available, cost)
+        user.wallet_balance = round(available - charged, 6)
         tx = WalletTransaction(
             id=tx_id,
             user_id=user.id,
             tx_type="usage",
-            amount=0.0,
-            balance_after=0.0,
+            amount=-charged,
+            balance_after=user.wallet_balance,
             description=f"调用官方模型「{official_model.display_name}」",
             official_model_id=official_model.id,
             model_name=official_model.model_name,
@@ -526,33 +574,15 @@ class GenerationHub:
             cached_tokens=cached_tokens,
             completion_tokens=completion_tokens,
             cache_hit=cached_tokens > 0,
+            reserved_amount=reserved,
+            refunded_amount=max(0.0, round(reserved - charged, 6)),
+            cache_write_tokens=_usage_count(usage_out.get("cache_write_tokens")) or 0,
         )
         db.add(tx)
-        try:
-            db.flush()
-        except IntegrityError:
-            db.rollback()
-            previous = db.get(WalletTransaction, tx_id)
-            if previous is None:
-                raise
-            return GenerationHub._billing_receipt(previous, official_model.display_name)
-        hold = db.get(WalletHold, request_id) if held else None
-        tx.reserved_amount = hold.amount if hold else 0.0
-        tx.cache_write_tokens = int(usage_out.get('cache_write_tokens', 0))
-        if held and release_hold(db, user.id, request_id, record=False) != 1:
-            db.rollback()
-            raise ValueError("预留已过期，未重复扣费")
-        # 先取得钱包行写锁，再读余额。并发请求各自以实际可扣余额记账。
-        db.execute(update(User).where(User.id == user.id).values(wallet_balance=User.wallet_balance))
-        db.refresh(user)
-        available = max(0.0, float(user.wallet_balance or 0.0))
-        charged = min(available, cost)
-        user.wallet_balance = round(available - charged, 6)
-        tx.refunded_amount = max(0.0, round(tx.reserved_amount - charged, 6))
-        tx.amount = -charged
-        tx.balance_after = user.wallet_balance
-        db.commit()
-        return GenerationHub._billing_receipt(tx, official_model.display_name)
+        receipt = GenerationHub._billing_receipt(tx, official_model.display_name)
+        if commit:
+            db.commit()
+        return receipt
 
     @staticmethod
     def _billing_receipt(tx, model_name):

@@ -110,6 +110,25 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
   @override
   List<CharacterCardModel> build() => _defaultCharacters;
 
+  int _revision = 0;
+
+  void reset() {
+    _revision++;
+    state = _defaultCharacters;
+  }
+
+  CharacterCardModel _readSavedCard(Map<String, dynamic> res, {String? id}) {
+    final json = res['character'];
+    if (json is! Map<String, dynamic> ||
+        (json['id'] ?? '').toString().trim().isEmpty ||
+        (id != null && json['id'] != id)) {
+      throw const ApiException('服务器未返回有效的角色卡数据');
+    }
+    final saved = fromServerJson(json);
+    _revision++;
+    return saved;
+  }
+
   static CharacterCardModel fromServerJson(Map<String, dynamic> j) {
     final rawTags = j['tags'];
     final tags = rawTags is List
@@ -185,8 +204,10 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
 
   Future<void> syncFromServer() async {
     if (!TavernApiClient.instance.hasToken) return;
+    final revision = ++_revision;
     try {
       final res = await TavernApiClient.instance.getJson('/api/characters');
+      if (revision != _revision) return;
       final list = res['characters'];
       if (list is List) {
         state = list
@@ -206,11 +227,7 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
       bytes,
       filename: filename,
     );
-    final charObj = res['character'];
-    if (charObj is! Map<String, dynamic>) {
-      throw const ApiException('服务器未返回有效的角色卡数据');
-    }
-    final created = fromServerJson(charObj);
+    final created = _readSavedCard(res);
     state = [
       created,
       ...state.where((c) => c.id != created.id),
@@ -220,9 +237,38 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
 
   Future<CharacterCardModel> addCustomTavern(CharacterCardModel card) async {
     if (TavernApiClient.instance.hasToken) {
-      try {
-        final res =
-            await TavernApiClient.instance.postJson('/api/characters', {
+      final res =
+          await TavernApiClient.instance.postJson('/api/characters', {
+        'name': card.name,
+        'title': card.title,
+        'tagline': card.tagline,
+        'tags': card.tags,
+        'systemPersona': card.systemPersona,
+        'openingMessage': card.openingMessage,
+        'initialLocation': card.initialLocation,
+        'initialAffinity': card.initialAffinity,
+        'enableStatusBar': card.enableStatusBar,
+        'accentHex': colorToHex(card.accentColor),
+        'themeColors': card.themeColors.map(colorToHex).toList(),
+        'portraitUrl': card.portraitAssetOrUrl ?? '',
+        'portraitType': card.effectivePortraitType.apiValue,
+        'portraitMeta': card.portraitMeta.toJson(),
+        'voiceConfig': card.effectiveVoiceConfig.toJson(),
+      });
+      final created = _readSavedCard(res);
+      state = [created, ...state.where((c) => c.id != created.id)];
+      return created;
+    }
+
+    state = [card, ...state];
+    return card;
+  }
+
+  Future<CharacterCardModel> updateCustomTavern(CharacterCardModel card) async {
+    if (TavernApiClient.instance.hasToken) {
+      final res = await TavernApiClient.instance.patchJson(
+        '/api/characters/${card.id}',
+        {
           'name': card.name,
           'title': card.title,
           'tagline': card.tagline,
@@ -238,50 +284,11 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
           'portraitType': card.effectivePortraitType.apiValue,
           'portraitMeta': card.portraitMeta.toJson(),
           'voiceConfig': card.effectiveVoiceConfig.toJson(),
-        });
-        final serverChar = res['character'];
-        if (serverChar is Map<String, dynamic>) {
-          final created = fromServerJson(serverChar);
-          state = [created, ...state.where((c) => c.id != created.id)];
-          return created;
-        }
-      } catch (_) {}
-    }
-
-    state = [card, ...state];
-    return card;
-  }
-
-  Future<CharacterCardModel> updateCustomTavern(CharacterCardModel card) async {
-    if (TavernApiClient.instance.hasToken) {
-      try {
-        final res = await TavernApiClient.instance.patchJson(
-          '/api/characters/${card.id}',
-          {
-            'name': card.name,
-            'title': card.title,
-            'tagline': card.tagline,
-            'tags': card.tags,
-            'systemPersona': card.systemPersona,
-            'openingMessage': card.openingMessage,
-            'initialLocation': card.initialLocation,
-            'initialAffinity': card.initialAffinity,
-            'enableStatusBar': card.enableStatusBar,
-            'accentHex': colorToHex(card.accentColor),
-            'themeColors': card.themeColors.map(colorToHex).toList(),
-            'portraitUrl': card.portraitAssetOrUrl ?? '',
-            'portraitType': card.effectivePortraitType.apiValue,
-            'portraitMeta': card.portraitMeta.toJson(),
-            'voiceConfig': card.effectiveVoiceConfig.toJson(),
-          },
-        );
-        final serverChar = res['character'];
-        if (serverChar is Map<String, dynamic>) {
-          final updated = fromServerJson(serverChar);
-          state = state.map((c) => c.id == updated.id ? updated : c).toList();
-          return updated;
-        }
-      } catch (_) {}
+        },
+      );
+      final updated = _readSavedCard(res, id: card.id);
+      state = state.map((c) => c.id == updated.id ? updated : c).toList();
+      return updated;
     }
 
     state = state.map((c) => c.id == card.id ? card : c).toList();
@@ -317,12 +324,9 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
         portraitType: portraitType.apiValue,
         portraitMeta: portraitMeta.toJson(),
       );
-      final serverChar = res['character'];
-      if (serverChar is Map<String, dynamic>) {
-        final updated = fromServerJson(serverChar);
-        state = state.map((c) => c.id == updated.id ? updated : c).toList();
-        return updated;
-      }
+      final updated = _readSavedCard(res, id: characterId);
+      state = state.map((c) => c.id == updated.id ? updated : c).toList();
+      return updated;
     }
 
     final resolvedUrl = resolveTavernMediaUrl(portraitUrl);
@@ -336,12 +340,12 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
   }
 
   Future<void> deleteCustomTavern(String id) async {
-    state = state.where((c) => c.id != id).toList();
     if (TavernApiClient.instance.hasToken) {
-      try {
-        await TavernApiClient.instance.deleteJson('/api/characters/$id');
-      } catch (_) {}
+      final res = await TavernApiClient.instance.deleteJson('/api/characters/$id');
+      if (res['ok'] == false) throw const ApiException('服务器未确认删除角色');
     }
+    _revision++;
+    state = state.where((c) => c.id != id).toList();
   }
 
   CharacterCardModel? getById(String id) {

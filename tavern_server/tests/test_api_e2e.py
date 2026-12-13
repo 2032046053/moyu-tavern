@@ -730,21 +730,23 @@ async def test_full_tavern_backend_e2e_flow(monkeypatch):
         assert chat_after_switch.json()["chat"]["contextLimitTokens"] == 1048576
 
         # 15. 钱包充值 / 赠送 / 退款 / 兑换券 / 官方自带模型按缓存命中扣费全链路测试
-        om_res = await client.post(
-            "/api/admin/official-models",
-            headers=admin_headers,
-            json={
-                "displayName": "官方 Claude 3.7",
-                "modelName": "claude-3-7-sonnet-20250219",
-                "baseUrl": "https://api.example.com/v1",
-                "apiKey": "",
-                "contextLimitTokens": 200000,
-                "inputPricePerM": 15.0,
-                "cachedInputPricePerM": 1.5,
-                "outputPricePerM": 60.0,
-                "isEnabled": True,
-            },
-        )
+        model_config = {
+            "displayName": "官方 Claude 3.7",
+            "modelName": "claude-3-7-sonnet-20250219",
+            "baseUrl": "https://api.example.com/v1",
+            "apiKey": "fixture-only",
+            "contextLimitTokens": 200000,
+            "inputPricePerM": 15.0,
+            "cachedInputPricePerM": 1.5,
+            "outputPricePerM": 60.0,
+            "isEnabled": True,
+        }
+        models_url = "/api/admin/official-models"
+        for missing in ("apiKey", "baseUrl"):
+            rejected = await client.post(models_url, headers=admin_headers,
+                                         json={**model_config, missing: " "})
+            assert rejected.status_code == 400
+        om_res = await client.post(models_url, headers=admin_headers, json=model_config)
         assert om_res.status_code == 200
         om_id = om_res.json()["model"]["id"]
 
@@ -799,33 +801,46 @@ async def test_full_tavern_backend_e2e_flow(monkeypatch):
         assert sel_om.status_code == 200
         assert sel_om.json()["user"]["llmChannelMode"] == "official"
 
-        om_send = await client.post(
-            f"/api/chats/{chat_id}/messages",
-            headers=player_new_headers,
-            json={"content": "试试官方模型的回复与计费吧"},
-        )
-        assert om_send.status_code == 200
-        om_task_id = om_send.json()["taskId"]
-        async with client.stream(
-            "GET",
-            f"/api/tasks/{om_task_id}/stream?token={relogin.json()['accessToken']}",
-        ) as om_sse:
-            assert om_sse.status_code == 200
-            om_sse_text = ""
-            async for chunk in om_sse.aiter_text():
-                om_sse_text += chunk
-        assert "event: done" in om_sse_text
-        assert "billing" in om_sse_text
+        from app.services import llm_client
+
+        def official_reply(request):
+            assert str(request.url) == "https://api.example.com/v1/chat/completions"
+            assert request.headers["authorization"] == "Bearer fixture-only"
+            assert json.loads(request.content)["stream"] is True
+            return httpx.Response(200, text=(
+                'data: {"choices":[{"delta":{"content":"official-reply"}}]}\n\n'
+                'data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":17,'
+                '"prompt_tokens_details":{"cached_tokens":602}}}\n\n'
+                'data: [DONE]\n\n'
+            ))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(official_reply)) as upstream:
+            with monkeypatch.context() as patch:
+                patch.setattr(llm_client, "get_shared_http_client", lambda: upstream)
+                om_send = await client.post(
+                    f"/api/chats/{chat_id}/messages",
+                    headers=player_new_headers,
+                    json={"content": "试试官方模型的回复与计费吧"},
+                )
+                assert om_send.status_code == 200
+                om_sse = await client.get(f"/api/tasks/{om_send.json()['taskId']}/stream",
+                                          params={"token": relogin.json()["accessToken"]})
+                assert om_sse.status_code == 200
+                assert "event: done" in om_sse.text and "official-reply" in om_sse.text
+                assert '"cost": 0.007893' in om_sse.text
 
         # 核验用户钱包明细与后台财务汇总（收入 100，退款 20，净收入 80，赠送+兑换券 20，且有调用扣费）
         wallet_sum = await client.get("/api/wallet/summary", headers=player_new_headers)
         assert wallet_sum.status_code == 200
-        assert wallet_sum.json()["balance"] < 100.0
+        assert wallet_sum.json()["balance"] == 99.992107
         usage_txs = [
             t for t in wallet_sum.json()["transactions"] if t["txType"] == "usage"
         ]
-        assert len(usage_txs) >= 1
-        assert usage_txs[0]["promptTokens"] > 0
+        assert len(usage_txs) == 1
+        usage_tx = usage_txs[0]
+        assert usage_tx["promptTokens"] == 1000 and usage_tx["completionTokens"] == 17
+        assert usage_tx["cacheHit"] and usage_tx["cachedTokens"] == 602
+        assert usage_tx["amount"] == -0.007893 and usage_tx["balanceAfter"] == 99.992107
 
         # 同一账号保留已选的付费渠道，本地订阅发言与重生成均不应产生钱包流水。
         from app.services import chatgpt_plan
@@ -1350,6 +1365,196 @@ def test_overflow_recall_reaches_prompt_without_replacing_manual_note():
 
 
 
+def test_concurrent_voucher_and_wallet_updates():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from fastapi import HTTPException
+    from sqlalchemy import select
+    from app.api import admin_routes as admin, wallet_routes as wallet
+    from app.models.entities import RedeemVoucher, User, VoucherRedemption, WalletTransaction
+
+    with SessionLocal.begin() as db:
+        users = [User(email=f"race-{n}@example.test", nickname="旅人", password_hash="test",
+                      wallet_balance=0.000009) for n in range(4)]
+        last = RedeemVoucher(code="LAST", amount=1.000001, max_uses=1)
+        shared = RedeemVoucher(code="SHARED", amount=0.000007, max_uses=4)
+        db.add_all([*users, last, shared])
+        db.flush()
+        ids = [u.id for u in users]
+        last_id, shared_id = last.id, shared.id
+
+    def race(operations):
+        barrier = Barrier(len(operations), timeout=10)
+
+        def run(operation):
+            uid, action, amount = operation
+            with SessionLocal() as db:
+                user = db.get(User, uid)
+                barrier.wait()  # 所有会话均已读到同一个初始余额
+                try:
+                    if amount is None:
+                        result = wallet.redeem_voucher_code(wallet.RedeemVoucherRequest(code=action), user, db)
+                        assert result["user"]["walletBalance"] == result["balance"]
+                    else:
+                        req = admin.AdminWalletAdjustRequest(userId=uid, action=action, amount=amount)
+                        result = admin.admin_adjust_user_wallet(req, user, db)
+                    assert result["balance"] == result["transaction"]["balanceAfter"]
+                    return 200
+                except HTTPException as exc:
+                    return exc.status_code
+
+        with ThreadPoolExecutor(max_workers=len(operations)) as pool:
+            return sorted(pool.map(run, operations))
+
+    assert race([(uid, "LAST", None) for uid in ids[1:]]) == [200, 400, 400]
+    uid = ids[0]
+    assert race([(uid, "SHARED", None)] * 3 + [(uid, "recharge", 1), (uid, "gift", 0.000003)]) == [
+        200, 200, 200, 409, 409
+    ]
+    assert race([(uid, "refund", 1)] * 2) == [200, 400]
+    assert race([(uid, "recharge", 0.0000001)]) == [400]
+    with SessionLocal() as db:
+        assert db.get(RedeemVoucher, last_id).used_count == db.get(RedeemVoucher, shared_id).used_count == 1
+        claims = db.scalars(select(VoucherRedemption).where(
+            VoucherRedemption.voucher_id.in_([last_id, shared_id]))).all()
+        assert len(claims) == 2
+        assert db.get(User, uid).wallet_balance == 0.000019
+        ledger = db.scalars(select(WalletTransaction).where(WalletTransaction.user_id == uid)
+                            .order_by(WalletTransaction.created_at)).all()
+        assert len(ledger) == 4
+        balance = 0.000009
+        for tx in ledger:
+            balance = round(balance + tx.amount, 6)
+            assert tx.balance_after == balance
+
+
+@pytest.fixture
+def official_generation():
+    import uuid
+    from app.models.entities import ChatMessageEntity, OfficialModel, User
+    from app.workers.generation_hub import GenerationHub
+
+    with SessionLocal.begin() as db:
+        user = User(email=f"{uuid.uuid4().hex}@example.test", nickname="旅人", password_hash="test",
+                    wallet_balance=1)
+        model = OfficialModel(display_name="原报价", model_name="test", api_key="fixture",
+                              base_url="https://example.test", input_price_per_m=10,
+                              cached_input_price_per_m=2, output_price_per_m=1000)
+        msg = ChatMessageEntity(chat_id=uuid.uuid4().hex, seq=1, role="assistant",
+                                branches_json='["初稿", ""]', active_branch_index=1, status="generating")
+        db.add_all([user, model, msg])
+        db.flush()
+        return GenerationHub(), dict(
+            message_id=msg.id, branch_index=1, prompt_messages=[], temperature=1,
+            sampling={"max_tokens": 100}, user_id=user.id, char_name="角色",
+            default_location="", enable_status_bar=False, fallback_affinity=0,
+            official_model_id=model.id,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty_key", [True, False])
+async def test_official_demo_never_bills(monkeypatch, official_generation, empty_key):
+    from sqlalchemy import select
+    from app.models.entities import ChatMessageEntity, OfficialModel, User, WalletHold, WalletTransaction
+
+    hub, args = official_generation
+    if empty_key:
+        # 模拟升级前遗留的已启用付费空密钥模型，实际走本地演示回复。
+        with SessionLocal.begin() as db:
+            db.get(OfficialModel, args["official_model_id"]).api_key = " "
+    else:
+        async def fallback(**kwargs):
+            with SessionLocal() as db:
+                assert db.get(User, args["user_id"]).wallet_balance == 0.9
+            kwargs["usage_out"].update(is_demo=True, completion_tokens=80)
+            yield "演示回复"
+        monkeypatch.setattr("app.workers.generation_hub.stream_llm_completion", fallback)
+    state = hub.start_generation(**args)
+    await state.bg_task
+    assert state.finished and not state.error and state.billing is None
+    with SessionLocal() as db:
+        assert db.get(ChatMessageEntity, state.message_id).status == "done"
+        assert db.get(User, state.owner_id).wallet_balance == 1
+        assert db.get(WalletHold, state.task_id) is None
+        assert db.scalar(select(WalletTransaction).where(WalletTransaction.user_id == state.owner_id)) is None
+
+
+@pytest.mark.asyncio
+async def test_generation_freezes_prices_before_scheduling(monkeypatch, official_generation):
+    from sqlalchemy import select
+    from app.models.entities import OfficialModel, User, WalletHold, WalletTransaction
+
+    hub, args = official_generation
+
+    async def upstream(**kwargs):
+        with SessionLocal.begin() as db:
+            db.delete(db.get(OfficialModel, args["official_model_id"]))
+        kwargs["usage_out"].update(prompt_tokens=10, cached_tokens=50, completion_tokens=5,
+                                   cache_write_tokens=-2)
+        yield "按原报价"
+
+    monkeypatch.setattr("app.workers.generation_hub.stream_llm_completion", upstream)
+    state = hub.start_generation(**args)
+    with SessionLocal.begin() as db:
+        model = db.get(OfficialModel, args["official_model_id"])
+        model.display_name, model.output_price_per_m = "新报价", 9000
+    await state.bg_task
+    assert not state.error and state.billing["modelName"] == "原报价"
+    assert state.billing["cost"] == 0.00502
+    with SessionLocal() as db:
+        tx = db.scalar(select(WalletTransaction).where(WalletTransaction.user_id == state.owner_id))
+        assert tx.reserved_amount == 0.1 and tx.refunded_amount == 0.09498
+        assert tx.cached_tokens == tx.prompt_tokens == 10 and tx.cache_write_tokens == 0
+        assert db.get(User, state.owner_id).wallet_balance == 0.99498
+        assert db.get(WalletHold, state.task_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [True, False])
+async def test_generation_stale_branch_or_failed_settlement(monkeypatch, official_generation, stale):
+    from sqlalchemy import select
+    from app.models.entities import ChatMessageEntity, User, WalletHold, WalletTransaction
+
+    hub, args = official_generation
+
+    async def upstream(**kwargs):
+        if stale:
+            with SessionLocal.begin() as db:
+                msg = db.get(ChatMessageEntity, args["message_id"])
+                msg.active_branch_index = 2
+                msg.branches_json = '["初稿", "", "新分支"]'
+                msg.status = "done"
+        kwargs["usage_out"].update(completion_tokens=5)
+        yield "过期回复"
+
+    settle = hub.charge_official_usage
+
+    def fail_after_flush(**kwargs):
+        settle(**kwargs)
+        kwargs["db"].flush()
+        raise ValueError("结算失败")
+
+    monkeypatch.setattr("app.workers.generation_hub.stream_llm_completion", upstream)
+    if not stale:
+        monkeypatch.setattr(hub, "charge_official_usage", fail_after_flush)
+    state = hub.start_generation(**args)
+    await state.bg_task
+    assert state.error and state.billing is None
+    with SessionLocal() as db:
+        msg = db.get(ChatMessageEntity, state.message_id)
+        if stale:
+            assert msg.status == "done" and msg.active_branch_index == 2
+            assert json.loads(msg.branches_json) == ["初稿", "", "新分支"]
+        else:
+            assert msg.status == "error" and "结算失败" in state.error
+        assert "过期回复" not in msg.branches_json
+        assert db.get(User, state.owner_id).wallet_balance == 1
+        assert db.get(WalletHold, state.task_id) is None
+        assert db.scalar(select(WalletTransaction).where(
+            WalletTransaction.user_id == state.owner_id, WalletTransaction.tx_type == "usage")) is None
+
+
 def test_concurrent_usage_retry_charges_only_available_balance():
     from concurrent.futures import ThreadPoolExecutor
     from sqlalchemy import select
@@ -1359,7 +1564,7 @@ def test_concurrent_usage_retry_charges_only_available_balance():
     with SessionLocal() as db:
         user = User(email="wallet-test@example.test", password_hash="test", nickname="旅人",
                     wallet_balance=1.5)
-        model = OfficialModel(display_name="测试模型", model_name="test", base_url="",
+        model = OfficialModel(display_name="测试模型", model_name="test", base_url="https://example.test", api_key="fixture",
                               input_price_per_m=1.0, output_price_per_m=1.0)
         db.add_all([user, model])
         db.commit()
@@ -1390,7 +1595,7 @@ def test_wallet_hold_settle_cancel_and_restart_recovery():
     from app.workers.generation_hub import generation_hub
     with SessionLocal() as db:
         user = User(email="hold@example.test", password_hash="test", nickname="旅人", wallet_balance=1)
-        model = OfficialModel(display_name="测试", model_name="test", base_url="",
+        model = OfficialModel(display_name="测试", model_name="test", base_url="https://example.test", api_key="fixture",
                               input_price_per_m=0, cached_input_price_per_m=0, output_price_per_m=1000)
         db.add_all([user, model])
         db.commit()
@@ -1410,10 +1615,13 @@ def test_wallet_hold_settle_cancel_and_restart_recovery():
         db.commit()
         assert user.wallet_balance == pytest.approx(.7)
         assert reserve(db, uid, "restart", model, [], 500)
-        db.get(WalletHold, "restart").expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        expired = datetime.now(timezone.utc) - timedelta(seconds=1)
+        db.get(WalletHold, "restart").expires_at = expired
+        db.add(WalletHold(request_id="orphan", user_id="deleted", amount=1, expires_at=expired))
         db.commit()
     with SessionLocal() as db:
-        assert recover_expired(db, uid) == 1 and recover_expired(db, uid) == 0
+        assert recover_expired(db) == 2 and recover_expired(db) == 0
+        assert db.get(WalletHold, "orphan") is None
         assert db.get(User, uid).wallet_balance == pytest.approx(.7)
 
 

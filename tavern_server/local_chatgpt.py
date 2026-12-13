@@ -16,7 +16,7 @@ import jwt
 import uvicorn
 from sqlalchemy import inspect, select
 
-from app.core.database import SessionLocal, engine
+from app.core.database import SessionLocal, engine, run_lightweight_migrations
 from app.models.entities import User
 from app.services.chatgpt_plan import (
     DIRECT, ISSUER, RESOURCE, TOKEN_URL, LocalPlan, PlanError, PlanSession, connect,
@@ -136,6 +136,7 @@ def main():
     args = parser.parse_args()
     if engine.dialect.name != "sqlite" or not inspect(engine).has_table("users"):
         raise SystemExit("请先初始化本地 SQLite 酒馆并注册账号，详见 LOCAL_CHATGPT.md")
+    run_lightweight_migrations()
     with SessionLocal() as db:
         uid = db.scalar(select(User.id).where(User.email == args.email.strip().lower(), User.is_active))
     if not uid:

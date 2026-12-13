@@ -502,13 +502,18 @@ class _DesktopCommandPaletteDialogState
     entry.onSelected();
   }
 
-  /// 键盘事件拦截：支持 ↑ / ↓ / Tab / Shift+Tab / Enter / Esc
+  /// 键盘事件拦截：支持 ↑ / ↓ / Tab / Shift+Tab / Enter / Esc（中文输入法组字期间放行）
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
 
     final LogicalKeyboardKey key = event.logicalKey;
+    final TextRange composing = _searchController.value.composing;
+    final bool isImeComposing = composing.isValid && !composing.isCollapsed;
+    if (isImeComposing && key != LogicalKeyboardKey.escape) {
+      return KeyEventResult.ignored;
+    }
     if (key == LogicalKeyboardKey.tab) {
       final int delta = HardwareKeyboard.instance.isShiftPressed ? -1 : 1;
       _cycleCategory(delta);
@@ -524,6 +529,9 @@ class _DesktopCommandPaletteDialogState
     }
     if (key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter) {
+      if (event is KeyRepeatEvent) {
+        return KeyEventResult.handled;
+      }
       if (_filteredEntries.isNotEmpty &&
           _selectedIndex >= 0 &&
           _selectedIndex < _filteredEntries.length) {

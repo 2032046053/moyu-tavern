@@ -61,6 +61,8 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
   final _customCtrl = TextEditingController();
   List<LlmModelOption> _models = [];
   List<Map<String, dynamic>> _officialModels = [];
+  bool _officialLoading = false;
+  String? _officialLoadError;
   double _walletBalance = 0.0;
   bool _loading = false;
   String? _switchingKey;
@@ -98,16 +100,30 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
 
   Future<void> _loadOfficialModels() async {
     if (!TavernApiClient.instance.hasToken) return;
+    if (mounted) {
+      setState(() {
+        _officialLoading = true;
+        _officialLoadError = null;
+      });
+    }
     try {
       final res = await TavernApiClient.instance.getJson('/api/wallet/summary');
       if (!mounted) return;
       setState(() {
+        _officialLoading = false;
+        _officialLoadError = null;
         _walletBalance = (res['balance'] as num?)?.toDouble() ?? _walletBalance;
         _officialModels = (res['officialModels'] as List? ?? const [])
             .whereType<Map<String, dynamic>>()
             .toList();
       });
-    } catch (_) {}
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _officialLoading = false;
+        _officialLoadError = '官方模型加载失败，点击重试';
+      });
+    }
   }
 
   Future<void> _selectOfficialModel(String omId, String displayName) async {
@@ -481,7 +497,12 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                   ),
                 ),
               ),
-              if (_error != null)
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_error != null)
                 Container(
                   width: double.infinity,
                   margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
@@ -818,6 +839,47 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                         ],
                       ),
                       const SizedBox(height: 6),
+                      if (_officialLoadError != null && _officialModels.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.cloud_off_rounded,
+                                size: 14,
+                                color: Colors.orangeAccent,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  _officialLoadError!,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.orangeAccent,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: _officialLoading
+                                    ? null
+                                    : _loadOfficialModels,
+                                child: const Text(
+                                  '重试',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       Wrap(
                         spacing: 6,
                         runSpacing: 6,
@@ -935,10 +997,10 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                     ),
                   )
                 else
-                  Flexible(
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                  ListView.separated(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
                       itemCount: filteredSaved.length,
                       separatorBuilder: (_, __) => const Divider(height: 1),
                       itemBuilder: (context, index) {
@@ -1013,8 +1075,7 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                               : () => _selectSavedModelItem(item),
                         );
                       },
-                    ),
-                  )
+                    )
               else if (filtered.isEmpty && !_loading)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
@@ -1071,10 +1132,10 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                   ),
                 )
               else
-                Flexible(
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                ListView.separated(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
                     itemCount: filtered.length,
                     separatorBuilder: (_, __) => const Divider(height: 1),
                     itemBuilder: (context, index) {
@@ -1134,7 +1195,10 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                       );
                     },
                   ),
+                    ],
+                  ),
                 ),
+              ),
             ],
           ),
         ),

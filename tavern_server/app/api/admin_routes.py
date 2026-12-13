@@ -50,7 +50,8 @@ from ..services.tts_service import (
     synthesize_character_speech,
 )
 from .tts_routes import OFFICIAL_TTS_SETTING_KEY, get_official_tts_config
-from .wallet_routes import serialize_wallet_tx
+from ..services.wallet_holds import apply_wallet_delta
+from .wallet_routes import positive_amount, serialize_wallet_tx
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -678,7 +679,7 @@ def _serialize_admin_user(
         "isAdmin": u.is_admin,
         "isActive": u.is_active,
         "twoFactorEnabled": bool(u.totp_enabled),
-        "walletBalance": round(float(u.wallet_balance or 0.0), 4),
+        "walletBalance": round(float(u.wallet_balance or 0.0), 6),
         "llmChannelMode": u.llm_channel_mode or "custom",
         "hasCustomLlm": bool(u.custom_llm_api_key),
         "downloadedBooksCount": wb_counts.get(u.id, 0),
@@ -1009,14 +1010,21 @@ class AdminToggleVoucherRequest(BaseModel):
 class AdminUpsertOfficialModelRequest(BaseModel):
     displayName: str = Field(min_length=1, max_length=120)
     modelName: str = Field(min_length=1, max_length=160)
-    baseUrl: str = Field(min_length=3, max_length=256)
+    baseUrl: str = Field(default="", max_length=256)
     apiKey: str = ""
     contextLimitTokens: int = 0
-    inputPricePerM: float = Field(default=10.0, ge=0)
-    cachedInputPricePerM: float = Field(default=2.0, ge=0)
-    outputPricePerM: float = Field(default=30.0, ge=0)
+    inputPricePerM: float = Field(default=10.0, ge=0, allow_inf_nan=False)
+    cachedInputPricePerM: float = Field(default=2.0, ge=0, allow_inf_nan=False)
+    outputPricePerM: float = Field(default=30.0, ge=0, allow_inf_nan=False)
     isEnabled: bool = True
     sortOrder: int = 100
+
+    def validate_channel(self, existing_key: str = "") -> None:
+        paid = max(self.inputPricePerM, self.cachedInputPricePerM, self.outputPricePerM) > 0
+        if self.isEnabled and paid and (
+            not self.baseUrl.strip().rstrip("/") or not (self.apiKey.strip() or existing_key.strip())
+        ):
+            raise HTTPException(status_code=400, detail="启用付费官方模型前请填写 Base URL 和 API Key")
 
 
 @router.get("/wallet/overview")
@@ -1119,11 +1127,11 @@ def admin_wallet_overview(
 
     return {
         "summary": {
-            "totalRecharge": round(total_recharge, 4),
-            "totalRefund": round(total_refund, 4),
-            "netRevenue": round(total_recharge - total_refund, 4),
-            "totalGiftAndVoucher": round(total_gift_voucher, 4),
-            "totalUsage": round(total_usage, 4),
+            "totalRecharge": round(total_recharge, 6),
+            "totalRefund": round(total_refund, 6),
+            "netRevenue": round(total_recharge - total_refund, 6),
+            "totalGiftAndVoucher": round(total_gift_voucher, 6),
+            "totalUsage": round(total_usage, 6),
             "usageCalls": usage_calls,
             "cacheHitCalls": cache_hit_calls,
             "cacheHitRate": round(
@@ -1146,15 +1154,8 @@ def admin_adjust_user_wallet(
     if not target:
         raise HTTPException(status_code=404, detail="目标用户不存在")
 
-    amt = round(float(req.amount), 4)
-    current_bal = float(target.wallet_balance or 0.0)
-
+    amt = positive_amount(req.amount)
     if req.action == "refund":
-        if current_bal < amt:
-            raise HTTPException(
-                status_code=400,
-                detail=f"用户当前余额（¥{current_bal:.4f}）不足以扣回退款金额 ¥{amt:.4f}",
-            )
         delta = -amt
         default_desc = f"管理员退款扣回（操作人：{admin_user.nickname}）"
     elif req.action == "gift":
@@ -1164,8 +1165,13 @@ def admin_adjust_user_wallet(
         delta = amt
         default_desc = f"管理员钱包充值入账（操作人：{admin_user.nickname}）"
 
-    new_bal = round(max(0.0, current_bal + delta), 4)
-    target.wallet_balance = new_bal
+    if not apply_wallet_delta(db, target.id, delta):
+        db.rollback()
+        if delta < 0:
+            raise HTTPException(status_code=400, detail=f"用户余额不足以扣回退款金额 ¥{amt:.6f}")
+        raise HTTPException(status_code=404, detail="目标用户不存在")
+    db.refresh(target)
+    new_bal = target.wallet_balance
 
     tx = WalletTransaction(
         user_id=target.id,
@@ -1202,7 +1208,7 @@ def _serialize_voucher(v: RedeemVoucher) -> Dict[str, Any]:
     return {
         "id": v.id,
         "code": v.code,
-        "amount": round(float(v.amount or 0.0), 4),
+        "amount": round(float(v.amount or 0.0), 6),
         "maxUses": v.max_uses,
         "usedCount": v.used_count,
         "isActive": v.is_active,
@@ -1228,6 +1234,7 @@ def admin_create_vouchers(
     _: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
+    amount = positive_amount(req.amount)
     created: List[RedeemVoucher] = []
     if req.customCode.strip() and req.count == 1:
         code = req.customCode.strip().upper()
@@ -1235,7 +1242,7 @@ def admin_create_vouchers(
             raise HTTPException(status_code=409, detail="该兑换券码已存在")
         v = RedeemVoucher(
             code=code,
-            amount=round(float(req.amount), 4),
+            amount=amount,
             max_uses=req.maxUses,
             note=req.note.strip(),
             is_active=True,
@@ -1249,7 +1256,7 @@ def admin_create_vouchers(
                 code = _gen_voucher_code()
             v = RedeemVoucher(
                 code=code,
-                amount=round(float(req.amount), 4),
+                amount=amount,
                 max_uses=req.maxUses,
                 note=req.note.strip(),
                 is_active=True,
@@ -1312,9 +1319,9 @@ def _serialize_admin_official_model(m: OfficialModel) -> Dict[str, Any]:
         "hasApiKey": bool(m.api_key.strip()),
         "maskedApiKey": masked,
         "contextLimitTokens": m.context_limit_tokens,
-        "inputPricePerM": round(float(m.input_price_per_m or 0.0), 4),
-        "cachedInputPricePerM": round(float(m.cached_input_price_per_m or 0.0), 4),
-        "outputPricePerM": round(float(m.output_price_per_m or 0.0), 4),
+        "inputPricePerM": round(float(m.input_price_per_m or 0.0), 6),
+        "cachedInputPricePerM": round(float(m.cached_input_price_per_m or 0.0), 6),
+        "outputPricePerM": round(float(m.output_price_per_m or 0.0), 6),
         "isEnabled": m.is_enabled,
         "sortOrder": m.sort_order,
         "createdAt": m.created_at.isoformat(),
@@ -1361,6 +1368,7 @@ def admin_create_official_model(
     _: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
+    req.validate_channel()
     ctx = (
         int(req.contextLimitTokens)
         if req.contextLimitTokens > 0
@@ -1372,9 +1380,9 @@ def admin_create_official_model(
         base_url=req.baseUrl.strip().rstrip("/"),
         api_key=req.apiKey.strip(),
         context_limit_tokens=ctx,
-        input_price_per_m=round(float(req.inputPricePerM), 4),
-        cached_input_price_per_m=round(float(req.cachedInputPricePerM), 4),
-        output_price_per_m=round(float(req.outputPricePerM), 4),
+        input_price_per_m=round(float(req.inputPricePerM), 6),
+        cached_input_price_per_m=round(float(req.cachedInputPricePerM), 6),
+        output_price_per_m=round(float(req.outputPricePerM), 6),
         is_enabled=req.isEnabled,
         sort_order=req.sortOrder,
     )
@@ -1394,6 +1402,7 @@ def admin_update_official_model(
     m = db.get(OfficialModel, model_id)
     if not m:
         raise HTTPException(status_code=404, detail="官方模型不存在")
+    req.validate_channel(m.api_key or "")
     m.display_name = req.displayName.strip()
     m.model_name = req.modelName.strip()
     m.base_url = req.baseUrl.strip().rstrip("/")
@@ -1404,9 +1413,9 @@ def admin_update_official_model(
         if req.contextLimitTokens > 0
         else infer_model_context_tokens(req.modelName)
     )
-    m.input_price_per_m = round(float(req.inputPricePerM), 4)
-    m.cached_input_price_per_m = round(float(req.cachedInputPricePerM), 4)
-    m.output_price_per_m = round(float(req.outputPricePerM), 4)
+    m.input_price_per_m = round(float(req.inputPricePerM), 6)
+    m.cached_input_price_per_m = round(float(req.cachedInputPricePerM), 6)
+    m.output_price_per_m = round(float(req.outputPricePerM), 6)
     m.is_enabled = req.isEnabled
     m.sort_order = req.sortOrder
     db.commit()

@@ -102,7 +102,9 @@ class _TavernAppState extends ConsumerState<TavernApp> {
         routerConfig: router,
         builder: (builderContext, child) {
           void triggerPalette() {
-            final navCtx = updateNavigatorKey.currentContext ?? builderContext;
+            final navCtx = updateNavigatorKey.currentState?.overlay?.context ??
+                updateNavigatorKey.currentContext;
+            if (navCtx == null || !navCtx.mounted) return;
             openGlobalDesktopCommandPalette(
               context: navCtx,
               ref: ref,

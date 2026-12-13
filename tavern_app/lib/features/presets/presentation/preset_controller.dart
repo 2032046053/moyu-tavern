@@ -38,8 +38,14 @@ class PresetLibraryController extends StateNotifier<PresetLibraryState> {
 
   Future<void> refresh() async {
     if (!TavernApiClient.instance.hasToken) {
+      // 游客模式刷新时保留本次会话导入或创建的本地预设，避免离开重进后丢失
+      final builtins = PromptPresetModel.fallbackBuiltins();
+      final builtinIds = builtins.map((e) => e.id).toSet();
+      final localCustom = state.presets
+          .where((p) => !p.isOfficial && !builtinIds.contains(p.id))
+          .toList();
       state = state.copyWith(
-        presets: PromptPresetModel.fallbackBuiltins(),
+        presets: [...builtins, ...localCustom],
         isLoading: false,
         clearError: true,
       );

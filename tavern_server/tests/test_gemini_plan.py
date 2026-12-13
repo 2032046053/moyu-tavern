@@ -1,7 +1,9 @@
+import asyncio
 import json
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 from app.api.chat_routes import _resolve_context_budget
 from app.services import gemini_plan as plan
@@ -10,6 +12,7 @@ from app.services.llm_client import stream_llm_completion
 
 @pytest.fixture
 def gemini_owner(monkeypatch):
+    monkeypatch.setattr(plan, "_safe_agy_cwd", lambda: ".")
     monkeypatch.setattr(plan, "_connection", None)
     plan.connect(plan.GeminiPlan("alice", "gemini-4-neon-high", "high"))
     return SimpleNamespace(id="alice", llm_channel_mode="official")
@@ -177,6 +180,81 @@ async def test_stream_kills_process_on_early_close(gemini_owner, monkeypatch):
     assert fake_proc.killed is True
 
 
+def test_prompt_keeps_depth_and_tail_instructions_in_order():
+    messages = [
+        {"role": role, "content": value} for role, value in (
+            ("system", "角色"), ("system", "语气"), ("user", "问候"),
+            ("system", "深度指令"), ("assistant", "欢迎"), ("user", "再问"),
+            ("system", "本轮指令"), ("assistant", "续写开头"),
+        )
+    ]
+    prompt = plan.build_prompt(messages)
+    positions = [prompt.index(m["content"]) for m in messages]
+    assert positions == sorted(positions)
+    assert prompt.startswith("[System Instructions]\n角色\n\n语气\n\n[Chat History]")
+    assert prompt.endswith("Assistant: 续写开头")
+
+
+def _mock_stream(monkeypatch, owner, proc):
+    async def spawn(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(plan, "_spawn_agy", spawn)
+    return stream_llm_completion([{"role": "user", "content": "hi"}], user=owner)
+
+
+_DELTA = b'{"event":"step_update","step_update":{"text_delta":"hi"}}\n'
+_SUCCESS = b'{"event":"result","result":{"status":"SUCCESS"}}\n'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tail,code,reason", [
+    ([], 0, "成功终态"),
+    ([_SUCCESS], 3, "退出码 3"),
+    ([b'{"event":"result","result":{"status":"CANCELLED"}}'], 0, "中断"),
+])
+async def test_partial_stream_is_not_success(gemini_owner, monkeypatch, tail, code, reason):
+    proc = _FakeProc([_DELTA, *tail], returncode=code)
+    stream = _mock_stream(monkeypatch, gemini_owner, proc)
+    assert await anext(stream) == "hi"
+    with pytest.raises(RuntimeError, match=reason):
+        await anext(stream)
+    assert proc.returncode is not None
+
+
+@pytest.mark.asyncio
+async def test_stdout_can_progress_while_stdin_is_blocked(gemini_owner, monkeypatch):
+    proc = _FakeProc([_DELTA, _SUCCESS])
+    drained = asyncio.Event()
+    proc.stdin.drain = drained.wait
+    stream = _mock_stream(monkeypatch, gemini_owner, proc)
+    assert await asyncio.wait_for(anext(stream), 1) == "hi"
+    drained.set()
+    assert [text async for text in stream] == []
+    assert proc.stdin.closed and not proc.killed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["read", "exit"])
+async def test_stream_timeout_and_bounded_shutdown(gemini_owner, monkeypatch, blocked):
+    proc = _FakeProc([_DELTA, _SUCCESS])
+    never = asyncio.Event()
+    if blocked == "read":
+        proc.stdout.readline = never.wait
+    else:
+        proc.wait = never.wait
+    monkeypatch.setattr(plan, "_STREAM_TIMEOUT", 0.1)
+    monkeypatch.setattr(plan, "_EXIT_TIMEOUT", 0.02)
+    stream = _mock_stream(monkeypatch, gemini_owner, proc)
+    with pytest.raises(RuntimeError, match="超时"):
+        await asyncio.wait_for(_consume(stream), 1)
+    assert proc.killed and proc.stdin.closed
+
+
+async def _consume(stream):
+    return [text async for text in stream]
+
+
 def test_local_gemini_imports_cleanly():
     import local_gemini
 
@@ -262,6 +340,8 @@ async def test_hybrid_prepare_commit_and_regenerate_preserve_cloud_session_no_wa
         stored = db.get(ChatMessageEntity, ai_id)
         assert stored is not None
         assert stored.status == "done"
+        db.expire_all()
+        assert json.loads(stored.status_data_json) == committed["message"]["statusData"] == committed["statusData"]
         assert user.wallet_balance == 0.0
 
         # 3. regenerate/prepare：追加新分支并返回完整历史 promptMessages
@@ -277,4 +357,12 @@ async def test_hybrid_prepare_commit_and_regenerate_preserve_cloud_session_no_wa
         assert regen["branchIndex"] == 1
         assert len(regen["assistantMessage"]["branches"]) == 2
         assert any("今晚的星象如何" in m["content"] for m in regen["promptMessages"])
+
+        failed = commit_local_chat_reply(
+            sess.id, ai_id, CommitLocalReplyRequest(branchIndex=1, rawContent="   "), user, db
+        )["message"]
+        assert failed["status"] == "error"
+        assert failed["activeBranchIndex"] == 0
+        assert failed["branches"][0] == committed["content"]
+        assert failed["statusData"] == committed["statusData"]
 

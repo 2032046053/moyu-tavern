@@ -3,7 +3,7 @@ import json
 from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
 from . import chatgpt_plan, gemini_plan
-from .native_llm import native_request, native_chunk
+from .native_llm import merge_token_usage, native_request, native_chunk, token_count
 from ..core.config import get_settings
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
 from ..models.entities import OfficialModel, User
@@ -157,30 +157,20 @@ def resolve_llm_credentials(user: Optional[User] = None) -> tuple[str, str, str]
     return base_url, api_key, model
 
 
-def _extract_usage_from_chunk(chunk_obj: Dict[str, Any]) -> Optional[Dict[str, int]]:
+def _extract_usage_from_chunk(chunk_obj: Dict[str, Any], counters=None) -> Optional[Dict[str, Any]]:
     usage = chunk_obj.get("usage")
     if not isinstance(usage, dict):
         return None
-    prompt_tokens = int(
-        usage.get("prompt_tokens") or usage.get("input_tokens") or 0
+    result = counters if counters is not None else {}
+    details = usage.get("prompt_tokens_details")
+    merge_token_usage(
+        result,
+        prompt=token_count(usage.get("prompt_tokens"), usage.get("input_tokens")),
+        completion=token_count(usage.get("completion_tokens"), usage.get("output_tokens")),
+        cached=token_count(usage.get("prompt_cache_hit_tokens"), usage.get("cache_read_input_tokens"),
+                           usage.get("cached_tokens"), details.get("cached_tokens") if isinstance(details, dict) else None),
     )
-    completion_tokens = int(
-        usage.get("completion_tokens") or usage.get("output_tokens") or 0
-    )
-    details = usage.get("prompt_tokens_details") or {}
-    cached_tokens = int(
-        usage.get("prompt_cache_hit_tokens")
-        or usage.get("cache_read_input_tokens")
-        or (details.get("cached_tokens") if isinstance(details, dict) else 0)
-        or 0
-    )
-    if prompt_tokens == 0 and completion_tokens == 0 and cached_tokens == 0:
-        return None
-    return {
-        "prompt_tokens": prompt_tokens,
-        "cached_tokens": min(prompt_tokens, cached_tokens) if prompt_tokens else cached_tokens,
-        "completion_tokens": completion_tokens,
-    }
+    return result or None
 
 
 async def stream_llm_completion(
@@ -189,7 +179,7 @@ async def stream_llm_completion(
     sampling: Optional[Dict[str, Any]] = None,
     user: Optional[User] = None,
     official_model: Optional[OfficialModel] = None,
-    usage_out: Optional[Dict[str, int]] = None,
+    usage_out: Optional[Dict[str, Any]] = None,
     on_payload=None,
     char_name: str = "酒馆主理人",
     default_location: str = "酒馆吧台前",
@@ -233,6 +223,7 @@ async def stream_llm_completion(
             f'<status>{{"timeText":"深夜 · 联调就绪","location":"{default_location}","mood":"期待 · 愉悦","affinity":72,"innerThought":"“独立后端通道已经畅通无阻了呢。”"}}</status>'
         )
         if usage_out is not None:
+            usage_out["is_demo"] = True
             est_prompt = estimate_messages_tokens(messages)
             est_comp = estimate_text_tokens(fallback_text)
             # 当存在多轮对话时模拟静态前缀缓存命中，便于端到端核验账单展示
@@ -290,26 +281,33 @@ async def stream_llm_completion(
                 continue
             try:
                 chunk_obj = json.loads(data_str)
-                parsed_usage = _extract_usage_from_chunk(chunk_obj)
-                if parsed_usage and usage_out is not None:
-                    usage_out.update(parsed_usage)
-                choices = chunk_obj.get("choices") or []
-                if not choices:
-                    continue
-                choice0 = choices[0]
-                finish_reason = choice0.get("finish_reason")
-                if finish_reason and usage_out is not None:
-                    usage_out["finish_reason"] = str(finish_reason)
-                delta = choice0.get("delta") or {}
-                # 兼容 DeepSeek R1 reasoning_content 包裹进 <think>
-                reasoning = delta.get("reasoning_content")
-                if reasoning:
-                    yield f"<think>{reasoning}</think>"
-                content = delta.get("content")
-                if content:
-                    yield str(content)
-            except Exception:
+            except json.JSONDecodeError:
                 continue
+            if not isinstance(chunk_obj, dict):
+                continue
+            choices = chunk_obj.get("choices") or []
+            if chunk_obj.get("error") is not None or any(
+                str(choice.get("finish_reason")).strip().lower() == "error"
+                for choice in (chunk_obj, *choices) if isinstance(choice, dict)
+            ):
+                raise RuntimeError("上游模型流式请求失败")
+            _extract_usage_from_chunk(chunk_obj, counters)
+            if not choices or not isinstance(choices[0], dict):
+                continue
+            choice0 = choices[0]
+            finish_reason = choice0.get("finish_reason")
+            if finish_reason:
+                counters["finish_reason"] = str(finish_reason)
+            delta = choice0.get("delta")
+            if not isinstance(delta, dict):
+                continue
+            # 兼容 DeepSeek R1 reasoning_content 包裹进 <think>
+            reasoning = delta.get("reasoning_content")
+            if reasoning:
+                yield f"<think>{reasoning}</think>"
+            content = delta.get("content")
+            if content:
+                yield str(content)
 
 
 async def transcribe_voice_bytes(

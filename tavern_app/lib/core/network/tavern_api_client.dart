@@ -29,6 +29,25 @@ class TavernApiClient {
 
   String _baseUrl = defaultBaseUrl;
   String? _accessToken;
+  int _sessionEpoch = 0;
+  int get sessionEpoch => _sessionEpoch;
+  void Function()? onUnauthorized;
+
+  // 请求发出时的会话已结束时，连成功响应也不可交给新账号。
+  void _checkSession(int epoch) {
+    if (epoch != _sessionEpoch) throw const ApiException('登录会话已变更，请重试');
+  }
+
+  void _checkResponse(http.BaseResponse response, int epoch) {
+    _checkSession(epoch);
+    if (response.statusCode != 401 || !hasToken || planKind != null) return;
+    final path = response.request?.url.path ?? '';
+    if (RegExp(r'^/api/(?:auth/(?:login|register|2fa|change-password)|bridge)(?:/|$)')
+        .hasMatch(path)) {
+      return;
+    }
+    onUnauthorized?.call();
+  }
   String? _planModel;
   String? get planModel => _planModel;
 
@@ -56,7 +75,7 @@ class TavernApiClient {
     _geminiModel = null;
     _geminiQuota = null;
     _baseUrl = defaultBaseUrl;
-    _accessToken = null;
+    clearToken();
   }
 
   String get baseUrl => _baseUrl;
@@ -67,10 +86,12 @@ class TavernApiClient {
     if (baseUrl != null && baseUrl.trim().isNotEmpty) {
       _baseUrl = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     }
+    _sessionEpoch++;
     _accessToken = accessToken;
   }
 
   void clearToken() {
+    _sessionEpoch++;
     _accessToken = null;
   }
 
@@ -84,7 +105,8 @@ class TavernApiClient {
 
   Uri _uri(String path) => Uri.parse('$_baseUrl$path');
 
-  Map<String, dynamic> _decodeResponse(http.Response resp) {
+  Map<String, dynamic> _decodeResponse(http.Response resp, int epoch) {
+    _checkResponse(resp, epoch);
     Map<String, dynamic> body = const {};
     if (resp.bodyBytes.isNotEmpty) {
       try {
@@ -104,7 +126,8 @@ class TavernApiClient {
   }
 
   Future<Map<String, dynamic>> getJson(String path) {
-    final dedupKey = '$_baseUrl|$path|${_accessToken ?? ''}';
+    final epoch = _sessionEpoch;
+    final dedupKey = '$epoch|$path';
     final existing = _inFlightGets[dedupKey];
     if (existing != null) {
       return existing;
@@ -113,7 +136,7 @@ class TavernApiClient {
       final resp = await _client
           .get(_uri(path), headers: _headers(jsonBody: false))
           .timeout(const Duration(seconds: 20));
-      return _decodeResponse(resp);
+      return _decodeResponse(resp, epoch);
     }();
     _inFlightGets[dedupKey] = future;
     return future.whenComplete(() {
@@ -126,15 +149,17 @@ class TavernApiClient {
   Future<Map<String, dynamic>> postChatRequest(
     String path, Map<String, dynamic> payload,
   ) async {
+    final epoch = _sessionEpoch;
     final random = Random.secure();
     final key = base64UrlEncode(List.generate(16, (_) => random.nextInt(256)));
     final headers = {..._headers(), 'Idempotency-Key': key};
     final body = jsonEncode(payload);
     Future<Map<String, dynamic>> send() async {
+      _checkSession(epoch);
       final response = await _client
           .post(_uri(path), headers: headers, body: body)
           .timeout(const Duration(seconds: 25));
-      return _decodeResponse(response);
+      return _decodeResponse(response, epoch);
     }
     try {
       return await send();
@@ -150,6 +175,7 @@ class TavernApiClient {
     Map<String, dynamic> payload, {
     Duration timeout = const Duration(seconds: 25),
   }) async {
+    final epoch = _sessionEpoch;
     final resp = await _client
         .post(
           _uri(path),
@@ -157,13 +183,14 @@ class TavernApiClient {
           body: jsonEncode(payload),
         )
         .timeout(timeout);
-    return _decodeResponse(resp);
+    return _decodeResponse(resp, epoch);
   }
 
   Future<Map<String, dynamic>> putJson(
     String path,
     Map<String, dynamic> payload,
   ) async {
+    final epoch = _sessionEpoch;
     final resp = await _client
         .put(
           _uri(path),
@@ -171,13 +198,14 @@ class TavernApiClient {
           body: jsonEncode(payload),
         )
         .timeout(const Duration(seconds: 20));
-    return _decodeResponse(resp);
+    return _decodeResponse(resp, epoch);
   }
 
   Future<Map<String, dynamic>> patchJson(
     String path,
     Map<String, dynamic> payload,
   ) async {
+    final epoch = _sessionEpoch;
     final resp = await _client
         .patch(
           _uri(path),
@@ -185,26 +213,29 @@ class TavernApiClient {
           body: jsonEncode(payload),
         )
         .timeout(const Duration(seconds: 20));
-    return _decodeResponse(resp);
+    return _decodeResponse(resp, epoch);
   }
 
   Future<Map<String, dynamic>> deleteJson(String path) async {
+    final epoch = _sessionEpoch;
     final resp = await _client
         .delete(_uri(path), headers: _headers(jsonBody: false))
         .timeout(const Duration(seconds: 20));
-    return _decodeResponse(resp);
+    return _decodeResponse(resp, epoch);
   }
 
   Future<String> uploadVoiceForAsr(String filePath) async {
+    final epoch = _sessionEpoch;
     final request = http.MultipartRequest('POST', _uri('/api/audio/transcribe'));
     if (hasToken) {
       request.headers['Authorization'] = 'Bearer $_accessToken';
     }
     request.files.add(await http.MultipartFile.fromPath('file', filePath));
+    _checkSession(epoch);
     final streamed =
         await _client.send(request).timeout(const Duration(seconds: 40));
     final resp = await http.Response.fromStream(streamed);
-    final data = _decodeResponse(resp);
+    final data = _decodeResponse(resp, epoch);
     return (data['text'] ?? '').toString().trim();
   }
 
@@ -215,6 +246,7 @@ class TavernApiClient {
     Uint8List? posterBytes,
     String? posterFilename,
   }) async {
+    final epoch = _sessionEpoch;
     final lower = filename.toLowerCase();
     final isVideo =
         lower.endsWith('.mp4') || lower.endsWith('.webm') || lower.endsWith('.m4v');
@@ -272,7 +304,7 @@ class TavernApiClient {
     final streamed =
         await _client.send(request).timeout(const Duration(seconds: 90));
     final resp = await http.Response.fromStream(streamed);
-    return _decodeResponse(resp);
+    return _decodeResponse(resp, epoch);
   }
 
   /// 上传真 Live2D Cubism 模型（支持 .zip 整包或 .model3.json + .moc3 + 贴图散文件）
@@ -281,6 +313,7 @@ class TavernApiClient {
     Uint8List? posterBytes,
     String? posterFilename,
   }) async {
+    final epoch = _sessionEpoch;
     if (!hasToken) {
       throw const ApiException('请先登录账号后再上传 Live2D（.moc3 / .zip）模型');
     }
@@ -314,7 +347,7 @@ class TavernApiClient {
     final streamed =
         await _client.send(request).timeout(const Duration(seconds: 120));
     final resp = await http.Response.fromStream(streamed);
-    return _decodeResponse(resp);
+    return _decodeResponse(resp, epoch);
   }
 
   /// 校验并接入远程或站内 Live2D（.model3.json）模型地址
@@ -358,6 +391,7 @@ class TavernApiClient {
     Uint8List bytes, {
     required String filename,
   }) async {
+    final epoch = _sessionEpoch;
     if (!hasToken) {
       final lower = filename.toLowerCase();
       final mime = lower.endsWith('.png')
@@ -376,7 +410,7 @@ class TavernApiClient {
     final streamed =
         await _client.send(request).timeout(const Duration(seconds: 45));
     final resp = await http.Response.fromStream(streamed);
-    final data = _decodeResponse(resp);
+    final data = _decodeResponse(resp, epoch);
     final rawUrl = (data['url'] ?? '').toString().trim();
     if (rawUrl.isEmpty) {
       throw const ApiException('服务器未返回图片地址');
@@ -388,11 +422,13 @@ class TavernApiClient {
   }
 
   Future<Uint8List> exportCharacterCard(String id, String format) async {
+    final epoch = _sessionEpoch;
     final response = await _client.get(
       _uri('/api/characters/${Uri.encodeComponent(id)}/export?format=$format'),
       headers: _headers(jsonBody: false),
     ).timeout(const Duration(seconds: 30));
-    if (response.statusCode != 200) _decodeResponse(response);
+    _checkSession(epoch);
+    if (response.statusCode != 200) _decodeResponse(response, epoch);
     return response.bodyBytes;
   }
 
@@ -401,6 +437,7 @@ class TavernApiClient {
     Uint8List bytes, {
     required String filename,
   }) async {
+    final epoch = _sessionEpoch;
     if (!hasToken) {
       throw const ApiException('请先登录账号后再导入 PNG 角色卡文件');
     }
@@ -413,13 +450,14 @@ class TavernApiClient {
     final streamed =
         await _client.send(request).timeout(const Duration(seconds: 45));
     final resp = await http.Response.fromStream(streamed);
-    return _decodeResponse(resp);
+    return _decodeResponse(resp, epoch);
   }
 
   /// 订阅后端异步生成任务 SSE 实时流
   Stream<({String event, Map<String, dynamic> data})> subscribeTaskSse(
     String taskId,
   ) async* {
+    final epoch = _sessionEpoch;
     final client = http.Client();
     try {
       final tokenParam =
@@ -434,6 +472,7 @@ class TavernApiClient {
       }
 
       final streamed = await client.send(req);
+      _checkResponse(streamed, epoch);
       if (streamed.statusCode >= 400) {
         throw ApiException('流式连接失败 (${streamed.statusCode})');
       }
@@ -442,6 +481,7 @@ class TavernApiClient {
       await for (final line in streamed.stream
           .transform(utf8.decoder)
           .transform(const LineSplitter())) {
+        _checkSession(epoch);
         if (line.isEmpty) continue;
         if (line.startsWith('event:')) {
           currentEvent = line.substring(6).trim();

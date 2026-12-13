@@ -1,9 +1,11 @@
-from typing import Any, Dict, List, Optional
+from math import isfinite
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from ..services.wallet_holds import recover_expired
+from ..services.wallet_holds import apply_wallet_delta, recover_expired
 from ..core.database import get_db
 from ..core.security import get_current_user
 from ..models.entities import (
@@ -27,15 +29,26 @@ class SelectChannelRequest(BaseModel):
     officialModelId: Optional[str] = None
 
 
+def positive_amount(value: float) -> float:
+    amount = round(float(value or 0), 6)
+    if not isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="金额保留六位小数后必须大于零")
+    return amount
+
+
+def _wallet_user(user: User) -> Dict[str, Any]:
+    return {**_serialize_user(user), "walletBalance": round(float(user.wallet_balance or 0), 6)}
+
+
 def serialize_public_official_model(m: OfficialModel) -> Dict[str, Any]:
     return {
         "id": m.id,
         "displayName": m.display_name,
         "modelName": m.model_name,
         "contextLimitTokens": m.context_limit_tokens,
-        "inputPricePerM": round(float(m.input_price_per_m or 0.0), 4),
-        "cachedInputPricePerM": round(float(m.cached_input_price_per_m or 0.0), 4),
-        "outputPricePerM": round(float(m.output_price_per_m or 0.0), 4),
+        "inputPricePerM": round(float(m.input_price_per_m or 0.0), 6),
+        "cachedInputPricePerM": round(float(m.cached_input_price_per_m or 0.0), 6),
+        "outputPricePerM": round(float(m.output_price_per_m or 0.0), 6),
         "isEnabled": m.is_enabled,
     }
 
@@ -49,7 +62,7 @@ def serialize_wallet_tx(
         "userId": tx.user_id,
         "txType": tx.tx_type,
         "amount": round(float(tx.amount or 0.0), 6),
-        "balanceAfter": round(float(tx.balance_after or 0.0), 4),
+        "balanceAfter": round(float(tx.balance_after or 0.0), 6),
         "description": tx.description,
         "officialModelId": tx.official_model_id or "",
         "modelName": tx.model_name or "",
@@ -106,11 +119,11 @@ def get_wallet_summary(
     )
 
     return {
-        "balance": round(float(current_user.wallet_balance or 0.0), 4),
+        "balance": round(float(current_user.wallet_balance or 0.0), 6),
         "channelMode": current_user.llm_channel_mode or "custom",
         "officialModelId": current_user.official_model_id or "",
-        "totalRecharged": round(float(total_in), 4),
-        "totalSpent": round(abs(float(total_spent)), 4),
+        "totalRecharged": round(float(total_in), 6),
+        "totalSpent": round(abs(float(total_spent)), 6),
         "officialModels": [serialize_public_official_model(m) for m in official_models],
         "transactions": [serialize_wallet_tx(t) for t in txs],
     }
@@ -128,29 +141,33 @@ def redeem_voucher_code(
     )
     if not voucher or not voucher.is_active:
         raise HTTPException(status_code=404, detail="兑换券不存在或已失效")
-    if voucher.used_count >= voucher.max_uses:
-        raise HTTPException(status_code=400, detail="该兑换券已被领完")
-
-    already = db.scalar(
-        select(VoucherRedemption.id).where(
-            VoucherRedemption.voucher_id == voucher.id,
-            VoucherRedemption.user_id == current_user.id,
+    amount = positive_amount(voucher.amount)
+    result = db.execute(
+        update(RedeemVoucher)
+        .where(
+            RedeemVoucher.id == voucher.id,
+            RedeemVoucher.is_active.is_(True),
+            RedeemVoucher.used_count < RedeemVoucher.max_uses,
         )
+        .values(used_count=RedeemVoucher.used_count + 1)
+        .execution_options(synchronize_session=False)
     )
-    if already:
-        raise HTTPException(status_code=409, detail="您已经兑换过该兑换券，不可重复领取")
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="该兑换券已领完或失效")
 
-    amount = round(float(voucher.amount or 0.0), 4)
-    new_balance = round(float(current_user.wallet_balance or 0.0) + amount, 4)
-    current_user.wallet_balance = new_balance
-    voucher.used_count += 1
+    db.add(VoucherRedemption(voucher_id=voucher.id, user_id=current_user.id))
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="您已经兑换过该兑换券，不可重复领取") from exc
 
-    db.add(
-        VoucherRedemption(
-            voucher_id=voucher.id,
-            user_id=current_user.id,
-        )
-    )
+    if not apply_wallet_delta(db, current_user.id, amount):
+        db.rollback()
+        raise HTTPException(status_code=404, detail="用户不存在")
+    db.refresh(current_user)
+    new_balance = current_user.wallet_balance
     tx = WalletTransaction(
         user_id=current_user.id,
         tx_type="voucher",
@@ -160,17 +177,16 @@ def redeem_voucher_code(
         + (f" - {voucher.note}" if voucher.note else ""),
     )
     db.add(tx)
-    db.commit()
-    db.refresh(current_user)
-    db.refresh(tx)
-
-    return {
+    db.flush()
+    response = {
         "ok": True,
         "amount": amount,
         "balance": new_balance,
         "transaction": serialize_wallet_tx(tx),
-        "user": _serialize_user(current_user),
+        "user": _wallet_user(current_user),
     }
+    db.commit()
+    return response
 
 
 @router.post("/select-channel")
@@ -198,4 +214,4 @@ def select_llm_channel(
 
     db.commit()
     db.refresh(current_user)
-    return {"ok": True, "user": _serialize_user(current_user)}
+    return {"ok": True, "user": _wallet_user(current_user)}

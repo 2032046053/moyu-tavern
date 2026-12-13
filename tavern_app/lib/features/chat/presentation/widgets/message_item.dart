@@ -26,6 +26,7 @@ class ChatMessageItem extends StatelessWidget {
     this.userAvatar,
     required this.accentColor,
     required this.isLatestAssistant,
+    this.isGenerating = false,
     required this.prefs,
     required this.onSwipeBranch,
     required this.onRegenerate,
@@ -48,6 +49,7 @@ class ChatMessageItem extends StatelessWidget {
   final String? userAvatar;
   final Color accentColor;
   final bool isLatestAssistant;
+  final bool isGenerating;
   final UiPreferences prefs;
   final ValueChanged<int> onSwipeBranch;
   final VoidCallback onRegenerate;
@@ -267,11 +269,26 @@ class ChatMessageItem extends StatelessWidget {
     );
   }
 
+  String _resolveVisibleContent() {
+    final listenable = streamingPatchListenable;
+    if (message.isStreaming && listenable != null) {
+      final patch = listenable.value;
+      if (patch != null &&
+          patch.messageId == message.id &&
+          patch.branchIndex == message.activeBranchIndex) {
+        return patch.content;
+      }
+    }
+    return message.content;
+  }
+
   Widget _buildBubbleLayout(BuildContext context, bool isUser) {
     final tokens = context.tavernTokens;
     final screenW = MediaQuery.sizeOf(context).width;
-    // 为增大后的头像（48px/44px）与左右留白预留舒适比例，防止气泡挤压头像
-    final maxBubbleWidth = (screenW - 96).clamp(180.0, screenW * 0.74);
+    // 为增大后的头像（48px/44px）与左右留白预留舒适比例，并保证窄屏下 clamp 上下界合法
+    final upper = (screenW * 0.74).clamp(120.0, screenW);
+    final lower = upper < 180.0 ? upper : 180.0;
+    final maxBubbleWidth = (screenW - 96).clamp(lower, upper);
 
     return Row(
       mainAxisAlignment:
@@ -486,7 +503,8 @@ class ChatMessageItem extends StatelessWidget {
                       icon: Icons.copy_rounded,
                       label: '复制内容',
                       onTap: () {
-                        Clipboard.setData(ClipboardData(text: message.content));
+                        final visibleText = _resolveVisibleContent();
+                        Clipboard.setData(ClipboardData(text: visibleText));
                         Navigator.pop(sheetCtx);
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
@@ -496,7 +514,7 @@ class ChatMessageItem extends StatelessWidget {
                         );
                       },
                     ),
-                  if (!message.isVoice)
+                  if (!message.isVoice && !message.isStreaming && !isGenerating)
                     _ActionTile(
                       icon: Icons.edit_outlined,
                       label: '编辑消息',
@@ -505,7 +523,7 @@ class ChatMessageItem extends StatelessWidget {
                         _showEditDialog(context);
                       },
                     ),
-                  if (isLatestAssistant)
+                  if (isLatestAssistant && !message.isStreaming && !isGenerating)
                     _ActionTile(
                       icon: Icons.refresh_rounded,
                       label: '重新生成一条新分支',
@@ -514,15 +532,16 @@ class ChatMessageItem extends StatelessWidget {
                         onRegenerate();
                       },
                     ),
-                  _ActionTile(
-                    icon: Icons.delete_outline_rounded,
-                    label: '删除此消息',
-                    isDanger: true,
-                    onTap: () {
-                      Navigator.pop(sheetCtx);
-                      onDelete();
-                    },
-                  ),
+                  if (!message.isStreaming && !isGenerating)
+                    _ActionTile(
+                      icon: Icons.delete_outline_rounded,
+                      label: '删除此消息',
+                      isDanger: true,
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        onDelete();
+                      },
+                    ),
                 ],
               ),
             ),
@@ -533,35 +552,64 @@ class ChatMessageItem extends StatelessWidget {
   }
 
   void _showEditDialog(BuildContext context) {
-    final controller = TextEditingController(text: message.content);
     showDialog<void>(
       context: context,
-      builder: (dialogCtx) {
-        return AlertDialog(
-          title: const Text('编辑消息'),
-          content: TextField(
-            controller: controller,
-            maxLines: 7,
-            minLines: 3,
-            decoration: const InputDecoration(
-              border: OutlineInputBorder(),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogCtx),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () {
-                onEdit(controller.text);
-                Navigator.pop(dialogCtx);
-              },
-              child: const Text('保存'),
-            ),
-          ],
-        );
-      },
+      builder: (_) => _EditMessageDialog(
+        initialText: message.content,
+        onSave: onEdit,
+      ),
+    );
+  }
+}
+
+class _EditMessageDialog extends StatefulWidget {
+  const _EditMessageDialog({
+    required this.initialText,
+    required this.onSave,
+  });
+
+  final String initialText;
+  final ValueChanged<String> onSave;
+
+  @override
+  State<_EditMessageDialog> createState() => _EditMessageDialogState();
+}
+
+class _EditMessageDialogState extends State<_EditMessageDialog> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.initialText);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('编辑消息'),
+      content: TextField(
+        controller: _controller,
+        maxLines: 7,
+        minLines: 3,
+        decoration: const InputDecoration(
+          border: OutlineInputBorder(),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () {
+            widget.onSave(_controller.text);
+            Navigator.pop(context);
+          },
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }

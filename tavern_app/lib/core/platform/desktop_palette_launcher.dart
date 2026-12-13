@@ -23,6 +23,10 @@ Future<void> openGlobalDesktopCommandPalette({
   required GoRouter router,
 }) async {
   if (_paletteOpen) return;
+  if (!context.mounted ||
+      Navigator.maybeOf(context, rootNavigator: true) == null) {
+    return;
+  }
   final auth = ref.read(authControllerProvider);
   if (!auth.isAuthenticated) return;
 
@@ -256,6 +260,7 @@ Future<void> openGlobalDesktopCommandPalette({
   ]);
 
   _paletteOpen = true;
+  desktopCommandPaletteOpenNotifier.value = true;
   try {
     await showDesktopCommandPalette(
       context: context,
@@ -270,5 +275,6 @@ Future<void> openGlobalDesktopCommandPalette({
     );
   } finally {
     _paletteOpen = false;
+    desktopCommandPaletteOpenNotifier.value = false;
   }
 }

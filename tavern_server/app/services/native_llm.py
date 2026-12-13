@@ -57,29 +57,73 @@ def native_request(base, model, key, messages, sampling, temperature=None):
     return "gemini", endpoint, {"x-goog-api-key": key}, body
 
 
-def native_chunk(protocol, event, usage):
-    if event.get("error") or event.get("type") == "error":
-        raise RuntimeError("上游模型流式请求失败")
+def token_count(*values):
+    """取第一个有效计数。缺失或异常时保留 None，允许调用方继续估算。"""
+    for value in values:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, str):
+            value = value.strip()
+            if not value.isdecimal() or len(value) > 19:
+                continue
+            value = int(value)
+        elif isinstance(value, float) and value.is_integer():
+            value = int(value)
+        if isinstance(value, int) and 0 <= value <= 2**63 - 1:
+            return value
+    return None
+
+
+def merge_token_usage(usage, *, prompt=None, completion=None, cached=None, cache_write=None):
+    """合并分片中的累计值，省略未报告的计数，并以已知输入量限制缓存命中。"""
+    for name, value in (("prompt_tokens", prompt), ("completion_tokens", completion),
+                        ("cache_write_tokens", cache_write)):
+        count = token_count(value)
+        if count is not None:
+            usage[name] = count
+    prompt = token_count(usage.get("prompt_tokens"))
+    cached = token_count(cached, usage.get("cached_tokens"))
+    if prompt is not None and cached is not None:
+        usage["cached_tokens"] = min(prompt, cached)
+
+
+def _native_usage(protocol, event, usage):
     if protocol == "claude":
-        if event.get("type") == "message_start":
-            counts = event.get("message", {}).get("usage", {})
-            read = counts.get("cache_read_input_tokens", 0)
-            write = counts.get("cache_creation_input_tokens", 0)
-            usage.update(prompt_tokens=counts.get("input_tokens", 0) + read + write,
-                         cached_tokens=read, cache_write_tokens=write)
-        if "output_tokens" in event.get("usage", {}):
-            usage["completion_tokens"] = event["usage"]["output_tokens"]
-        delta = event.get("delta", {})
+        message = event.get("message")
+        counts = message.get("usage") if isinstance(message, dict) else None
+        if isinstance(counts, dict):
+            base = token_count(counts.get("input_tokens"))
+            read = token_count(counts.get("cache_read_input_tokens"))
+            write = token_count(counts.get("cache_creation_input_tokens"))
+            # Claude 的 input_tokens 不含缓存读写部分。
+            prompt = base + (read or 0) + (write or 0) if base is not None else None
+            merge_token_usage(usage, prompt=prompt, cached=read, cache_write=write)
+        counts = event.get("usage")
+        if isinstance(counts, dict):
+            merge_token_usage(usage, completion=counts.get("output_tokens"))
+    else:
+        counts = event.get("usageMetadata")
+        if isinstance(counts, dict):
+            output = token_count(counts.get("candidatesTokenCount"))
+            thoughts = token_count(counts.get("thoughtsTokenCount"))
+            completion = output + (thoughts or 0) if output is not None else None
+            merge_token_usage(usage, prompt=counts.get("promptTokenCount"),
+                              cached=counts.get("cachedContentTokenCount"), completion=completion)
+
+
+def native_chunk(protocol, event, usage):
+    if event.get("error") is not None or event.get("type") == "error":
+        raise RuntimeError("上游模型流式请求失败")
+    _native_usage(protocol, event, usage)
+    if protocol == "claude":
+        delta = event.get("delta") or {}
         if delta.get("stop_reason"):
             usage["finish_reason"] = str(delta["stop_reason"])
         return delta.get("text", "") if delta.get("type") == "text_delta" else ""
-    counts = event.get("usageMetadata")
-    if counts:
-        usage.update(prompt_tokens=counts.get("promptTokenCount", 0),
-                     cached_tokens=counts.get("cachedContentTokenCount", 0),
-                     completion_tokens=counts.get("candidatesTokenCount", 0) + counts.get("thoughtsTokenCount", 0))
     candidates = event.get("candidates") or []
     if candidates and candidates[0].get("finishReason"):
         usage["finish_reason"] = str(candidates[0]["finishReason"])
-    parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
-    return "".join(part.get("text", "") for part in parts if not part.get("thought"))
+    content = candidates[0].get("content") if candidates else None
+    parts = (content or {}).get("parts") or []
+    return "".join(part["text"] for part in parts if isinstance(part, dict)
+                   and not part.get("thought") and isinstance(part.get("text"), str))

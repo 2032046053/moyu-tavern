@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/network/tavern_api_client.dart';
+import '../../../core/platform/local_subscription_service.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../chat/presentation/widgets/chat_input_bar.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../worldbook/presentation/worldbook_controller.dart';
@@ -400,15 +403,31 @@ class AuthController extends Notifier<AuthState> {
     '潜水翻阅世界书',
   ];
 
+  int _authEpoch = 0;
+  Future<void> _tokenWrites = Future.value();
+
+  void _checkEpoch(int epoch) {
+    if (epoch != _authEpoch) throw const ApiException('登录会话已变更，请重试');
+  }
+
   @override
   AuthState build() {
-    Future.microtask(_tryRestoreSavedSession);
+    final api = TavernApiClient.instance;
+    void expire() => unawaited(logout());
+    api.onUnauthorized = expire;
+    ref.onDispose(() {
+      _authEpoch++;
+      if (api.onUnauthorized == expire) api.onUnauthorized = null;
+    });
+    final epoch = _authEpoch;
+    Future.microtask(() => _tryRestoreSavedSession(epoch));
     return const AuthState();
   }
 
-  Future<void> _tryRestoreSavedSession() async {
+  Future<void> _tryRestoreSavedSession(int epoch) async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      _checkEpoch(epoch);
       final api = TavernApiClient.instance;
       final savedToken = api.planKind == null
           ? prefs.getString(_tokenPrefsKey)
@@ -417,6 +436,7 @@ class AuthController extends Notifier<AuthState> {
 
       TavernApiClient.instance.configure(accessToken: savedToken);
       final data = await TavernApiClient.instance.getJson('/api/auth/me');
+      _checkEpoch(epoch);
       final userJson = data['user'];
       if (userJson is Map<String, dynamic>) {
         final restored = TavernUser.fromJson(userJson);
@@ -427,7 +447,7 @@ class AuthController extends Notifier<AuthState> {
         _syncRemoteCatalogs();
       }
     } catch (_) {
-      TavernApiClient.instance.clearToken();
+      if (epoch == _authEpoch) TavernApiClient.instance.clearToken();
     }
   }
 
@@ -436,12 +456,27 @@ class AuthController extends Notifier<AuthState> {
     ref.read(worldbookLibraryProvider.notifier).syncFromServer();
   }
 
-  Future<void> _persistToken(String token) async {
+  // 顺序落盘，确保较早的移除操作不会删掉新登录的令牌。
+  Future<void> _writeToken(String? token) {
+    return _tokenWrites = _tokenWrites.then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (token == null) {
+          await prefs.remove(_tokenPrefsKey);
+        } else {
+          await prefs.setString(_tokenPrefsKey, token);
+        }
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _persistToken(String token, int epoch) async {
+    _checkEpoch(epoch);
+    if (token.isEmpty) throw const ApiException('服务器未返回登录凭据');
     TavernApiClient.instance.configure(accessToken: token);
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_tokenPrefsKey, token);
-    } catch (_) {}
+    await _writeToken(token);
+    _checkEpoch(epoch);
+    ref.read(characterListProvider.notifier).reset();
   }
 
   Future<bool> login({
@@ -458,6 +493,7 @@ class AuthController extends Notifier<AuthState> {
       return false;
     }
 
+    final epoch = ++_authEpoch;
     state = state.copyWith(
       isSubmitting: true,
       clearError: true,
@@ -468,6 +504,7 @@ class AuthController extends Notifier<AuthState> {
         'email': cleanEmail,
         'password': password,
       });
+      _checkEpoch(epoch);
       if (res['requires2fa'] == true) {
         final challenge = (res['twoFactorToken'] ?? '').toString();
         state = state.copyWith(
@@ -480,17 +517,21 @@ class AuthController extends Notifier<AuthState> {
       final token = (res['accessToken'] ?? '').toString();
       final userMap = res['user'] as Map<String, dynamic>;
       final loggedUser = TavernUser.fromJson(userMap);
-      await _persistToken(token);
+      await _persistToken(token, epoch);
+      _checkEpoch(epoch);
       state = AuthState(user: loggedUser);
       ref
           .read(uiPreferencesProvider.notifier)
           .applyGenderDefaults(loggedUser.gender, force: false);
+      _checkEpoch(epoch);
       _syncRemoteCatalogs();
       return true;
     } on ApiException catch (e) {
+      if (epoch != _authEpoch) return false;
       state = state.copyWith(isSubmitting: false, errorMessage: e.message);
       return false;
     } catch (e) {
+      if (epoch != _authEpoch) return false;
       state = state.copyWith(
         isSubmitting: false,
         errorMessage: '无法连接服务器，请检查网络 ($e)',
@@ -511,6 +552,7 @@ class AuthController extends Notifier<AuthState> {
       return false;
     }
 
+    final epoch = ++_authEpoch;
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
       final res = await TavernApiClient.instance.postJson(
@@ -523,17 +565,21 @@ class AuthController extends Notifier<AuthState> {
       final token = (res['accessToken'] ?? '').toString();
       final userMap = res['user'] as Map<String, dynamic>;
       final loggedUser = TavernUser.fromJson(userMap);
-      await _persistToken(token);
+      await _persistToken(token, epoch);
+      _checkEpoch(epoch);
       state = AuthState(user: loggedUser);
       ref
           .read(uiPreferencesProvider.notifier)
           .applyGenderDefaults(loggedUser.gender, force: false);
+      _checkEpoch(epoch);
       _syncRemoteCatalogs();
       return true;
     } on ApiException catch (e) {
+      if (epoch != _authEpoch) return false;
       state = state.copyWith(isSubmitting: false, errorMessage: e.message);
       return false;
     } catch (e) {
+      if (epoch != _authEpoch) return false;
       state = state.copyWith(
         isSubmitting: false,
         errorMessage: '双重验证失败，请检查网络 ($e)',
@@ -543,10 +589,12 @@ class AuthController extends Notifier<AuthState> {
   }
 
   void cancelTwoFactorLogin() {
-    state = state.copyWith(clearPending2fa: true, clearError: true);
+    _authEpoch++;
+    state = state.copyWith(isSubmitting: false, clearPending2fa: true, clearError: true);
   }
 
   Future<String?> updateGender(String gender) async {
+    final epoch = _authEpoch;
     final current = state.user;
     if (current == null) return '请先登录账号';
     final clean = gender.trim().toLowerCase();
@@ -558,6 +606,7 @@ class AuthController extends Notifier<AuthState> {
         .read(uiPreferencesProvider.notifier)
         .applyGenderDefaults(normalized, force: true);
 
+    if (epoch != _authEpoch) return '登录会话已变更，请重试';
     if (current.isGuest || !TavernApiClient.instance.hasToken) {
       return null;
     }
@@ -566,6 +615,7 @@ class AuthController extends Notifier<AuthState> {
       final res = await TavernApiClient.instance.patchJson('/api/auth/me', {
         'gender': normalized,
       });
+      _checkEpoch(epoch);
       final userMap = res['user'];
       if (userMap is Map<String, dynamic>) {
         state = state.copyWith(user: TavernUser.fromJson(userMap));
@@ -581,8 +631,10 @@ class AuthController extends Notifier<AuthState> {
   }
 
   Future<({Map<String, dynamic>? data, String? error})> setupTwoFactor() async {
+    final epoch = _authEpoch;
     try {
       final res = await TavernApiClient.instance.postJson('/api/auth/2fa/setup', {});
+      _checkEpoch(epoch);
       return (data: res, error: null);
     } on ApiException catch (e) {
       return (data: null, error: e.message);
@@ -594,10 +646,12 @@ class AuthController extends Notifier<AuthState> {
   Future<({List<String>? backupCodes, String? error})> enableTwoFactor(
     String code,
   ) async {
+    final epoch = _authEpoch;
     try {
       final res = await TavernApiClient.instance.postJson('/api/auth/2fa/enable', {
         'code': code.trim(),
       });
+      _checkEpoch(epoch);
       final userMap = res['user'];
       if (userMap is Map<String, dynamic>) {
         state = state.copyWith(user: TavernUser.fromJson(userMap));
@@ -618,11 +672,13 @@ class AuthController extends Notifier<AuthState> {
     required String password,
     required String code,
   }) async {
+    final epoch = _authEpoch;
     try {
       final res = await TavernApiClient.instance.postJson('/api/auth/2fa/disable', {
         'password': password,
         'code': code.trim(),
       });
+      _checkEpoch(epoch);
       final userMap = res['user'];
       if (userMap is Map<String, dynamic>) {
         state = state.copyWith(user: TavernUser.fromJson(userMap));
@@ -639,11 +695,13 @@ class AuthController extends Notifier<AuthState> {
 
   Future<({List<String>? backupCodes, String? error})>
       regenerateTwoFactorBackupCodes(String code) async {
+    final epoch = _authEpoch;
     try {
       final res = await TavernApiClient.instance.postJson(
         '/api/auth/2fa/regenerate-backup-codes',
         {'code': code.trim()},
       );
+      _checkEpoch(epoch);
       final rawCodes = res['backupCodes'];
       final codes = rawCodes is List
           ? rawCodes.map((e) => e.toString()).toList()
@@ -684,6 +742,7 @@ class AuthController extends Notifier<AuthState> {
       return false;
     }
 
+    final epoch = ++_authEpoch;
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
       final res = await TavernApiClient.instance.postJson('/api/auth/register', {
@@ -692,20 +751,25 @@ class AuthController extends Notifier<AuthState> {
         'password': password,
         'gender': cleanGender,
       });
+      _checkEpoch(epoch);
       final token = (res['accessToken'] ?? '').toString();
       final userMap = res['user'] as Map<String, dynamic>;
       final newUser = TavernUser.fromJson(userMap);
-      await _persistToken(token);
+      await _persistToken(token, epoch);
+      _checkEpoch(epoch);
       state = AuthState(user: newUser);
       await ref
           .read(uiPreferencesProvider.notifier)
           .applyGenderDefaults(newUser.gender, force: true);
+      _checkEpoch(epoch);
       _syncRemoteCatalogs();
       return true;
     } on ApiException catch (e) {
+      if (epoch != _authEpoch) return false;
       state = state.copyWith(isSubmitting: false, errorMessage: e.message);
       return false;
     } catch (e) {
+      if (epoch != _authEpoch) return false;
       state = state.copyWith(
         isSubmitting: false,
         errorMessage: '连接服务器失败，请稍后重试 ($e)',
@@ -715,7 +779,7 @@ class AuthController extends Notifier<AuthState> {
   }
 
   void enterAsGuest() {
-    TavernApiClient.instance.clearToken();
+    unawaited(logout());
     state = const AuthState(
       user: TavernUser(
         id: 'u_guest',
@@ -732,6 +796,7 @@ class AuthController extends Notifier<AuthState> {
     required String userPersona,
     String? avatarUrl,
   }) async {
+    final epoch = _authEpoch;
     final current = state.user;
     if (current == null) return;
     final cleanAvatar = avatarUrl?.trim() ?? '';
@@ -743,6 +808,7 @@ class AuthController extends Notifier<AuthState> {
           'userPersona': userPersona.trim(),
           'avatarUrl': cleanAvatar,
         });
+        _checkEpoch(epoch);
         if (res['user'] is Map<String, dynamic>) {
           state = state.copyWith(user: TavernUser.fromJson(res['user']));
           return;
@@ -750,6 +816,7 @@ class AuthController extends Notifier<AuthState> {
       } catch (_) {}
     }
 
+    if (epoch != _authEpoch) return;
     state = state.copyWith(
       user: current.copyWith(
         nickname: nickname.trim().isEmpty ? current.nickname : nickname.trim(),
@@ -782,6 +849,7 @@ class AuthController extends Notifier<AuthState> {
     required String newPassword,
     required String confirmPassword,
   }) async {
+    final epoch = _authEpoch;
     final current = state.user;
     if (current == null) return '当前尚未登录';
     if (newPassword.length < 6) return '新密码长度不能少于 6 位';
@@ -796,6 +864,7 @@ class AuthController extends Notifier<AuthState> {
         'oldPassword': oldPassword,
         'newPassword': newPassword,
       });
+      _checkEpoch(epoch);
       return null;
     } on ApiException catch (e) {
       return e.message;
@@ -810,6 +879,7 @@ class AuthController extends Notifier<AuthState> {
     String baseUrl = '',
     String apiKey = '',
   }) async {
+    final epoch = _authEpoch;
     final current = state.user;
     if (current == null || current.isGuest) {
       return (
@@ -824,6 +894,7 @@ class AuthController extends Notifier<AuthState> {
         'baseUrl': baseUrl.trim(),
         'apiKey': apiKey.trim(),
       });
+      _checkEpoch(epoch);
       final rawList = res['models'];
       final options = <LlmModelOption>[];
       if (rawList is List) {
@@ -869,6 +940,7 @@ class AuthController extends Notifier<AuthState> {
     List<String>? availableModels,
     bool clearApiKey = false,
   }) async {
+    final epoch = _authEpoch;
     final current = state.user;
     if (current == null || current.isGuest) {
       return '请先登录正式账号后再保存云端模型配置';
@@ -883,6 +955,7 @@ class AuthController extends Notifier<AuthState> {
       };
       final res = await TavernApiClient.instance
           .patchJson('/api/auth/llm-config', payload);
+      _checkEpoch(epoch);
       if (res['user'] is Map<String, dynamic>) {
         state = state.copyWith(user: TavernUser.fromJson(res['user']));
       }
@@ -896,6 +969,7 @@ class AuthController extends Notifier<AuthState> {
 
   /// 仅切换当前激活的自定义模型（保留已保存的 Base URL 与 API Key，并切回 custom 通道）
   Future<String?> switchActiveModel(String modelId) async {
+    final epoch = _authEpoch;
     final current = state.user;
     if (current != null) {
       for (final item in current.enabledSavedLlmModels) {
@@ -905,6 +979,7 @@ class AuthController extends Notifier<AuthState> {
       }
     }
     final err = await saveCustomLlmConfig(model: modelId);
+    if (epoch != _authEpoch) return '登录会话已变更，请重试';
     if (err != null) return err;
     return selectLlmChannel(channelMode: 'custom');
   }
@@ -978,6 +1053,7 @@ class AuthController extends Notifier<AuthState> {
 
   /// 一键切换为站长全局保存的兜底对话大模型（支持指定站长展示的全局多模型之一）
   Future<String?> useGlobalDefaultLlm({String? modelName}) async {
+    final epoch = _authEpoch;
     final current = state.user;
     if (current == null) return '当前尚未登录';
     final cleanModel = (modelName ?? '').trim();
@@ -988,6 +1064,7 @@ class AuthController extends Notifier<AuthState> {
           '/api/auth/llm-models/use-global',
           {if (cleanModel.isNotEmpty) 'model': cleanModel},
         );
+        _checkEpoch(epoch);
         if (res['user'] is Map<String, dynamic>) {
           state = state.copyWith(user: TavernUser.fromJson(res['user']));
         }
@@ -1031,6 +1108,7 @@ class AuthController extends Notifier<AuthState> {
     required List<LlmModelOption> models,
     bool activateFirst = true,
   }) async {
+    final epoch = _authEpoch;
     final current = state.user;
     if (current == null) {
       return (addedCount: 0, updatedCount: 0, error: '当前尚未登录');
@@ -1061,6 +1139,7 @@ class AuthController extends Notifier<AuthState> {
             'activateFirst': activateFirst,
           },
         );
+        _checkEpoch(epoch);
         if (res['user'] is Map<String, dynamic>) {
           state = state.copyWith(user: TavernUser.fromJson(res['user']));
         }
@@ -1142,6 +1221,7 @@ class AuthController extends Notifier<AuthState> {
     bool? activate,
     String? label,
   }) async {
+    final epoch = _authEpoch;
     final current = state.user;
     if (current == null) return '当前尚未登录';
 
@@ -1154,6 +1234,7 @@ class AuthController extends Notifier<AuthState> {
         };
         final res = await TavernApiClient.instance
             .patchJson('/api/auth/llm-models/$itemId', payload);
+        _checkEpoch(epoch);
         if (res['user'] is Map<String, dynamic>) {
           state = state.copyWith(user: TavernUser.fromJson(res['user']));
         }
@@ -1196,6 +1277,7 @@ class AuthController extends Notifier<AuthState> {
 
   /// 删除单条已保存的对话大模型
   Future<String?> deleteSavedLlmModel(String itemId) async {
+    final epoch = _authEpoch;
     final current = state.user;
     if (current == null) return '当前尚未登录';
 
@@ -1203,6 +1285,7 @@ class AuthController extends Notifier<AuthState> {
       try {
         final res = await TavernApiClient.instance
             .deleteJson('/api/auth/llm-models/$itemId');
+        _checkEpoch(epoch);
         if (res['user'] is Map<String, dynamic>) {
           state = state.copyWith(user: TavernUser.fromJson(res['user']));
         }
@@ -1232,6 +1315,7 @@ class AuthController extends Notifier<AuthState> {
     required String channelMode,
     String? officialModelId,
   }) async {
+    final epoch = _authEpoch;
     final current = state.user;
     if (current == null || current.isGuest) {
       return '请先登录正式账号后再切换云端模型通道';
@@ -1243,6 +1327,7 @@ class AuthController extends Notifier<AuthState> {
         if (officialModelId != null && officialModelId.isNotEmpty)
           'officialModelId': officialModelId,
       });
+      _checkEpoch(epoch);
       if (res['user'] is Map<String, dynamic>) {
         state = state.copyWith(user: TavernUser.fromJson(res['user']));
       }
@@ -1255,9 +1340,11 @@ class AuthController extends Notifier<AuthState> {
   }
 
   Future<void> refreshProfile() async {
+    final epoch = _authEpoch;
     if (!TavernApiClient.instance.hasToken) return;
     try {
       final data = await TavernApiClient.instance.getJson('/api/auth/me');
+      if (epoch != _authEpoch) return;
       if (data['user'] is Map<String, dynamic>) {
         state = state.copyWith(user: TavernUser.fromJson(data['user']));
       }
@@ -1272,16 +1359,19 @@ class AuthController extends Notifier<AuthState> {
 
   @visibleForTesting
   void setUserForTest(TavernUser user) {
+    _authEpoch++;
     state = state.copyWith(user: user);
   }
 
-  Future<void> logout() async {
+  Future<void> logout() {
+    _authEpoch++;
     TavernApiClient.instance.clearToken();
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_tokenPrefsKey);
-    } catch (_) {}
+    final removed = _writeToken(null);
+    LocalSubscriptionManager.instance.disconnect();
+    unawaited(ChatInputBar.clearAllDrafts());
     state = const AuthState();
+    ref.read(characterListProvider.notifier).reset();
+    return removed;
   }
 }
 

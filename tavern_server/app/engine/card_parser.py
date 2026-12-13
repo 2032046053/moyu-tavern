@@ -59,18 +59,22 @@ def extract_png_chara_json(png_bytes: bytes) -> Optional[Dict[str, Any]]:
             break
 
     # 优先读取 V3 (ccv3)，其次 V2/V1 (chara)
-    b64_str = found_payloads.get("ccv3") or found_payloads.get("chara")
-    if not b64_str:
-        return None
-
-    try:
-        cleaned = "".join(b64_str.split())
-        padded = cleaned + "=" * (-len(cleaned) % 4)
-        decoded_bytes = base64.b64decode(padded)
-        parsed = json.loads(decoded_bytes.decode("utf-8-sig"))
-        return parsed if isinstance(parsed, dict) else None
-    except Exception:
-        return None
+    for key in ("ccv3", "chara"):
+        payload = found_payloads.get(key)
+        if not payload:
+            continue
+        try:
+            cleaned = "".join(payload.split())
+            padded = cleaned + "=" * (-len(cleaned) % 4)
+            parsed = json.loads(base64.b64decode(padded).decode("utf-8-sig"))
+            if not isinstance(parsed, dict):
+                continue
+            if key == "ccv3" and "chara" in found_payloads:
+                normalize_character_card_dict(parsed)
+            return parsed
+        except (ValueError, RecursionError):
+            continue
+    return None
 
 
 def embed_chara_into_png(png_bytes: bytes, card_dict: Dict[str, Any]) -> bytes:

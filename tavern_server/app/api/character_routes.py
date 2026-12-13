@@ -260,23 +260,14 @@ async def import_character_card_file(
     raw_card: Optional[dict] = None
     saved_portrait_url = ""
 
-    if filename.endswith(".png") or raw_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+    is_png = filename.endswith(".png") or raw_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+    if is_png:
         raw_card = extract_png_chara_json(raw_bytes)
         if not raw_card:
             raise HTTPException(
                 status_code=400,
                 detail="该 PNG 图片中未检测到 Character Card V2/V3 角色卡数据（若经微信/QQ转发未勾选原图，会导致元数据丢失）",
             )
-        # 将 PNG 原图按内容指纹去重保存作为角色背景立绘
-        settings = get_settings()
-        upload_dir = Path(settings.upload_dir)
-        saved_portrait_url, _ = save_deduplicated_upload(
-            upload_dir,
-            prefix="card",
-            suffix=".png",
-            data=raw_bytes,
-            url_prefix="/uploads",
-        )
     elif filename.endswith((".jpg", ".jpeg", ".webp")) or raw_bytes[:3] == b"\xff\xd8\xff":
         raise HTTPException(
             status_code=400,
@@ -296,6 +287,15 @@ async def import_character_card_file(
         norm = normalize_character_card_dict(raw_card)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+    if is_png:
+        saved_portrait_url, _ = save_deduplicated_upload(
+            Path(get_settings().upload_dir),
+            prefix="card",
+            suffix=".png",
+            data=raw_bytes,
+            url_prefix="/uploads",
+        )
 
     new_char = Character(
         owner_id=current_user.id,

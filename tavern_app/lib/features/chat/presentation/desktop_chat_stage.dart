@@ -111,16 +111,26 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     }
   }
 
+  bool _handleStageEscape() {
+    if (!mounted || !_purePortraitShowcase) return false;
+    _exitPurePortraitIfActive();
+    return true;
+  }
+
   @override
   void initState() {
     super.initState();
     _voiceCtrl = ref.read(characterVoiceProvider.notifier);
     _chatScrollController.addListener(_onChatScroll);
     desktopLiveDragResizingNotifier.addListener(_handleLiveDragEnd);
+    desktopEscapeInterceptor = _handleStageEscape;
   }
 
   @override
   void dispose() {
+    if (identical(desktopEscapeInterceptor, _handleStageEscape)) {
+      desktopEscapeInterceptor = null;
+    }
     _chatScrollController.removeListener(_onChatScroll);
     _chatScrollController.dispose();
     desktopLiveDragResizingNotifier.removeListener(_handleLiveDragEnd);
@@ -844,6 +854,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                       return ChatMessageItem(
                                         key: ValueKey(msg.id),
                                         message: msg,
+                                        isGenerating: session.isGenerating,
                                         characterName: activeChar.name,
                                         characterPortrait:
                                             activeChar.avatarMediaSource,
@@ -1032,7 +1043,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
 
                               // 底部创作输入台（支持 Enter 发送 / Shift+Enter 换行 + 按角色草稿持久化 + 语音）
                               ChatInputBar(
-                                draftKey: activeChar.id,
+                                draftKey: '${currentUser?.id ?? 'guest'}::${activeChar.id}',
                                 isGenerating: session.isGenerating,
                                 accentColor: activeChar.accentColor,
                                 blur: prefs.glassBlur,

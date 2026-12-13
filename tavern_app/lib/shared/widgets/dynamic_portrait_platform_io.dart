@@ -508,20 +508,50 @@ class _WindowsLive2dWebViewStageState extends State<_WindowsLive2dWebViewStage> 
     } catch (_) {}
   }
 
+  bool _nativeCreated = false;
+  bool _disposed = false;
+
   Future<void> _initWebView() async {
     try {
       await _webController.initialize();
+      _nativeCreated = true;
+      if (_disposed || !mounted) {
+        _disposeNativeController();
+        return;
+      }
       await _webController.setBackgroundColor(Colors.transparent);
+      if (_disposed || !mounted) {
+        _disposeNativeController();
+        return;
+      }
       await _webController.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
+      if (_disposed || !mounted) {
+        _disposeNativeController();
+        return;
+      }
       _msgSub = _webController.webMessage.listen(_handleWebMessage);
       await _webController.loadUrl(resolveTavernMediaUrl(widget.playerUrl));
-      if (mounted) {
-        setState(() => _initialized = true);
+      if (_disposed || !mounted) {
+        _disposeNativeController();
+        return;
       }
+      setState(() => _initialized = true);
     } catch (_) {
-      if (mounted) {
+      _disposeNativeController();
+      if (!_disposed && mounted) {
         setState(() => _failed = true);
       }
+    }
+  }
+
+  void _disposeNativeController() {
+    _msgSub?.cancel();
+    _msgSub = null;
+    if (_nativeCreated) {
+      _nativeCreated = false;
+      try {
+        _webController.dispose();
+      } catch (_) {}
     }
   }
 
@@ -578,11 +608,9 @@ class _WindowsLive2dWebViewStageState extends State<_WindowsLive2dWebViewStage> 
 
   @override
   void dispose() {
-    _msgSub?.cancel();
+    _disposed = true;
     widget.controller?.detach();
-    if (_initialized) {
-      _webController.dispose();
-    }
+    _disposeNativeController();
     super.dispose();
   }
 

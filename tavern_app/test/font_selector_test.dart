@@ -768,5 +768,33 @@ void main() {
         TavernFontPreset.lxgwWenKai,
       );
     });
+
+    testWidgets('中文折叠标签 <状态栏> / <小剧场> 正常折叠且不暴露原始尖括号',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTavernTheme(TavernThemePreset.values.first),
+          home: const Scaffold(
+            body: RichRpText(
+              text: '清晨的阳光洒进酒馆。\n<状态栏>好感度：85</状态栏>\n<小剧场>隐藏番外</小剧场>',
+              fontSize: 15,
+              lineHeight: 1.7,
+              isStreaming: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('<状态栏>'), findsNothing);
+      expect(find.textContaining('<小剧场>'), findsNothing);
+    });
+
+    test('括号内含星号内心仅剥离成对格式星号，保留算式乘号', () {
+      final tokens = RichRpText.tokenizeProse('（她：*等一下* 2*3）');
+      expect(tokens.length, 1);
+      expect(tokens.first.kind, RpProseTokenKind.thought);
+      expect(tokens.first.text, '（她：等一下 2*3）');
+    });
   });
 }

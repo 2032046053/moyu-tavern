@@ -47,91 +47,97 @@ class _StatusBarCardState extends ConsumerState<StatusBarCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // 顶部紧凑状态条（默认展示）
-              Row(
-                children: [
-                  Icon(
-                    Icons.schedule_rounded,
-                    size: isDesktop ? 14.5 : 13,
-                    color: widget.accentColor,
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    flex: 0,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: isDesktop ? 104 : 88,
+              // 顶部紧凑状态条（默认展示，按实际容器宽度自适应，避免窄屏气泡下溢出）
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final compactRow = constraints.maxWidth < 210;
+                  final timeMaxW = compactRow
+                      ? (constraints.maxWidth * 0.34).clamp(44.0, 72.0)
+                      : (isDesktop ? 104.0 : 88.0);
+                  return Row(
+                    children: [
+                      Icon(
+                        Icons.schedule_rounded,
+                        size: isDesktop ? 14.5 : 13,
+                        color: widget.accentColor,
                       ),
-                      child: Text(
-                        status.timeText,
-                        maxLines: 1,
-                        softWrap: false,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: isDesktop ? 12.6 : 11.5,
-                          color: tokens.secondaryText,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(
-                    Icons.place_outlined,
-                    size: isDesktop ? 14.5 : 13,
-                    color: widget.accentColor,
-                  ),
-                  const SizedBox(width: 3),
-                  Expanded(
-                    child: Text(
-                      status.location,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: isDesktop ? 12.6 : 11.5,
-                        color: tokens.secondaryText,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  // 好感度数值胶囊
-                  Container(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isDesktop ? 8.5 : 7,
-                      vertical: isDesktop ? 2.5 : 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: widget.accentColor.withOpacityCompat(0.18),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.favorite_rounded,
-                          size: isDesktop ? 12.5 : 11,
-                          color: widget.accentColor,
-                        ),
-                        const SizedBox(width: 3),
-                        Text(
-                          '${status.affinity}',
-                          style: TextStyle(
-                            fontSize: isDesktop ? 12.4 : 11,
-                            fontWeight: FontWeight.w600,
-                            color: tokens.primaryText,
+                      const SizedBox(width: 4),
+                      Flexible(
+                        flex: compactRow ? 1 : 0,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: timeMaxW),
+                          child: Text(
+                            status.timeText,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: isDesktop ? 12.6 : 11.5,
+                              color: tokens.secondaryText,
+                            ),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Icon(
-                    _expanded
-                        ? Icons.keyboard_arrow_up_rounded
-                        : Icons.keyboard_arrow_down_rounded,
-                    size: isDesktop ? 18 : 16,
-                    color: tokens.secondaryText,
-                  ),
-                ],
+                      ),
+                      SizedBox(width: compactRow ? 4 : 8),
+                      Icon(
+                        Icons.place_outlined,
+                        size: isDesktop ? 14.5 : 13,
+                        color: widget.accentColor,
+                      ),
+                      const SizedBox(width: 3),
+                      Expanded(
+                        child: Text(
+                          status.location,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: isDesktop ? 12.6 : 11.5,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      ),
+                      SizedBox(width: compactRow ? 4 : 8),
+                      // 好感度数值胶囊
+                      Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compactRow ? 5.5 : (isDesktop ? 8.5 : 7),
+                          vertical: isDesktop ? 2.5 : 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: widget.accentColor.withOpacityCompat(0.18),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.favorite_rounded,
+                              size: isDesktop ? 12.5 : 11,
+                              color: widget.accentColor,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              '${status.affinity}',
+                              style: TextStyle(
+                                fontSize: isDesktop ? 12.4 : 11,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        _expanded
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        size: isDesktop ? 18 : 16,
+                        color: tokens.secondaryText,
+                      ),
+                    ],
+                  );
+                },
               ),
 
               // 展开后的详细信息（心情 + 好感度条 + 内心独白）

@@ -51,6 +51,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
   final Set<String> _selectedTags = {'奇幻', '长文RP'};
   bool _enableStatusBar = true;
   double _initialAffinity = 65;
+  bool _saving = false;
   bool _uploadingPortrait = false;
   bool _syncingUrlProgrammatically = false;
 
@@ -364,6 +365,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                         allowedExtensions: ['png', 'json'],
                                         withData: true,
                                       );
+                                      if (!ctx.mounted || !mounted) return;
                                       if (picked == null ||
                                           picked.files.isEmpty) {
                                         return;
@@ -382,7 +384,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                                 ? 'card.png'
                                                 : f.name,
                                           );
-                                      if (!sheetCtx.mounted) return;
+                                      if (!ctx.mounted || !sheetCtx.mounted || !mounted) return;
                                       Navigator.pop(sheetCtx);
                                       if (!mounted) return;
                                       ScaffoldMessenger.of(context)
@@ -395,6 +397,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                       );
                                       context.go('/chat/${created.id}');
                                     } catch (e) {
+                                      if (!ctx.mounted || !mounted) return;
                                       setSheetState(
                                           () => uploadingCard = false);
                                       if (mounted) {
@@ -514,6 +517,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
   }
 
   Future<void> _handleCreate() async {
+    if (_saving) return;
     final name = _nameCtrl.text.trim();
     final title = _titleCtrl.text.trim();
     if (name.isEmpty) {
@@ -565,20 +569,29 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       ),
     );
 
-    if (_isEditing) {
-      await ref.read(characterListProvider.notifier).updateCustomTavern(newCard);
+    setState(() => _saving = true);
+    try {
+      final repository = ref.read(characterListProvider.notifier);
+      final saved = _isEditing
+          ? await repository.updateCustomTavern(newCard)
+          : await repository.addCustomTavern(newCard);
+      if (!mounted) return;
+      if (_isEditing) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已保存角色书「$name」的修改')),
+        );
+        context.pop();
+      } else {
+        context.pushReplacement('/chat/${saved.id}');
+      }
+    } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已保存角色书「$name」的修改')),
+        SnackBar(content: Text('角色保存失败，已保留表单内容：$e')),
       );
-      context.pop();
-      return;
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
-
-    final created =
-        await ref.read(characterListProvider.notifier).addCustomTavern(newCard);
-    if (!mounted) return;
-    context.pushReplacement('/chat/${created.id}');
   }
 
   List<Widget> _buildFormSections(
@@ -1382,7 +1395,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
             borderRadius: BorderRadius.circular(16),
           ),
         ),
-        onPressed: _handleCreate,
+        onPressed: _saving ? null : _handleCreate,
         icon: const Icon(Icons.auto_awesome_rounded, size: 19),
         label: Text(
           _isEditing ? '保存角色书修改' : '点亮招牌并进入酒馆',

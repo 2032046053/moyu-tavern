@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
+import '../../../core/platform/local_subscription_service.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
 
@@ -141,7 +142,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
       _codeCtrl.clear();
       final amt = (res['amount'] as num?)?.toDouble() ?? 0.0;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('兑换成功！已入账 ¥${amt.toStringAsFixed(2)}')),
+        SnackBar(content: Text('兑换成功！已入账 ¥${amt.toStringAsFixed(4)}')),
       );
       await _loadSummary();
     } on ApiException catch (e) {
@@ -171,6 +172,10 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(err)));
         return;
+      }
+      // 切至云端官方模型后立即断开本机订阅，避免实际对话仍走本机通道
+      if (localSubscriptionManager.state.isActive) {
+        localSubscriptionManager.disconnect();
       }
       setState(() {
         _channelMode = 'official';
@@ -324,7 +329,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '¥${_totalRecharged.toStringAsFixed(2)}',
+                        '¥${_totalRecharged.toStringAsFixed(4)}',
                         style: const TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w800,
@@ -596,7 +601,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
                     ),
                   ),
                   Text(
-                    '${amount >= 0 ? "+" : ""}¥${amount.toStringAsFixed(isUsage ? 6 : 2)}',
+                    '${amount >= 0 ? "+" : ""}¥${amount.toStringAsFixed(isUsage ? 6 : 4)}',
                     style: TextStyle(
                       fontSize: 13.5,
                       fontWeight: FontWeight.w800,

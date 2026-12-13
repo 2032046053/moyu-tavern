@@ -486,6 +486,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     return ChatMessageItem(
                       key: ValueKey(msg.id),
                       message: msg,
+                      isGenerating: session.isGenerating,
                       characterName: activeChar.name,
                       characterPortrait: activeChar.avatarMediaSource,
                       characterPortraitType: activePortraitType,
@@ -640,7 +641,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
             // 底部悬浮输入栏（支持按角色草稿持久化与文字/语音双模发送）
             ChatInputBar(
-              draftKey: activeChar.id,
+              draftKey: '${currentUser?.id ?? 'guest'}::${activeChar.id}',
               isGenerating: session.isGenerating,
               accentColor: activeChar.accentColor,
               blur: prefs.glassBlur,

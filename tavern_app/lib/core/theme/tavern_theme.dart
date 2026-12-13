@@ -1990,31 +1990,28 @@ class GlassSurface extends StatelessWidget {
     }
 
     if (isWinDesktop) {
-      // Windows 桌面端窗口缩放/最大化过渡期间自动走 GPU 直通：
-      // 暂停每帧重建离屏 BackdropFilter FBO 并温和补偿玻璃不透明度，
-      // 消除 100ms 同步换链超时掉帧；停止缩放后无感恢复真毛玻璃。
+      // Windows 桌面端窗口缩放/最大化过渡期间保持同一 BackdropFilter 节点结构，
+      // 通过 enabled 开关暂停离屏 FBO 模糊并温和补偿玻璃不透明度，
+      // 既消除换链掉帧，又绝不会因为替换父节点而摧毁下方聊天输入焦点/状态子树。
       return RepaintBoundary(
         child: ValueListenableBuilder<bool>(
           valueListenable: desktopResizingNotifier,
           child: materialChild,
           builder: (context, isResizing, staticChild) {
-            if (isResizing) {
-              final fastFill = effectiveColor.withOpacityCompat(
-                (effectiveColor.a + 0.09).clamp(0.0, 0.92),
-              );
-              return ClipRRect(
-                borderRadius: borderRadius,
-                child: buildBox(fastFill, staticChild!),
-              );
-            }
+            final fill = isResizing
+                ? effectiveColor.withOpacityCompat(
+                    (effectiveColor.a + 0.09).clamp(0.0, 0.92),
+                  )
+                : effectiveColor;
             return ClipRRect(
               borderRadius: borderRadius,
               child: BackdropFilter(
+                enabled: !isResizing,
                 filter: ImageFilter.blur(
                   sigmaX: effectiveSigma,
                   sigmaY: effectiveSigma,
                 ),
-                child: buildBox(effectiveColor, staticChild!),
+                child: buildBox(fill, staticChild!),
               ),
             );
           },

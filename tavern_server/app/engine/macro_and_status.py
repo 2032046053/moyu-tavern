@@ -132,20 +132,20 @@ _HISTORY_BLOCK_RE = re.compile(
 
 def card_prompt_filters(raw_card_json, extra_rules=()):
     """只接受用于发送提示词的删除规则，跳过使用替换模板的显示脚本。"""
-    try:
-        card = json.loads(raw_card_json or "{}")
-    except (ValueError, TypeError):
-        return []
-    data = card.get("data", card) if isinstance(card, dict) else {}
-    extensions = data.get("extensions") if isinstance(data, dict) else None
-    scripts = extensions.get("regex_scripts") if isinstance(extensions, dict) else None
+    return split_card_prompt_scripts(raw_card_json, extra_rules)[0]
+
+
+def split_card_prompt_scripts(raw_card_json, extra_rules=()):
+    """仅将已编译为历史过滤器的卡片规则从通用正则管道中移除。"""
+    scripts = extract_card_regex_scripts(raw_card_json)
     filters = []
-    rules = (scripts[:32] if isinstance(scripts, list) else []) + [
+    handled = set()
+    rules = scripts + [
         {"findRegex": value, "promptOnly": True, "replaceString": "", "placement": [2]} for value in extra_rules]
-    for rule in rules:
-        if not isinstance(rule, dict) or rule.get("disabled") or rule.get("promptOnly") is not True:
+    for index, rule in enumerate(rules):
+        if rule.get("disabled") or rule.get("promptOnly") is not True:
             continue
-        if rule.get("replaceString") != "":
+        if rule.get("replaceString") != "" or rule.get("substituteRegex") in (1, 2):
             continue
         source = rule.get("findRegex")
         places = rule.get("placement")
@@ -166,7 +166,8 @@ def card_prompt_filters(raw_card_json, extra_rules=()):
             if any(v is not None and not isinstance(v, int) for v in (low, high)):
                 continue
             filters.append((roles, compiled, 0 if "g" in flags else 1, low, high))
-    return filters
+            handled.add(index)
+    return filters, [script for index, script in enumerate(scripts) if index not in handled]
 
 
 def clean_prompt_history(history, keep_recent=4, filters=()):

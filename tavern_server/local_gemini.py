@@ -14,7 +14,7 @@ import asyncio
 import uvicorn
 from sqlalchemy import inspect, select
 
-from app.core.database import SessionLocal, engine
+from app.core.database import SessionLocal, engine, run_lightweight_migrations
 from app.models.entities import User
 from app.services.gemini_plan import GeminiPlan, agy_available, connect, list_models
 
@@ -30,6 +30,7 @@ def main():
     if not ok:
         raise SystemExit(f"反重力 CLI（agy）未就绪：{hint or '请先安装并登录 agy'}")
 
+    run_lightweight_migrations()
     with SessionLocal() as db:
         uid = db.scalar(select(User.id).where(User.email == args.email.strip().lower(), User.is_active))
     if not uid:

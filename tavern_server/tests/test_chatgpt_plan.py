@@ -359,3 +359,33 @@ async def test_desktop_bridge_reuses_session_and_reports_errors(monkeypatch):
         assert "event: done" not in revoked.text
     assert requests == [("one", "Bearer access-old"), ("one", "Bearer access-new"),
                         ("two", "Bearer access-new"), ("two", "Bearer access-new")]
+
+
+@pytest.mark.parametrize("launcher", ["local_chatgpt", "local_gemini"])
+def test_launcher_migrates_legacy_users_before_lookup(monkeypatch, launcher):
+    import importlib
+    import sys
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import sessionmaker
+    from app.core import database
+
+    local = importlib.import_module(launcher)
+    legacy = create_engine("sqlite://")
+    with legacy.begin() as conn:
+        conn.execute(text("CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT)"))
+        conn.execute(text("INSERT INTO users VALUES ('old', 'old@example.test')"))
+    monkeypatch.setattr(database, "engine", legacy)
+    monkeypatch.setattr(local, "engine", legacy)
+    monkeypatch.setattr(local, "SessionLocal", sessionmaker(bind=legacy))
+    monkeypatch.setattr(sys, "argv", [launcher, "missing@example.test"])
+    if launcher == "local_gemini":
+        async def ready():
+            return True, ""
+        monkeypatch.setattr(local, "agy_available", ready)
+
+    with pytest.raises(SystemExit, match="请先在本地酒馆注册"):
+        local.main()
+    database.run_lightweight_migrations()
+    with legacy.connect() as conn:
+        assert conn.execute(text("SELECT is_active, totp_enabled FROM users")).one() == (1, 0)
+    legacy.dispose()

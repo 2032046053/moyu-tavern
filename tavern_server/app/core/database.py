@@ -75,6 +75,7 @@ def run_lightweight_migrations() -> None:
     """平滑自动补齐新增列（确保线上已有 SQLite / PostgreSQL 数据库零停机无损升级）。"""
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())
+    true_sql, false_sql = ("TRUE", "FALSE") if engine.dialect.name == "postgresql" else ("1", "0")
     with engine.begin() as conn:
         additions = {
             "wallet_transactions": {"reserved_amount": "FLOAT NOT NULL DEFAULT 0", "refunded_amount": "FLOAT NOT NULL DEFAULT 0", "cache_write_tokens": "INTEGER NOT NULL DEFAULT 0"},
@@ -109,7 +110,7 @@ def run_lightweight_migrations() -> None:
             user_cols = {c["name"] for c in inspector.get_columns("users")}
             if "is_active" not in user_cols:
                 conn.execute(
-                    text("ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1")
+                    text(f"ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT {true_sql}")
                 )
             if "hidden_character_ids_json" not in user_cols:
                 conn.execute(
@@ -121,7 +122,7 @@ def run_lightweight_migrations() -> None:
                 )
             if "wallet_balance" not in user_cols:
                 conn.execute(
-                    text("ALTER TABLE users ADD COLUMN wallet_balance REAL NOT NULL DEFAULT 0.0")
+                    text("ALTER TABLE users ADD COLUMN wallet_balance FLOAT NOT NULL DEFAULT 0.0")
                 )
             if "llm_channel_mode" not in user_cols:
                 conn.execute(
@@ -133,7 +134,7 @@ def run_lightweight_migrations() -> None:
                 )
             if "totp_enabled" not in user_cols:
                 conn.execute(
-                    text("ALTER TABLE users ADD COLUMN totp_enabled BOOLEAN NOT NULL DEFAULT 0")
+                    text(f"ALTER TABLE users ADD COLUMN totp_enabled BOOLEAN NOT NULL DEFAULT {false_sql}")
                 )
             if "totp_secret" not in user_cols:
                 conn.execute(
@@ -151,11 +152,11 @@ def run_lightweight_migrations() -> None:
             wb_cols = {c["name"] for c in inspector.get_columns("worldbook_packages")}
             if "is_published" not in wb_cols:
                 conn.execute(
-                    text("ALTER TABLE worldbook_packages ADD COLUMN is_published BOOLEAN NOT NULL DEFAULT 1")
+                    text(f"ALTER TABLE worldbook_packages ADD COLUMN is_published BOOLEAN NOT NULL DEFAULT {true_sql}")
                 )
             if "is_private" not in wb_cols:
                 conn.execute(
-                    text("ALTER TABLE worldbook_packages ADD COLUMN is_private BOOLEAN NOT NULL DEFAULT 0")
+                    text(f"ALTER TABLE worldbook_packages ADD COLUMN is_private BOOLEAN NOT NULL DEFAULT {false_sql}")
                 )
             if "target_gender" not in wb_cols:
                 # 已有存量世界书全部默认划分到男生板块

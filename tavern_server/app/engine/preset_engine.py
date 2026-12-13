@@ -616,6 +616,7 @@ def parse_imported_preset_json(
     # 1. 解析采样参数（兼容嵌套 sampling 与 SillyTavern 顶层扁平字段）
     sampling_src = data.get("sampling") if isinstance(data.get("sampling"), dict) else {}
     merged_sampling = {
+        "thinkingBudget": sampling_src.get("thinkingBudget", data.get("thinkingBudget")),
         "temperature": sampling_src.get("temperature", data.get("temperature", 0.85)),
         "top_p": sampling_src.get("top_p", data.get("top_p", 0.92)),
         "top_k": sampling_src.get("top_k", data.get("top_k", 0)),
@@ -705,7 +706,7 @@ def parse_imported_preset_json(
         used_idents = set()
         for o in order_entries:
             ident = str(o.get("identifier") or "").strip()
-            if not ident or ident not in by_ident:
+            if not ident or ident not in by_ident or ident in used_idents:
                 continue
             used_idents.add(ident)
             c = _convert_one(by_ident[ident], enabled_override=_as_bool(o.get("enabled"), True))
