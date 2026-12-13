@@ -1,0 +1,261 @@
+import 'package:flutter/foundation.dart';
+
+/// 本机订阅通道类型（直接在现有客户端内无缝接管生成，不另开空白窗口）
+enum LocalSubscriptionKind {
+  none,
+  gemini,
+  chatgpt,
+}
+
+extension LocalSubscriptionKindMeta on LocalSubscriptionKind {
+  String get displayLabel => switch (this) {
+        LocalSubscriptionKind.none => '未连接',
+        LocalSubscriptionKind.gemini => 'Gemini 订阅',
+        LocalSubscriptionKind.chatgpt => 'ChatGPT 订阅',
+      };
+
+  String get shortBadge => switch (this) {
+        LocalSubscriptionKind.none => '',
+        LocalSubscriptionKind.gemini => '本机 Gemini',
+        LocalSubscriptionKind.chatgpt => '本机 ChatGPT',
+      };
+}
+
+@immutable
+class LocalSubscriptionModel {
+  const LocalSubscriptionModel({
+    required this.id,
+    required this.name,
+    this.effort = 'auto',
+  });
+
+  final String id;
+  final String name;
+  final String effort;
+
+  int get inferredContextTokens {
+    final lower = id.toLowerCase();
+    if (lower.contains('gemini') || lower.contains('orchestrator')) {
+      return 1000000;
+    }
+    if (lower.contains('claude')) return 200000;
+    if (lower.contains('gpt-5') || lower.contains('gpt-4.1')) return 400000;
+    return 131072;
+  }
+}
+
+@immutable
+class LocalSubscriptionState {
+  const LocalSubscriptionState({
+    this.kind = LocalSubscriptionKind.none,
+    this.activeModel,
+    this.models = const [],
+    this.quota,
+    this.accountSummary = '',
+  });
+
+  const LocalSubscriptionState.disconnected()
+      : kind = LocalSubscriptionKind.none,
+        activeModel = null,
+        models = const [],
+        quota = null,
+        accountSummary = '';
+
+  final LocalSubscriptionKind kind;
+  final LocalSubscriptionModel? activeModel;
+  final List<LocalSubscriptionModel> models;
+  final Map<String, dynamic>? quota;
+  final String accountSummary;
+
+  bool get isActive =>
+      kind != LocalSubscriptionKind.none && activeModel != null;
+  bool get isGemini => kind == LocalSubscriptionKind.gemini && activeModel != null;
+  bool get isChatGpt =>
+      kind == LocalSubscriptionKind.chatgpt && activeModel != null;
+
+  String get activeModelId => activeModel?.id ?? '';
+  String get activeModelName => activeModel?.name ?? activeModel?.id ?? '';
+
+  LocalSubscriptionState copyWith({
+    LocalSubscriptionKind? kind,
+    LocalSubscriptionModel? activeModel,
+    List<LocalSubscriptionModel>? models,
+    Map<String, dynamic>? quota,
+    String? accountSummary,
+  }) {
+    return LocalSubscriptionState(
+      kind: kind ?? this.kind,
+      activeModel: activeModel ?? this.activeModel,
+      models: models ?? this.models,
+      quota: quota ?? this.quota,
+      accountSummary: accountSummary ?? this.accountSummary,
+    );
+  }
+}
+
+class LocalConnectResult {
+  const LocalConnectResult({
+    required this.kind,
+    required this.models,
+    this.quota,
+    this.accountSummary = '',
+  });
+
+  final LocalSubscriptionKind kind;
+  final List<LocalSubscriptionModel> models;
+  final Map<String, dynamic>? quota;
+  final String accountSummary;
+}
+
+class LocalStreamEvent {
+  const LocalStreamEvent.delta(this.textDelta)
+      : usage = null,
+        done = false;
+
+  const LocalStreamEvent.done({this.usage})
+      : textDelta = null,
+        done = true;
+
+  final String? textDelta;
+  final Map<String, dynamic>? usage;
+  final bool done;
+}
+
+class LocalSubscriptionException implements Exception {
+  const LocalSubscriptionException(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// 将 OpenAI 格式 messages 列表拼装为 agy 非交互文本提示词（与后端 gemini_plan.build_prompt 对齐）
+String buildLocalAgyPrompt(List<Map<String, String>> messages) {
+  final systemParts = <String>[];
+  final conversation = <String>[];
+  var trailingPrefill = '';
+
+  for (var i = 0; i < messages.length; i++) {
+    final msg = messages[i];
+    final role = (msg['role'] ?? '').trim();
+    final content = (msg['content'] ?? '').trim();
+    if (content.isEmpty) continue;
+    if (role == 'system' || role == 'developer') {
+      systemParts.add(content);
+    } else if (role == 'user') {
+      conversation.add('User: $content');
+    } else if (role == 'assistant') {
+      if (i == messages.length - 1) {
+        trailingPrefill = content;
+      } else {
+        conversation.add('Assistant: $content');
+      }
+    }
+  }
+
+  final sections = <String>[];
+  if (systemParts.isNotEmpty) {
+    sections.add('[System Instructions]\n${systemParts.join('\n\n')}');
+  }
+  if (conversation.isNotEmpty) {
+    sections.add('[Chat History]\n${conversation.join('\n\n')}');
+  }
+  if (trailingPrefill.isNotEmpty) {
+    sections.add('[Continue from the following assistant start]\nAssistant: $trailingPrefill');
+  } else {
+    sections.add('Assistant:');
+  }
+  return sections.join('\n\n');
+}
+
+/// 解析 `agy models` 标准输出（格式：`<model-id>\t<display-name>`）
+List<LocalSubscriptionModel> parseAgyModelsOutput(String stdout) {
+  final result = <LocalSubscriptionModel>[];
+  for (final raw in stdout.split(RegExp(r'\r?\n'))) {
+    final line = raw.trim();
+    if (line.isEmpty || line.startsWith('Fetching')) continue;
+    final tabIdx = line.indexOf('\t');
+    final id = (tabIdx >= 0 ? line.substring(0, tabIdx) : line).trim();
+    if (id.isEmpty) continue;
+    final name = tabIdx >= 0 ? line.substring(tabIdx + 1).trim() : id;
+    result.add(LocalSubscriptionModel(
+      id: id,
+      name: name.isNotEmpty ? name : id,
+      effort: _effortFromModelId(id),
+    ));
+  }
+  return result;
+}
+
+String _effortFromModelId(String id) {
+  final lower = id.toLowerCase();
+  for (final level in const ['xhigh', 'high', 'medium', 'low']) {
+    if (lower.endsWith('-$level') || lower.endsWith(level)) return level;
+  }
+  return 'auto';
+}
+
+/// 归一化 `agy usage --output-format json` 输出供额度胶囊展示
+Map<String, dynamic> normalizeAgyUsageJson(dynamic raw) {
+  if (raw is! Map) {
+    return const {'error': '额度数据异常'};
+  }
+  final cmd = raw['command'];
+  final data = cmd is Map ? cmd['data'] : null;
+  final groups = data is Map ? data['groups'] : null;
+  double? fiveH;
+  double? weekly;
+  final bucketsOut = <Map<String, dynamic>>[];
+
+  if (groups is List) {
+    for (final g in groups) {
+      if (g is! Map) continue;
+      final buckets = g['buckets'];
+      if (buckets is! List) continue;
+      for (final b in buckets) {
+        if (b is! Map) continue;
+        final window = (b['window'] ?? '').toString().toLowerCase();
+        final frac = _parseFraction(b['remaining_fraction']);
+        bucketsOut.add({
+          'id': b['id'],
+          'name': b['name'],
+          'window': window,
+          'remaining_fraction': b['remaining_fraction'],
+        });
+        if (window == '5h' && fiveH == null) {
+          fiveH = frac;
+        } else if (window == 'weekly' && weekly == null) {
+          weekly = frac;
+        }
+      }
+    }
+  }
+
+  return {
+    'remaining_5h_fraction': fiveH,
+    'remaining_weekly_fraction': weekly,
+    'buckets': bucketsOut,
+  };
+}
+
+double? _parseFraction(dynamic val) {
+  if (val == null) return null;
+  final f = double.tryParse(val.toString());
+  if (f == null) return null;
+  if (f >= 0.0 && f <= 1.0) return f;
+  if (f > 1.0 && f <= 100.0) return f / 100.0;
+  return null;
+}
+
+final RegExp _completeStatusBlockRe =
+    RegExp(r'<status\b[^>]*>[\s\S]*?</status>', caseSensitive: false);
+final RegExp _partialStatusTailRe =
+    RegExp(r'<status\b[\s\S]*$', caseSensitive: false);
+
+/// 流式预览阶段剥离已闭合或尾部尚未闭合的 `<status>` JSON，避免原始状态码闪烁进正文
+String stripPartialLocalStatusForDisplay(String raw) {
+  if (!raw.contains('<')) return raw;
+  var out = raw.replaceAll(_completeStatusBlockRe, '');
+  out = out.replaceAll(_partialStatusTailRe, '');
+  return out.trimRight();
+}

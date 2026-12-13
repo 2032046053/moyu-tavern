@@ -14,7 +14,12 @@ from sqlalchemy.exc import IntegrityError
 from ..core.config import get_settings
 from ..core.database import SessionLocal, get_db
 from ..core.security import decode_access_token, get_current_user
-from ..engine.macro_and_status import expand_macros, extract_card_regex_scripts, extract_clean_reply_and_status
+from ..engine.macro_and_status import (
+    apply_regex_scripts,
+    expand_macros,
+    extract_card_regex_scripts,
+    extract_clean_reply_and_status,
+)
 from ..engine.model_context import (
     estimate_messages_tokens,
     infer_model_context_tokens,
@@ -47,6 +52,25 @@ router = APIRouter(prefix="/api", tags=["chat"])
 class SendMessageRequest(BaseModel):
     content: str
     voiceDurationSec: Optional[int] = None
+
+
+class PrepareLocalMessageRequest(BaseModel):
+    content: str
+    voiceDurationSec: Optional[int] = None
+    localModel: str = ""
+    localContextLimit: Optional[int] = None
+
+
+class PrepareLocalRegenerateRequest(BaseModel):
+    localModel: str = ""
+    localContextLimit: Optional[int] = None
+
+
+class CommitLocalReplyRequest(BaseModel):
+    branchIndex: int = 0
+    rawContent: str = ""
+    status: str = "done"  # done | aborted | error
+    usage: Optional[Dict[str, Any]] = None
 
 
 class EditMessageRequest(BaseModel):
@@ -1262,6 +1286,327 @@ async def regenerate_last_reply(
     )
 
     return response
+
+
+def _resolve_local_subscription_budget(
+    session: ChatSession,
+    *,
+    local_model: str = "",
+    local_context_limit: Optional[int] = None,
+) -> Dict[str, Any]:
+    clean_model = (local_model or "").strip() or "local-subscription"
+    if local_context_limit and local_context_limit >= 4096:
+        model_limit = min(2097152, int(local_context_limit))
+    else:
+        model_limit = infer_model_context_tokens(clean_model)
+    saved_limit = int(session.context_limit_tokens or 0)
+    auto_mode = saved_limit <= 0
+    effective_limit = model_limit if auto_mode else max(4096, min(2097152, saved_limit))
+    return {
+        "activeModel": clean_model,
+        "modelContextLimit": model_limit,
+        "contextLimitTokens": effective_limit,
+        "autoContextLimit": auto_mode,
+        "maxContextChars": max(8000, int(effective_limit * 2.0)),
+        "officialModel": None,
+        "channelMode": "local_subscription",
+    }
+
+
+@router.post("/chats/{chat_id}/messages/prepare")
+async def prepare_local_chat_message(
+    chat_id: str,
+    req: PrepareLocalMessageRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """混合本机订阅模式第 1 步：在云端会话落库用户消息与占位回复，并按完整角色卡/世界书/预设组装 promptMessages（不扣钱包）。"""
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    character = db.get(Character, session.character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="角色不存在")
+
+    clean_content = req.content.strip()
+    if not clean_content:
+        raise HTTPException(status_code=400, detail="消息内容不能为空")
+
+    max_seq = (
+        db.scalar(
+            select(func.max(ChatMessageEntity.seq)).where(
+                ChatMessageEntity.chat_id == chat_id
+            )
+        )
+        or 0
+    )
+
+    user_msg = ChatMessageEntity(
+        chat_id=chat_id,
+        seq=max_seq + 1,
+        role="user",
+        branches_json=json.dumps([clean_content], ensure_ascii=False),
+        active_branch_index=0,
+        status="done",
+        voice_duration_sec=req.voiceDurationSec,
+    )
+    ai_msg = ChatMessageEntity(
+        chat_id=chat_id,
+        seq=max_seq + 2,
+        role="assistant",
+        branches_json=json.dumps([""], ensure_ascii=False),
+        active_branch_index=0,
+        status="generating",
+    )
+    db.add_all([user_msg, ai_msg])
+    db.flush()
+    db.refresh(user_msg)
+    db.refresh(ai_msg)
+
+    all_msgs = db.scalars(
+        select(ChatMessageEntity)
+        .where(
+            ChatMessageEntity.chat_id == chat_id,
+            ChatMessageEntity.seq <= user_msg.seq,
+        )
+        .order_by(ChatMessageEntity.seq.asc())
+    ).all()
+
+    history_pairs: List[Dict[str, str]] = []
+    for m in all_msgs:
+        ser = _serialize_message(m)
+        branches = ser["branches"]
+        history_pairs.append({"role": m.role, "content": branches[ser["activeBranchIndex"]]})
+
+    candidate_lore = _collect_candidate_lore_entries(
+        db=db,
+        session=session,
+        character=character,
+    )
+    current_aff = _latest_affinity(all_msgs, character.initial_affinity)
+    budget = _resolve_local_subscription_budget(
+        session,
+        local_model=req.localModel,
+        local_context_limit=req.localContextLimit,
+    )
+    _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
+    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
+    opts, archived_count, summary = _archive(db, session, history_pairs, False)
+    prompt_messages = _bounded_messages(
+        budget,
+        preset_dict,
+        **_macro_times(all_msgs),
+        char_name=character.name,
+        char_title=character.title,
+        system_persona=character.system_persona,
+        persona_depth=persona_depth,
+        user_name=player_name,
+        user_persona=player_description,
+        enable_status_bar=character.enable_status_bar,
+        initial_location=character.initial_location,
+        current_affinity=current_aff,
+        candidate_lore_entries=candidate_lore,
+        history=history_pairs[archived_count:],
+        archived_history=history_pairs[:archived_count],
+        keep_status=opts.keepStatus,
+        regex_rules=opts.regexRules,
+        memory_note=session.memory_note,
+        archived_summary=summary,
+        raw_card_json=character.raw_card_json,
+        max_context_chars=budget["maxContextChars"],
+    )
+    used_tokens = estimate_messages_tokens(prompt_messages)
+    db.commit()
+
+    return {
+        "userMessage": _serialize_message(user_msg),
+        "assistantMessage": _serialize_message(ai_msg),
+        "branchIndex": 0,
+        "promptMessages": prompt_messages,
+        "contextTokensUsed": used_tokens,
+        "contextLimitTokens": budget["contextLimitTokens"],
+    }
+
+
+@router.post("/chats/{chat_id}/regenerate/prepare")
+async def prepare_local_regenerate(
+    chat_id: str,
+    req: PrepareLocalRegenerateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """混合本机订阅模式重生成第 1 步：追加新分支并返回完整组装好的 promptMessages（不扣钱包）。"""
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    character = db.get(Character, session.character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="角色不存在")
+
+    all_msgs = db.scalars(
+        select(ChatMessageEntity)
+        .where(ChatMessageEntity.chat_id == chat_id)
+        .order_by(ChatMessageEntity.seq.asc())
+    ).all()
+    if not all_msgs or all_msgs[-1].role != "assistant":
+        raise HTTPException(status_code=400, detail="最后一条消息不是角色回复，无法重生成")
+
+    target_msg = all_msgs[-1]
+    ser_target = _serialize_message(target_msg)
+    new_branches = ser_target["branches"] + [""]
+    new_branch_idx = len(new_branches) - 1
+
+    prior_msgs = all_msgs[:-1]
+    history_pairs = []
+    for m in prior_msgs:
+        ser = _serialize_message(m)
+        history_pairs.append(
+            {"role": m.role, "content": ser["branches"][ser["activeBranchIndex"]]}
+        )
+
+    candidate_lore = _collect_candidate_lore_entries(
+        db=db,
+        session=session,
+        character=character,
+    )
+    current_aff = _latest_affinity(prior_msgs, character.initial_affinity)
+    budget = _resolve_local_subscription_budget(
+        session,
+        local_model=req.localModel,
+        local_context_limit=req.localContextLimit,
+    )
+    _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
+    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
+    opts, archived_count, summary = _archive(db, session, history_pairs, False)
+    prompt_messages = _bounded_messages(
+        budget,
+        preset_dict,
+        **_macro_times(prior_msgs),
+        char_name=character.name,
+        char_title=character.title,
+        system_persona=character.system_persona,
+        persona_depth=persona_depth,
+        user_name=player_name,
+        user_persona=player_description,
+        enable_status_bar=character.enable_status_bar,
+        initial_location=character.initial_location,
+        current_affinity=current_aff,
+        candidate_lore_entries=candidate_lore,
+        history=history_pairs[archived_count:],
+        archived_history=history_pairs[:archived_count],
+        keep_status=opts.keepStatus,
+        regex_rules=opts.regexRules,
+        memory_note=session.memory_note,
+        archived_summary=summary,
+        raw_card_json=character.raw_card_json,
+        max_context_chars=budget["maxContextChars"],
+    )
+    used_tokens = estimate_messages_tokens(prompt_messages)
+
+    target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
+    target_msg.active_branch_index = new_branch_idx
+    target_msg.status = "generating"
+    db.commit()
+    db.refresh(target_msg)
+
+    return {
+        "assistantMessage": _serialize_message(target_msg),
+        "branchIndex": new_branch_idx,
+        "promptMessages": prompt_messages,
+        "contextTokensUsed": used_tokens,
+        "contextLimitTokens": budget["contextLimitTokens"],
+    }
+
+
+@router.post("/chats/{chat_id}/messages/{message_id}/commit-local")
+def commit_local_chat_reply(
+    chat_id: str,
+    message_id: str,
+    req: CommitLocalReplyRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """混合本机订阅模式第 2 步：解析状态栏与显示正则，持久化本机订阅生成的最终回复至云端账号。"""
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    character = db.get(Character, session.character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="角色不存在")
+    msg = db.get(ChatMessageEntity, message_id)
+    if not msg or msg.chat_id != chat_id or msg.role != "assistant":
+        raise HTTPException(status_code=404, detail="回复消息不存在")
+
+    prior_msgs = db.scalars(
+        select(ChatMessageEntity)
+        .where(
+            ChatMessageEntity.chat_id == chat_id,
+            ChatMessageEntity.seq < msg.seq,
+        )
+        .order_by(ChatMessageEntity.seq.asc())
+    ).all()
+    fallback_aff = _latest_affinity(prior_msgs, character.initial_affinity)
+    _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
+    player_name, _, _ = _player_identity(db, current_user, session)
+    sampling = preset_dict.get("sampling") if isinstance(preset_dict, dict) else None
+    regex_scripts = [
+        *((sampling or {}).get("regex_scripts") or ()),
+        *(extract_card_regex_scripts(character.raw_card_json) or ()),
+    ]
+
+    req_status = (req.status or "done").strip().lower()
+    if req_status not in ("done", "aborted", "error"):
+        req_status = "done"
+
+    parsed_status: Optional[Dict[str, Any]] = None
+    raw_content = req.rawContent or ""
+    if req_status == "done" and raw_content.strip():
+        clean_prose, parsed_status = extract_clean_reply_and_status(
+            raw_content,
+            default_location=character.initial_location,
+            fallback_affinity=fallback_aff,
+        )
+        if not character.enable_status_bar:
+            parsed_status = None
+        if regex_scripts:
+            cleaned = apply_regex_scripts(
+                clean_prose,
+                regex_scripts,
+                char_name=character.name,
+                user_name=player_name,
+            )
+            clean_prose = cleaned or clean_prose
+    elif req_status == "aborted":
+        clean_prose = raw_content.strip() or "（已中断生成）"
+    else:
+        clean_prose = raw_content.strip() or "*生成异常*"
+
+    try:
+        branches = json.loads(msg.branches_json or "[]")
+        if not isinstance(branches, list):
+            branches = []
+    except Exception:
+        branches = []
+    b_idx = max(0, int(req.branchIndex))
+    while len(branches) <= b_idx:
+        branches.append("")
+    branches[b_idx] = clean_prose
+    msg.branches_json = json.dumps(branches, ensure_ascii=False)
+    msg.active_branch_index = b_idx
+    msg.status = req_status
+    if parsed_status is not None:
+        msg.status_json = json.dumps(parsed_status, ensure_ascii=False)
+    session.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(msg)
+
+    return {
+        "message": _serialize_message(msg),
+        "content": clean_prose,
+        "statusData": parsed_status,
+    }
 
 
 @router.patch("/messages/{message_id}")

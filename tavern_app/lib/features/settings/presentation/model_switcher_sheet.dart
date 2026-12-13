@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/network/tavern_api_client.dart';
+import '../../../core/platform/local_subscription_service.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../chat/presentation/chat_controller.dart';
+import 'local_subscription_dialog.dart';
 
 /// 通用「搜索与切换大模型」底部弹窗（可用于全局设置页与对话页面）
 Future<String?> showModelSwitcherSheet(
@@ -162,6 +164,9 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
         setState(() => _error = err);
         return;
       }
+      if (localSubscriptionManager.state.isActive) {
+        localSubscriptionManager.disconnect();
+      }
       if (widget.characterId != null && widget.characterId!.isNotEmpty) {
         await ref
             .read(chatSessionProvider(widget.characterId!).notifier)
@@ -246,6 +251,9 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
           setState(() => _error = err);
           return;
         }
+        if (localSubscriptionManager.state.isActive) {
+          localSubscriptionManager.disconnect();
+        }
         if (widget.characterId != null && widget.characterId!.isNotEmpty) {
           await ref
               .read(chatSessionProvider(widget.characterId!).notifier)
@@ -286,6 +294,9 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
         if (err != null) {
           setState(() => _error = err);
           return;
+        }
+        if (localSubscriptionManager.state.isActive) {
+          localSubscriptionManager.disconnect();
         }
         if (widget.characterId != null && widget.characterId!.isNotEmpty) {
           await ref
@@ -328,6 +339,9 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
         if (err != null) {
           setState(() => _error = err);
           return;
+        }
+        if (localSubscriptionManager.state.isActive) {
+          localSubscriptionManager.disconnect();
         }
         if (widget.characterId != null && widget.characterId!.isNotEmpty) {
           await ref
@@ -501,6 +515,170 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                       ),
                     ],
                   ),
+                ),
+              if (widget.saveImmediately && supportsLocalSubscription)
+                ValueListenableBuilder<LocalSubscriptionState>(
+                  valueListenable: localSubscriptionManager.stateNotifier,
+                  builder: (context, subState, _) {
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+                        decoration: BoxDecoration(
+                          color: tokens.accent.withOpacityCompat(
+                            subState.isActive ? 0.14 : 0.07,
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: tokens.accent.withOpacityCompat(
+                              subState.isActive ? 0.42 : 0.22,
+                            ),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  subState.isChatGpt
+                                      ? Icons.computer_rounded
+                                      : Icons.auto_awesome_rounded,
+                                  size: 15,
+                                  color: tokens.accent,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    subState.isActive
+                                        ? '本机直连已启用：${subState.kind.shortBadge} · ${subState.activeModelName}'
+                                        : '本机订阅通道（原客户端直连，不扣钱包）',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.2,
+                                      fontWeight: FontWeight.w700,
+                                      color: tokens.primaryText,
+                                    ),
+                                  ),
+                                ),
+                                if (subState.isActive)
+                                  TextButton(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      foregroundColor: Colors.redAccent,
+                                    ),
+                                    onPressed: () {
+                                      localSubscriptionManager.disconnect();
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        const SnackBar(
+                                          content: Text('已断开本机订阅，切回云端/API 模型'),
+                                          duration: Duration(seconds: 2),
+                                        ),
+                                      );
+                                    },
+                                    child: const Text(
+                                      '断开',
+                                      style: TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            if (subState.isActive && subState.models.isNotEmpty)
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: subState.models.take(8).map((m) {
+                                  final selected =
+                                      m.id == subState.activeModelId;
+                                  return ChoiceChip(
+                                    visualDensity: VisualDensity.compact,
+                                    selected: selected,
+                                    label: Text(
+                                      m.name,
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                    onSelected: (_) {
+                                      localSubscriptionManager.selectModel(m);
+                                      Navigator.of(context).pop(m.id);
+                                    },
+                                  );
+                                }).toList(),
+                              )
+                            else
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  ActionChip(
+                                    visualDensity: VisualDensity.compact,
+                                    avatar: const Icon(
+                                      Icons.auto_awesome_rounded,
+                                      size: 14,
+                                    ),
+                                    label: const Text(
+                                      '接入 Gemini 订阅',
+                                      style: TextStyle(fontSize: 11.8),
+                                    ),
+                                    onPressed: () async {
+                                      final ok =
+                                          await showLocalSubscriptionDialog(
+                                        context,
+                                        kind: LocalSubscriptionKind.gemini,
+                                      );
+                                      if (ok &&
+                                          context.mounted &&
+                                          localSubscriptionManager
+                                              .state.isActive) {
+                                        Navigator.of(context).pop(
+                                          localSubscriptionManager
+                                              .state.activeModelId,
+                                        );
+                                      }
+                                    },
+                                  ),
+                                  ActionChip(
+                                    visualDensity: VisualDensity.compact,
+                                    avatar: const Icon(
+                                      Icons.computer_rounded,
+                                      size: 14,
+                                    ),
+                                    label: const Text(
+                                      '接入 ChatGPT 订阅',
+                                      style: TextStyle(fontSize: 11.8),
+                                    ),
+                                    onPressed: () async {
+                                      final ok =
+                                          await showLocalSubscriptionDialog(
+                                        context,
+                                        kind: LocalSubscriptionKind.chatgpt,
+                                      );
+                                      if (ok &&
+                                          context.mounted &&
+                                          localSubscriptionManager
+                                              .state.isActive) {
+                                        Navigator.of(context).pop(
+                                          localSubscriptionManager
+                                              .state.activeModelId,
+                                        );
+                                      }
+                                    },
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 ),
               if (widget.saveImmediately)
                 Padding(

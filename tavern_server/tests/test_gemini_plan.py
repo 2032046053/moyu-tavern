@@ -181,3 +181,100 @@ def test_local_gemini_imports_cleanly():
     import local_gemini
 
     assert callable(local_gemini.main)
+
+
+@pytest.mark.asyncio
+async def test_hybrid_prepare_commit_and_regenerate_preserve_cloud_session_no_wallet():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.api.chat_routes import (
+        CommitLocalReplyRequest,
+        PrepareLocalMessageRequest,
+        PrepareLocalRegenerateRequest,
+        commit_local_chat_reply,
+        prepare_local_chat_message,
+        prepare_local_regenerate,
+    )
+    from app.core.database import Base
+    from app.models.entities import Character, ChatMessageEntity, ChatSession, User
+    from app.services.seed_data import seed_defaults_if_empty
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        seed_defaults_if_empty(db)
+        user = User(
+            id="u_hybrid",
+            email="hybrid@example.com",
+            nickname="原客户端旅人",
+            password_hash="x",
+            llm_channel_mode="official",
+            wallet_balance=0.0,
+        )
+        char = db.get(Character, "char_seraphina")
+        assert char is not None
+        sess = ChatSession(
+            id="chat_hybrid",
+            user_id=user.id,
+            character_id=char.id,
+            preset_id="preset_default",
+        )
+        db.add_all([user, sess])
+        db.commit()
+
+        # 1. prepare：即便余额 0 且选择官方通道，混合本机订阅也绝不报 402，直接组装完整 promptMessages
+        prep = await prepare_local_chat_message(
+            "chat_hybrid",
+            PrepareLocalMessageRequest(
+                content="今晚的星象如何？",
+                localModel="gemini-4-neon-high",
+                localContextLimit=1000000,
+            ),
+            current_user=user,
+            db=db,
+        )
+        assert prep["branchIndex"] == 0
+        assert prep["contextLimitTokens"] == 1000000
+        assert len(prep["promptMessages"]) >= 2
+        assert any("今晚的星象如何" in m["content"] for m in prep["promptMessages"])
+        ai_id = prep["assistantMessage"]["id"]
+
+        # 2. commit-local：解析 <status> 并回写到云端会话消息
+        committed = commit_local_chat_reply(
+            "chat_hybrid",
+            ai_id,
+            CommitLocalReplyRequest(
+                branchIndex=0,
+                rawContent=(
+                    '她抬眸望向夜空。「星轨今夜格外清澈。」\n'
+                    '<status>{"timeText":"23:10 晴","location":"观测塔顶","mood":"欣喜","affinity":68,"innerThought":"他果然来了。"}</status>'
+                ),
+                status="done",
+            ),
+            current_user=user,
+            db=db,
+        )
+        assert committed["content"] == "她抬眸望向夜空。「星轨今夜格外清澈。」"
+        assert committed["statusData"] is not None
+        assert committed["statusData"]["affinity"] == 68
+        assert committed["statusData"]["innerThought"] == "他果然来了。"
+
+        stored = db.get(ChatMessageEntity, ai_id)
+        assert stored is not None
+        assert stored.status == "done"
+        assert user.wallet_balance == 0.0
+
+        # 3. regenerate/prepare：追加新分支并返回完整历史 promptMessages
+        regen = await prepare_local_regenerate(
+            "chat_hybrid",
+            PrepareLocalRegenerateRequest(
+                localModel="gemini-4-neon-high",
+                localContextLimit=1000000,
+            ),
+            current_user=user,
+            db=db,
+        )
+        assert regen["branchIndex"] == 1
+        assert len(regen["assistantMessage"]["branches"]) == 2
+        assert any("今晚的星象如何" in m["content"] for m in regen["promptMessages"])
+

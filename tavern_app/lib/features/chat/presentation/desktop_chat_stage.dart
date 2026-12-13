@@ -8,6 +8,7 @@ import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/platform/desktop_window_helper.dart';
 import '../../../core/platform/desktop_workspace_prefs.dart';
+import '../../../core/platform/local_subscription_service.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/desktop_cinema_fx.dart';
 import '../../../shared/widgets/desktop_studio_fx.dart';
@@ -2486,18 +2487,27 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                         ),
                         const SizedBox(width: 3),
                         Flexible(
-                          child: Text(
-                            session.lastBilling.isEmpty
-                                ? session.activeModelName
-                                : session.lastBilling.split('\n').first,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.4,
-                              height: 1.0,
-                              fontWeight: FontWeight.w600,
-                              color: tokens.primaryText,
-                            ),
+                          child: ValueListenableBuilder<LocalSubscriptionState>(
+                            valueListenable:
+                                localSubscriptionManager.stateNotifier,
+                            builder: (context, subState, _) {
+                              final label = subState.isActive
+                                  ? subState.activeModelId
+                                  : (session.lastBilling.isEmpty
+                                      ? session.activeModelName
+                                      : session.lastBilling.split('\n').first);
+                              return Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.4,
+                                  height: 1.0,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.primaryText,
+                                ),
+                              );
+                            },
                           ),
                         ),
                         const SizedBox(width: 1),

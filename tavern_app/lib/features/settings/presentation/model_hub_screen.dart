@@ -3,10 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
-import '../../../core/platform/desktop_window_helper.dart' show closeDesktopWindow;
-import '../../../core/platform/plan_stub.dart' if (dart.library.io) '../../../core/platform/plan_window.dart';
+import '../../../core/platform/local_subscription_service.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
+import 'local_subscription_dialog.dart';
 
 /// 模型与语音接口中心（独立抽屉页面）
 /// - 将「云端对话大模型密钥接口」与「角色情感配音大模型接口」统一收纳为专属工作台
@@ -2590,88 +2590,90 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           tabBar,
-          if (supportsPlan && _activeTab == 0)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.computer_outlined),
-              title: const Text('ChatGPT 订阅'),
-              subtitle: Text(TavernApiClient.instance.planModel == null
-                  ? '使用 ChatGPT 登录本机酒馆'
-                  : '本机已连接  ${TavernApiClient.instance.planModel}'),
-              trailing: Icon(TavernApiClient.instance.planModel == null
-                  ? Icons.open_in_new : Icons.link_off),
-              onTap: () async {
-                final local = TavernApiClient.instance.planModel != null;
-                final accepted = await showDialog<bool>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: Text(local ? '断开本次连接？' : '打开本机酒馆？'),
-                    content: Text(local
-                        ? '本机窗口将关闭，聊天记录保留在这台电脑上。'
-                        : '本机记录与云端分开保存。角色设定、聊天和已开启的摘要会发送给 OpenAI 并消耗套餐额度。请在 ChatGPT 中检查额外点数设置。'),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-                      FilledButton(onPressed: () => Navigator.pop(ctx, true),
-                          child: Text(local ? '断开并关闭' : '使用 ChatGPT 登录')),
-                    ],
-                  ),
+          if (supportsLocalSubscription && _activeTab == 0)
+            ValueListenableBuilder<LocalSubscriptionState>(
+              valueListenable: localSubscriptionManager.stateNotifier,
+              builder: (context, subState, _) {
+                final chatGptActive = subState.isChatGpt;
+                final geminiActive = subState.isGemini;
+                return Column(
+                  children: [
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        Icons.computer_outlined,
+                        color: chatGptActive ? tokens.accent : null,
+                      ),
+                      title: const Text('ChatGPT 订阅（原客户端直连）'),
+                      subtitle: Text(
+                        chatGptActive
+                            ? '当前已接入：${subState.activeModelName}（点击切换模型或断开）'
+                            : '在当前客户端直接接入 ChatGPT 订阅，保留全部角色与聊天记录',
+                      ),
+                      trailing: Icon(
+                        chatGptActive
+                            ? Icons.check_circle_rounded
+                            : Icons.chevron_right_rounded,
+                        color: chatGptActive ? tokens.accent : null,
+                      ),
+                      onTap: () async {
+                        final changed = await showLocalSubscriptionDialog(
+                          context,
+                          kind: LocalSubscriptionKind.chatgpt,
+                        );
+                        if (changed && context.mounted) {
+                          final now = localSubscriptionManager.state;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                now.isChatGpt
+                                    ? '已接入本机 ChatGPT 订阅：${now.activeModelName}（继续使用当前客户端）'
+                                    : '已断开本机 ChatGPT 订阅，切回原有云端/API 模型',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        Icons.auto_awesome_outlined,
+                        color: geminiActive ? tokens.accent : null,
+                      ),
+                      title: const Text('Gemini 订阅（原客户端直连）'),
+                      subtitle: Text(
+                        geminiActive
+                            ? '当前已接入：${subState.activeModelName}（点击切换模型或断开）'
+                            : '通过本机反重力 CLI（agy）直接接入，继续使用当前账号与全部角色卡',
+                      ),
+                      trailing: Icon(
+                        geminiActive
+                            ? Icons.check_circle_rounded
+                            : Icons.chevron_right_rounded,
+                        color: geminiActive ? tokens.accent : null,
+                      ),
+                      onTap: () async {
+                        final changed = await showLocalSubscriptionDialog(
+                          context,
+                          kind: LocalSubscriptionKind.gemini,
+                        );
+                        if (changed && context.mounted) {
+                          final now = localSubscriptionManager.state;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                now.isGemini
+                                    ? '已接入本机 Gemini 订阅：${now.activeModelName}（继续使用当前客户端）'
+                                    : '已断开本机 Gemini 订阅，切回原有云端/API 模型',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  ],
                 );
-                if (accepted != true || !context.mounted) return;
-                if (local) {
-                  await closeDesktopWindow();
-                  return;
-                }
-                try {
-                  await openPlanWindow();
-                } catch (_) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('无法打开本机窗口，请检查安装包是否完整')),
-                    );
-                  }
-                }
-              },
-            ),
-          if (supportsPlan && _activeTab == 0)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.auto_awesome_outlined),
-              title: const Text('Gemini 订阅'),
-              subtitle: Text(TavernApiClient.instance.geminiModel == null
-                  ? '使用反重力 CLI 登录本机酒馆（消耗 Gemini 订阅额度）'
-                  : '本机已连接  ' + TavernApiClient.instance.geminiModel!),
-              trailing: Icon(TavernApiClient.instance.geminiModel == null
-                  ? Icons.open_in_new : Icons.link_off),
-              onTap: () async {
-                final local = TavernApiClient.instance.geminiModel != null;
-                final accepted = await showDialog<bool>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: Text(local ? '断开本次连接？' : '打开 Gemini 订阅酒馆？'),
-                    content: Text(local
-                        ? '本机窗口将关闭，聊天记录保留在这台电脑上。'
-                        : '需要本机已安装并登录反重力 CLI（agy）。角色设定、聊天和已开启的摘要会发送给 Google Gemini 并消耗订阅额度。'),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-                      FilledButton(onPressed: () => Navigator.pop(ctx, true),
-                          child: Text(local ? '断开并关闭' : '使用 Gemini 登录')),
-                    ],
-                  ),
-                );
-                if (accepted != true || !context.mounted) return;
-                if (local) {
-                  await closeDesktopWindow();
-                  return;
-                }
-                try {
-                  await openPlanWindow(gemini: true);
-                } catch (_) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('无法打开本机窗口，请确认已安装并登录 agy')),
-                    );
-                  }
-                }
               },
             ),
           if (user == null || user.isGuest) ...[

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
+import '../../../core/platform/local_subscription_service.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/portrait_backdrop.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -286,20 +287,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   ),
                                   const SizedBox(width: 2),
                                   Flexible(
-                                    child: Text(
-                                      session.lastBilling.isEmpty
-                                          ? session.activeModelName
-                                          : session.lastBilling
-                                              .split('\n')
-                                              .first,
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 11.6,
-                                        fontWeight: FontWeight.w600,
-                                        color: tokens.primaryText,
-                                      ),
+                                    child: ValueListenableBuilder<
+                                        LocalSubscriptionState>(
+                                      valueListenable: localSubscriptionManager
+                                          .stateNotifier,
+                                      builder: (context, subState, _) {
+                                        final label = subState.isActive
+                                            ? subState.activeModelId
+                                            : (session.lastBilling.isEmpty
+                                                ? session.activeModelName
+                                                : session.lastBilling
+                                                    .split('\n')
+                                                    .first);
+                                        return Text(
+                                          label,
+                                          maxLines: 1,
+                                          softWrap: false,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11.6,
+                                            fontWeight: FontWeight.w600,
+                                            color: tokens.primaryText,
+                                          ),
+                                        );
+                                      },
                                     ),
                                   ),
                                   Icon(

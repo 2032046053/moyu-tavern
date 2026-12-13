@@ -60,6 +60,84 @@ def serve(access, models):
         server.run(sockets=[listener])
 
 
+def serve_bridge(access, models):
+    """无窗口本机推理桥接模式：仅在 127.0.0.1 暴露单端点流式转发，供主客户端无缝接入。"""
+    from fastapi import FastAPI, Header, HTTPException
+    from fastapi.responses import StreamingResponse
+    from pydantic import BaseModel
+    import uvicorn
+    from app.services.chatgpt_plan import LocalPlan, stream as stream_chatgpt
+
+    if not models:
+        emit(error="当前套餐没有可用模型")
+        return
+
+    catalog = [
+        {"slug": m["slug"], "name": m.get("display_name") or m["slug"]}
+        for m in models
+    ]
+    emit(models=catalog)
+    ticket = secrets.token_urlsafe(32)
+    bridge_app = FastAPI()
+
+    class BridgeStreamRequest(BaseModel):
+        model: str
+        messages: list
+
+    @bridge_app.post("/api/bridge/stream")
+    async def bridge_stream(
+        req: BridgeStreamRequest,
+        authorization: str = Header(default=""),
+    ):
+        token = authorization[7:] if authorization.startswith("Bearer ") else ""
+        if not token or not secrets.compare_digest(token, ticket):
+            raise HTTPException(status_code=401, detail="无效桥接令牌")
+
+        async def event_gen():
+            usage = {}
+            inner = stream_chatgpt(
+                LocalPlan("bridge", req.model.strip() or catalog[0]["slug"], access),
+                req.messages,
+                usage,
+                None,
+            )
+            try:
+                async for delta in inner:
+                    yield f"event: chunk\ndata: {json.dumps({'delta': delta}, ensure_ascii=False)}\n\n"
+                yield f"event: done\ndata: {json.dumps({'usage': usage}, ensure_ascii=False)}\n\n"
+            except Exception as exc:
+                yield f"event: error\ndata: {json.dumps({'message': str(exc)}, ensure_ascii=False)}\n\n"
+            finally:
+                await inner.aclose()
+
+        return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+    class BridgeServer(uvicorn.Server):
+        async def startup(self, sockets=None):
+            await super().startup(sockets=sockets)
+            if self.started:
+                emit(port=listener.getsockname()[1], ticket=ticket, bridge=True)
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        server = BridgeServer(uvicorn.Config(
+            bridge_app,
+            log_level="error",
+            access_log=False,
+            loop="asyncio",
+            http="h11",
+            ws="none",
+            proxy_headers=False,
+        ))
+
+        def watch_window():
+            sys.stdin.readline()
+            server.should_exit = True
+
+        threading.Thread(target=watch_window, daemon=True).start()
+        server.run(sockets=[listener])
+
+
 def main():
     home = Path(os.environ["LOCALAPPDATA"]) / "MoyuTavern" / "ChatGPT"
     home.mkdir(parents=True, exist_ok=True)
@@ -67,6 +145,15 @@ def main():
     os.environ.update(DATABASE_URL="sqlite:///./data/local.db", JWT_SECRET=secrets.token_urlsafe(48),
                       UPLOAD_DIR="./data/uploads", LLM_API_KEY="", CORS_ORIGINS="http://127.0.0.1")
     from local_chatgpt import authorize, available_models
+
+    args = set(sys.argv[1:])
+    if "--bridge" in args:
+        if "--self-test" in args:
+            serve_bridge("offline", [{"slug": "offline", "display_name": "offline"}])
+            return
+        access = authorize("windows-local")
+        serve_bridge(access, available_models(access))
+        return
 
     if sys.argv[1:] == ["--self-test"]:
         serve("offline", [{"slug": "offline"}])

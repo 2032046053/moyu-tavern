@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/tavern_api_client.dart';
+import '../../../core/platform/local_subscription_service.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
@@ -320,6 +321,11 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   int _pendingStreamBranchIndex = 0;
   DateTime _lastStreamFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _variantCounter = 0;
+  bool _isLocalStreaming = false;
+  String? _localStreamChatId;
+  String? _localStreamMessageId;
+  int _localStreamBranchIndex = 0;
+  String _localRawBuffer = '';
 
   static const int _initialHistoryPageSize = 60;
   static const int _olderHistoryPageSize = 50;
@@ -514,6 +520,32 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       branches: [text],
       createdAt: DateTime.now(),
     );
+    if (localSubscriptionManager.state.isActive) {
+      final aiMsg = ChatMessage(
+        id: 'ai_${DateTime.now().microsecondsSinceEpoch}',
+        role: MessageRole.assistant,
+        branches: const [''],
+        createdAt: DateTime.now(),
+        isStreaming: true,
+      );
+      final nextMsgs = [...state.messages, userMsg, aiMsg];
+      _generationToken++;
+      streamingPatchNotifier.value = null;
+      state = state.copyWith(
+        messages: nextMsgs,
+        isGenerating: true,
+        clearStreamError: true,
+      );
+      _startLocalSubscriptionStream(
+        chatId: null,
+        messageId: aiMsg.id,
+        branchIndex: 0,
+        promptMessages: _buildOfflineLocalPromptMessages(
+          nextMsgs.sublist(0, nextMsgs.length - 1),
+        ),
+      );
+      return;
+    }
     _appendMockReplyAfter(userMsg, text);
   }
 
@@ -560,9 +592,70 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     String? localVoicePath,
   }) async {
     final chatId = state.remoteChatId!;
+    final subState = localSubscriptionManager.state;
     _generationToken++;
     streamingPatchNotifier.value = null;
     state = state.copyWith(isGenerating: true, clearStreamError: true);
+
+    if (subState.isActive) {
+      try {
+        final res = await TavernApiClient.instance.postJson(
+          '/api/chats/$chatId/messages/prepare',
+          {
+            'content': content,
+            if (voiceDurationSec != null) 'voiceDurationSec': voiceDurationSec,
+            'localModel': subState.activeModelId,
+            if (subState.activeModel != null)
+              'localContextLimit': subState.activeModel!.inferredContextTokens,
+          },
+        );
+        var userMsg =
+            _parseServerMessage(res['userMessage'] as Map<String, dynamic>);
+        if (localVoicePath != null) {
+          userMsg = ChatMessage(
+            id: userMsg.id,
+            role: userMsg.role,
+            branches: userMsg.branches,
+            voiceDurationSec: voiceDurationSec,
+            voiceFilePath: localVoicePath,
+            createdAt: userMsg.createdAt,
+          );
+        }
+        final aiMsg = _parseServerMessage(
+          res['assistantMessage'] as Map<String, dynamic>,
+        );
+        final branchIndex = (res['branchIndex'] as num?)?.toInt() ?? 0;
+        final promptMessages = _parsePromptMessages(res['promptMessages']);
+
+        state = state.copyWith(
+          messages: [...state.messages, userMsg, aiMsg],
+          clearActiveTask: true,
+          contextTokensUsed:
+              (res['contextTokensUsed'] as num?)?.toInt() ??
+                  state.contextTokensUsed,
+          contextTokensLimit:
+              (res['contextLimitTokens'] as num?)?.toInt() ??
+                  state.contextTokensLimit,
+          isGenerating: true,
+          clearStreamError: true,
+        );
+
+        _startLocalSubscriptionStream(
+          chatId: chatId,
+          messageId: aiMsg.id,
+          branchIndex: branchIndex,
+          promptMessages: promptMessages,
+        );
+      } catch (e) {
+        state = state.copyWith(
+          isGenerating: false,
+          clearActiveTask: true,
+          streamError: '准备本机订阅上下文失败：$e',
+        );
+      }
+      return;
+    }
+
     try {
       final res = await TavernApiClient.instance.postChatRequest(
         '/api/chats/$chatId/messages',
@@ -612,6 +705,184 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         streamError: '发送请求失败，请检查网络连接后重试',
       );
     }
+  }
+
+  List<Map<String, String>> _parsePromptMessages(dynamic raw) {
+    if (raw is! List) return const [];
+    final out = <Map<String, String>>[];
+    for (final item in raw) {
+      if (item is Map) {
+        final role = (item['role'] ?? 'user').toString();
+        final content = (item['content'] ?? '').toString();
+        if (content.isNotEmpty) {
+          out.add({'role': role, 'content': content});
+        }
+      }
+    }
+    return out;
+  }
+
+  List<Map<String, String>> _buildOfflineLocalPromptMessages(
+    List<ChatMessage> history,
+  ) {
+    final msgs = <Map<String, String>>[
+      {
+        'role': 'system',
+        'content': '你正在进行沉浸式角色扮演，扮演角色「$characterName」，与旅人「$userName」互动。'
+            '动作与环境直接用自然段落正文书写，台词使用「直角引号」，内心独白可用括号呈现。',
+      },
+    ];
+    for (final m in history) {
+      final text = m.activeContent.trim();
+      if (text.isEmpty) continue;
+      msgs.add({
+        'role': m.role == MessageRole.user ? 'user' : 'assistant',
+        'content': text,
+      });
+    }
+    return msgs;
+  }
+
+  void _startLocalSubscriptionStream({
+    required String? chatId,
+    required String messageId,
+    required int branchIndex,
+    required List<Map<String, String>> promptMessages,
+  }) {
+    _streamSub?.cancel();
+    _cancelPendingStreamFlush();
+    final token = _generationToken;
+    _lastStreamFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
+    streamingPatchNotifier.value = null;
+    _isLocalStreaming = true;
+    _localStreamChatId = chatId;
+    _localStreamMessageId = messageId;
+    _localStreamBranchIndex = branchIndex;
+    _localRawBuffer = '';
+
+    Future<void> finishStream({
+      required String status,
+      Map<String, dynamic>? usageMap,
+      String? errorMessage,
+    }) async {
+      if (!mounted || token != _generationToken) return;
+      _isLocalStreaming = false;
+      final raw = _localRawBuffer;
+      var finalContent = stripPartialLocalStatusForDisplay(raw);
+      CharacterStatusData? statusObj;
+
+      if (status == 'error' && finalContent.isEmpty) {
+        finalContent = '*${errorMessage ?? '本机订阅生成失败'}*';
+      }
+
+      if (chatId != null && TavernApiClient.instance.hasToken) {
+        try {
+          final committed = await TavernApiClient.instance.postJson(
+            '/api/chats/$chatId/messages/$messageId/commit-local',
+            {
+              'branchIndex': branchIndex,
+              'rawContent': raw.isNotEmpty ? raw : finalContent,
+              'status': status,
+              if (usageMap != null) 'usage': usageMap,
+            },
+          );
+          if (!mounted || token != _generationToken) return;
+          final committedText = (committed['content'] ?? '').toString();
+          if (committedText.isNotEmpty) {
+            finalContent = committedText;
+          }
+          statusObj = _parseStatus(committed['statusData']);
+        } catch (_) {
+          // 云端回写瞬时失败时仍保留本机已生成内容，绝不丢失回复
+        }
+      }
+
+      if (!mounted || token != _generationToken) return;
+      final updated = _mergeBufferedStreamIntoMessages(
+        messageId: messageId,
+        branchIndex: branchIndex,
+        overrideContent: finalContent,
+        statusData: statusObj,
+        markNotStreaming: true,
+      );
+      _cancelPendingStreamFlush();
+      streamingPatchNotifier.value = null;
+
+      final receipt = (usageMap != null && usageMap.isNotEmpty)
+          ? BillingReceipt.fromMap({
+              ...usageMap,
+              'model': localSubscriptionManager.state.activeModelId,
+            })
+          : null;
+      final realTokens = receipt?.resolvedTotalTokens;
+      final estimatedTokens = state.contextTokensUsed +
+          (finalContent.length * 0.6).round().clamp(16, 4000);
+
+      state = state.copyWith(
+        lastBilling: receipt?.formatSummary() ?? state.lastBilling,
+        lastBillingReceipt: receipt ?? state.lastBillingReceipt,
+        messages: updated,
+        isGenerating: false,
+        clearActiveTask: true,
+        streamError: status == 'error' ? errorMessage : null,
+        clearStreamError: status != 'error',
+        contextTokensUsed:
+            (realTokens != null && realTokens > 0) ? realTokens : estimatedTokens,
+      );
+
+      if (localSubscriptionManager.state.isGemini) {
+        unawaited(localSubscriptionManager.refreshGeminiQuota());
+      }
+    }
+
+    var completed = false;
+    _streamSub = localSubscriptionManager
+        .streamCompletion(promptMessages)
+        .listen(
+      (event) {
+        if (!mounted || token != _generationToken) return;
+        if (event.done) {
+          completed = true;
+          unawaited(finishStream(status: 'done', usageMap: event.usage));
+          return;
+        }
+        final delta = event.textDelta ?? '';
+        if (delta.isEmpty) return;
+        _localRawBuffer += delta;
+        final visible = stripPartialLocalStatusForDisplay(_localRawBuffer);
+        _pendingStreamContent = visible;
+        _pendingStreamMessageId = messageId;
+        _pendingStreamBranchIndex = branchIndex;
+
+        final elapsed = DateTime.now().difference(_lastStreamFlushAt);
+        if (elapsed >= _streamUiThrottle) {
+          _applyPendingStreamFlush();
+        } else if (_streamFlushTimer == null) {
+          _streamFlushTimer = Timer(
+            _streamUiThrottle - elapsed,
+            () {
+              if (!mounted || token != _generationToken) return;
+              _applyPendingStreamFlush();
+            },
+          );
+        }
+      },
+      onError: (Object err) {
+        if (completed || !mounted || token != _generationToken) return;
+        completed = true;
+        unawaited(
+          finishStream(
+            status: 'error',
+            errorMessage: err.toString(),
+          ),
+        );
+      },
+      onDone: () {
+        if (completed || !mounted || token != _generationToken) return;
+        completed = true;
+        unawaited(finishStream(status: 'done'));
+      },
+    );
   }
 
   void _cancelPendingStreamFlush() {
@@ -832,9 +1103,50 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     if (last.role != MessageRole.assistant) return;
 
     if (TavernApiClient.instance.hasToken && state.remoteChatId != null) {
+      final subState = localSubscriptionManager.state;
       _generationToken++;
       streamingPatchNotifier.value = null;
       state = state.copyWith(isGenerating: true, clearStreamError: true);
+      if (subState.isActive) {
+        try {
+          final res = await TavernApiClient.instance.postJson(
+            '/api/chats/${state.remoteChatId}/regenerate/prepare',
+            {
+              'localModel': subState.activeModelId,
+              if (subState.activeModel != null)
+                'localContextLimit':
+                    subState.activeModel!.inferredContextTokens,
+            },
+          );
+          final updatedAi = _parseServerMessage(
+            res['assistantMessage'] as Map<String, dynamic>,
+          );
+          final branchIndex = (res['branchIndex'] as num?)?.toInt() ??
+              updatedAi.activeBranchIndex;
+          final promptMessages = _parsePromptMessages(res['promptMessages']);
+          final list = [...state.messages]
+            ..[state.messages.length - 1] = updatedAi;
+          state = state.copyWith(
+            messages: list,
+            clearActiveTask: true,
+            isGenerating: true,
+            clearStreamError: true,
+          );
+          _startLocalSubscriptionStream(
+            chatId: state.remoteChatId,
+            messageId: updatedAi.id,
+            branchIndex: branchIndex,
+            promptMessages: promptMessages,
+          );
+          return;
+        } catch (e) {
+          state = state.copyWith(
+            isGenerating: false,
+            streamError: '准备本机订阅重生成失败：$e',
+          );
+          return;
+        }
+      }
       try {
         final res = await TavernApiClient.instance.postChatRequest(
           '/api/chats/${state.remoteChatId}/regenerate',
@@ -882,6 +1194,17 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       isGenerating: true,
       clearStreamError: true,
     );
+    if (localSubscriptionManager.state.isActive) {
+      _startLocalSubscriptionStream(
+        chatId: null,
+        messageId: last.id,
+        branchIndex: newIndex,
+        promptMessages: _buildOfflineLocalPromptMessages(
+          state.messages.sublist(0, state.messages.length - 1),
+        ),
+      );
+      return;
+    }
     _startMockStreamingInto(
       messageId: last.id,
       branchIndex: newIndex,
@@ -917,9 +1240,35 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     _generationToken++;
     _streamSub?.cancel();
     _streamSub = null;
+    final wasLocal = _isLocalStreaming;
+    final localChatId = _localStreamChatId;
+    final localMsgId = _localStreamMessageId;
+    final localBranchIdx = _localStreamBranchIndex;
+    final localPartial = stripPartialLocalStatusForDisplay(_localRawBuffer);
+    _isLocalStreaming = false;
+    if (wasLocal) {
+      localSubscriptionManager.abortActiveStream();
+    }
+
     final updatedList = _mergeBufferedStreamIntoMessages(markNotStreaming: true);
     _cancelPendingStreamFlush();
     streamingPatchNotifier.value = null;
+
+    if (wasLocal &&
+        localChatId != null &&
+        localMsgId != null &&
+        TavernApiClient.instance.hasToken) {
+      TavernApiClient.instance
+          .postJson(
+            '/api/chats/$localChatId/messages/$localMsgId/commit-local',
+            {
+              'branchIndex': localBranchIdx,
+              'rawContent': localPartial,
+              'status': 'aborted',
+            },
+          )
+          .catchError((_) => const <String, dynamic>{});
+    }
 
     final taskId = state.activeTaskId;
     if (taskId != null && TavernApiClient.instance.hasToken) {
@@ -1247,6 +1596,10 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   void dispose() {
     _generationToken++;
     _streamSub?.cancel();
+    if (_isLocalStreaming) {
+      _isLocalStreaming = false;
+      localSubscriptionManager.abortActiveStream();
+    }
     _cancelPendingStreamFlush();
     streamingPatchNotifier.dispose();
     super.dispose();

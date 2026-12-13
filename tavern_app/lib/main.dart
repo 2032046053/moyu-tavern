@@ -13,6 +13,7 @@ import 'core/platform/desktop_palette_launcher.dart';
 import 'core/platform/desktop_window_chrome.dart';
 import 'core/platform/desktop_window_helper.dart';
 import 'core/platform/desktop_workspace_prefs.dart';
+import 'core/platform/local_subscription_service.dart';
 import 'core/platform/web_env_helper.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/tavern_theme.dart';
@@ -83,6 +84,7 @@ class _TavernAppState extends ConsumerState<TavernApp> {
   @override
   void dispose() {
     _winUpdateTimer?.cancel();
+    localSubscriptionManager.disconnect();
     super.dispose();
   }
 
