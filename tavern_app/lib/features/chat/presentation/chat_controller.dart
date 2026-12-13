@@ -733,7 +733,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       },
     ];
     for (final m in history) {
-      final text = m.activeContent.trim();
+      final text = m.content.trim();
       if (text.isEmpty) continue;
       msgs.add({
         'role': m.role == MessageRole.user ? 'user' : 'assistant',
