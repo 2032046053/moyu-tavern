@@ -1083,67 +1083,43 @@ class _SubscriptionQuotaPillOverlayState
                           ? Color(prefs.colorValue!)
                           : tokens.accent;
                       final currentHue = HSLColor.fromColor(activeColor).hue;
-                      return Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          Container(
-                            height: 7,
-                            margin: const EdgeInsets.symmetric(horizontal: 10),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(999),
-                              gradient: const LinearGradient(
-                                colors: [
-                                  Color(0xFFFCA5A5),
-                                  Color(0xFFFCD34D),
-                                  Color(0xFF86EFAC),
-                                  Color(0xFF7DD3FC),
-                                  Color(0xFFC4B5FD),
-                                  Color(0xFFF9A8D4),
-                                  Color(0xFFFCA5A5),
-                                ],
-                              ),
+                      return _ZeroOverlayTrackSlider(
+                        key: const Key('quota_hue_slider'),
+                        value: currentHue.clamp(0.0, 360.0),
+                        min: 0.0,
+                        max: 360.0,
+                        trackHeight: 7,
+                        thumbColor: Colors.white,
+                        thumbBorderColor: tokens.accent,
+                        trackGradient: const LinearGradient(
+                          colors: [
+                            Color(0xFFFCA5A5),
+                            Color(0xFFFCD34D),
+                            Color(0xFF86EFAC),
+                            Color(0xFF7DD3FC),
+                            Color(0xFFC4B5FD),
+                            Color(0xFFF9A8D4),
+                            Color(0xFFFCA5A5),
+                          ],
+                        ),
+                        onChanged: (hue) {
+                          final hsl = HSLColor.fromAHSL(
+                            1.0,
+                            hue,
+                            isDark ? 0.42 : 0.65,
+                            isDark ? 0.18 : 0.92,
+                          );
+                          QuotaPillPrefsStore.instance.update(
+                            prefs.copyWith(
+                              colorValue: hsl.toColor().toARGB32(),
                             ),
-                          ),
-                          SliderTheme(
-                            data: SliderTheme.of(context).copyWith(
-                              trackHeight: 7,
-                              activeTrackColor: Colors.transparent,
-                              inactiveTrackColor: Colors.transparent,
-                              showValueIndicator: ShowValueIndicator.never,
-                              thumbColor: Colors.white,
-                              thumbShape: const RoundSliderThumbShape(
-                                enabledThumbRadius: 7,
-                              ),
-                              overlayShape: const RoundSliderOverlayShape(
-                                overlayRadius: 12,
-                              ),
-                            ),
-                            child: Slider(
-                              key: const Key('quota_hue_slider'),
-                              value: currentHue.clamp(0.0, 360.0),
-                              min: 0.0,
-                              max: 360.0,
-                              onChanged: (hue) {
-                                final hsl = HSLColor.fromAHSL(
-                                  1.0,
-                                  hue,
-                                  isDark ? 0.42 : 0.65,
-                                  isDark ? 0.18 : 0.92,
-                                );
-                                QuotaPillPrefsStore.instance.update(
-                                  prefs.copyWith(
-                                    colorValue: hsl.toColor().toARGB32(),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ],
+                          );
+                        },
                       );
                     },
                   ),
                   const SizedBox(height: 6),
-                  // 2. 透明度滑块
+                  // 2. 透明度滑块（零 Overlay 依赖）
                   Row(
                     children: [
                       Text(
@@ -1165,24 +1141,22 @@ class _SubscriptionQuotaPillOverlayState
                       ),
                     ],
                   ),
-                  SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      trackHeight: 3.5,
-                      showValueIndicator: ShowValueIndicator.never,
-                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                      overlayShape: const RoundSliderOverlayShape(overlayRadius: 13),
-                    ),
-                    child: Slider(
-                      key: const Key('quota_opacity_slider'),
-                      value: prefs.opacity,
-                      min: 0.18,
-                      max: 1.0,
-                      onChanged: (v) {
-                        QuotaPillPrefsStore.instance.update(
-                          prefs.copyWith(opacity: v),
-                        );
-                      },
-                    ),
+                  const SizedBox(height: 4),
+                  _ZeroOverlayTrackSlider(
+                    key: const Key('quota_opacity_slider'),
+                    value: prefs.opacity,
+                    min: 0.18,
+                    max: 1.0,
+                    trackHeight: 4.5,
+                    activeColor: tokens.accent,
+                    inactiveColor: tokens.glassBorder.withValues(alpha: 0.45),
+                    thumbColor: Colors.white,
+                    thumbBorderColor: tokens.accent,
+                    onChanged: (v) {
+                      QuotaPillPrefsStore.instance.update(
+                        prefs.copyWith(opacity: v),
+                      );
+                    },
                   ),
                   const SizedBox(height: 4),
                   // 3. 移动与定位方式
@@ -1338,6 +1312,121 @@ class _SubscriptionQuotaPillOverlayState
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 零 Overlay/OverlayPortal 依赖的轻量滑块（供挂在 MaterialApp.builder 外层的桌面浮层安全使用）
+class _ZeroOverlayTrackSlider extends StatelessWidget {
+  const _ZeroOverlayTrackSlider({
+    super.key,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.onChanged,
+    this.trackHeight = 5.0,
+    this.activeColor,
+    this.inactiveColor,
+    this.trackGradient,
+    this.thumbColor = Colors.white,
+    this.thumbBorderColor = const Color(0xFF94A3B8),
+  });
+
+  final double value;
+  final double min;
+  final double max;
+  final ValueChanged<double> onChanged;
+  final double trackHeight;
+  final Color? activeColor;
+  final Color? inactiveColor;
+  final Gradient? trackGradient;
+  final Color thumbColor;
+  final Color thumbBorderColor;
+
+  void _updateFromLocalX(double dx, double width) {
+    const thumbRadius = 7.5;
+    final usable = (width - thumbRadius * 2).clamp(1.0, double.infinity);
+    final t = ((dx - thumbRadius) / usable).clamp(0.0, 1.0);
+    onChanged(min + (max - min) * t);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const thumbRadius = 7.5;
+    final span = (max - min).abs() < 1e-6 ? 1.0 : (max - min);
+    final frac = ((value - min) / span).clamp(0.0, 1.0);
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth.isFinite ? constraints.maxWidth : 240.0;
+          final usable = (width - thumbRadius * 2).clamp(1.0, double.infinity);
+          final thumbLeft = usable * frac;
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (d) => _updateFromLocalX(d.localPosition.dx, width),
+            onHorizontalDragStart: (d) =>
+                _updateFromLocalX(d.localPosition.dx, width),
+            onHorizontalDragUpdate: (d) =>
+                _updateFromLocalX(d.localPosition.dx, width),
+            child: SizedBox(
+              height: 26,
+              width: width,
+              child: Stack(
+                alignment: Alignment.centerLeft,
+                children: [
+                  Positioned(
+                    left: thumbRadius,
+                    right: thumbRadius,
+                    child: Container(
+                      height: trackHeight,
+                      decoration: BoxDecoration(
+                        color: trackGradient == null
+                            ? (inactiveColor ?? Colors.white24)
+                            : null,
+                        gradient: trackGradient,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  if (trackGradient == null && activeColor != null)
+                    Positioned(
+                      left: thumbRadius,
+                      width: (usable * frac).clamp(0.0, usable),
+                      child: Container(
+                        height: trackHeight,
+                        decoration: BoxDecoration(
+                          color: activeColor,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                  Positioned(
+                    left: thumbLeft,
+                    child: Container(
+                      width: thumbRadius * 2,
+                      height: thumbRadius * 2,
+                      decoration: BoxDecoration(
+                        color: thumbColor,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: thumbBorderColor, width: 1.6),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.22),
+                            blurRadius: 5,
+                            offset: const Offset(0, 1.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
