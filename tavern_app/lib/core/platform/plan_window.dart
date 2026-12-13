@@ -5,7 +5,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../network/tavern_api_client.dart';
-import 'desktop_window_helper.dart';\nimport 'agy_provision.dart';
+import 'desktop_window_helper.dart';
+import 'agy_provision.dart';
 
 bool get supportsPlan => Platform.isWindows;
 Process? _window;
