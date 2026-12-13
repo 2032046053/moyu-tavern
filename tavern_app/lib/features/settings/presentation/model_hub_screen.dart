@@ -2632,6 +2632,48 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                 }
               },
             ),
+          if (supportsPlan && _activeTab == 0)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.auto_awesome_outlined),
+              title: const Text('Gemini 订阅'),
+              subtitle: Text(TavernApiClient.instance.geminiModel == null
+                  ? '使用反重力 CLI 登录本机酒馆（消耗 Gemini 订阅额度）'
+                  : '本机已连接  ' + TavernApiClient.instance.geminiModel!),
+              trailing: Icon(TavernApiClient.instance.geminiModel == null
+                  ? Icons.open_in_new : Icons.link_off),
+              onTap: () async {
+                final local = TavernApiClient.instance.geminiModel != null;
+                final accepted = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: Text(local ? '断开本次连接？' : '打开 Gemini 订阅酒馆？'),
+                    content: Text(local
+                        ? '本机窗口将关闭，聊天记录保留在这台电脑上。'
+                        : '需要本机已安装并登录反重力 CLI（agy）。角色设定、聊天和已开启的摘要会发送给 Google Gemini 并消耗订阅额度。'),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+                      FilledButton(onPressed: () => Navigator.pop(ctx, true),
+                          child: Text(local ? '断开并关闭' : '使用 Gemini 登录')),
+                    ],
+                  ),
+                );
+                if (accepted != true || !context.mounted) return;
+                if (local) {
+                  await closeDesktopWindow();
+                  return;
+                }
+                try {
+                  await openPlanWindow(gemini: true);
+                } catch (_) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('无法打开本机窗口，请确认已安装并登录 agy')),
+                    );
+                  }
+                }
+              },
+            ),
           if (user == null || user.isGuest) ...[
             const SizedBox(height: 12),
             _buildGuestNoticeBanner(tokens),

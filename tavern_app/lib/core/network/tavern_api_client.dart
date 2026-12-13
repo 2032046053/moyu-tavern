@@ -32,8 +32,20 @@ class TavernApiClient {
   String? _planModel;
   String? get planModel => _planModel;
 
+  // Gemini (Antigravity) 订阅通道状态
+  String? _geminiModel;
+  String? get geminiModel => _geminiModel;
+  Map<String, dynamic>? _geminiQuota;
+  Map<String, dynamic>? get geminiQuota => _geminiQuota;
+  String? get planKind => _geminiModel != null ? 'gemini' : (_planModel != null ? 'chatgpt' : null);
+
   void startLocalPlan(int port, String ticket, String model) {
     _planModel = model;
+    configure(baseUrl: 'http://127.0.0.1:$port', accessToken: ticket);
+  }
+  void startLocalGeminiPlan(int port, String ticket, String model, Map<String, dynamic>? quota) {
+    _geminiModel = model;
+    _geminiQuota = quota;
     configure(baseUrl: 'http://127.0.0.1:$port', accessToken: ticket);
   }
 

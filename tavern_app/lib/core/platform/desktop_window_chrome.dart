@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../theme/tavern_theme.dart';
 import 'desktop_window_helper.dart';
+import '../../shared/widgets/subscription_quota_pill.dart';
 
 /// Windows 原生桌面端无边框自定义顶栏高度（统一 40px 精致黄金比例，自然融入主题氛围）
 const double kDesktopCustomTitleBarHeight = 40.0;
@@ -253,6 +254,12 @@ class _DesktopWindowChromeShellState
                         ),
                       ),
                     ),
+            // 订阅额度悬浮胶囊条：Gemini 订阅接入成功后展示剩余时长与周额度
+            Positioned(
+              right: 18,
+              bottom: 18,
+              child: const SubscriptionQuotaPill(),
+            ),
                   ),
                 ),
             ],
