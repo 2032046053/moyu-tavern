@@ -277,48 +277,54 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                       .withOpacityCompat(0.32),
                                 ),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.bolt_rounded,
-                                    size: 12.5,
-                                    color: activeChar.accentColor,
-                                  ),
-                                  const SizedBox(width: 2),
-                                  Flexible(
-                                    child: ValueListenableBuilder<
-                                        LocalSubscriptionState>(
-                                      valueListenable: localSubscriptionManager
-                                          .stateNotifier,
-                                      builder: (context, subState, _) {
-                                        final label = subState.isActive
-                                            ? subState.activeModelId
-                                            : (session.lastBilling.isEmpty
-                                                ? session.activeModelName
-                                                : session.lastBilling
-                                                    .split('\n')
-                                                    .first);
-                                        return Text(
+                              child: ValueListenableBuilder<
+                                  LocalSubscriptionState>(
+                                valueListenable:
+                                    localSubscriptionManager.stateNotifier,
+                                builder: (context, subState, _) {
+                                  final label = subState.isActive
+                                      ? subState.activeModelId
+                                      : (session.lastBilling.isEmpty
+                                          ? session.activeModelName
+                                          : session.lastBilling
+                                              .split('\n')
+                                              .first);
+                                  final leadIcon = subState.isGemini
+                                      ? Icons.auto_awesome_rounded
+                                      : (subState.isChatGpt
+                                          ? Icons.computer_rounded
+                                          : Icons.bolt_rounded);
+                                  return Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        leadIcon,
+                                        size: 12.5,
+                                        color: activeChar.accentColor,
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Flexible(
+                                        child: Text(
                                           label,
                                           maxLines: 1,
                                           softWrap: false,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             fontSize: 11.6,
+                                            height: 1.22,
                                             fontWeight: FontWeight.w600,
                                             color: tokens.primaryText,
                                           ),
-                                        );
-                                      },
-                                    ),
-                                  ),
-                                  Icon(
-                                    Icons.arrow_drop_down_rounded,
-                                    size: 14,
-                                    color: tokens.secondaryText,
-                                  ),
-                                ],
+                                        ),
+                                      ),
+                                      Icon(
+                                        Icons.arrow_drop_down_rounded,
+                                        size: 14,
+                                        color: tokens.secondaryText,
+                                      ),
+                                    ],
+                                  );
+                                },
                               ),
                             ),
                           ),

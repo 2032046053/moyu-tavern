@@ -772,7 +772,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       CharacterStatusData? statusObj;
 
       if (status == 'error' && finalContent.isEmpty) {
-        finalContent = '*${errorMessage ?? '本机订阅生成失败'}*';
+        finalContent = '生成异常：${errorMessage ?? '本机订阅生成失败'}';
       }
 
       if (chatId != null && TavernApiClient.instance.hasToken) {
@@ -1075,7 +1075,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
               branchIndex < msg.branches.length ? msg.branches[branchIndex] : '';
           final resolvedText = existingBuffered.isNotEmpty
               ? existingBuffered
-              : (existingStored.isNotEmpty ? existingStored : '*$errText*');
+              : (existingStored.isNotEmpty ? existingStored : errText);
           final updated = _mergeBufferedStreamIntoMessages(
             messageId: messageId,
             branchIndex: branchIndex,

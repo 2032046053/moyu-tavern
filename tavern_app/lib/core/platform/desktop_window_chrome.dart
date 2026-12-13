@@ -256,12 +256,11 @@ class _DesktopWindowChromeShellState
                     ),
                   ),
                 ),
-              // 订阅额度悬浮胶囊条：Gemini 订阅接入成功后展示剩余时长与周额度（透传点击不遮挡底部交互）
-              Positioned(
-                right: 18,
-                bottom: 18,
-                child: const IgnorePointer(
-                  child: SubscriptionQuotaPill(),
+              // 订阅额度悬浮胶囊条：支持毛玻璃随主题换色、透明度调节、自由拖拽/贴边吸附/固定停靠
+              Positioned.fill(
+                child: SubscriptionQuotaPillOverlay(
+                  isFullscreen: isFullscreen,
+                  titleBarHeight: kDesktopCustomTitleBarHeight,
                 ),
               ),
             ],

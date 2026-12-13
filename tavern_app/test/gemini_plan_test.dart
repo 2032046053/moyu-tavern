@@ -2,10 +2,12 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tavern_app/core/network/tavern_api_client.dart';
 import 'package:tavern_app/core/platform/agy_provision.dart';
 import 'package:tavern_app/core/platform/local_subscription_service.dart';
 import 'package:tavern_app/core/platform/plan_window.dart';
+import 'package:tavern_app/core/theme/tavern_theme.dart';
 import 'package:tavern_app/shared/widgets/subscription_quota_pill.dart';
 
 void main() {
@@ -13,6 +15,7 @@ void main() {
     tearDown(() {
       TavernApiClient.instance.clearLocalPlan();
       localSubscriptionManager.disconnect();
+      QuotaPillPrefsStore.instance.resetForTest();
     });
 
     test('resolvePlanWorkerExecutablePath 正确指向各自 PyInstaller onedir 子目录', () {
@@ -143,6 +146,125 @@ void main() {
       localSubscriptionManager.disconnect();
       await tester.pump();
       expect(find.byKey(const Key('subscription_quota_pill')), findsNothing);
+    });
+
+    test('QuotaPillPrefs 颜色/透明度/位置序列化与贴边吸附计算正确', () {
+      final prefs = QuotaPillPrefs.fromJson({
+        'moveMode': 'snapEdge',
+        'dockAnchor': 'bottomRight',
+        'xFraction': 0.82,
+        'yFraction': 0.45,
+        'hasCustomPosition': true,
+        'colorValue': 0xFFFCE7F3,
+        'opacity': 0.62,
+        'compact': true,
+      });
+      expect(prefs.moveMode, QuotaPillMoveMode.snapEdge);
+      expect(prefs.dockAnchor, QuotaPillDockAnchor.bottomRight);
+      expect(prefs.colorValue, 0xFFFCE7F3);
+      expect(prefs.opacity, closeTo(0.62, 0.001));
+      expect(prefs.compact, isTrue);
+
+      final snapped = QuotaPillPrefs.snapFractionsToNearestEdge(
+        xFraction: 0.88,
+        yFraction: 0.42,
+      );
+      expect(snapped.xFraction, 1.0);
+      expect(snapped.yFraction, closeTo(0.42, 0.001));
+
+      // 宽屏默认停靠顶栏右侧空白区（1280 - 210 - 214 = 856，完全避开搜索框与右侧置顶按钮）
+      final titleBarPos = QuotaPillPrefs.defaults.resolveOffset(
+        viewport: const Size(1280, 760),
+        pillSize: const Size(210, 28),
+        isFullscreen: false,
+        titleBarHeight: 40,
+      );
+      expect(titleBarPos.dx, closeTo(856.0, 1.0));
+      expect(titleBarPos.dy, closeTo(6.0, 1.0));
+    });
+
+    testWidgets('SubscriptionQuotaPillOverlay 零 Navigator 环境下可点击自定义颜色/透明度/移动方式且不报错',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1280, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const m1 = LocalSubscriptionModel(
+        id: 'gemini-4-neon-high',
+        name: 'Gemini 4 Neon (High)',
+      );
+      localSubscriptionManager.activateGemini(
+        m1,
+        allModels: const [m1],
+        quota: const {
+          'remaining_5h_fraction': 0.88,
+          'remaining_weekly_fraction': 0.75,
+        },
+      );
+
+      // 刻意通过 MaterialApp.builder 挂载，与真实 DesktopWindowChromeShell 一致（有 Theme/Localizations 但无 Navigator/Overlay）
+      addTearDown(QuotaPillPrefsStore.instance.resetForTest);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTavernTheme(TavernThemePreset.bilibiliSakura),
+          builder: (context, _) => const Stack(
+            children: [
+              Positioned.fill(
+                child: SubscriptionQuotaPillOverlay(
+                  isFullscreen: false,
+                  titleBarHeight: 40,
+                ),
+              ),
+            ],
+          ),
+          home: const SizedBox.shrink(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('subscription_quota_pill')), findsOneWidget);
+
+      // 点击胶囊呼出自定义面板
+      await tester.tap(find.byKey(const Key('subscription_quota_pill')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('quota_pill_customizer_panel')), findsOneWidget);
+
+      // 切换颜色为樱粉琉璃
+      await tester.tap(find.byKey(const Key('quota_color_4294764531')));
+      await tester.pumpAndSettle();
+      expect(QuotaPillPrefsStore.instance.prefs.colorValue, 0xFFFCE7F3);
+
+      // 切换移动方式为固定停靠并选右下角
+      await tester.tap(find.byKey(const Key('quota_move_mode_dockPreset')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('quota_anchor_bottomRight')));
+      await tester.pumpAndSettle();
+      expect(QuotaPillPrefsStore.instance.prefs.moveMode,
+          QuotaPillMoveMode.dockPreset);
+      expect(QuotaPillPrefsStore.instance.prefs.dockAnchor,
+          QuotaPillDockAnchor.bottomRight);
+
+      // 开启精简胶囊显示
+      expect(find.byKey(const Key('quota_hue_slider')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('quota_compact_switch')));
+      await tester.tap(find.byKey(const Key('quota_compact_switch')));
+      await tester.pumpAndSettle();
+      expect(QuotaPillPrefsStore.instance.prefs.compact, isTrue);
+      expect(find.text('5h 88%'), findsOneWidget);
+      expect(find.text('周 75%'), findsOneWidget);
+
+      // 切换为迷你呼吸圆点模式
+      await tester.ensureVisible(find.byKey(const Key('quota_collapse_switch')));
+      await tester.tap(find.byKey(const Key('quota_collapse_switch')));
+      await tester.pumpAndSettle();
+      expect(QuotaPillPrefsStore.instance.prefs.collapsed, isTrue);
+      expect(find.text('5h 88%'), findsNothing);
+      // 等待 180ms 防抖落盘计时器自然触发，确保无残留 Timer
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(tester.takeException(), isNull);
     });
   });
 }

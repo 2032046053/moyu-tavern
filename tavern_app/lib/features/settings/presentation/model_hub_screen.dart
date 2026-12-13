@@ -2590,92 +2590,253 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           tabBar,
-          if (supportsLocalSubscription && _activeTab == 0)
+          if (supportsLocalSubscription && _activeTab == 0) ...[
+            const SizedBox(height: 12),
             ValueListenableBuilder<LocalSubscriptionState>(
               valueListenable: localSubscriptionManager.stateNotifier,
               builder: (context, subState, _) {
-                final chatGptActive = subState.isChatGpt;
-                final geminiActive = subState.isGemini;
-                return Column(
-                  children: [
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        Icons.computer_outlined,
-                        color: chatGptActive ? tokens.accent : null,
-                      ),
-                      title: const Text('ChatGPT 订阅（原客户端直连）'),
-                      subtitle: Text(
-                        chatGptActive
-                            ? '当前已接入：${subState.activeModelName}（点击切换模型或断开）'
-                            : '在当前客户端直接接入 ChatGPT 订阅，保留全部角色与聊天记录',
-                      ),
-                      trailing: Icon(
-                        chatGptActive
-                            ? Icons.check_circle_rounded
-                            : Icons.chevron_right_rounded,
-                        color: chatGptActive ? tokens.accent : null,
-                      ),
+                Widget buildSubCard({
+                  required LocalSubscriptionKind kind,
+                  required IconData icon,
+                  required String title,
+                  required String idleSubtitle,
+                }) {
+                  final active = subState.kind == kind && subState.isActive;
+                  String quotaTag = '';
+                  if (active &&
+                      kind == LocalSubscriptionKind.gemini &&
+                      subState.quota != null) {
+                    final f5 = double.tryParse(
+                        subState.quota!['remaining_5h_fraction']?.toString() ??
+                            '');
+                    final fw = double.tryParse(
+                        subState.quota!['remaining_weekly_fraction']
+                                ?.toString() ??
+                            '');
+                    if (f5 != null || fw != null) {
+                      final p5 = f5 == null ? '—' : '${(f5 * 100).round()}%';
+                      final pw = fw == null ? '—' : '${(fw * 100).round()}%';
+                      quotaTag = '5h $p5 | 周 $pw';
+                    }
+                  }
+                  return Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
                       onTap: () async {
                         final changed = await showLocalSubscriptionDialog(
                           context,
-                          kind: LocalSubscriptionKind.chatgpt,
+                          kind: kind,
                         );
                         if (changed && context.mounted) {
                           final now = localSubscriptionManager.state;
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                now.isChatGpt
-                                    ? '已接入本机 ChatGPT 订阅：${now.activeModelName}（继续使用当前客户端）'
-                                    : '已断开本机 ChatGPT 订阅，切回原有云端/API 模型',
+                                now.kind == kind && now.isActive
+                                    ? '已接入本机 $title：${now.activeModelName}（继续使用当前客户端）'
+                                    : '已断开本机 $title，切回原有云端/API 模型',
                               ),
                             ),
                           );
                         }
                       },
-                    ),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(
-                        Icons.auto_awesome_outlined,
-                        color: geminiActive ? tokens.accent : null,
-                      ),
-                      title: const Text('Gemini 订阅（原客户端直连）'),
-                      subtitle: Text(
-                        geminiActive
-                            ? '当前已接入：${subState.activeModelName}（点击切换模型或断开）'
-                            : '通过本机反重力 CLI（agy）直接接入，继续使用当前账号与全部角色卡',
-                      ),
-                      trailing: Icon(
-                        geminiActive
-                            ? Icons.check_circle_rounded
-                            : Icons.chevron_right_rounded,
-                        color: geminiActive ? tokens.accent : null,
-                      ),
-                      onTap: () async {
-                        final changed = await showLocalSubscriptionDialog(
-                          context,
-                          kind: LocalSubscriptionKind.gemini,
-                        );
-                        if (changed && context.mounted) {
-                          final now = localSubscriptionManager.state;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                now.isGemini
-                                    ? '已接入本机 Gemini 订阅：${now.activeModelName}（继续使用当前客户端）'
-                                    : '已断开本机 Gemini 订阅，切回原有云端/API 模型',
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(13, 11, 12, 11),
+                        decoration: BoxDecoration(
+                          color: active
+                              ? tokens.accent.withOpacityCompat(0.11)
+                              : tokens.surfaceElevated.withOpacityCompat(0.74),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: active
+                                ? tokens.accent.withOpacityCompat(0.48)
+                                : tokens.glassBorder.withOpacityCompat(0.55),
+                            width: active ? 1.15 : 0.85,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: tokens.accent
+                                    .withOpacityCompat(active ? 0.20 : 0.11),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(
+                                icon,
+                                size: 18,
+                                color: tokens.accent,
                               ),
                             ),
-                          );
-                        }
-                      },
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13.4,
+                                            fontWeight: FontWeight.w700,
+                                            color: tokens.primaryText,
+                                          ),
+                                        ),
+                                      ),
+                                      if (active) ...[
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 1.5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF10B981)
+                                                .withOpacityCompat(0.16),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: const Text(
+                                            '已直连',
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: Color(0xFF10B981),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2.5),
+                                  Text(
+                                    active
+                                        ? (quotaTag.isNotEmpty
+                                            ? '${subState.activeModelName} ($quotaTag)'
+                                            : '当前模型：${subState.activeModelName}')
+                                        : idleSubtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.8,
+                                      color: active
+                                          ? tokens.accent
+                                          : tokens.secondaryText,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            if (active)
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  foregroundColor: Colors.redAccent,
+                                ),
+                                onPressed: () {
+                                  localSubscriptionManager.disconnect();
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('已断开本机 $title，切回云端/API 模型'),
+                                    ),
+                                  );
+                                },
+                                child: const Text(
+                                  '断开',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              )
+                            else
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: tokens.secondaryText,
+                              ),
+                          ],
+                        ),
+                      ),
                     ),
-                  ],
+                  );
+                }
+
+                final geminiCard = buildSubCard(
+                  kind: LocalSubscriptionKind.gemini,
+                  icon: Icons.auto_awesome_rounded,
+                  title: 'Gemini 订阅',
+                  idleSubtitle: '通过本机反重力 CLI 直连，保留原有账号与角色卡',
+                );
+                final chatGptCard = buildSubCard(
+                  kind: LocalSubscriptionKind.chatgpt,
+                  icon: Icons.computer_rounded,
+                  title: 'ChatGPT 订阅',
+                  idleSubtitle: '在当前客户端直连 ChatGPT 订阅，不扣钱包',
+                );
+
+                return Container(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  decoration: BoxDecoration(
+                    color: tokens.surfaceElevated.withOpacityCompat(0.52),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: tokens.glassBorder.withOpacityCompat(0.55),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.hub_rounded,
+                            size: 15,
+                            color: tokens.accent,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            '本机订阅直连（原客户端可用，不扣酒馆钱包）',
+                            style: TextStyle(
+                              fontSize: 12.4,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.primaryText,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      if (desktop)
+                        Row(
+                          children: [
+                            Expanded(child: geminiCard),
+                            const SizedBox(width: 12),
+                            Expanded(child: chatGptCard),
+                          ],
+                        )
+                      else ...[
+                        geminiCard,
+                        const SizedBox(height: 8),
+                        chatGptCard,
+                      ],
+                    ],
+                  ),
                 );
               },
             ),
+          ],
           if (user == null || user.isGuest) ...[
             const SizedBox(height: 12),
             _buildGuestNoticeBanner(tokens),

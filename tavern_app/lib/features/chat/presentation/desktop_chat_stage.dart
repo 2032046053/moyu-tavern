@@ -2476,47 +2476,51 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                       ),
                     ),
                     alignment: Alignment.center,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.bolt_rounded,
-                          size: 14.5,
-                          color: character.accentColor,
-                        ),
-                        const SizedBox(width: 3),
-                        Flexible(
-                          child: ValueListenableBuilder<LocalSubscriptionState>(
-                            valueListenable:
-                                localSubscriptionManager.stateNotifier,
-                            builder: (context, subState, _) {
-                              final label = subState.isActive
-                                  ? subState.activeModelId
-                                  : (session.lastBilling.isEmpty
-                                      ? session.activeModelName
-                                      : session.lastBilling.split('\n').first);
-                              return Text(
+                    child: ValueListenableBuilder<LocalSubscriptionState>(
+                      valueListenable: localSubscriptionManager.stateNotifier,
+                      builder: (context, subState, _) {
+                        final label = subState.isActive
+                            ? subState.activeModelId
+                            : (session.lastBilling.isEmpty
+                                ? session.activeModelName
+                                : session.lastBilling.split('\n').first);
+                        final leadIcon = subState.isGemini
+                            ? Icons.auto_awesome_rounded
+                            : (subState.isChatGpt
+                                ? Icons.computer_rounded
+                                : Icons.bolt_rounded);
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Icon(
+                              leadIcon,
+                              size: 14.5,
+                              color: character.accentColor,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
                                 label,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 12.4,
-                                  height: 1.0,
+                                  height: 1.24,
                                   fontWeight: FontWeight.w600,
                                   color: tokens.primaryText,
                                 ),
-                              );
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 1),
-                        Icon(
-                          Icons.arrow_drop_down_rounded,
-                          size: 16,
-                          color: tokens.secondaryText,
-                        ),
-                      ],
+                              ),
+                            ),
+                            const SizedBox(width: 1),
+                            Icon(
+                              Icons.arrow_drop_down_rounded,
+                              size: 16,
+                              color: tokens.secondaryText,
+                            ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                 ),

@@ -593,25 +593,115 @@ class _ModelSwitcherSheetState extends ConsumerState<_ModelSwitcherSheet> {
                             ),
                             const SizedBox(height: 6),
                             if (subState.isActive && subState.models.isNotEmpty)
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: subState.models.take(8).map((m) {
-                                  final selected =
-                                      m.id == subState.activeModelId;
-                                  return ChoiceChip(
-                                    visualDensity: VisualDensity.compact,
-                                    selected: selected,
-                                    label: Text(
-                                      m.name,
-                                      style: const TextStyle(fontSize: 11.5),
-                                    ),
-                                    onSelected: (_) {
-                                      localSubscriptionManager.selectModel(m);
-                                      Navigator.of(context).pop(m.id);
-                                    },
+                              Builder(
+                                builder: (context) {
+                                  final searchQ =
+                                      _searchCtrl.text.trim().toLowerCase();
+                                  final matched = searchQ.isEmpty
+                                      ? subState.models
+                                      : subState.models
+                                          .where((m) =>
+                                              m.name
+                                                  .toLowerCase()
+                                                  .contains(searchQ) ||
+                                              m.id
+                                                  .toLowerCase()
+                                                  .contains(searchQ))
+                                          .toList();
+                                  final shown = searchQ.isEmpty
+                                      ? matched.take(8).toList()
+                                      : matched;
+                                  final hasMore =
+                                      searchQ.isEmpty && matched.length > 8;
+                                  return Wrap(
+                                    spacing: 6,
+                                    runSpacing: 6,
+                                    children: [
+                                      ...shown.map((m) {
+                                        final selected =
+                                            m.id == subState.activeModelId;
+                                        return ChoiceChip(
+                                          visualDensity: VisualDensity.compact,
+                                          selected: selected,
+                                          label: Text(
+                                            m.name,
+                                            style:
+                                                const TextStyle(fontSize: 11.5),
+                                          ),
+                                          onSelected: (_) {
+                                            localSubscriptionManager
+                                                .selectModel(m);
+                                            Navigator.of(context).pop(m.id);
+                                          },
+                                        );
+                                      }),
+                                      if (hasMore)
+                                        ActionChip(
+                                          visualDensity: VisualDensity.compact,
+                                          avatar: const Icon(
+                                            Icons.more_horiz_rounded,
+                                            size: 14,
+                                          ),
+                                          label: Text(
+                                            '全部 ${subState.models.length} 个模型…',
+                                            style:
+                                                const TextStyle(fontSize: 11.5),
+                                          ),
+                                          onPressed: () async {
+                                            final ok =
+                                                await showLocalSubscriptionDialog(
+                                              context,
+                                              kind: subState.kind,
+                                            );
+                                            if (ok &&
+                                                context.mounted &&
+                                                localSubscriptionManager
+                                                    .state.isActive) {
+                                              Navigator.of(context).pop(
+                                                localSubscriptionManager
+                                                    .state.activeModelId,
+                                              );
+                                            }
+                                          },
+                                        ),
+                                      ActionChip(
+                                        visualDensity: VisualDensity.compact,
+                                        avatar: Icon(
+                                          subState.isGemini
+                                              ? Icons.computer_rounded
+                                              : Icons.auto_awesome_rounded,
+                                          size: 13.5,
+                                        ),
+                                        label: Text(
+                                          subState.isGemini
+                                              ? '改用 ChatGPT'
+                                              : '改用 Gemini',
+                                          style:
+                                              const TextStyle(fontSize: 11.4),
+                                        ),
+                                        onPressed: () async {
+                                          final nextKind = subState.isGemini
+                                              ? LocalSubscriptionKind.chatgpt
+                                              : LocalSubscriptionKind.gemini;
+                                          final ok =
+                                              await showLocalSubscriptionDialog(
+                                            context,
+                                            kind: nextKind,
+                                          );
+                                          if (ok &&
+                                              context.mounted &&
+                                              localSubscriptionManager
+                                                  .state.isActive) {
+                                            Navigator.of(context).pop(
+                                              localSubscriptionManager
+                                                  .state.activeModelId,
+                                            );
+                                          }
+                                        },
+                                      ),
+                                    ],
                                   );
-                                }).toList(),
+                                },
                               )
                             else
                               Wrap(

@@ -226,6 +226,14 @@ class _LocalSubscriptionDialogState extends State<_LocalSubscriptionDialog> {
                             color: tokens.accent,
                           ),
                         ),
+                      if (_isGemini)
+                        Text(
+                          '提示：接入后点击窗口顶栏或悬浮额度胶囊，可自定义颜色、透明度与自由拖拽/贴边停靠',
+                          style: TextStyle(
+                            fontSize: 11.2,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
                     ],
                   ),
                 ),
