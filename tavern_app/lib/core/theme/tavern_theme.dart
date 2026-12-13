@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../shared/widgets/theme_ambient_effects.dart';
 import '../layout/tavern_responsive.dart';
 import '../platform/app_icon_helper.dart';
+import '../platform/desktop_window_helper.dart';
 import 'tavern_font.dart';
 import 'tavern_font_loader.dart';
 import 'tavern_text_style.dart';
@@ -1946,41 +1947,78 @@ class GlassSurface extends StatelessWidget {
                 ? Colors.white.withOpacityCompat(0.11)
                 : Colors.white.withOpacityCompat(0.72))
             : tokens.glassBorder);
-    final inner = Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: effectiveColor,
-        gradient: color == null || isWinDesktop
-            ? LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  Color.lerp(
-                    effectiveColor,
-                    Colors.white,
-                    tokens.isDark ? 0.045 : 0.24,
-                  )!,
-                  effectiveColor,
-                ],
-              )
-            : null,
-        borderRadius: borderRadius,
-        border: Border.all(
-          color: resolvedBorderColor,
-          width: isWinDesktop ? 0.75 : 0.95,
-        ),
-        boxShadow: boxShadow,
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: child,
-      ),
+    final materialChild = Material(
+      type: MaterialType.transparency,
+      child: child,
     );
+
+    Widget buildBox(Color fillColor, Widget content) {
+      return Container(
+        padding: padding,
+        decoration: BoxDecoration(
+          color: fillColor,
+          gradient: color == null || isWinDesktop
+              ? LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color.lerp(
+                      fillColor,
+                      Colors.white,
+                      tokens.isDark ? 0.045 : 0.24,
+                    )!,
+                    fillColor,
+                  ],
+                )
+              : null,
+          borderRadius: borderRadius,
+          border: Border.all(
+            color: resolvedBorderColor,
+            width: isWinDesktop ? 0.75 : 0.95,
+          ),
+          boxShadow: boxShadow,
+        ),
+        child: content,
+      );
+    }
 
     if (!shouldBlur) {
       return ClipRRect(
         borderRadius: borderRadius,
-        child: inner,
+        child: buildBox(effectiveColor, materialChild),
+      );
+    }
+
+    if (isWinDesktop) {
+      // Windows 桌面端窗口缩放/最大化过渡期间自动走 GPU 直通：
+      // 暂停每帧重建离屏 BackdropFilter FBO 并温和补偿玻璃不透明度，
+      // 消除 100ms 同步换链超时掉帧；停止缩放后无感恢复真毛玻璃。
+      return RepaintBoundary(
+        child: ValueListenableBuilder<bool>(
+          valueListenable: desktopResizingNotifier,
+          child: materialChild,
+          builder: (context, isResizing, staticChild) {
+            if (isResizing) {
+              final fastFill = effectiveColor.withOpacityCompat(
+                (effectiveColor.a + 0.09).clamp(0.0, 0.92),
+              );
+              return ClipRRect(
+                borderRadius: borderRadius,
+                child: buildBox(fastFill, staticChild!),
+              );
+            }
+            return ClipRRect(
+              borderRadius: borderRadius,
+              child: BackdropFilter(
+                filter: ImageFilter.blur(
+                  sigmaX: effectiveSigma,
+                  sigmaY: effectiveSigma,
+                ),
+                child: buildBox(effectiveColor, staticChild!),
+              ),
+            );
+          },
+        ),
       );
     }
 
@@ -1992,7 +2030,7 @@ class GlassSurface extends StatelessWidget {
             sigmaX: effectiveSigma,
             sigmaY: effectiveSigma,
           ),
-          child: inner,
+          child: buildBox(effectiveColor, materialChild),
         ),
       ),
     );

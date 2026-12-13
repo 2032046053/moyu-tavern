@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +16,80 @@ final ValueNotifier<bool> desktopMaximizedNotifier = ValueNotifier<bool>(false);
 final ValueNotifier<bool> desktopAlwaysOnTopNotifier =
     ValueNotifier<bool>(false);
 
+/// 桌面窗口是否正处于缩放/最大化/还原过渡中（含 Win32 实时拖边与指标变化 150ms 防抖窗口）。
+/// 活跃期间自动启用 GPU 轻量直通（跳过离屏 BackdropFilter 重建、暂停装饰粒子动画、
+/// 布局宽度 1:1 零延迟跟手），消除拉伸掉帧卡顿与橡胶滞后动画。
+final ValueNotifier<bool> desktopResizingNotifier = ValueNotifier<bool>(false);
+
+/// 仅在 Win32 原生边框拖拽缩放（WM_SIZING -> WM_EXITSIZEMOVE）期间为 true，
+/// 用于暂停后台循环 MP4 视频帧上传，将 GPU 带宽 100% 让给窗口缩放合成。
+final ValueNotifier<bool> desktopLiveDragResizingNotifier =
+    ValueNotifier<bool>(false);
+
+bool _nativeLiveResizing = false;
+bool _metricsResizing = false;
+Timer? _resizeSettleTimer;
+int? _lastSyncedHostBgArgb;
+
+bool get _isInDesktopWindowWidgetTest =>
+    WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
+
+void _recomputeDesktopResizingState() {
+  final nextLive = _nativeLiveResizing;
+  if (desktopLiveDragResizingNotifier.value != nextLive) {
+    desktopLiveDragResizingNotifier.value = nextLive;
+  }
+  final nextResizing = _nativeLiveResizing || _metricsResizing;
+  if (desktopResizingNotifier.value != nextResizing) {
+    desktopResizingNotifier.value = nextResizing;
+  }
+}
+
+void _setNativeLiveResizing(bool resizing) {
+  if (_nativeLiveResizing == resizing) return;
+  _nativeLiveResizing = resizing;
+  if (!resizing) {
+    // 拖拽松手后短暂保持 90ms 防抖过渡，让最终一帧稳定落地后再无感恢复离屏毛玻璃
+    _scheduleResizeSettle(const Duration(milliseconds: 90));
+  }
+  _recomputeDesktopResizingState();
+}
+
+void _scheduleResizeSettle(Duration delay) {
+  _resizeSettleTimer?.cancel();
+  _metricsResizing = true;
+  _recomputeDesktopResizingState();
+  _resizeSettleTimer = Timer(delay, () {
+    _resizeSettleTimer = null;
+    _metricsResizing = false;
+    _recomputeDesktopResizingState();
+  });
+}
+
+/// 主动触发一次窗口缩放直通脉冲（用于最大化/还原/全屏切换与 didChangeMetrics 捕获）
+void notifyDesktopResizePulse({
+  Duration settleDelay = const Duration(milliseconds: 150),
+}) {
+  _scheduleResizeSettle(settleDelay);
+}
+
+/// 将当前 Flutter 主题底色同步给 Win32 宿主窗口 WM_PAINT 背景笔刷，
+/// 消除 144Hz 快速拉伸或瞬间最大化边缘的黑/白闪边。
+Future<void> syncDesktopWindowBackgroundColor(Color color) async {
+  if (!isWindowsDesktopApp) return;
+  final argb = color.toARGB32();
+  if (_lastSyncedHostBgArgb == argb) return;
+  _lastSyncedHostBgArgb = argb;
+  try {
+    await _desktopWindowChannel.invokeMethod<bool>(
+      'setBackgroundColor',
+      {'color': argb},
+    );
+  } catch (_) {
+    // 测试环境或非原生宿主静默忽略
+  }
+}
+
 /// 全局桌面端 `Ctrl+K` 星穹命令面板唤起回调（由壳层注册，支持任意页面快捷键或顶栏搜索胶囊唤起）
 VoidCallback? desktopCommandPaletteTrigger;
 
@@ -27,6 +103,12 @@ Future<void> ensureDesktopWindowBridgeInitialized() async {
     _desktopWindowChannel.setMethodCallHandler((call) async {
       if (call.method == 'windowStateChanged' && call.arguments is Map) {
         _applyWindowStateMap(call.arguments as Map);
+      } else if (call.method == 'windowResizeStateChanged' &&
+          call.arguments is Map) {
+        final raw = call.arguments as Map;
+        if (raw['isResizing'] is bool) {
+          _setNativeLiveResizing(raw['isResizing'] as bool);
+        }
       }
       return null;
     });
@@ -79,6 +161,11 @@ Future<void> minimizeDesktopWindow() async {
 
 Future<bool> toggleDesktopMaximize() async {
   if (!isWindowsDesktopApp) return false;
+  // 在原生 ShowWindow(SW_MAXIMIZE/SW_RESTORE) 之前抢先进入轻量直通态，
+  // 避免最大化首帧被多层 BackdropFilter 阻塞导致 DWM 放大动画卡顿
+  if (!_isInDesktopWindowWidgetTest) {
+    notifyDesktopResizePulse(settleDelay: const Duration(milliseconds: 180));
+  }
   try {
     final res =
         await _desktopWindowChannel.invokeMethod<bool>('toggleMaximize');
@@ -125,6 +212,9 @@ Future<bool> toggleDesktopAlwaysOnTop() {
 
 Future<bool> toggleDesktopFullscreen() async {
   if (!isWindowsDesktopApp) return false;
+  if (!_isInDesktopWindowWidgetTest) {
+    notifyDesktopResizePulse(settleDelay: const Duration(milliseconds: 180));
+  }
   try {
     final res =
         await _desktopWindowChannel.invokeMethod<bool>('toggleFullscreen');
@@ -142,6 +232,9 @@ Future<bool> toggleDesktopFullscreen() async {
 
 Future<bool> setDesktopFullscreen(bool fullscreen) async {
   if (!isWindowsDesktopApp) return false;
+  if (!_isInDesktopWindowWidgetTest) {
+    notifyDesktopResizePulse(settleDelay: const Duration(milliseconds: 180));
+  }
   try {
     final res = await _desktopWindowChannel.invokeMethod<bool>(
       'setFullscreen',
@@ -188,6 +281,13 @@ Future<bool> retainDesktopComSta({int count = 1}) async {
 
 /// 测试期重置桌面窗口通道状态辅助方法
 void debugResetDesktopWindowState() {
+  _resizeSettleTimer?.cancel();
+  _resizeSettleTimer = null;
+  _nativeLiveResizing = false;
+  _metricsResizing = false;
+  _lastSyncedHostBgArgb = null;
+  desktopResizingNotifier.value = false;
+  desktopLiveDragResizingNotifier.value = false;
   desktopFullscreenNotifier.value = false;
   desktopMaximizedNotifier.value = false;
   desktopAlwaysOnTopNotifier.value = false;
@@ -218,12 +318,23 @@ class _DesktopShortcutScopeState extends State<DesktopShortcutScope>
     with WidgetsBindingObserver {
   bool _registered = false;
   FocusNode? _lastEditableFocusNode;
+  Size? _lastLogicalViewSize;
+
+  Size? _currentLogicalViewSize() {
+    final views = WidgetsBinding.instance.platformDispatcher.views;
+    if (views.isEmpty) return null;
+    final view = views.first;
+    final dpr = view.devicePixelRatio;
+    if (dpr <= 0) return null;
+    return Size(view.physicalSize.width / dpr, view.physicalSize.height / dpr);
+  }
 
   @override
   void initState() {
     super.initState();
     if (isWindowsDesktopApp) {
       ensureDesktopWindowBridgeInitialized();
+      _lastLogicalViewSize = _currentLogicalViewSize();
       HardwareKeyboard.instance.addHandler(_handleKeyEvent);
       FocusManager.instance.addListener(_handlePrimaryFocusChanged);
       WidgetsBinding.instance.addObserver(this);
@@ -239,7 +350,22 @@ class _DesktopShortcutScopeState extends State<DesktopShortcutScope>
       WidgetsBinding.instance.removeObserver(this);
     }
     _lastEditableFocusNode = null;
+    _lastLogicalViewSize = null;
     super.dispose();
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (!isWindowsDesktopApp || _isInDesktopWindowWidgetTest) return;
+    final nextSize = _currentLogicalViewSize();
+    if (nextSize == null) return;
+    final prev = _lastLogicalViewSize;
+    _lastLogicalViewSize = nextSize;
+    if (prev != null &&
+        ((nextSize.width - prev.width).abs() > 0.5 ||
+            (nextSize.height - prev.height).abs() > 0.5)) {
+      notifyDesktopResizePulse();
+    }
   }
 
   @override

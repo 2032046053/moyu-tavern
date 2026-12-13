@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import '../../core/layout/tavern_responsive.dart';
 import '../../core/network/tavern_api_client.dart';
+import '../../core/platform/desktop_window_helper.dart';
 import '../../core/platform/web_env_helper.dart';
 import '../../core/portrait_cache.dart';
 import '../../core/theme/tavern_theme.dart';
@@ -1046,87 +1047,121 @@ class WideDynamicPortraitStage extends StatelessWidget {
         : (TavernPortraitImage.staticPosterForBuiltInAsset(normalizedAnim) ??
             normalizedAnim);
 
-    return ClipRect(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // 1. 同源 2K 全景大光圈景深虚化层（慢速视差，提供柔和彩窗暖光与无黑边延展）
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 240),
-            curve: Curves.easeOutCubic,
-            transform: Matrix4.identity()
-              ..translateByDouble(-parallax.dx * 8.0, -parallax.dy * 5.0, 0.0, 1.0)
-              ..scaleByDouble(1.09, 1.09, 1.0, 1.0),
-            transformAlignment: Alignment.center,
-            child: ImageFiltered(
-              imageFilter: ui.ImageFilter.blur(
-                sigmaX: blurSigma,
-                sigmaY: blurSigma,
-                tileMode: TileMode.clamp,
-              ),
+    final effectiveBlurSigma =
+        isWindowsDesktopApp ? blurSigma.clamp(0.0, 14.0) : blurSigma;
+    final staticBackdropImg = TavernPortraitImage(
+      source: resolvedBackdrop,
+      enableAnimation: false,
+      maxDecodeWidth: 960,
+      alignment: const Alignment(0.0, -0.35),
+      fit: BoxFit.cover,
+    );
+    final foregroundPortrait = LayoutBuilder(
+      builder: (context, constraints) {
+        final h = constraints.maxHeight;
+        // 保持 1080:1558 原始立绘宽高比，在任意宽屏高度下绝不拉伸变糊或切头切脸
+        final idealW =
+            (h * (1080.0 / 1558.0)).clamp(320.0, constraints.maxWidth);
+        return Align(
+          alignment: portraitAlignment,
+          child: SizedBox(
+            width: idealW,
+            height: h,
+            child: ShaderMask(
+              shaderCallback: (rect) => const LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                stops: [0.0, 0.14, 0.86, 1.0],
+                colors: [
+                  Colors.transparent,
+                  Colors.white,
+                  Colors.white,
+                  Colors.transparent,
+                ],
+              ).createShader(rect),
+              blendMode: BlendMode.dstIn,
               child: TavernPortraitImage(
-                source: resolvedBackdrop,
-                enableAnimation: false,
-                maxDecodeWidth: 960,
-                alignment: const Alignment(0.0, -0.35),
-                fit: BoxFit.cover,
+                source: normalizedAnim,
+                fit: BoxFit.fitHeight,
+                alignment: Alignment.topCenter,
+                maxDecodeWidth: null,
               ),
             ),
           ),
+        );
+      },
+    );
 
-          // 轻柔暖樱环境调色，让虚化背景与清晰主体拉开自然空间层次
-          if (backdropDim > 0)
-            IgnorePointer(
-              child: ColoredBox(
-                color: const Color(0xFF1A101B).withOpacityCompat(backdropDim),
-              ),
-            ),
-
-          // 2. 黄金位 1:1 零拉伸超清动态立绘主体（fitHeight 向下超采样 + 水平双边柔和羽化 + 立体前景视差）
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            transform: Matrix4.identity()
-              ..translateByDouble(-parallax.dx * 15.0, -parallax.dy * 7.0, 0.0, 1.0)
-              ..scaleByDouble(1.025, 1.025, 1.0, 1.0),
-            transformAlignment: Alignment.center,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final h = constraints.maxHeight;
-                // 保持 1080:1558 原始立绘宽高比，在任意宽屏高度下绝不拉伸变糊或切头切脸
-                final idealW = (h * (1080.0 / 1558.0)).clamp(320.0, constraints.maxWidth);
-                return Align(
-                  alignment: portraitAlignment,
-                  child: SizedBox(
-                    width: idealW,
-                    height: h,
-                    child: ShaderMask(
-                      shaderCallback: (rect) => const LinearGradient(
-                        begin: Alignment.centerLeft,
-                        end: Alignment.centerRight,
-                        stops: [0.0, 0.14, 0.86, 1.0],
-                        colors: [
-                          Colors.transparent,
-                          Colors.white,
-                          Colors.white,
-                          Colors.transparent,
-                        ],
-                      ).createShader(rect),
-                      blendMode: BlendMode.dstIn,
-                      child: TavernPortraitImage(
-                        source: normalizedAnim,
-                        fit: BoxFit.fitHeight,
-                        alignment: Alignment.topCenter,
-                        maxDecodeWidth: null,
-                      ),
-                    ),
+    return ValueListenableBuilder<bool>(
+      valueListenable: desktopResizingNotifier,
+      child: foregroundPortrait,
+      builder: (context, isResizing, staticForeground) {
+        final bgLayer = (isResizing || effectiveBlurSigma <= 0.5)
+            ? staticBackdropImg
+            : RepaintBoundary(
+                child: ImageFiltered(
+                  imageFilter: ui.ImageFilter.blur(
+                    sigmaX: effectiveBlurSigma,
+                    sigmaY: effectiveBlurSigma,
+                    tileMode: TileMode.clamp,
                   ),
-                );
-              },
-            ),
+                  child: staticBackdropImg,
+                ),
+              );
+        final veilDim = isResizing
+            ? (backdropDim + 0.12).clamp(0.0, 0.65)
+            : backdropDim;
+        return ClipRect(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 1. 同源 2K 全景大光圈景深虚化层（窗口缩放期间自动跳过昂贵全屏离屏模糊 FBO 重建）
+              AnimatedContainer(
+                duration: isResizing
+                    ? Duration.zero
+                    : const Duration(milliseconds: 240),
+                curve: Curves.easeOutCubic,
+                transform: Matrix4.identity()
+                  ..translateByDouble(
+                    -parallax.dx * 8.0,
+                    -parallax.dy * 5.0,
+                    0.0,
+                    1.0,
+                  )
+                  ..scaleByDouble(1.09, 1.09, 1.0, 1.0),
+                transformAlignment: Alignment.center,
+                child: bgLayer,
+              ),
+
+              // 轻柔暖樱环境调色，让虚化背景与清晰主体拉开自然空间层次
+              if (veilDim > 0)
+                IgnorePointer(
+                  child: ColoredBox(
+                    color: const Color(0xFF1A101B).withOpacityCompat(veilDim),
+                  ),
+                ),
+
+              // 2. 黄金位 1:1 零拉伸超清动态立绘主体（fitHeight 向下超采样 + 水平双边柔和羽化 + 立体前景视差）
+              AnimatedContainer(
+                duration: isResizing
+                    ? Duration.zero
+                    : const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                transform: Matrix4.identity()
+                  ..translateByDouble(
+                    -parallax.dx * 15.0,
+                    -parallax.dy * 7.0,
+                    0.0,
+                    1.0,
+                  )
+                  ..scaleByDouble(1.025, 1.025, 1.0, 1.0),
+                transformAlignment: Alignment.center,
+                child: staticForeground,
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

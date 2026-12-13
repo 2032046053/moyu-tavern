@@ -100,7 +100,9 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     WNDCLASS window_class{};
     window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
     window_class.lpszClassName = kWindowClassName;
-    window_class.style = CS_HREDRAW | CS_VREDRAW;
+    // 省略 CS_HREDRAW | CS_VREDRAW（对齐 Chromium/Electron GPU 窗口规范），
+    // 避免拉伸窗口每移动 1px 都触发整窗无效化与额外 WM_PAINT 风暴。
+    window_class.style = 0;
     window_class.cbClsExtra = 0;
     window_class.cbWndExtra = 0;
     window_class.hInstance = GetModuleHandle(nullptr);
@@ -143,8 +145,10 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
+  // 使用 WS_CLIPCHILDREN 确保宿主窗口重绘绝不覆盖 FLUTTERVIEW 子视图 GPU 表面，
+  // 消除放大/还原与快速拖拉边缘时的双层互盖闪烁。
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
@@ -269,8 +273,39 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ERASEBKGND:
-      // 由 Flutter 直接渲染完整画面，跳过 Win32 背景擦除消除拖缩放闪烁与旧帧拖影
+      // 宿主窗口已启用 WS_CLIPCHILDREN，擦除由 WM_PAINT 用主题底色笔刷精准填充未覆盖边缘即可，
+      // 避免额外背景擦除导致拉伸闪白/闪黑。
       return 1;
+
+    case WM_PAINT: {
+      // 仅绘制宿主窗口未被 FLUTTERVIEW 覆盖的极窄边缘（由 WS_CLIPCHILDREN 自动裁切），
+      // 在 144Hz 快速拉伸或瞬间最大化期间无缝衔接当前主题底色，彻底杜绝黑边/白边撕裂感。
+      PAINTSTRUCT ps{};
+      HDC hdc = BeginPaint(hwnd, &ps);
+      if (hdc != nullptr) {
+        if (!host_bg_brush_) {
+          host_bg_brush_ = CreateSolidBrush(host_bg_color_);
+        }
+        if (host_bg_brush_) {
+          FillRect(hdc, &ps.rcPaint, host_bg_brush_);
+        }
+      }
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+
+    case WM_ENTERSIZEMOVE:
+      in_size_move_ = true;
+      return DefWindowProc(hwnd, message, wparam, lparam);
+
+    case WM_SIZING:
+      // WM_SIZING 仅在用户拖拽四边/四角缩放时触发（普通拖标题栏移窗不会触发），
+      // 第一时间通知 Flutter 切入轻量缩放直通通道，确保 60~120fps 丝滑跟手。
+      if (!is_live_resizing_) {
+        is_live_resizing_ = true;
+        OnWindowResizeStateChanged(true);
+      }
+      return DefWindowProc(hwnd, message, wparam, lparam);
 
     case WM_NCHITTEST: {
       if (!is_fullscreen_ && !IsZoomed(hwnd)) {
@@ -284,6 +319,11 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_SIZE: {
+      if (in_size_move_ && !is_live_resizing_ &&
+          (wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED)) {
+        is_live_resizing_ = true;
+        OnWindowResizeStateChanged(true);
+      }
       SyncChildContentBounds();
       if (wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED) {
         EnsureChildImeFocus(false);
@@ -293,9 +333,13 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_WINDOWPOSCHANGED: {
-      // 先交由默认处理派发标准 WM_SIZE/WM_MOVE，再兜底同步子视图确保 0px 错位
+      // 先交由默认处理派发标准 WM_SIZE/WM_MOVE；仅在尺寸发生变化且非最小化时兜底同步子视图，
+      // 避免纯移窗（SWP_NOSIZE）或重复触发带来额外 SetWindowPos 开销。
       const LRESULT res = DefWindowProc(hwnd, message, wparam, lparam);
-      SyncChildContentBounds();
+      const auto* wp = reinterpret_cast<const WINDOWPOS*>(lparam);
+      if (wp != nullptr && (wp->flags & SWP_NOSIZE) == 0 && !IsIconic(hwnd)) {
+        SyncChildContentBounds();
+      }
       return res;
     }
 
@@ -319,6 +363,11 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_EXITSIZEMOVE:
+      in_size_move_ = false;
+      if (is_live_resizing_) {
+        is_live_resizing_ = false;
+        OnWindowResizeStateChanged(false);
+      }
       // 拖动自定义无边框标题栏或缩放窗口结束后，立刻恢复 FlutterView 键盘焦点与 IME 上下文
       EnsureChildImeFocus(false);
       return 0;
@@ -372,6 +421,10 @@ void Win32Window::Destroy() {
     DestroyWindow(window_handle_);
     window_handle_ = nullptr;
   }
+  if (host_bg_brush_) {
+    DeleteObject(host_bg_brush_);
+    host_bg_brush_ = nullptr;
+  }
   if (g_active_window_count == 0) {
     WindowClassRegistrar::GetInstance()->UnregisterWindowClass();
   }
@@ -410,6 +463,22 @@ LRESULT Win32Window::HitTestResizeBorder(HWND hwnd,
   if (on_top) return HTTOP;
   if (on_bottom) return HTBOTTOM;
   return HTCLIENT;
+}
+
+void Win32Window::SetBackgroundColor(uint32_t argb) noexcept {
+  const BYTE r = static_cast<BYTE>((argb >> 16) & 0xFFu);
+  const BYTE g = static_cast<BYTE>((argb >> 8) & 0xFFu);
+  const BYTE b = static_cast<BYTE>(argb & 0xFFu);
+  const COLORREF next_color = RGB(r, g, b);
+  if (next_color == host_bg_color_ && host_bg_brush_ != nullptr) {
+    return;
+  }
+  host_bg_color_ = next_color;
+  if (host_bg_brush_ != nullptr) {
+    DeleteObject(host_bg_brush_);
+    host_bg_brush_ = nullptr;
+  }
+  host_bg_brush_ = CreateSolidBrush(host_bg_color_);
 }
 
 bool Win32Window::RetainMainThreadComSta(int count) noexcept {

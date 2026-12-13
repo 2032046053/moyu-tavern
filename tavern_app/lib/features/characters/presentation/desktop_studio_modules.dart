@@ -315,8 +315,11 @@ class DesktopStudioHeroStage extends StatelessWidget {
                             ],
                           ),
 
-                          // 底部高定动作条
-                          Row(
+                          // 底部高定动作条（窄窗自动换行防溢出，任意窗口拉伸零警告）
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               FilledButton.icon(
                                 style: FilledButton.styleFrom(
@@ -343,7 +346,6 @@ class DesktopStudioHeroStage extends StatelessWidget {
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 8),
                               _HeroGlassActionBtn(
                                 key: Key('desktop_hero_pin_${featured.id}'),
                                 icon: isPinned
@@ -354,14 +356,12 @@ class DesktopStudioHeroStage extends StatelessWidget {
                                 accentColor: const Color(0xFFFBBF24),
                                 onTap: onTogglePin,
                               ),
-                              const SizedBox(width: 8),
                               _HeroGlassActionBtn(
                                 icon: Icons.file_upload_outlined,
                                 label: '导入卡',
                                 accentColor: tokens.accent,
                                 onTap: onImportCard,
                               ),
-                              const SizedBox(width: 6),
                               _HeroGlassActionBtn(
                                 icon: Icons.palette_outlined,
                                 label: '装扮工坊',

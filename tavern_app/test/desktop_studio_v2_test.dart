@@ -34,6 +34,12 @@ void main() {
       );
       expect(win32Cpp, contains('WM_NCPAINT'));
       expect(win32Cpp, contains('WM_ERASEBKGND'));
+      expect(win32Cpp, contains('WM_PAINT'));
+      expect(win32Cpp, contains('WM_ENTERSIZEMOVE'));
+      expect(win32Cpp, contains('WM_SIZING'));
+      expect(win32Cpp, contains('WS_CLIPCHILDREN'));
+      expect(win32Cpp, contains('window_class.style = 0;'));
+      expect(win32Cpp, contains('SetBackgroundColor'));
       expect(win32Cpp, contains('WM_NCHITTEST'));
       expect(win32Cpp, contains('EnsureChildImeFocus'));
       expect(win32Cpp, contains('RetainMainThreadComSta'));
@@ -51,6 +57,7 @@ void main() {
       expect(mainCpp, contains('OleInitialize'));
       expect(mainCpp, contains('kComStaGuardCushion'));
       expect(mainCpp, contains('TerminateProcess'));
+      expect(runnerCmake, contains('gdi32.lib'));
       expect(runnerCmake, contains('imm32.lib'));
       expect(runnerCmake, contains('comctl32.lib'));
       expect(runnerCmake, contains('ole32.lib'));
@@ -63,7 +70,9 @@ void main() {
       expect(flutterWinCpp, contains('"getWindowState"'));
       expect(flutterWinCpp, contains('"ensureImeFocus"'));
       expect(flutterWinCpp, contains('"retainComSta"'));
+      expect(flutterWinCpp, contains('"setBackgroundColor"'));
       expect(flutterWinCpp, contains('"windowStateChanged"'));
+      expect(flutterWinCpp, contains('"windowResizeStateChanged"'));
     });
 
     testWidgets('DesktopWindowChromeShell 在 Windows 端渲染透明极光自定义顶栏并完整驱动原生窗口控制',
@@ -453,6 +462,66 @@ void main() {
       expect(await retainDesktopComSta(), isTrue);
       expect(await retainDesktopComSta(count: 99), isTrue);
       expect(receivedCounts, [1, 8]);
+    });
+
+    testWidgets('Windows 桌面端自由拉伸缩放（800×560 ~ 1920×1040）连续保持桌面壳层、GPU 直通切换与零溢出',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      debugResetDesktopWindowState();
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        debugResetDesktopWindowState();
+      });
+
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      // 验证缩放直通脉冲在 150ms 后自动恢复
+      expect(desktopResizingNotifier.value, isFalse);
+      notifyDesktopResizePulse(settleDelay: const Duration(milliseconds: 120));
+      expect(desktopResizingNotifier.value, isTrue);
+
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+            home: const CharacterShelfScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('desktop_tavern_shell')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 模拟用户从最小窗 800×560 一路拉伸到 1920×1040 再拉回 800×560：
+      // 始终保持 DesktopTavernShell 连续不销毁，且全程零溢出异常
+      for (final sz in const [
+        Size(800, 560),
+        Size(940, 680),
+        Size(1160, 760),
+        Size(1340, 840),
+        Size(1920, 1040),
+        Size(1024, 720),
+        Size(800, 560),
+      ]) {
+        tester.view.physicalSize = sz;
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(find.byKey(const Key('desktop_tavern_shell')), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+
+      // 等待缩放防抖回落，确认 desktopResizingNotifier 恢复 false
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(desktopResizingNotifier.value, isFalse);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
     });
   });
 }

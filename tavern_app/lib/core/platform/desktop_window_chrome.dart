@@ -77,6 +77,8 @@ class _DesktopWindowChromeShellState
 
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
+    // 将当前主题底色同步给 Win32 宿主 WM_PAINT 背景笔刷，拉伸/最大化边缘零黑边闪烁
+    unawaited(syncDesktopWindowBackgroundColor(tokens.scaffoldBg));
 
     return ValueListenableBuilder<bool>(
       valueListenable: desktopFullscreenNotifier,

@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -69,6 +70,10 @@ class Win32Window {
   bool SetAlwaysOnTop(bool on_top);
   bool IsAlwaysOnTop() const { return is_always_on_top_; }
 
+  // Update host window fallback brush color (RGB) to match Flutter scaffoldBg
+  // so fast diagonal stretches / maximize frames never flash black or white.
+  void SetBackgroundColor(uint32_t argb) noexcept;
+
   // Ensure the hosted FlutterView holds Win32 keyboard focus and an active
   // IMM32/TSF IME context (guards Chinese IMEs like Sogou & Microsoft Pinyin).
   bool EnsureChildImeFocus(bool allow_non_foreground = false) noexcept;
@@ -83,6 +88,9 @@ class Win32Window {
  protected:
   // Called whenever maximized / fullscreen / always-on-top window state changes.
   virtual void OnWindowStateChanged() {}
+  // Called when a native Win32 border-drag resize begins (WM_SIZING) or ends
+  // (WM_EXITSIZEMOVE), allowing Flutter to enter a lightweight GPU fast-path.
+  virtual void OnWindowResizeStateChanged(bool /*is_resizing*/) {}
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
   // inheriting classes can handle.
@@ -142,10 +150,14 @@ class Win32Window {
   bool is_fullscreen_ = false;
   bool is_always_on_top_ = false;
   bool start_maximized_ = false;
+  bool in_size_move_ = false;
+  bool is_live_resizing_ = false;
   bool has_notified_state_ = false;
   bool last_notified_maximized_ = false;
   bool last_notified_fullscreen_ = false;
   bool last_notified_always_on_top_ = false;
+  COLORREF host_bg_color_ = RGB(18, 20, 32);
+  HBRUSH host_bg_brush_ = nullptr;
   LONG_PTR saved_style_ = 0;
   LONG_PTR saved_ex_style_ = 0;
   WINDOWPLACEMENT saved_placement_{};

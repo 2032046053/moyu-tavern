@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../../core/platform/desktop_window_helper.dart';
 
 /// 检测当前是否处于 Flutter Widget 自动化测试环境中。
 /// 在测试环境下禁用无限循环的 `repeat()` 动画，防止 `pumpAndSettle()` 发生超时。
@@ -521,6 +522,7 @@ class _DesktopAuroraBorderLineState extends State<DesktopAuroraBorderLine>
       duration: const Duration(milliseconds: 5200),
       value: 0.35, // 静态默认停留在一个视觉平衡的黄金相位点
     );
+    desktopResizingNotifier.addListener(_syncAnimationState);
     _syncAnimationState();
   }
 
@@ -533,7 +535,9 @@ class _DesktopAuroraBorderLineState extends State<DesktopAuroraBorderLine>
   }
 
   void _syncAnimationState() {
-    if (widget.animate && !_isStudioWidgetTest()) {
+    if (widget.animate &&
+        !desktopResizingNotifier.value &&
+        !_isStudioWidgetTest()) {
       if (!_controller.isAnimating) {
         _controller.repeat();
       }
@@ -546,6 +550,7 @@ class _DesktopAuroraBorderLineState extends State<DesktopAuroraBorderLine>
 
   @override
   void dispose() {
+    desktopResizingNotifier.removeListener(_syncAnimationState);
     _controller.dispose();
     super.dispose();
   }
@@ -710,6 +715,7 @@ class _DesktopAmbientStardustStageState
       value: 0.25, // 测试环境或静态时的初始相位
     );
     _particles = _generateParticles(widget.density);
+    desktopResizingNotifier.addListener(_syncAnimationState);
     _syncAnimationState();
   }
 
@@ -725,7 +731,9 @@ class _DesktopAmbientStardustStageState
   }
 
   void _syncAnimationState() {
-    if (widget.enabled && !_isStudioWidgetTest()) {
+    if (widget.enabled &&
+        !desktopResizingNotifier.value &&
+        !_isStudioWidgetTest()) {
       if (!_ambientController.isAnimating) {
         _ambientController.repeat();
       }
@@ -738,6 +746,7 @@ class _DesktopAmbientStardustStageState
 
   @override
   void dispose() {
+    desktopResizingNotifier.removeListener(_syncAnimationState);
     _ambientController.dispose();
     super.dispose();
   }

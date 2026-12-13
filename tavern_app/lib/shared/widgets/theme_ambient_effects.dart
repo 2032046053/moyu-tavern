@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../../core/platform/desktop_window_helper.dart';
 import '../../core/theme/tavern_theme.dart';
 
 /// 主题动态氛围特效强度档位
@@ -77,7 +78,18 @@ class _ThemeAmbientOverlayState extends State<ThemeAmbientOverlay>
   bool get _shouldAnimate =>
       widget.effectType != ThemeAmbientEffectType.none &&
       widget.level != AmbientEffectLevel.minimal &&
+      !desktopResizingNotifier.value &&
       !_isWidgetTest;
+
+  void _syncAnimationState() {
+    if (!_shouldAnimate) {
+      if (_controller.isAnimating) {
+        _controller.stop();
+      }
+    } else if (!_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
 
   @override
   void initState() {
@@ -87,23 +99,19 @@ class _ThemeAmbientOverlayState extends State<ThemeAmbientOverlay>
       duration: const Duration(seconds: 22),
       value: 0.28,
     );
-    if (_shouldAnimate) {
-      _controller.repeat();
-    }
+    desktopResizingNotifier.addListener(_syncAnimationState);
+    _syncAnimationState();
   }
 
   @override
   void didUpdateWidget(covariant ThemeAmbientOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_shouldAnimate) {
-      _controller.stop();
-    } else if (!_controller.isAnimating) {
-      _controller.repeat();
-    }
+    _syncAnimationState();
   }
 
   @override
   void dispose() {
+    desktopResizingNotifier.removeListener(_syncAnimationState);
     _controller.dispose();
     super.dispose();
   }

@@ -141,12 +141,31 @@ class _WindowsLoopingVideoStageState extends State<_WindowsLoopingVideoStage> {
   StreamSubscription<int?>? _widthSub;
   bool _hasVideoFrame = false;
   bool _tickerActive = true;
+  bool _pausedForLiveResize = false;
   bool _mediaOpened = false;
   int _openGeneration = 0;
+
+  void _syncPlaybackState() {
+    if (!_mediaOpened) return;
+    if (widget.autoplay && _tickerActive && !_pausedForLiveResize) {
+      _player.play();
+    } else {
+      _player.pause();
+    }
+  }
+
+  void _handleLiveDragResizeChanged() {
+    final next = desktopLiveDragResizingNotifier.value;
+    if (next == _pausedForLiveResize) return;
+    _pausedForLiveResize = next;
+    _syncPlaybackState();
+  }
 
   @override
   void initState() {
     super.initState();
+    _pausedForLiveResize = desktopLiveDragResizingNotifier.value;
+    desktopLiveDragResizingNotifier.addListener(_handleLiveDragResizeChanged);
     _player = Player(
       configuration: const PlayerConfiguration(
         logLevel: MPVLogLevel.error,
@@ -169,13 +188,7 @@ class _WindowsLoopingVideoStageState extends State<_WindowsLoopingVideoStage> {
     final active = TickerMode.of(context);
     if (active != _tickerActive) {
       _tickerActive = active;
-      if (_mediaOpened) {
-        if (!active) {
-          _player.pause();
-        } else if (widget.autoplay) {
-          _player.play();
-        }
-      }
+      _syncPlaybackState();
     }
   }
 
@@ -188,7 +201,8 @@ class _WindowsLoopingVideoStageState extends State<_WindowsLoopingVideoStage> {
       if (!mounted || gen != _openGeneration) return;
       await _player.setPlaylistMode(PlaylistMode.loop);
       await _player.setVolume(widget.muted ? 0.0 : 100.0);
-      final shouldPlay = widget.autoplay && _tickerActive;
+      final shouldPlay =
+          widget.autoplay && _tickerActive && !_pausedForLiveResize;
       await _player.open(Media(playable), play: shouldPlay);
       _mediaOpened = true;
     } catch (_) {}
@@ -206,16 +220,15 @@ class _WindowsLoopingVideoStageState extends State<_WindowsLoopingVideoStage> {
       _player.setVolume(widget.muted ? 0.0 : 100.0);
     }
     if (oldWidget.autoplay != widget.autoplay && _mediaOpened) {
-      if (widget.autoplay && _tickerActive) {
-        _player.play();
-      } else {
-        _player.pause();
-      }
+      _syncPlaybackState();
     }
   }
 
   @override
   void dispose() {
+    desktopLiveDragResizingNotifier.removeListener(
+      _handleLiveDragResizeChanged,
+    );
     _openGeneration++;
     _widthSub?.cancel();
     // 预补充主 UI 线程 COM STA 引用计数，抵消 5 秒后 media_kit 在主线程执行

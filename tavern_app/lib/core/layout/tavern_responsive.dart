@@ -57,15 +57,19 @@ int desktopParticleBudget(double viewportWidth) {
 enum TavernLayoutClass { phone, tablet, desktop }
 
 /// 获取当前视口所属的三档设备布局形态
+/// 注：Windows 原生桌面端最小窗口宽 800px，在 760~959px 窄窗区间保持桌面壳层连续适配，
+/// 绝不在拖拽缩窄经过 960px 时暴力销毁整个桌面树/MP4 播放器并切到手机布局。
 TavernLayoutClass tavernLayoutClassOf(BuildContext context) {
   final w = MediaQuery.sizeOf(context).width;
-  if (w >= kDesktopTavernBreakpoint) return TavernLayoutClass.desktop;
+  final desktopMin = isWindowsDesktopApp ? 760.0 : kDesktopTavernBreakpoint;
+  if (w >= desktopMin) return TavernLayoutClass.desktop;
   if (w >= kTabletTavernBreakpoint) return TavernLayoutClass.tablet;
   return TavernLayoutClass.phone;
 }
 
 /// 判断当前是否处于平板竖屏 / 分屏专属区间（600 <= width < 960）
 bool isTabletTavernLayout(BuildContext context) {
+  if (isWindowsDesktopApp) return false;
   final w = MediaQuery.sizeOf(context).width;
   return w >= kTabletTavernBreakpoint && w < kDesktopTavernBreakpoint;
 }
@@ -75,15 +79,17 @@ bool isTabletOrDesktopLayout(BuildContext context) {
   return MediaQuery.sizeOf(context).width >= kTabletTavernBreakpoint;
 }
 
-/// 判断当前窗口是否应启用桌面/横屏平板剧场布局（>= 960px）
+/// 判断当前窗口是否应启用桌面/横屏平板剧场布局（Web/平板 >= 960px；Windows 原生客户端 >= 760px 保持连续不断裂）
 bool isDesktopTavernLayout(BuildContext context) {
-  return MediaQuery.sizeOf(context).width >= kDesktopTavernBreakpoint;
+  final w = MediaQuery.sizeOf(context).width;
+  return w >= (isWindowsDesktopApp ? 760.0 : kDesktopTavernBreakpoint);
 }
 
-/// 判断当前是否为紧凑横屏平板区间（960 <= width < 1180，如 iPad 10.9"/11" 横屏、安卓平板横屏）
+/// 判断当前是否为紧凑桌面/横屏平板区间（Web/平板 960~1179；Windows 原生 760~1179）
 bool isCompactDesktopLayout(BuildContext context) {
   final w = MediaQuery.sizeOf(context).width;
-  return w >= kDesktopTavernBreakpoint && w < kCompactDesktopBreakpoint;
+  final desktopMin = isWindowsDesktopApp ? 760.0 : kDesktopTavernBreakpoint;
+  return w >= desktopMin && w < kCompactDesktopBreakpoint;
 }
 
 /// 判断当前窗口是否属于超宽屏桌面（>= 1320px）

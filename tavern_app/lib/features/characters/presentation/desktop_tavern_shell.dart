@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -45,6 +46,10 @@ class DesktopTavernShell extends ConsumerStatefulWidget {
 
 class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
   bool? _manualSidebarCollapsed;
+  final Set<int> _mountedTabs = <int>{0};
+  bool? _autoSpotlightAvailable; // 40px 滞回防拉伸边界抖动（>=1220 显示，<1180 隐藏）
+  bool _animateSpotlightTransition = false;
+  Timer? _spotlightAnimTimer;
   String _selectedTag = '全部';
   bool _onlyPinnedFilter = false;
   String _searchQuery = '';
@@ -54,11 +59,150 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
       ValueNotifier<Offset>(Offset.zero);
   final TextEditingController _searchCtrl = TextEditingController();
 
+  // 缓存大厅过滤与排序结果，窗口拖拽拉伸每帧 O(1) 复用，杜绝逐像素全表重排
+  List<CharacterCardModel>? _cachedSourceChars;
+  String? _cachedTagKey;
+  bool? _cachedOnlyPinned;
+  String? _cachedQuery;
+  DesktopMediaFilter? _cachedMediaFilter;
+  DesktopHallSortMode? _cachedSortMode;
+  List<String>? _cachedPinnedIds;
+  List<String>? _cachedRecentIds;
+  List<String> _cachedAllTags = const <String>['全部'];
+  Map<String, int> _cachedTagCounts = const <String, int>{'全部': 0};
+  int _cachedDynamicTotal = 0;
+  int _cachedPinnedTotal = 0;
+  List<CharacterCardModel> _cachedFiltered = const <CharacterCardModel>[];
+
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
 
+  void _triggerSpotlightAnimation() {
+    _spotlightAnimTimer?.cancel();
+    _animateSpotlightTransition = true;
+    _spotlightAnimTimer = Timer(const Duration(milliseconds: 260), () {
+      _spotlightAnimTimer = null;
+      _animateSpotlightTransition = false;
+    });
+  }
+
+  void _ensureHallCatalogCache({
+    required List<CharacterCardModel> characters,
+    required DesktopWorkspacePrefs desktopPrefs,
+  }) {
+    final q = _searchQuery.trim().toLowerCase();
+    final same = identical(_cachedSourceChars, characters) &&
+        _cachedTagKey == _selectedTag &&
+        _cachedOnlyPinned == _onlyPinnedFilter &&
+        _cachedQuery == q &&
+        _cachedMediaFilter == desktopPrefs.mediaFilter &&
+        _cachedSortMode == desktopPrefs.hallSortMode &&
+        identical(_cachedPinnedIds, desktopPrefs.pinnedCharacterIds) &&
+        identical(_cachedRecentIds, desktopPrefs.recentCharacterIds);
+    if (same) return;
+
+    final allTagsSet = <String>{'全部'};
+    final tagCounts = <String, int>{'全部': characters.length};
+    int dynamicTotal = 0;
+    int pinnedTotal = 0;
+    for (final c in characters) {
+      if (c.effectivePortraitType.isDynamic) dynamicTotal++;
+      if (desktopPrefs.isPinned(c.id)) pinnedTotal++;
+      for (final t in c.tags) {
+        allTagsSet.add(t);
+        tagCounts[t] = (tagCounts[t] ?? 0) + 1;
+      }
+    }
+    final allTags = allTagsSet.toList();
+    if (!allTagsSet.contains(_selectedTag)) {
+      _selectedTag = '全部';
+    }
+
+    final filtered = characters.where((c) {
+      if (isWindowsDesktopApp &&
+          _onlyPinnedFilter &&
+          !desktopPrefs.isPinned(c.id)) {
+        return false;
+      }
+      if (isWindowsDesktopApp) {
+        final isDyn = c.effectivePortraitType.isDynamic;
+        if (desktopPrefs.mediaFilter == DesktopMediaFilter.dynamicOnly &&
+            !isDyn) {
+          return false;
+        }
+        if (desktopPrefs.mediaFilter == DesktopMediaFilter.staticOnly &&
+            isDyn) {
+          return false;
+        }
+      }
+      final matchesTag =
+          _selectedTag == '全部' || c.tags.contains(_selectedTag);
+      if (!matchesTag) return false;
+      if (q.isEmpty) return true;
+      return c.name.toLowerCase().contains(q) ||
+          c.title.toLowerCase().contains(q) ||
+          c.tagline.toLowerCase().contains(q) ||
+          c.tags.any((t) => t.toLowerCase().contains(q));
+    }).toList();
+
+    if (isWindowsDesktopApp) {
+      switch (desktopPrefs.hallSortMode) {
+        case DesktopHallSortMode.pinnedRecent:
+          filtered.sort((a, b) {
+            final pa = desktopPrefs.isPinned(a.id) ? 0 : 1;
+            final pb = desktopPrefs.isPinned(b.id) ? 0 : 1;
+            if (pa != pb) return pa.compareTo(pb);
+            final ra = desktopPrefs.recentCharacterIds.indexOf(a.id);
+            final rb = desktopPrefs.recentCharacterIds.indexOf(b.id);
+            if (ra != -1 || rb != -1) {
+              if (ra == -1) return 1;
+              if (rb == -1) return -1;
+              return ra.compareTo(rb);
+            }
+            return 0;
+          });
+        case DesktopHallSortMode.newest:
+          filtered.sort((a, b) {
+            final ca = a.isCustom ? 0 : 1;
+            final cb = b.isCustom ? 0 : 1;
+            if (ca != cb) return ca.compareTo(cb);
+            return b.id.compareTo(a.id);
+          });
+        case DesktopHallSortMode.name:
+          filtered.sort((a, b) => a.name.compareTo(b.name));
+      }
+    }
+
+    _cachedSourceChars = characters;
+    _cachedTagKey = _selectedTag;
+    _cachedOnlyPinned = _onlyPinnedFilter;
+    _cachedQuery = q;
+    _cachedMediaFilter = desktopPrefs.mediaFilter;
+    _cachedSortMode = desktopPrefs.hallSortMode;
+    _cachedPinnedIds = desktopPrefs.pinnedCharacterIds;
+    _cachedRecentIds = desktopPrefs.recentCharacterIds;
+    _cachedAllTags = allTags;
+    _cachedTagCounts = tagCounts;
+    _cachedDynamicTotal = dynamicTotal;
+    _cachedPinnedTotal = pinnedTotal;
+    _cachedFiltered = filtered;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _mountedTabs.add(widget.activeTabIndex);
+  }
+
+  @override
+  void didUpdateWidget(covariant DesktopTavernShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _mountedTabs.add(widget.activeTabIndex);
+  }
+
   @override
   void dispose() {
+    _spotlightAnimTimer?.cancel();
     _pointerParallaxNotifier.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -120,11 +264,25 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     final ownedBooks = libState.booksForUser(user?.id ?? 'u_guest').length;
     final size = MediaQuery.sizeOf(context);
     final isCompactDesktop = isCompactDesktopLayout(context);
-    final effectiveSidebarCollapsed = _manualSidebarCollapsed ??
-        (isWindowsDesktopApp ? desktopPrefs.railCollapsed : isCompactDesktop);
+    final isNarrowWindowsDesktop =
+        isWindowsDesktopApp && size.width < kDesktopTavernBreakpoint;
+    final effectiveSidebarCollapsed = isNarrowWindowsDesktop
+        ? true
+        : (_manualSidebarCollapsed ??
+            (isWindowsDesktopApp
+                ? desktopPrefs.railCollapsed
+                : isCompactDesktop));
     final shellPad = isCompactDesktop ? 10.0 : (isWindowsDesktopApp ? 10.0 : 14.0);
-    final canShowSpotlight =
-        widget.activeTabIndex == 0 && size.width >= 1220 && characters.isNotEmpty;
+    if (_autoSpotlightAvailable == null) {
+      _autoSpotlightAvailable = size.width >= 1220;
+    } else if (size.width >= 1220) {
+      _autoSpotlightAvailable = true;
+    } else if (size.width < 1180) {
+      _autoSpotlightAvailable = false;
+    }
+    final canShowSpotlight = widget.activeTabIndex == 0 &&
+        _autoSpotlightAvailable! &&
+        characters.isNotEmpty;
     final showSpotlight = canShowSpotlight &&
         (!isWindowsDesktopApp || desktopPrefs.spotlightOpen);
     final stardustDensity = switch (desktopPrefs.fxProfile) {
@@ -190,7 +348,11 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
         child: MouseRegion(
           onHover: !_isWidgetTest
               ? (event) {
-                  if (size.width <= 0 || size.height <= 0) return;
+                  if (desktopResizingNotifier.value ||
+                      size.width <= 0 ||
+                      size.height <= 0) {
+                    return;
+                  }
                   final nx = ((event.position.dx / size.width) - 0.5) * 2.0;
                   final ny = ((event.position.dy / size.height) - 0.5) * 2.0;
                   final prev = _pointerParallaxNotifier.value;
@@ -328,7 +490,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
 
                             SizedBox(height: shellPad),
 
-                            // 主内容区（保活三栏 + 仅活跃 Tab 驱动 Ticker）
+                            // 主内容区（按需惰性挂载非活跃页签 + 仅活跃 Tab 驱动 Ticker，杜绝拉伸窗口时隐形 Tab 连带重排）
                             Expanded(
                               child: IndexedStack(
                                 index: widget.activeTabIndex,
@@ -337,6 +499,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                                     enabled: widget.activeTabIndex == 0,
                                     child: _buildDesktopHallStage(
                                       context,
+                                      viewportWidth: size.width,
                                       characters: characters,
                                       ownedBooks: ownedBooks,
                                       walletBalance: user?.walletBalance ?? 0.0,
@@ -348,14 +511,18 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                                       linkedHallWideBg: linkedHallWideBg,
                                     ),
                                   ),
-                                  TickerMode(
-                                    enabled: widget.activeTabIndex == 1,
-                                    child: const WorldbookLibraryView(),
-                                  ),
-                                  TickerMode(
-                                    enabled: widget.activeTabIndex == 2,
-                                    child: const ThemeGarbStoreView(),
-                                  ),
+                                  _mountedTabs.contains(1)
+                                      ? TickerMode(
+                                          enabled: widget.activeTabIndex == 1,
+                                          child: const WorldbookLibraryView(),
+                                        )
+                                      : const SizedBox.shrink(),
+                                  _mountedTabs.contains(2)
+                                      ? TickerMode(
+                                          enabled: widget.activeTabIndex == 2,
+                                          child: const ThemeGarbStoreView(),
+                                        )
+                                      : const SizedBox.shrink(),
                                 ],
                               ),
                             ),
@@ -383,6 +550,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
   /// 桌面端「酒馆大厅」主舞台：左侧迎宾横幅/电影主舞台 + 多维标签筛选控制台 + 多列 3D 流光海报网格，右侧可自由开关的角色聚光档案台
   Widget _buildDesktopHallStage(
     BuildContext context, {
+    required double viewportWidth,
     required List<CharacterCardModel> characters,
     required int ownedBooks,
     required double walletBalance,
@@ -394,78 +562,15 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     String? linkedHallWideBg,
   }) {
     final tokens = context.tavernTokens;
-
-    final allTagsSet = <String>{'全部'};
-    final tagCounts = <String, int>{'全部': characters.length};
-    int dynamicTotal = 0;
-    int pinnedTotal = 0;
-    for (final c in characters) {
-      if (c.effectivePortraitType.isDynamic) dynamicTotal++;
-      if (desktopPrefs.isPinned(c.id)) pinnedTotal++;
-      for (final t in c.tags) {
-        allTagsSet.add(t);
-        tagCounts[t] = (tagCounts[t] ?? 0) + 1;
-      }
-    }
-    final allTags = allTagsSet.toList();
-    if (!allTagsSet.contains(_selectedTag)) {
-      _selectedTag = '全部';
-    }
-
-    final q = _searchQuery.trim().toLowerCase();
-    final filtered = characters.where((c) {
-      if (isWindowsDesktopApp && _onlyPinnedFilter && !desktopPrefs.isPinned(c.id)) {
-        return false;
-      }
-      if (isWindowsDesktopApp) {
-        final isDyn = c.effectivePortraitType.isDynamic;
-        if (desktopPrefs.mediaFilter == DesktopMediaFilter.dynamicOnly &&
-            !isDyn) {
-          return false;
-        }
-        if (desktopPrefs.mediaFilter == DesktopMediaFilter.staticOnly &&
-            isDyn) {
-          return false;
-        }
-      }
-      final matchesTag = _selectedTag == '全部' || c.tags.contains(_selectedTag);
-      if (!matchesTag) return false;
-      if (q.isEmpty) return true;
-      return c.name.toLowerCase().contains(q) ||
-          c.title.toLowerCase().contains(q) ||
-          c.tagline.toLowerCase().contains(q) ||
-          c.tags.any((t) => t.toLowerCase().contains(q));
-    }).toList();
-
-    // Windows 桌面端支持按「星标与最近 / 最新入驻 / 名称排序」智能排序
-    if (isWindowsDesktopApp) {
-      switch (desktopPrefs.hallSortMode) {
-        case DesktopHallSortMode.pinnedRecent:
-          filtered.sort((a, b) {
-            final pa = desktopPrefs.isPinned(a.id) ? 0 : 1;
-            final pb = desktopPrefs.isPinned(b.id) ? 0 : 1;
-            if (pa != pb) return pa.compareTo(pb);
-            final ra = desktopPrefs.recentCharacterIds.indexOf(a.id);
-            final rb = desktopPrefs.recentCharacterIds.indexOf(b.id);
-            if (ra != -1 || rb != -1) {
-              if (ra == -1) return 1;
-              if (rb == -1) return -1;
-              return ra.compareTo(rb);
-            }
-            return 0;
-          });
-        case DesktopHallSortMode.newest:
-          // 保持倒序优先展示最新创建/导入的角色卡
-          filtered.sort((a, b) {
-            final ca = a.isCustom ? 0 : 1;
-            final cb = b.isCustom ? 0 : 1;
-            if (ca != cb) return ca.compareTo(cb);
-            return b.id.compareTo(a.id);
-          });
-        case DesktopHallSortMode.name:
-          filtered.sort((a, b) => a.name.compareTo(b.name));
-      }
-    }
+    _ensureHallCatalogCache(
+      characters: characters,
+      desktopPrefs: desktopPrefs,
+    );
+    final allTags = _cachedAllTags;
+    final tagCounts = _cachedTagCounts;
+    final dynamicTotal = _cachedDynamicTotal;
+    final pinnedTotal = _cachedPinnedTotal;
+    final filtered = _cachedFiltered;
 
     CharacterCardModel? spotlightChar;
     if (filtered.isNotEmpty) {
@@ -606,8 +711,12 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                                   desktopPrefsCtrl.setMediaFilter,
                               onSelectSortMode: desktopPrefsCtrl.setHallSortMode,
                               onSelectViewMode: desktopPrefsCtrl.setHallViewMode,
-                              onToggleSpotlight: () => desktopPrefsCtrl
-                                  .setSpotlightOpen(!desktopPrefs.spotlightOpen),
+                              onToggleSpotlight: () {
+                                _triggerSpotlightAnimation();
+                                desktopPrefsCtrl.setSpotlightOpen(
+                                  !desktopPrefs.spotlightOpen,
+                                );
+                              },
                             )
                           : Row(
                               children: [
@@ -737,29 +846,59 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
           ),
         ),
 
-        // 右侧常驻悬浮「角色立绘聚光档案台」（超宽屏自动展示，支持一键展开/收起与星标）
-        if (showSpotlight && spotlightChar != null) ...[
-          const SizedBox(width: 16),
-          SizedBox(
-            width: isUltraWideTavernDesktop(context) ? 356 : 322,
-            child: _DesktopCharacterSpotlightPanel(
-              character: spotlightChar,
-              enableBreathing: prefs.portraitBreathing,
-              enableVideo: widget.activeTabIndex == 0,
-              blur: prefs.glassBlur,
-              isPinned: desktopPrefs.isPinned(spotlightChar.id),
-              onTogglePin: isWindowsDesktopApp
-                  ? () => desktopPrefsCtrl.togglePinCharacter(spotlightChar!.id)
-                  : null,
-              onClosePanel: isWindowsDesktopApp
-                  ? () => desktopPrefsCtrl.setSpotlightOpen(false)
-                  : null,
-              onEnterChat: () => enterChat(spotlightChar!),
-              onMoreActions: () =>
-                  widget.onShowCharacterActions(spotlightChar!),
+        // 右侧常驻悬浮「角色立绘聚光档案台」（宽度随视口连续比例缩放零跳档；显式开关丝滑滑入，窗口缩放 1:1 零滞后）
+        if (spotlightChar != null)
+          TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: showSpotlight ? 1.0 : 0.0),
+            duration: (_animateSpotlightTransition &&
+                    !desktopResizingNotifier.value)
+                ? const Duration(milliseconds: 220)
+                : Duration.zero,
+            curve: Curves.easeOutCubic,
+            builder: (context, factor, child) {
+              if (factor <= 0.001) {
+                return const SizedBox.shrink();
+              }
+              return ClipRect(
+                child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  widthFactor: factor,
+                  child: Opacity(
+                    opacity: factor.clamp(0.0, 1.0),
+                    child: child,
+                  ),
+                ),
+              );
+            },
+            child: RepaintBoundary(
+              child: Padding(
+                padding: const EdgeInsets.only(left: 16),
+                child: SizedBox(
+                  width: (viewportWidth * 0.23).clamp(300.0, 356.0),
+                  child: _DesktopCharacterSpotlightPanel(
+                    character: spotlightChar,
+                    enableBreathing: prefs.portraitBreathing,
+                    enableVideo: widget.activeTabIndex == 0,
+                    blur: prefs.glassBlur,
+                    isPinned: desktopPrefs.isPinned(spotlightChar.id),
+                    onTogglePin: isWindowsDesktopApp
+                        ? () => desktopPrefsCtrl
+                            .togglePinCharacter(spotlightChar!.id)
+                        : null,
+                    onClosePanel: isWindowsDesktopApp
+                        ? () {
+                            _triggerSpotlightAnimation();
+                            desktopPrefsCtrl.setSpotlightOpen(false);
+                          }
+                        : null,
+                    onEnterChat: () => enterChat(spotlightChar!),
+                    onMoreActions: () =>
+                        widget.onShowCharacterActions(spotlightChar!),
+                  ),
+                ),
+              ),
             ),
           ),
-        ],
       ],
     );
   }
@@ -860,7 +999,9 @@ class _DesktopCinemaBackdrop extends StatelessWidget {
 
     if (!useWideDynamicStage) {
       bgMedia = AnimatedContainer(
-        duration: const Duration(milliseconds: 240),
+        duration: desktopResizingNotifier.value
+            ? Duration.zero
+            : const Duration(milliseconds: 240),
         curve: Curves.easeOutCubic,
         transform: Matrix4.identity()
           ..translateByDouble(-parallax.dx * 10.0, -parallax.dy * 7.0, 0.0, 1.0)
@@ -1554,7 +1695,9 @@ class _DesktopNavRail extends StatelessWidget {
       );
 
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
+      duration: desktopResizingNotifier.value
+          ? Duration.zero
+          : const Duration(milliseconds: 220),
       curve: Curves.easeOutCubic,
       width: collapsed
           ? (isWindowsDesktopApp ? 68 : 78)

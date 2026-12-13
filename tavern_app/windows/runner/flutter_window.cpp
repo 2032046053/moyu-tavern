@@ -108,6 +108,22 @@ bool FlutterWindow::OnCreate() {
           }
           result->Success(
               flutter::EncodableValue(this->RetainMainThreadComSta(count)));
+        } else if (method == "setBackgroundColor") {
+          uint32_t argb = 0xFF121420u;
+          if (const auto* map =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = map->find(flutter::EncodableValue("color"));
+            if (it != map->end()) {
+              if (const auto* val32 = std::get_if<int32_t>(&it->second)) {
+                argb = static_cast<uint32_t>(*val32);
+              } else if (const auto* val64 =
+                             std::get_if<int64_t>(&it->second)) {
+                argb = static_cast<uint32_t>(*val64);
+              }
+            }
+          }
+          this->SetBackgroundColor(argb);
+          result->Success(flutter::EncodableValue(true));
         } else {
           result->NotImplemented();
         }
@@ -150,6 +166,18 @@ void FlutterWindow::OnWindowStateChanged() {
   desktop_window_channel_->InvokeMethod(
       "windowStateChanged",
       std::make_unique<flutter::EncodableValue>(state));
+}
+
+void FlutterWindow::OnWindowResizeStateChanged(bool is_resizing) {
+  if (!desktop_window_channel_) {
+    return;
+  }
+  flutter::EncodableMap payload;
+  payload[flutter::EncodableValue("isResizing")] =
+      flutter::EncodableValue(is_resizing);
+  desktop_window_channel_->InvokeMethod(
+      "windowResizeStateChanged",
+      std::make_unique<flutter::EncodableValue>(payload));
 }
 
 LRESULT

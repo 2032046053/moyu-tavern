@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -52,6 +53,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   bool _purePortraitShowcase = false; // 桌面端独占「纯享立绘写真模式」（隐去对话与侧栏，全屏大赏横版/竖版动态立绘）
   bool _crystalBackdropMode = true; // 桌面端独占「三栏清透琉璃模式」（调透中右栏与大背景遮罩，清晰透出背后 16:9 横版大立绘）
   double? _customPortraitWingWidth; // 拖拽分栏手柄后的自定义立绘舞台宽度（双击复位）
+  bool? _autoInspectorVisible; // 超宽屏右侧控制面板 40px 滞回状态（>=1320 展开，<1280 收起，防拉伸边界抖动）
+  bool _animateWingTransition = false;
+  bool _animateInspectorTransition = false;
+  Timer? _wingAnimTimer;
+  Timer? _inspectorAnimTimer;
   final ValueNotifier<Offset> _pointerParallaxNotifier =
       ValueNotifier<Offset>(Offset.zero);
 
@@ -60,14 +66,43 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
 
   CharacterVoiceController? _voiceCtrl;
 
+  void _triggerWingAnimation() {
+    _wingAnimTimer?.cancel();
+    _animateWingTransition = true;
+    _wingAnimTimer = Timer(const Duration(milliseconds: 280), () {
+      _wingAnimTimer = null;
+      _animateWingTransition = false;
+    });
+  }
+
+  void _triggerInspectorAnimation() {
+    _inspectorAnimTimer?.cancel();
+    _animateInspectorTransition = true;
+    _inspectorAnimTimer = Timer(const Duration(milliseconds: 260), () {
+      _inspectorAnimTimer = null;
+      _animateInspectorTransition = false;
+    });
+  }
+
+  void _handleLiveDragEnd() {
+    // 拖拽缩放结束后触发一次轻同步，清理临时保活的隐藏立绘翼
+    if (!desktopLiveDragResizingNotifier.value && mounted) {
+      setState(() {});
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _voiceCtrl = ref.read(characterVoiceProvider.notifier);
+    desktopLiveDragResizingNotifier.addListener(_handleLiveDragEnd);
   }
 
   @override
   void dispose() {
+    desktopLiveDragResizingNotifier.removeListener(_handleLiveDragEnd);
+    _wingAnimTimer?.cancel();
+    _inspectorAnimTimer?.cancel();
     _pointerParallaxNotifier.dispose();
     _voiceCtrl?.stopOnLeaveRoom();
     super.dispose();
@@ -80,6 +115,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
 
   void _toggleCinemaFocusMode() {
     HapticFeedback.selectionClick();
+    _triggerWingAnimation();
+    _triggerInspectorAnimation();
     setState(() {
       _purePortraitShowcase = false;
       _cinemaFocusMode = !_cinemaFocusMode;
@@ -216,11 +253,18 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     final size = MediaQuery.sizeOf(context);
     final screenW = size.width;
     final isCompactDesktop = isCompactDesktopLayout(context);
-    // 960~1179px（典型 iPad / 安卓平板横屏）下右侧控制面板走悬浮侧滑抽屉，避免左中右三栏硬挤把中枢压扁
+    // 960~1179px（及 Windows 窄窗 760~1179px）下右侧控制面板走悬浮侧滑抽屉，避免左中右三栏硬挤把中枢压扁
     final useDrawerInspector = isCompactDesktop;
+    if (_autoInspectorVisible == null) {
+      _autoInspectorVisible = screenW >= kUltraWideDesktopBreakpoint;
+    } else if (screenW >= kUltraWideDesktopBreakpoint) {
+      _autoInspectorVisible = true;
+    } else if (screenW < kUltraWideDesktopBreakpoint - 40.0) {
+      _autoInspectorVisible = false;
+    }
     final showInspector = (_cinemaFocusMode || useDrawerInspector)
         ? false
-        : (_manualInspectorOpen ?? isUltraWideTavernDesktop(context));
+        : (_manualInspectorOpen ?? _autoInspectorVisible!);
 
     final stagePad = isCompactDesktop ? 10.0 : 14.0;
     const double minCentralWidth = 560.0;
@@ -331,7 +375,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
           child: MouseRegion(
             onHover: !_isWidgetTest
                 ? (event) {
-                    if (size.width <= 0 || size.height <= 0) return;
+                    if (desktopResizingNotifier.value ||
+                        size.width <= 0 ||
+                        size.height <= 0) {
+                      return;
+                    }
                     final nx = ((event.position.dx / size.width) - 0.5) * 2.0;
                     final ny = ((event.position.dy / size.height) - 0.5) * 2.0;
                     final prev = _pointerParallaxNotifier.value;
@@ -415,87 +463,111 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // 左翼：角色正常 9:16 竖版动态立绘专属舞台（支持可拖拽自由调宽，且中枢宽度不足 560px 时自动收起防挤压）
-                        if (effectiveShowPortraitWing) ...[
-                          AnimatedContainer(
-                            duration: _customPortraitWingWidth != null
-                                ? Duration.zero
-                                : const Duration(milliseconds: 300),
-                            curve: Curves.easeOutCubic,
-                            width: portraitWingWidth,
-                            child: _DesktopPortraitTheaterWing(
-                              character: activeChar,
-                              allCharacters: allCharacters,
-                              latestStatus: latestStatus,
-                              isGenerating: session.isGenerating,
-                              enableBreathing: prefs.portraitBreathing,
-                              cinemaFocusMode: _cinemaFocusMode,
-                              dualBackdropActive: backdropLinkedFromCharacter,
-                              live2dController: widget.live2dController,
-                              onBackHome: () {
-                                if (context.canPop()) {
-                                  context.pop();
-                                } else {
-                                  context.go('/');
-                                }
-                              },
-                              onSwitchCharacter: (nextId) {
-                                if (nextId != activeChar.id) {
-                                  context.go('/chat/$nextId');
-                                }
-                              },
-                              onImportPortrait: () =>
-                                  _handleImportDynamicPortrait(activeChar),
-                              onCustomBackground: () =>
-                                  showCustomBackgroundSheet(
-                                context,
-                                characterId: activeChar.id,
-                                characterName: activeChar.name,
-                                initialScope:
-                                    CustomBackgroundScope.characterChat,
+                        // 左翼：角色正常 9:16 竖版动态立绘专属舞台（支持可拖拽自由调宽，窗口缩放 1:1 零滞后跟手，
+                        // 仅在显式点击展开/收起/巨幕切换时启用丝滑缓动；拖边临时穿越阈值时同一 Element 离屏保活 MP4 避免重建闪烁）
+                        if (effectiveShowPortraitWing ||
+                            (_showPortraitWing &&
+                                desktopLiveDragResizingNotifier.value)) ...[
+                          Offstage(
+                            offstage: !effectiveShowPortraitWing,
+                            child: TickerMode(
+                              enabled: effectiveShowPortraitWing,
+                              child: RepaintBoundary(
+                                child: AnimatedContainer(
+                                  duration: (_animateWingTransition &&
+                                          _customPortraitWingWidth == null &&
+                                          !desktopResizingNotifier.value)
+                                      ? const Duration(milliseconds: 240)
+                                      : Duration.zero,
+                                  curve: Curves.easeOutCubic,
+                                  width: portraitWingWidth,
+                                  child: _DesktopPortraitTheaterWing(
+                                    character: activeChar,
+                                    allCharacters: allCharacters,
+                                    latestStatus: latestStatus,
+                                    isGenerating: session.isGenerating,
+                                    enableBreathing: prefs.portraitBreathing,
+                                    cinemaFocusMode: _cinemaFocusMode,
+                                    dualBackdropActive:
+                                        backdropLinkedFromCharacter,
+                                    live2dController: widget.live2dController,
+                                    onBackHome: () {
+                                      if (context.canPop()) {
+                                        context.pop();
+                                      } else {
+                                        context.go('/');
+                                      }
+                                    },
+                                    onSwitchCharacter: (nextId) {
+                                      if (nextId != activeChar.id) {
+                                        context.go('/chat/$nextId');
+                                      }
+                                    },
+                                    onImportPortrait: () =>
+                                        _handleImportDynamicPortrait(
+                                      activeChar,
+                                    ),
+                                    onCustomBackground: () =>
+                                        showCustomBackgroundSheet(
+                                      context,
+                                      characterId: activeChar.id,
+                                      characterName: activeChar.name,
+                                      initialScope:
+                                          CustomBackgroundScope.characterChat,
+                                    ),
+                                    voiceLabel: VoicePresetOption.byId(
+                                      activeChar
+                                          .effectiveVoiceConfig.voicePresetId,
+                                    ).label,
+                                    autoSpeakEnabled:
+                                        voiceState.autoSpeakReplies,
+                                    isVoiceSpeaking: voiceState.isPlaying &&
+                                        voiceState.activeCharacterId ==
+                                            activeChar.id,
+                                    activeVoiceEmotion:
+                                        voiceState.activeCharacterId ==
+                                                activeChar.id
+                                            ? voiceState.emotionLabel
+                                            : '',
+                                    onOpenVoiceStudio: () =>
+                                        showCharacterVoiceStudioSheet(
+                                      context,
+                                      ref,
+                                      character: activeChar,
+                                    ),
+                                    onCollapseWing: () {
+                                      HapticFeedback.selectionClick();
+                                      _triggerWingAnimation();
+                                      setState(() {
+                                        _cinemaFocusMode = false;
+                                        _showPortraitWing = false;
+                                      });
+                                    },
+                                  ),
+                                ),
                               ),
-                              voiceLabel: VoicePresetOption.byId(
-                                activeChar.effectiveVoiceConfig.voicePresetId,
-                              ).label,
-                              autoSpeakEnabled: voiceState.autoSpeakReplies,
-                              isVoiceSpeaking: voiceState.isPlaying &&
-                                  voiceState.activeCharacterId == activeChar.id,
-                              activeVoiceEmotion:
-                                  voiceState.activeCharacterId == activeChar.id
-                                      ? voiceState.emotionLabel
-                                      : '',
-                              onOpenVoiceStudio: () =>
-                                  showCharacterVoiceStudioSheet(
-                                context,
-                                ref,
-                                character: activeChar,
-                              ),
-                              onCollapseWing: () {
-                                HapticFeedback.selectionClick();
-                                setState(() {
-                                  _cinemaFocusMode = false;
-                                  _showPortraitWing = false;
-                                });
-                              },
                             ),
                           ),
-                          DesktopResizableSplitHandle(
-                            key: const Key('desktop_chat_split_handle'),
-                            accentColor: activeChar.accentColor,
-                            secondaryColor: tokens.secondaryAccent,
-                            onDragDelta: (dx) {
-                              setState(() {
-                                final base =
-                                    _customPortraitWingWidth ?? portraitWingWidth;
-                                _customPortraitWingWidth =
-                                    (base + dx).clamp(minWingWidth, maxAllowedWingWidth);
-                              });
-                            },
-                            onDoubleTapReset: () {
-                              HapticFeedback.selectionClick();
-                              setState(() => _customPortraitWingWidth = null);
-                            },
-                          ),
+                          if (effectiveShowPortraitWing)
+                            DesktopResizableSplitHandle(
+                              key: const Key('desktop_chat_split_handle'),
+                              accentColor: activeChar.accentColor,
+                              secondaryColor: tokens.secondaryAccent,
+                              onDragDelta: (dx) {
+                                _animateWingTransition = false;
+                                setState(() {
+                                  final base = _customPortraitWingWidth ??
+                                      portraitWingWidth;
+                                  _customPortraitWingWidth = (base + dx)
+                                      .clamp(minWingWidth, maxAllowedWingWidth);
+                                });
+                              },
+                              onDoubleTapReset: () {
+                                HapticFeedback.selectionClick();
+                                _triggerWingAnimation();
+                                setState(() => _customPortraitWingWidth = null);
+                              },
+                            ),
                         ],
 
                         // 中枢：黄金阅读宽度（maxWidth 820px）水晶清透剧场主舞台，与底部输入栏严格共轴
@@ -552,7 +624,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         character: activeChar,
                                         session: session,
                                         prefs: prefs,
-                                        showPortraitWing: _showPortraitWing,
+                                        showPortraitWing:
+                                            effectiveShowPortraitWing,
                                         showInspector: showInspector,
                                         cinemaFocusMode: _cinemaFocusMode,
                                         crystalBackdropMode:
@@ -573,6 +646,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         },
                                         onTogglePortraitWing: () {
                                           HapticFeedback.selectionClick();
+                                          _triggerWingAnimation();
                                           setState(() {
                                             _cinemaFocusMode = false;
                                             _showPortraitWing =
@@ -613,6 +687,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 ?.openEndDrawer();
                                             return;
                                           }
+                                          _triggerInspectorAnimation();
                                           setState(() {
                                             _cinemaFocusMode = false;
                                             _manualInspectorOpen =
@@ -626,11 +701,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                 color: tokens.glassBorder,
                               ),
 
-                              // 中部对话流（100% 共享 ChatMessageItem 与全部操作能力）
+                              // 中部对话流（100% 共享 ChatMessageItem 与全部操作能力，隔离 RepaintBoundary 防侧栏动画连带重绘）
                               Expanded(
-                                child: GestureDetector(
-                                  onTap: () => FocusScope.of(context).unfocus(),
-                                  child: ListView.builder(
+                                child: RepaintBoundary(
+                                  child: GestureDetector(
+                                    onTap: () => FocusScope.of(context).unfocus(),
+                                    child: ListView.builder(
                                     reverse: true,
                                     addAutomaticKeepAlives: false,
                                     physics: const BouncingScrollPhysics(),
@@ -791,6 +867,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                   ),
                                 ),
                               ),
+                              ),
 
                               // 底部创作输入台（支持 Enter 发送 / Shift+Enter 换行 + 快捷符号 + 语音）
                               ChatInputBar(
@@ -813,24 +890,49 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                     ),
                   ),
 
-                  // 右翼：常驻可折叠会话与世界书控制台（100% 复用 SessionControlDrawer，跟随清透琉璃态）
-                  if (showInspector) ...[
-                    const SizedBox(width: 14),
-                    SizedBox(
-                      width: 306,
-                      child: DesktopPrismaticRim(
-                        primaryColor: tokens.accent,
-                        secondaryColor: tokens.secondaryAccent,
-                        borderRadius: BorderRadius.circular(24),
-                        child: SessionControlDrawer(
-                          character: activeChar,
-                          live2dController: widget.live2dController,
-                          embedded: true,
-                          crystalTranslucent: _crystalBackdropMode,
+                  // 右翼：常驻可折叠会话与世界书控制台（显式开关丝滑滑入滑出，窗口拖拽缩放 1:1 零滞后）
+                  TweenAnimationBuilder<double>(
+                    tween: Tween<double>(end: showInspector ? 1.0 : 0.0),
+                    duration: (_animateInspectorTransition &&
+                            !desktopResizingNotifier.value)
+                        ? const Duration(milliseconds: 220)
+                        : Duration.zero,
+                    curve: Curves.easeOutCubic,
+                    builder: (context, factor, child) {
+                      if (factor <= 0.001) {
+                        return const SizedBox.shrink();
+                      }
+                      return ClipRect(
+                        child: Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          widthFactor: factor,
+                          child: Opacity(
+                            opacity: factor.clamp(0.0, 1.0),
+                            child: child,
+                          ),
+                        ),
+                      );
+                    },
+                    child: RepaintBoundary(
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 14),
+                        child: SizedBox(
+                          width: 306,
+                          child: DesktopPrismaticRim(
+                            primaryColor: tokens.accent,
+                            secondaryColor: tokens.secondaryAccent,
+                            borderRadius: BorderRadius.circular(24),
+                            child: SessionControlDrawer(
+                              character: activeChar,
+                              live2dController: widget.live2dController,
+                              embedded: true,
+                              crystalTranslucent: _crystalBackdropMode,
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  ],
+                  ),
                 ],
               ),
             ),
@@ -1191,7 +1293,9 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
 
     if (!useWideDynamicStage) {
       bg = AnimatedContainer(
-        duration: const Duration(milliseconds: 260),
+        duration: desktopResizingNotifier.value
+            ? Duration.zero
+            : const Duration(milliseconds: 260),
         curve: Curves.easeOutCubic,
         transform: Matrix4.identity()
           ..translateByDouble(-parallax.dx * 9.0, -parallax.dy * 6.0, 0.0, 1.0)
@@ -1417,7 +1521,9 @@ class _DesktopPortraitTheaterWingState
                   child: ValueListenableBuilder<Offset>(
                     valueListenable: _stageParallaxNotifier,
                     builder: (context, parallax, child) => AnimatedContainer(
-                      duration: const Duration(milliseconds: 220),
+                      duration: desktopResizingNotifier.value
+                          ? Duration.zero
+                          : const Duration(milliseconds: 220),
                       curve: Curves.easeOutCubic,
                       transform: Matrix4.identity()
                         ..translateByDouble(

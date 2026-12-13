@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import '../../core/platform/desktop_window_helper.dart';
 import '../../core/theme/tavern_theme.dart';
 import '../../features/characters/domain/portrait_media.dart';
 import 'tavern_portrait_image.dart';
@@ -510,7 +511,7 @@ class _DesktopCursorAuraOverlayState extends State<DesktopCursorAuraOverlay>
   }
 
   void _handlePointerMove(Offset localPos) {
-    if (!_enabled) return;
+    if (!_enabled || desktopResizingNotifier.value) return;
     _cursorPos = localPos;
     final now = DateTime.now().millisecondsSinceEpoch;
     final last = _lastSparkPos;
@@ -848,7 +849,18 @@ class _DesktopPrismaticRimState extends State<DesktopPrismaticRim>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
 
-  bool get _shouldAnimate => widget.activeGlow && !_isInWidgetTest();
+  bool get _shouldAnimate =>
+      widget.activeGlow &&
+      !desktopResizingNotifier.value &&
+      !_isInWidgetTest();
+
+  void _syncAnimationState() {
+    if (_shouldAnimate && !_controller.isAnimating) {
+      _controller.repeat();
+    } else if (!_shouldAnimate && _controller.isAnimating) {
+      _controller.stop();
+    }
+  }
 
   @override
   void initState() {
@@ -858,23 +870,19 @@ class _DesktopPrismaticRimState extends State<DesktopPrismaticRim>
       duration: const Duration(milliseconds: 5600),
       value: 0.2,
     );
-    if (_shouldAnimate) {
-      _controller.repeat();
-    }
+    desktopResizingNotifier.addListener(_syncAnimationState);
+    _syncAnimationState();
   }
 
   @override
   void didUpdateWidget(covariant DesktopPrismaticRim oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_shouldAnimate && !_controller.isAnimating) {
-      _controller.repeat();
-    } else if (!_shouldAnimate && _controller.isAnimating) {
-      _controller.stop();
-    }
+    _syncAnimationState();
   }
 
   @override
   void dispose() {
+    desktopResizingNotifier.removeListener(_syncAnimationState);
     _controller.dispose();
     super.dispose();
   }
@@ -1004,7 +1012,17 @@ class _DesktopCinemaAmbientAuroraState extends State<DesktopCinemaAmbientAurora>
   late final AnimationController _controller;
 
   bool get _shouldAnimate =>
-      !_isInWidgetTest() && widget.effectLevel != AmbientEffectLevel.minimal;
+      !_isInWidgetTest() &&
+      !desktopResizingNotifier.value &&
+      widget.effectLevel != AmbientEffectLevel.minimal;
+
+  void _syncAnimationState() {
+    if (_shouldAnimate && !_controller.isAnimating) {
+      _controller.repeat();
+    } else if (!_shouldAnimate && _controller.isAnimating) {
+      _controller.stop();
+    }
+  }
 
   @override
   void initState() {
@@ -1014,23 +1032,19 @@ class _DesktopCinemaAmbientAuroraState extends State<DesktopCinemaAmbientAurora>
       duration: const Duration(seconds: 18),
       value: 0.35,
     );
-    if (_shouldAnimate) {
-      _controller.repeat();
-    }
+    desktopResizingNotifier.addListener(_syncAnimationState);
+    _syncAnimationState();
   }
 
   @override
   void didUpdateWidget(covariant DesktopCinemaAmbientAurora oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_shouldAnimate && !_controller.isAnimating) {
-      _controller.repeat();
-    } else if (!_shouldAnimate && _controller.isAnimating) {
-      _controller.stop();
-    }
+    _syncAnimationState();
   }
 
   @override
   void dispose() {
+    desktopResizingNotifier.removeListener(_syncAnimationState);
     _controller.dispose();
     super.dispose();
   }
