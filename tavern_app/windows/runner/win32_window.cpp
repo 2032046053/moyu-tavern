@@ -227,38 +227,35 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
     case WM_NCCALCSIZE: {
-      // 无边框沉浸式窗口：彻底移除原生黑色标题栏与系统边框；
-      // 无论 wparam 为 TRUE 还是 FALSE 保持统一口径，最大化时精准贴齐显示器工作区 rcWork
-      if (!is_fullscreen_) {
-        if (wparam == TRUE && IsZoomed(hwnd)) {
-          auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
-          HMONITOR monitor =
-              MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-          MONITORINFO mi{};
-          mi.cbSize = sizeof(MONITORINFO);
-          if (monitor != nullptr && GetMonitorInfo(monitor, &mi)) {
-            params->rgrc[0] = mi.rcWork;
-            // 自动隐藏任务栏场景：工作区等于整屏时底边留 1px 以便鼠标唤出任务栏
-            if (mi.rcWork.left == mi.rcMonitor.left &&
-                mi.rcWork.top == mi.rcMonitor.top &&
-                mi.rcWork.right == mi.rcMonitor.right &&
-                mi.rcWork.bottom == mi.rcMonitor.bottom) {
-              params->rgrc[0].bottom -= 1;
-            }
+      // 无边框沉浸式窗口：无论常规态、最大化还是全屏切换瞬间，均直接返回 0 移除原生系统标题栏，
+      // 彻底杜绝退出全屏时经典 Win32 白色标题条渗出；非全屏最大化时精准贴齐工作区 rcWork。
+      if (!is_fullscreen_ && wparam == TRUE && IsZoomed(hwnd)) {
+        auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+        HMONITOR monitor =
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(MONITORINFO);
+        if (monitor != nullptr && GetMonitorInfo(monitor, &mi)) {
+          params->rgrc[0] = mi.rcWork;
+          // 自动隐藏任务栏场景：工作区等于整屏时底边留 1px 以便鼠标唤出任务栏
+          if (mi.rcWork.left == mi.rcMonitor.left &&
+              mi.rcWork.top == mi.rcMonitor.top &&
+              mi.rcWork.right == mi.rcMonitor.right &&
+              mi.rcWork.bottom == mi.rcMonitor.bottom) {
+            params->rgrc[0].bottom -= 1;
           }
         }
-        return 0;
       }
-      break;
+      return 0;
     }
 
     case WM_NCACTIVATE: {
       // 关键修复（遵循 MSDN / Chromium / Electron 无边框标准）：
       // 必须调用 DefWindowProc 并传入 lparam = -1：
-      // 1) lparam = -1 阻止系统重绘经典浅蓝边框与旧红叉按钮；
+      // 1) lparam = -1 阻止系统重绘经典浅蓝边框与旧红叉按钮（全屏与非全屏统一生效）；
       // 2) 完整保留 Windows 内部激活态更新与 TSF/IMM32（搜狗/微软拼音）激活通知链路，
       //    彻底解决直接 return TRUE 吞掉 WM_NCACTIVATE 导致中文输入法弹不出、只能输入英文的问题。
-      if (!is_fullscreen_ && !IsIconic(hwnd)) {
+      if (!IsIconic(hwnd)) {
         return DefWindowProc(hwnd, message, wparam, static_cast<LPARAM>(-1));
       }
       break;
@@ -266,10 +263,7 @@ Win32Window::MessageHandler(HWND hwnd,
 
     case WM_NCPAINT: {
       // 禁止系统重绘非客户区，杜绝经典 Win32 标题条与边框残影渗入
-      if (!is_fullscreen_) {
-        return 0;
-      }
-      break;
+      return 0;
     }
 
     case WM_ERASEBKGND:
@@ -722,6 +716,9 @@ bool Win32Window::SetFullscreen(bool fullscreen) {
     HMONITOR monitor =
         MonitorFromWindow(window_handle_, MONITOR_DEFAULTTONEAREST);
     if (GetMonitorInfo(monitor, &mi)) {
+      // 必须先置 is_fullscreen_ = true 再触发 SetWindowPos(SWP_FRAMECHANGED)，
+      // 防止最大化状态下进全屏时 WM_NCCALCSIZE 误按 rcWork 裁剪底栏。
+      is_fullscreen_ = true;
       SetWindowLongPtr(
           window_handle_, GWL_STYLE,
           saved_style_ & ~static_cast<LONG_PTR>(
@@ -732,22 +729,29 @@ bool Win32Window::SetFullscreen(bool fullscreen) {
           saved_ex_style_ &
               ~static_cast<LONG_PTR>(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE |
                                      WS_EX_CLIENTEDGE | WS_EX_STATICEDGE));
+      const DWORD no_round = 1;  // DWMWCP_DONOTROUND
+      DwmSetWindowAttribute(window_handle_, DWMWA_WINDOW_CORNER_PREFERENCE,
+                            &no_round, sizeof(no_round));
       SetWindowPos(
           window_handle_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
           mi.rcMonitor.right - mi.rcMonitor.left,
           mi.rcMonitor.bottom - mi.rcMonitor.top,
           SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-      is_fullscreen_ = true;
     }
   } else {
-    SetWindowLongPtr(window_handle_, GWL_STYLE, saved_style_);
+    // 关键修复：必须先将 is_fullscreen_ 置回 false，再恢复样式、窗口位置与 DWM 无边框属性，
+    // 防止 SetWindowPlacement / SWP_FRAMECHANGED 同步派发 WM_NCCALCSIZE 时弹出经典 Win32 标题栏。
+    is_fullscreen_ = false;
+    if (saved_style_ != 0) {
+      SetWindowLongPtr(window_handle_, GWL_STYLE, saved_style_);
+    }
     SetWindowLongPtr(window_handle_, GWL_EXSTYLE, saved_ex_style_);
     SetWindowPlacement(window_handle_, &saved_placement_);
+    UpdateTheme(window_handle_);
     SetWindowPos(window_handle_, is_always_on_top_ ? HWND_TOPMOST : HWND_NOTOPMOST,
                  0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER |
                      SWP_FRAMECHANGED);
-    is_fullscreen_ = false;
   }
   SyncChildContentBounds();
   EnsureChildImeFocus(false);

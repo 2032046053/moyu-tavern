@@ -25,13 +25,36 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
 
   void _equipPreset(TavernThemePreset preset) {
     HapticFeedback.selectionClick();
-    ref.read(uiPreferencesProvider.notifier).setPreset(preset);
-    ScaffoldMessenger.of(context).showSnackBar(
+    final notifier = ref.read(uiPreferencesProvider.notifier);
+    final previousPreset = ref.read(uiPreferencesProvider).preset;
+    notifier.setPreset(preset);
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
       SnackBar(
         content: Text('已换上「${preset.fullTitle}」(${preset.serialCode})'),
-        duration: const Duration(seconds: 1),
+        duration: const Duration(seconds: 6),
+        action: previousPreset != preset
+            ? SnackBarAction(
+                label: '撤销',
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  notifier.setPreset(previousPreset);
+                },
+              )
+            : null,
       ),
     );
+  }
+
+  String _performanceHintForPreset(TavernThemePreset preset) {
+    final hasFx = preset.ambientEffect != ThemeAmbientEffectType.none;
+    final src = preset.wallpaperAssetFor(isWide: true);
+    final isDynamicWall = PortraitMediaTypeExt.inferFromUrl(src).isDynamic;
+    if (isDynamicWall && hasFx) return '动态壁纸 + 粒子特效（移动端自动省电降档）';
+    if (isDynamicWall) return '动态循环壁纸';
+    if (hasFx) return '高清壁纸 + 氛围粒子';
+    return '纯色极简低耗';
   }
 
   /// 点击装扮头图：呼出全屏沉浸试穿预览弹窗（实时预览 1080P 壁纸、8 系特效、微呼吸与聊天气泡）
@@ -169,6 +192,26 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
                                         GarbSerialBadge(
                                           preset: preset,
                                           mini: true,
+                                        ),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: previewTokens.accent
+                                                .withOpacityCompat(0.82),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            isEquipped ? '当前已装备' : '试穿预览中',
+                                            style: const TextStyle(
+                                              fontSize: 11.2,
+                                              fontWeight: FontWeight.w700,
+                                              color: Colors.white,
+                                            ),
+                                          ),
                                         ),
                                         Container(
                                           padding: const EdgeInsets.symmetric(
@@ -329,6 +372,17 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
                                           style: TextStyle(
                                             fontSize: 12.6,
                                             color: previewTokens.secondaryText,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          _performanceHintForPreset(preset),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11.4,
+                                            fontWeight: FontWeight.w600,
+                                            color: previewTokens.accent,
                                           ),
                                         ),
                                       ],

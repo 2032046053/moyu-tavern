@@ -54,6 +54,10 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
       BuildContext sheetCtx,
       WorldbookPackageModel activeBook,
       bool loadingEntries,
+      bool loadFailed,
+      bool downloading,
+      VoidCallback? onRetryLoad,
+      VoidCallback? onDownloadTap,
       ScrollController? scrollCtrl,
     ) {
       final titleSize = isDesktop ? 19.0 : 17.0;
@@ -239,14 +243,61 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                 ),
                 const SizedBox(height: 10),
                 if (loadingEntries)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 28),
-                    child: Center(
-                      child: SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(strokeWidth: 2.2),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 28),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2.2),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          '正在拉取词条详情…',
+                          style: TextStyle(
+                            fontSize: 12.2,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else if (loadFailed)
+                  Container(
+                    key: const Key('worldbook_detail_error_card'),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: tokens.primaryText.withOpacityCompat(0.045),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: Colors.redAccent.withOpacityCompat(0.45),
                       ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.error_outline_rounded,
+                          size: 19,
+                          color: Colors.redAccent,
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Text(
+                            '词条明细加载失败，请检查网络后重试',
+                            style: TextStyle(
+                              fontSize: 12.6,
+                              color: tokens.primaryText,
+                            ),
+                          ),
+                        ),
+                        if (onRetryLoad != null)
+                          TextButton(
+                            onPressed: onRetryLoad,
+                            child: const Text('重试'),
+                          ),
+                      ],
                     ),
                   )
                 else
@@ -332,37 +383,28 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                   borderRadius: BorderRadius.circular(14),
                 ),
               ),
-              onPressed: isOwned
-                  ? () => Navigator.pop(sheetCtx)
-                  : () async {
-                      final messenger = ScaffoldMessenger.of(context);
-                      final res = await ref
-                          .read(worldbookLibraryProvider.notifier)
-                          .downloadToAccount(
-                            userId: userId,
-                            bookId: activeBook.id,
-                          );
-                      if (sheetCtx.mounted) {
-                        Navigator.pop(sheetCtx);
-                      }
-                      messenger.showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            res.addedCharacter
-                                ? '已免费下载《${activeBook.title}》，配套角色「${res.characterName}」已加入你的书架！'
-                                : '已免费下载《${activeBook.title}》到你的账号，可在任意聊天右侧抽屉开启！',
-                          ),
-                        ),
-                      );
-                    },
-              icon: Icon(
-                isOwned
-                    ? Icons.check_circle_outline_rounded
-                    : Icons.download_rounded,
-                size: 18,
-              ),
+              onPressed: downloading
+                  ? null
+                  : (isOwned ? () => Navigator.pop(sheetCtx) : onDownloadTap),
+              icon: downloading
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : Icon(
+                      isOwned
+                          ? Icons.check_circle_outline_rounded
+                          : Icons.download_rounded,
+                      size: 18,
+                    ),
               label: Text(
-                isOwned ? '已收入当前账号' : '免费下载到我的账号',
+                downloading
+                    ? '正在下载到账号…'
+                    : (isOwned ? '已收入当前账号' : '免费下载到我的账号'),
                 style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w700,
@@ -374,93 +416,213 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
       );
     }
 
+    Future<void> confirmAndDownload(
+      BuildContext hostCtx,
+      WorldbookPackageModel activeBook,
+      void Function(bool) setDownloading,
+    ) async {
+      final constantCnt = activeBook.entries.where((e) => e.isConstant).length;
+      final dynamicCnt = activeBook.entries.length - constantCnt;
+      final entrySummary = activeBook.entries.isNotEmpty
+          ? '共 ${activeBook.effectiveEntriesCount} 条设定（常驻 $constantCnt 条，关键词触发 $dynamicCnt 条）'
+          : '共 ${activeBook.effectiveEntriesCount} 条世界观设定';
+      final charNote = activeBook.bundledCharacter != null
+          ? '\n附赠角色酒馆：「${activeBook.bundledCharacter!.name}」将同步加入书架'
+          : '';
+      final confirmed = await showDialog<bool>(
+        context: hostCtx,
+        builder: (ctx) => AlertDialog(
+          title: Text('确认下载《${activeBook.title}》'),
+          content: Text(
+            '$entrySummary$charNote\n\n下载后可在任意角色聊天右侧抽屉按需启用或叠加挂载，是否继续？',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('确认下载'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !hostCtx.mounted) return;
+      setDownloading(true);
+      try {
+        final messenger = ScaffoldMessenger.of(context);
+        final res = await ref
+            .read(worldbookLibraryProvider.notifier)
+            .downloadToAccount(
+              userId: userId,
+              bookId: activeBook.id,
+            );
+        if (hostCtx.mounted) {
+          Navigator.pop(hostCtx);
+        }
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              res.addedCharacter
+                  ? '已免费下载《${activeBook.title}》，配套角色「${res.characterName}」已加入你的书架！'
+                  : '已免费下载《${activeBook.title}》到你的账号，可在任意聊天右侧抽屉开启！',
+            ),
+          ),
+        );
+      } catch (e) {
+        setDownloading(false);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('下载失败：$e')),
+          );
+        }
+      }
+    }
+
     if (isDesktop) {
+      var downloading = false;
       showDialog<void>(
         context: context,
         builder: (dialogCtx) {
-          return Dialog(
-            backgroundColor: Colors.transparent,
-            insetPadding: const EdgeInsets.symmetric(
-              horizontal: 28,
-              vertical: 28,
-            ),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 680, maxHeight: 740),
-              child: FutureBuilder<WorldbookPackageModel?>(
-                future: detailFuture,
-                builder: (_, snap) {
-                  final activeBook = snap.data ?? book;
-                  final loadingEntries = needsLazyLoad &&
-                      snap.connectionState == ConnectionState.waiting;
-                  return Container(
-                    key: const Key('worldbook_detail_dialog'),
-                    decoration: BoxDecoration(
-                      color: tokens.surfaceElevated.withOpacityCompat(0.96),
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(
-                        color: tokens.isDark
-                            ? Colors.white.withOpacityCompat(0.12)
-                            : tokens.glassBorder,
-                        width: 0.9,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacityCompat(
-                            tokens.isDark ? 0.44 : 0.16,
+          return StatefulBuilder(
+            builder: (dialogCtx, setDialogState) {
+              return Dialog(
+                backgroundColor: Colors.transparent,
+                insetPadding: const EdgeInsets.symmetric(
+                  horizontal: 28,
+                  vertical: 28,
+                ),
+                child: ConstrainedBox(
+                  constraints:
+                      const BoxConstraints(maxWidth: 680, maxHeight: 740),
+                  child: FutureBuilder<WorldbookPackageModel?>(
+                    future: detailFuture,
+                    builder: (_, snap) {
+                      final activeBook = snap.data ?? book;
+                      final loadingEntries = needsLazyLoad &&
+                          snap.connectionState == ConnectionState.waiting;
+                      final loadFailed = needsLazyLoad &&
+                          snap.connectionState == ConnectionState.done &&
+                          (snap.hasError ||
+                              (snap.data == null &&
+                                  activeBook.entries.isEmpty));
+                      return Container(
+                        key: const Key('worldbook_detail_dialog'),
+                        decoration: BoxDecoration(
+                          color: tokens.surfaceElevated.withOpacityCompat(0.96),
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(
+                            color: tokens.isDark
+                                ? Colors.white.withOpacityCompat(0.12)
+                                : tokens.glassBorder,
+                            width: 0.9,
                           ),
-                          blurRadius: 34,
-                          offset: const Offset(0, 14),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withOpacityCompat(
+                                tokens.isDark ? 0.44 : 0.16,
+                              ),
+                              blurRadius: 34,
+                              offset: const Offset(0, 14),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                    padding: const EdgeInsets.fromLTRB(22, 16, 22, 18),
-                    child: buildDetailBody(
-                      dialogCtx,
-                      activeBook,
-                      loadingEntries,
-                      null,
-                    ),
-                  );
-                },
-              ),
-            ),
+                        padding: const EdgeInsets.fromLTRB(22, 16, 22, 18),
+                        child: buildDetailBody(
+                          dialogCtx,
+                          activeBook,
+                          loadingEntries,
+                          loadFailed,
+                          downloading,
+                          () {
+                            setDialogState(() {
+                              detailFuture = ref
+                                  .read(worldbookLibraryProvider.notifier)
+                                  .loadBookDetail(book.id);
+                            });
+                          },
+                          () => confirmAndDownload(
+                            dialogCtx,
+                            activeBook,
+                            (val) {
+                              if (dialogCtx.mounted) {
+                                setDialogState(() => downloading = val);
+                              }
+                            },
+                          ),
+                          null,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              );
+            },
           );
         },
       );
       return;
     }
 
+    var downloading = false;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
-        return FutureBuilder<WorldbookPackageModel?>(
-          future: detailFuture,
-          builder: (_, snap) {
-            final activeBook = snap.data ?? book;
-            final loadingEntries =
-                needsLazyLoad && snap.connectionState == ConnectionState.waiting;
-            return DraggableScrollableSheet(
-              initialChildSize: 0.76,
-              minChildSize: 0.5,
-              maxChildSize: 0.92,
-              expand: false,
-              builder: (_, scrollCtrl) {
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                  child: GlassSurface(
-                    blur: prefs.glassBlur + 6,
-                    color: tokens.surfaceElevated,
-                    borderRadius: BorderRadius.circular(26),
-                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
-                    child: buildDetailBody(
-                      sheetCtx,
-                      activeBook,
-                      loadingEntries,
-                      scrollCtrl,
-                    ),
-                  ),
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            return FutureBuilder<WorldbookPackageModel?>(
+              future: detailFuture,
+              builder: (_, snap) {
+                final activeBook = snap.data ?? book;
+                final loadingEntries = needsLazyLoad &&
+                    snap.connectionState == ConnectionState.waiting;
+                final loadFailed = needsLazyLoad &&
+                    snap.connectionState == ConnectionState.done &&
+                    (snap.hasError ||
+                        (snap.data == null && activeBook.entries.isEmpty));
+                return DraggableScrollableSheet(
+                  initialChildSize: 0.76,
+                  minChildSize: 0.5,
+                  maxChildSize: 0.92,
+                  expand: false,
+                  builder: (_, scrollCtrl) {
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                      child: GlassSurface(
+                        blur: prefs.glassBlur + 6,
+                        color: tokens.surfaceElevated,
+                        borderRadius: BorderRadius.circular(26),
+                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+                        child: buildDetailBody(
+                          sheetCtx,
+                          activeBook,
+                          loadingEntries,
+                          loadFailed,
+                          downloading,
+                          () {
+                            setSheetState(() {
+                              detailFuture = ref
+                                  .read(worldbookLibraryProvider.notifier)
+                                  .loadBookDetail(book.id);
+                            });
+                          },
+                          () => confirmAndDownload(
+                            sheetCtx,
+                            activeBook,
+                            (val) {
+                              if (sheetCtx.mounted) {
+                                setSheetState(() => downloading = val);
+                              }
+                            },
+                          ),
+                          scrollCtrl,
+                        ),
+                      ),
+                    );
+                  },
                 );
               },
             );

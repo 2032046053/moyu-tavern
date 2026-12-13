@@ -3,6 +3,43 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+/// 最近使用命令历史存储（空搜索时优先展示常用指令）
+class DesktopCommandPaletteRecents {
+  DesktopCommandPaletteRecents._();
+
+  static final DesktopCommandPaletteRecents instance =
+      DesktopCommandPaletteRecents._();
+  static const int _maxRecentIds = 8;
+
+  final List<String> _recentIds = <String>[];
+
+  List<String> get recentIds => List<String>.unmodifiable(_recentIds);
+
+  void record(String id) {
+    final clean = id.trim();
+    if (clean.isEmpty) return;
+    _recentIds.remove(clean);
+    _recentIds.insert(0, clean);
+    if (_recentIds.length > _maxRecentIds) {
+      _recentIds.removeRange(_maxRecentIds, _recentIds.length);
+    }
+  }
+
+  /// 返回最近使用加分（最新使用返回最高分，未命中返回 0）
+  int recentBoost(String id) {
+    final idx = _recentIds.indexOf(id);
+    if (idx < 0) return 0;
+    return 500 - idx * 40;
+  }
+
+  bool contains(String id) => _recentIds.contains(id);
+
+  @visibleForTesting
+  void resetForTest() {
+    _recentIds.clear();
+  }
+}
+
 /// 桌面端星穹命令面板条目分类枚举
 enum DesktopPaletteEntryKind {
   /// 角色预设与卡面
@@ -31,6 +68,8 @@ class DesktopPaletteEntry {
     this.keywords = const <String>[],
     required this.onSelected,
     this.pinned = false,
+    this.requiresConfirmation = false,
+    this.confirmationMessage,
   });
 
   /// 唯一标识符
@@ -62,6 +101,12 @@ class DesktopPaletteEntry {
 
   /// 是否置顶优先排序
   final bool pinned;
+
+  /// 执行前是否弹出二次确认（保护删除、付费切换等高影响指令）
+  final bool requiresConfirmation;
+
+  /// 二次确认弹窗提示文案
+  final String? confirmationMessage;
 }
 
 /// 弹出 `Ctrl+K` 全局星穹命令面板（模态居中琉璃对话框）
@@ -182,11 +227,23 @@ class _DesktopCommandPaletteDialogState
   /// 当前高亮选中的列表索引
   int _selectedIndex = 0;
 
+  /// 预计算小写检索索引，避免每次按键对全量条目重复做 `.toLowerCase()`
+  late List<_IndexedEntry> _indexedEntries;
+
   /// 缓存的过滤后结果列表
   late List<DesktopPaletteEntry> _filteredEntries;
 
   /// 统一固定单行高度（64px），保证键盘上下移动滚动零错位
   static const double _itemExtent = 64.0;
+
+  static const List<DesktopPaletteEntryKind?> _categories =
+      <DesktopPaletteEntryKind?>[
+    null,
+    DesktopPaletteEntryKind.character,
+    DesktopPaletteEntryKind.worldbook,
+    DesktopPaletteEntryKind.navigation,
+    DesktopPaletteEntryKind.action,
+  ];
 
   @override
   void initState() {
@@ -194,6 +251,7 @@ class _DesktopCommandPaletteDialogState
     _searchController = TextEditingController();
     _searchFocusNode = FocusNode();
     _listScrollController = ScrollController();
+    _indexedEntries = _buildIndex(widget.entries);
     _filteredEntries = _computeFilteredEntries();
 
     // 在首帧构建后自动聚焦搜索框
@@ -208,6 +266,7 @@ class _DesktopCommandPaletteDialogState
   void didUpdateWidget(covariant _DesktopCommandPaletteDialog oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.entries != widget.entries) {
+      _indexedEntries = _buildIndex(widget.entries);
       _recomputeFilter(resetSelection: false);
     }
   }
@@ -220,41 +279,66 @@ class _DesktopCommandPaletteDialogState
     super.dispose();
   }
 
-  /// 执行实时多维度模糊过滤与置顶/相关度排序
+  List<_IndexedEntry> _buildIndex(List<DesktopPaletteEntry> entries) {
+    return <_IndexedEntry>[
+      for (int i = 0; i < entries.length; i++)
+        _IndexedEntry(
+          entry: entries[i],
+          originalIndex: i,
+          titleLower: entries[i].title.toLowerCase(),
+          subtitleLower: entries[i].subtitle.toLowerCase(),
+          badgeLower: (entries[i].badge ?? '').toLowerCase(),
+          keywordsLower: entries[i]
+              .keywords
+              .map((String k) => k.toLowerCase())
+              .toList(growable: false),
+        ),
+    ];
+  }
+
+  /// 执行实时多维度模糊过滤与置顶/最近使用/相关度排序
   List<DesktopPaletteEntry> _computeFilteredEntries() {
     final String rawQuery = _searchController.text.trim().toLowerCase();
     final List<String> tokens = rawQuery.isEmpty
         ? const <String>[]
-        : rawQuery.split(RegExp(r'\s+')).where((String t) => t.isNotEmpty).toList();
+        : rawQuery
+            .split(RegExp(r'\s+'))
+            .where((String t) => t.isNotEmpty)
+            .toList();
 
     final List<_ScoredEntry> scored = <_ScoredEntry>[];
 
-    for (int i = 0; i < widget.entries.length; i++) {
-      final DesktopPaletteEntry entry = widget.entries[i];
+    for (final _IndexedEntry item in _indexedEntries) {
+      final DesktopPaletteEntry entry = item.entry;
 
       // 分类胶囊过滤
       if (_selectedKind != null && entry.kind != _selectedKind) {
         continue;
       }
 
+      final int recentBoost =
+          DesktopCommandPaletteRecents.instance.recentBoost(entry.id);
+
       if (tokens.isEmpty) {
         scored.add(
           _ScoredEntry(
             entry: entry,
-            score: entry.pinned ? 1000 : 0,
-            originalIndex: i,
+            score: (entry.pinned ? 1000 : 0) + recentBoost,
+            originalIndex: item.originalIndex,
           ),
         );
         continue;
       }
 
-      final int matchScore = _scoreEntryMatch(entry, tokens);
+      final int matchScore = _scoreEntryMatch(item, tokens);
       if (matchScore > 0) {
         scored.add(
           _ScoredEntry(
             entry: entry,
-            score: matchScore + (entry.pinned ? 200 : 0),
-            originalIndex: i,
+            score: matchScore +
+                (entry.pinned ? 200 : 0) +
+                (recentBoost > 0 ? 60 : 0),
+            originalIndex: item.originalIndex,
           ),
         );
       }
@@ -270,12 +354,11 @@ class _DesktopCommandPaletteDialogState
   }
 
   /// 计算单条目对所有分词的匹配分值；任意分词未命中则返回 0
-  int _scoreEntryMatch(DesktopPaletteEntry entry, List<String> tokens) {
-    final String titleLower = entry.title.toLowerCase();
-    final String subtitleLower = entry.subtitle.toLowerCase();
-    final String badgeLower = (entry.badge ?? '').toLowerCase();
-    final List<String> keywordsLower =
-        entry.keywords.map((String k) => k.toLowerCase()).toList(growable: false);
+  int _scoreEntryMatch(_IndexedEntry item, List<String> tokens) {
+    final String titleLower = item.titleLower;
+    final String subtitleLower = item.subtitleLower;
+    final String badgeLower = item.badgeLower;
+    final List<String> keywordsLower = item.keywordsLower;
 
     int totalScore = 0;
 
@@ -375,19 +458,62 @@ class _DesktopCommandPaletteDialogState
     }
   }
 
-  /// 确认执行当前选中的条目：先关闭弹窗，再触发回调
-  void _confirmEntry(DesktopPaletteEntry entry) {
+  /// 使用 Tab / Shift+Tab 在分类胶囊之间循环切换
+  void _cycleCategory(int delta) {
+    final int currentIdx = _categories.indexOf(_selectedKind);
+    final int baseIdx = currentIdx < 0 ? 0 : currentIdx;
+    final int nextIdx = (baseIdx + delta) % _categories.length;
+    final int resolved = nextIdx < 0 ? nextIdx + _categories.length : nextIdx;
+    setState(() {
+      _selectedKind = _categories[resolved];
+    });
+    _recomputeFilter(resetSelection: true);
+    _searchFocusNode.requestFocus();
+  }
+
+  /// 确认执行当前选中的条目：高影响动作弹出二次确认，确认后记录最近使用并触发回调
+  Future<void> _confirmEntry(DesktopPaletteEntry entry) async {
+    if (entry.requiresConfirmation) {
+      final bool? confirmed = await showDialog<bool>(
+        context: context,
+        builder: (BuildContext ctx) => AlertDialog(
+          title: Text('确认执行「${entry.title}」'),
+          content: Text(
+            entry.confirmationMessage ??
+                '该指令将影响当前会话或全局配置，是否确认继续？',
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('确认执行'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    DesktopCommandPaletteRecents.instance.record(entry.id);
+    if (!mounted) return;
     Navigator.of(context).pop();
     entry.onSelected();
   }
 
-  /// 键盘事件拦截：支持 ↑ / ↓ / Enter / Esc
+  /// 键盘事件拦截：支持 ↑ / ↓ / Tab / Shift+Tab / Enter / Esc
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
 
     final LogicalKeyboardKey key = event.logicalKey;
+    if (key == LogicalKeyboardKey.tab) {
+      final int delta = HardwareKeyboard.instance.isShiftPressed ? -1 : 1;
+      _cycleCategory(delta);
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.arrowDown) {
       _moveSelection(1);
       return KeyEventResult.handled;
@@ -626,20 +752,12 @@ class _DesktopCommandPaletteDialogState
 
   /// 构建顶部分类快速筛选胶囊栏（全部 / 角色 / 世界书 / 导航 / 指令）
   Widget _buildCategoryBar() {
-    const List<DesktopPaletteEntryKind?> categories = <DesktopPaletteEntryKind?>[
-      null,
-      DesktopPaletteEntryKind.character,
-      DesktopPaletteEntryKind.worldbook,
-      DesktopPaletteEntryKind.navigation,
-      DesktopPaletteEntryKind.action,
-    ];
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(
-          children: categories.map((DesktopPaletteEntryKind? kind) {
+          children: _categories.map((DesktopPaletteEntryKind? kind) {
             final bool isSelected = _selectedKind == kind;
             final int count = kind == null
                 ? widget.entries.length
@@ -889,6 +1007,29 @@ class _DesktopCommandPaletteDialogState
                                   size: 12,
                                   color: widget.accentColor.withValues(alpha: 0.85),
                                 ),
+                              ] else if (_searchController.text.trim().isEmpty &&
+                                  DesktopCommandPaletteRecents.instance
+                                      .contains(entry.id)) ...<Widget>[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(5),
+                                    color: widget.secondaryColor
+                                        .withValues(alpha: 0.16),
+                                  ),
+                                  child: Text(
+                                    '最近',
+                                    style: TextStyle(
+                                      color: widget.secondaryColor,
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
                               ],
                             ],
                           ),
@@ -980,7 +1121,7 @@ class _DesktopCommandPaletteDialogState
       child: Row(
         children: <Widget>[
           Text(
-            '↑↓ 选择 · Enter 确认 · Esc 关闭',
+            '↑↓ 选择 | Tab 切分类 | Enter 确认 | Esc 关闭',
             style: TextStyle(
               color: widget.secondaryTextColor.withValues(alpha: 0.85),
               fontSize: 12.2,
@@ -1000,6 +1141,25 @@ class _DesktopCommandPaletteDialogState
       ),
     );
   }
+}
+
+/// 预计算检索索引包装器
+class _IndexedEntry {
+  const _IndexedEntry({
+    required this.entry,
+    required this.originalIndex,
+    required this.titleLower,
+    required this.subtitleLower,
+    required this.badgeLower,
+    required this.keywordsLower,
+  });
+
+  final DesktopPaletteEntry entry;
+  final int originalIndex;
+  final String titleLower;
+  final String subtitleLower;
+  final String badgeLower;
+  final List<String> keywordsLower;
 }
 
 /// 内部检索评分包装器
