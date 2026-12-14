@@ -9,6 +9,7 @@ import '../../../characters/domain/portrait_media.dart';
 import '../../domain/chat_message.dart';
 import '../chat_controller.dart';
 import 'character_voice_sheet.dart';
+import 'chat_inspiration_and_lore_sheets.dart';
 import 'rich_rp_text.dart';
 import 'status_bar_card.dart';
 
@@ -431,6 +432,19 @@ class ChatMessageItem extends StatelessWidget {
               accentColor: accentColor,
               blur: prefs.glassBlur,
             ),
+          if (!message.isStreaming && message.worldbookHits.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: WorldbookHitsBadge(
+                hits: message.worldbookHits,
+                accentColor: accentColor,
+                onTap: () => showWorldbookHitsDialog(
+                  context,
+                  hits: message.worldbookHits,
+                  accentColor: accentColor,
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -582,6 +596,16 @@ class ChatMessageItem extends StatelessWidget {
                             emotionLabel: voiceEmotionLabel,
                             onTap: onPlayVoice!,
                             compact: true,
+                          ),
+                        if (message.worldbookHits.isNotEmpty)
+                          WorldbookHitsBadge(
+                            hits: message.worldbookHits,
+                            accentColor: accentColor,
+                            onTap: () => showWorldbookHitsDialog(
+                              context,
+                              hits: message.worldbookHits,
+                              accentColor: accentColor,
+                            ),
                           ),
                         if (isLatestAssistant)
                           _BranchIndicator(

@@ -67,6 +67,7 @@ class CharacterCardModel {
     required this.tagline,
     required this.tags,
     required this.openingMessage,
+    this.alternateGreetings = const <String>[],
     required this.themeColors,
     required this.accentColor,
     required this.lorebookCount,
@@ -89,6 +90,7 @@ class CharacterCardModel {
   final String tagline;
   final List<String> tags;
   final String openingMessage;
+  final List<String> alternateGreetings;
   final List<Color> themeColors;
   final Color accentColor;
   final int lorebookCount;
@@ -239,6 +241,7 @@ class CharacterCardModel {
     String? tagline,
     List<String>? tags,
     String? openingMessage,
+    List<String>? alternateGreetings,
     List<Color>? themeColors,
     Color? accentColor,
     int? lorebookCount,
@@ -261,6 +264,7 @@ class CharacterCardModel {
       tagline: tagline ?? this.tagline,
       tags: tags ?? this.tags,
       openingMessage: openingMessage ?? this.openingMessage,
+      alternateGreetings: alternateGreetings ?? this.alternateGreetings,
       themeColors: themeColors ?? this.themeColors,
       accentColor: accentColor ?? this.accentColor,
       lorebookCount: lorebookCount ?? this.lorebookCount,

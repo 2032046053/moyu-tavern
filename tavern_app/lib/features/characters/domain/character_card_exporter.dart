@@ -51,7 +51,7 @@ class CharacterCardPngExporter {
       'creator_notes': card.title,
       'system_prompt': '',
       'post_history_instructions': '',
-      'alternate_greetings': <String>[],
+      'alternate_greetings': card.alternateGreetings,
       'tags': card.tags,
       'creator': '墨屿酒馆',
       'character_version': '2.0',

@@ -132,6 +132,12 @@ def normalize_character_card_dict(raw_card: Dict[str, Any]) -> Dict[str, Any]:
     system_prompt = str(data.get("system_prompt") or "").strip()
     creator_notes = str(data.get("creator_notes") or "").strip()
     first_mes = str(data.get("first_mes") or "").strip()
+    raw_alts = data.get("alternate_greetings")
+    alt_greetings: List[str] = (
+        [str(x).strip() for x in raw_alts if str(x or "").strip()][:20]
+        if isinstance(raw_alts, list)
+        else []
+    )
 
     raw_tags = data.get("tags")
     tags: List[str] = (
@@ -200,5 +206,6 @@ def normalize_character_card_dict(raw_card: Dict[str, Any]) -> Dict[str, Any]:
         "tags": tags or ["导入角色"],
         "system_persona": "\n\n".join(persona_sections),
         "opening_message": first_mes or f"*推开酒馆木门，{name}抬头望向你。*\n\n「欢迎光临，{{{{user}}}}。」",
+        "alternate_greetings": alt_greetings,
         "embedded_entries": embedded_entries,
     }

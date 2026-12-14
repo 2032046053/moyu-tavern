@@ -200,6 +200,40 @@ def resolve_lorebook_zones(
     }
 
 
+def _first_matched_keyword(entry: Dict[str, Any], text: str) -> str:
+    primary_keys = _parse_keywords(entry.get("keywords") or entry.get("key") or entry.get("keys"))
+    for kw in primary_keys:
+        if _keyword_matches(kw, text):
+            return kw
+    return primary_keys[0] if primary_keys else "关键词触发"
+
+
+def summarize_lorebook_hits(
+    static_entries: List[Dict[str, Any]],
+    dynamic_entries: List[Dict[str, Any]],
+    recent_text: str,
+) -> List[Dict[str, Any]]:
+    """生成可供前端展示的世界书实时命中透视摘要列表。"""
+    hits: List[Dict[str, Any]] = []
+    for zone, items in (("static", static_entries), ("dynamic", dynamic_entries)):
+        for e in items:
+            content = str(e.get("content") or "").strip()
+            title = str(e.get("title") or "未命名设定").strip()[:80]
+            book_title = str(e.get("bookTitle") or "").strip()[:60]
+            kw = "常驻加载" if zone == "static" else _first_matched_keyword(e, recent_text)
+            hits.append(
+                {
+                    "title": title,
+                    "bookTitle": book_title,
+                    "zone": zone,
+                    "matchedKeyword": kw[:60],
+                    "tokens": int(estimate_text_tokens(content)),
+                    "excerpt": content[:180],
+                }
+            )
+    return hits
+
+
 def activate_lorebook_entries(
     all_entries: List[Dict[str, Any]],
     recent_messages_text: str,

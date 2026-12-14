@@ -174,6 +174,13 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
     }
 
     final tagline = (j['tagline'] ?? '').toString();
+    final rawAlts = j['alternateGreetings'];
+    final altGreetings = rawAlts is List
+        ? rawAlts
+            .map((e) => e?.toString().trim() ?? '')
+            .where((e) => e.isNotEmpty)
+            .toList()
+        : const <String>[];
     return CharacterCardModel(
       id: (j['id'] ?? '').toString(),
       name: (j['name'] ?? '无名角色').toString(),
@@ -181,6 +188,7 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
       tagline: tagline,
       tags: tags,
       openingMessage: (j['openingMessage'] ?? '').toString(),
+      alternateGreetings: altGreetings,
       themeColors: themeColors,
       accentColor: parseHexColor((j['accentHex'] ?? '#FB7299').toString()),
       lorebookCount: (j['lorebookCount'] as num?)?.toInt() ?? 2,
@@ -245,6 +253,7 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
         'tags': card.tags,
         'systemPersona': card.systemPersona,
         'openingMessage': card.openingMessage,
+        'alternateGreetings': card.alternateGreetings,
         'initialLocation': card.initialLocation,
         'initialAffinity': card.initialAffinity,
         'enableStatusBar': card.enableStatusBar,
@@ -275,6 +284,7 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
           'tags': card.tags,
           'systemPersona': card.systemPersona,
           'openingMessage': card.openingMessage,
+          'alternateGreetings': card.alternateGreetings,
           'initialLocation': card.initialLocation,
           'initialAffinity': card.initialAffinity,
           'enableStatusBar': card.enableStatusBar,

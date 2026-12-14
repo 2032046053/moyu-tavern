@@ -178,6 +178,13 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
+  if (start_hidden_in_tray_) {
+    start_hidden_in_tray_ = false;
+    EnsureTrayIcon();
+    hidden_in_tray_ = true;
+    ShowWindow(window_handle_, SW_HIDE);
+    return true;
+  }
   const bool shown = ShowWindow(
       window_handle_, start_maximized_ ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
   // 显示后再次刷新无边框帧并强制对齐子视图，杜绝初次最大化/还原时的右缘与底缘像素缝隙
@@ -215,10 +222,16 @@ Win32Window::MessageHandler(HWND hwnd,
                             UINT const message,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
+  const UINT restore_msg = GetRestoreInstanceMessage();
+  if (restore_msg != 0 && message == restore_msg) {
+    RestoreFromTray();
+    return 0;
+  }
+
   switch (message) {
     case WM_CLOSE:
       if (close_to_tray_ && !force_quit_) {
-        HideToTray();
+        HideToTray(true);
         return 0;
       }
       SaveCurrentPlacement();
@@ -975,7 +988,65 @@ void Win32Window::SetCloseToTray(bool close_to_tray) {
   }
 }
 
-bool Win32Window::HideToTray() {
+void Win32Window::SetStartHiddenInTray(bool start_hidden) {
+  start_hidden_in_tray_ = start_hidden;
+}
+
+UINT Win32Window::GetRestoreInstanceMessage() noexcept {
+  static const UINT kMsg =
+      RegisterWindowMessageW(L"MoyuTavern.RestoreExistingWindow");
+  return kMsg;
+}
+
+bool Win32Window::GetAutoStartEnabled() noexcept {
+  HKEY hkey = nullptr;
+  if (RegOpenKeyExW(
+          HKEY_CURRENT_USER,
+          L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_READ,
+          &hkey) != ERROR_SUCCESS) {
+    return false;
+  }
+  DWORD type = 0;
+  DWORD size = 0;
+  const LONG rc =
+      RegQueryValueExW(hkey, L"MoyuTavern", nullptr, &type, nullptr, &size);
+  RegCloseKey(hkey);
+  return rc == ERROR_SUCCESS &&
+         (type == REG_SZ || type == REG_EXPAND_SZ) && size > sizeof(wchar_t);
+}
+
+bool Win32Window::SetAutoStartEnabled(bool enabled) noexcept {
+  HKEY hkey = nullptr;
+  if (RegCreateKeyExW(
+          HKEY_CURRENT_USER,
+          L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, nullptr, 0,
+          KEY_WRITE, nullptr, &hkey, nullptr) != ERROR_SUCCESS) {
+    return false;
+  }
+  bool ok = false;
+  if (!enabled) {
+    const LONG rc = RegDeleteValueW(hkey, L"MoyuTavern");
+    ok = (rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND);
+  } else {
+    wchar_t exe_path[MAX_PATH] = {};
+    const DWORD len = GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+      std::wstring cmd = L"\"";
+      cmd += exe_path;
+      cmd += L"\" --minimized";
+      const DWORD bytes =
+          static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t));
+      ok = (RegSetValueExW(
+                hkey, L"MoyuTavern", 0, REG_SZ,
+                reinterpret_cast<const BYTE*>(cmd.c_str()),
+                bytes) == ERROR_SUCCESS);
+    }
+  }
+  RegCloseKey(hkey);
+  return ok;
+}
+
+bool Win32Window::HideToTray(bool show_first_hint) {
   if (!window_handle_) {
     return false;
   }
@@ -983,6 +1054,20 @@ bool Win32Window::HideToTray() {
   EnsureTrayIcon();
   hidden_in_tray_ = true;
   ShowWindow(window_handle_, SW_HIDE);
+  if (show_first_hint && tray_icon_added_ && !tray_balloon_shown_) {
+    tray_balloon_shown_ = true;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(NOTIFYICONDATAW);
+    nid.hWnd = window_handle_;
+    nid.uID = kTrayIconUid;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    wcsncpy_s(nid.szInfoTitle, L"墨屿酒馆已最小化到托盘", _TRUNCATE);
+    wcsncpy_s(nid.szInfo,
+              L"后台对话与本机订阅持续在线，点击托盘图标即可恢复窗口，右键可彻底退出。",
+              _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+  }
   OnBossKeyToggled(true);
   return true;
 }

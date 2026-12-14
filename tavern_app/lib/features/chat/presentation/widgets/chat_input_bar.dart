@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
+import 'chat_inspiration_and_lore_sheets.dart';
 
 /// 按账号和角色隔离的聊天草稿存储（内存即时同步 + SharedPreferences 300ms 防抖异步持久化）
 class ChatDraftStore {
@@ -138,6 +139,8 @@ class ChatInputBar extends StatefulWidget {
     required this.onSendVoice,
     required this.onStop,
     this.draftKey,
+    this.characterName,
+    this.onFetchSuggestions,
   });
 
   final bool isGenerating;
@@ -147,6 +150,8 @@ class ChatInputBar extends StatefulWidget {
   final void Function(int durationSec, String? filePath) onSendVoice;
   final VoidCallback onStop;
   final String? draftKey;
+  final String? characterName;
+  final Future<List<ReplySuggestionItem>> Function()? onFetchSuggestions;
 
   @override
   State<ChatInputBar> createState() => _ChatInputBarState();
@@ -322,6 +327,34 @@ class _ChatInputBarState extends State<ChatInputBar> {
     } catch (error) {
       if (isCurrent()) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
     }
+  }
+
+  void _openSuggestions() {
+    final fetcher = widget.onFetchSuggestions;
+    if (fetcher == null || widget.isGenerating) return;
+    showReplySuggestionsDialog(
+      context,
+      characterName: widget.characterName ?? '旅伴',
+      accentColor: widget.accentColor,
+      onFetchSuggestions: fetcher,
+      onFillInput: (text) {
+        _controller.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+        );
+        _focusNode.requestFocus();
+      },
+      onSendDirectly: (text) {
+        if (widget.isGenerating) return;
+        widget.onSend(text);
+        _controller.clear();
+        final key = _loadedDraftKey;
+        if (key != null && key.isNotEmpty) {
+          _draftChanged = false;
+          unawaited(ChatDraftStore.instance.remove(key));
+        }
+      },
+    );
   }
 
   void _insertWrapper(String prefix, String suffix) {
@@ -562,6 +595,13 @@ class _ChatInputBarState extends State<ChatInputBar> {
                                 label: '((OOC))',
                                 onTap: () => _insertWrapper('((', '))'),
                               ),
+                              if (widget.onFetchSuggestions != null) ...[
+                                const SizedBox(width: 7),
+                                _QuickSymbolChip(
+                                  label: '✨ 灵感',
+                                  onTap: _openSuggestions,
+                                ),
+                              ],
                               if (TavernApiClient.instance.hasToken)
                                 IconButton(
                                   icon: const Icon(

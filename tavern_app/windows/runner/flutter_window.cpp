@@ -164,6 +164,22 @@ bool FlutterWindow::OnCreate() {
           }
           result->Success(
               flutter::EncodableValue(this->SetBossKeyConfig(enabled, combo)));
+        } else if (method == "getAutoStart") {
+          result->Success(
+              flutter::EncodableValue(Win32Window::GetAutoStartEnabled()));
+        } else if (method == "setAutoStart") {
+          bool enabled = false;
+          if (const auto* map =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = map->find(flutter::EncodableValue("enabled"));
+            if (it != map->end()) {
+              if (const auto* flag = std::get_if<bool>(&it->second)) {
+                enabled = *flag;
+              }
+            }
+          }
+          result->Success(
+              flutter::EncodableValue(Win32Window::SetAutoStartEnabled(enabled)));
         } else {
           result->NotImplemented();
         }

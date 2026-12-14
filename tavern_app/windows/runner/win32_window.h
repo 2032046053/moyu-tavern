@@ -87,12 +87,16 @@ class Win32Window {
   // Restore saved window bounds and maximized flag from registry if valid.
   void RestoreSavedPlacement();
 
-  // System tray, close-to-tray, and global boss-key controls.
+  // System tray, close-to-tray, auto-start, and global boss-key controls.
   void SetCloseToTray(bool close_to_tray);
-  bool HideToTray();
+  void SetStartHiddenInTray(bool start_hidden);
+  bool HideToTray(bool show_first_hint = false);
   bool RestoreFromTray();
   void ForceQuitWindow();
   bool SetBossKeyConfig(bool enabled, const std::string& combo);
+  static UINT GetRestoreInstanceMessage() noexcept;
+  static bool GetAutoStartEnabled() noexcept;
+  static bool SetAutoStartEnabled(bool enabled) noexcept;
 
  protected:
   // Called whenever maximized / fullscreen / always-on-top window state changes.
@@ -162,6 +166,8 @@ class Win32Window {
   bool tray_icon_added_ = false;
   bool boss_key_registered_ = false;
   bool hidden_in_tray_ = false;
+  bool start_hidden_in_tray_ = false;
+  bool tray_balloon_shown_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

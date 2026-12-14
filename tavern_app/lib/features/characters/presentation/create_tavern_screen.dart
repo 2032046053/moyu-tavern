@@ -39,6 +39,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
   final _portraitUrlCtrl = TextEditingController();
   final _personaCtrl = TextEditingController();
   final _openingCtrl = TextEditingController();
+  final List<TextEditingController> _altGreetingCtrls = <TextEditingController>[];
   final _customTagCtrl = TextEditingController();
   final _voiceActingStyleCtrl = TextEditingController();
 
@@ -93,6 +94,9 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
         _locationCtrl.text = existing.initialLocation;
         _personaCtrl.text = existing.systemPersona;
         _openingCtrl.text = existing.openingMessage;
+        for (final g in existing.alternateGreetings) {
+          _altGreetingCtrls.add(TextEditingController(text: g));
+        }
         _enableStatusBar = existing.enableStatusBar;
         _initialAffinity = existing.initialAffinity.toDouble().clamp(0, 100);
         _selectedTags
@@ -183,6 +187,10 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
     ]) {
       ctrl.dispose();
     }
+    for (final ctrl in _altGreetingCtrls) {
+      ctrl.dispose();
+    }
+    _altGreetingCtrls.clear();
     super.dispose();
   }
 
@@ -548,6 +556,10 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       tagline: resolvedTagline,
       tags: _selectedTags.isEmpty ? const ['自建'] : _selectedTags.toList(),
       openingMessage: resolvedOpening,
+      alternateGreetings: _altGreetingCtrls
+          .map((c) => c.text.trim())
+          .where((s) => s.isNotEmpty)
+          .toList(),
       themeColors: _selectedPalette.gradientColors,
       accentColor: _selectedPalette.accentColor,
       lorebookCount: _enableStatusBar ? 2 : 1,
@@ -1327,6 +1339,69 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
             minLines: 4,
             maxLines: 8,
           ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '平行世界备用开场白（${_altGreetingCtrls.length} 条）',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _altGreetingCtrls.length >= 12
+                    ? null
+                    : () => setState(
+                          () => _altGreetingCtrls.add(TextEditingController()),
+                        ),
+                icon: const Icon(Icons.add_rounded, size: 16),
+                label: const Text('新增开场白', style: TextStyle(fontSize: 12.5)),
+              ),
+            ],
+          ),
+          if (_altGreetingCtrls.isEmpty)
+            Text(
+              '可添加多个平行时间线或不同场景的开局剧本，进聊天室后在首楼直接左右切换 ◀ 1/N ▶（兼容 SillyTavern alternate_greetings）',
+              style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+            )
+          else
+            for (var i = 0; i < _altGreetingCtrls.length; i++) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Text(
+                    '备用开场白 #${i + 2}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    tooltip: '移除此开场白',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                    onPressed: () {
+                      setState(() {
+                        final removed = _altGreetingCtrls.removeAt(i);
+                        removed.dispose();
+                      });
+                    },
+                  ),
+                ],
+              ),
+              _RawMultilineField(
+                controller: _altGreetingCtrls[i],
+                hint: '输入另一条世界线的开局剧情（支持 {{user}} 与 {{char}} 宏）…',
+                minLines: 2,
+                maxLines: 5,
+              ),
+            ],
           const SizedBox(height: 12),
           SwitchListTile.adaptive(
             contentPadding: EdgeInsets.zero,

@@ -9,6 +9,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from ..core.config import get_global_llm_models_list, get_settings
 from ..core.database import get_db
+from ..core.rate_limit import (
+    clear_attempts,
+    enforce_rate_limit,
+    get_client_ip,
+    record_attempt,
+)
 from ..services.desktop_prefs import (
     dump_desktop_prefs,
     merge_desktop_prefs,
@@ -421,6 +427,15 @@ def _touch_user_login(user: User, request: Optional[Request], db: Session) -> No
 
 @router.post("/register")
 def register_user(req: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    client_ip = get_client_ip(request)
+    enforce_rate_limit(
+        "register_ip",
+        client_ip,
+        max_attempts=40,
+        window_seconds=900,
+        detail="注册请求过于频繁",
+        record_error_source="auth.register",
+    )
     clean_email = req.email.strip().lower()
     if "@" not in clean_email:
         raise HTTPException(status_code=400, detail="请输入有效的邮箱地址")
@@ -428,6 +443,8 @@ def register_user(req: RegisterRequest, request: Request, db: Session = Depends(
     existing = db.scalar(select(User).where(User.email == clean_email))
     if existing:
         raise HTTPException(status_code=409, detail="该邮箱已被注册，请直接登录")
+
+    record_attempt("register_ip", client_ip, window_seconds=900)
 
     settings = get_settings()
     # 首个注册用户或匹配馆长邮箱自动授予管理员权限
@@ -459,8 +476,28 @@ def register_user(req: RegisterRequest, request: Request, db: Session = Depends(
 @router.post("/login")
 def login_user(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
     clean_email = req.email.strip().lower()
+    client_ip = get_client_ip(request)
+    acct_key = f"{client_ip}:{clean_email}"
+    enforce_rate_limit(
+        "login_fail_acct",
+        acct_key,
+        max_attempts=8,
+        window_seconds=600,
+        detail="该账号密码错误次数过多，已触发安全保护",
+        record_error_source="auth.login",
+    )
+    enforce_rate_limit(
+        "login_fail_ip",
+        client_ip,
+        max_attempts=30,
+        window_seconds=600,
+        detail="当前网络登录失败次数过多",
+        record_error_source="auth.login",
+    )
     user = db.scalar(select(User).where(User.email == clean_email))
     if not user or not verify_password(req.password, user.password_hash):
+        record_attempt("login_fail_acct", acct_key, window_seconds=600)
+        record_attempt("login_fail_ip", client_ip, window_seconds=600)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="账号或密码不正确",
@@ -480,10 +517,12 @@ def login_user(req: LoginRequest, request: Request, db: Session = Depends(get_db
             }
         ok, used_backup = _verify_user_2fa_code(user, req.totpCode, db)
         if not ok:
+            record_attempt("login_fail_acct", acct_key, window_seconds=600)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="动态验证码或备用恢复码不正确",
             )
+        clear_attempts("login_fail_acct", acct_key)
         _touch_user_login(user, request, db)
         token = create_access_token(user.id, token_version=user.token_version)
         return {
@@ -493,6 +532,7 @@ def login_user(req: LoginRequest, request: Request, db: Session = Depends(get_db
             "remainingBackupCodes": len(_load_backup_hashes(user)),
         }
 
+    clear_attempts("login_fail_acct", acct_key)
     _touch_user_login(user, request, db)
     token = create_access_token(user.id, token_version=user.token_version)
     return {"accessToken": token, "user": _serialize_user(user)}
@@ -506,6 +546,14 @@ def verify_2fa_login(req: Verify2faLoginRequest, request: Request, db: Session =
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="双重验证会话已过期，请重新输入账号密码登录",
         )
+    enforce_rate_limit(
+        "2fa_fail",
+        user_id,
+        max_attempts=8,
+        window_seconds=600,
+        detail="双重验证码错误次数过多",
+        record_error_source="auth.2fa",
+    )
     user = db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(
@@ -519,10 +567,12 @@ def verify_2fa_login(req: Verify2faLoginRequest, request: Request, db: Session =
 
     ok, used_backup = _verify_user_2fa_code(user, req.code, db)
     if not ok:
+        record_attempt("2fa_fail", user_id, window_seconds=600)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="动态验证码或备用恢复码不正确，请重试",
         )
+    clear_attempts("2fa_fail", user_id)
     _touch_user_login(user, request, db)
     token = create_access_token(user.id, token_version=user.token_version)
     return {
@@ -980,3 +1030,317 @@ async def upload_user_image(
         url_prefix="/uploads",
     )
     return {"url": url}
+
+
+# ───────────────────────── 用户个人整号数据一键备份 / 迁移恢复 ─────────────────────────
+
+
+@router.get("/me/export-bundle")
+def export_user_personal_bundle(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """导出当前用户的个人资产包（自建角色/私有世界书/提示词预设/玩家身份/快捷短语与外观偏好，不含任何密码与密钥）。"""
+    from ..models.entities import (
+        Character,
+        PlayerPersona,
+        PromptPreset,
+        QuickReply,
+        WorldbookPackage,
+    )
+
+    my_chars = db.scalars(
+        select(Character)
+        .where(Character.owner_id == current_user.id, Character.is_official.is_(False))
+        .order_by(Character.created_at.asc())
+    ).all()
+    my_wbs = db.scalars(
+        select(WorldbookPackage)
+        .where(WorldbookPackage.creator_id == current_user.id, WorldbookPackage.is_official.is_(False))
+        .order_by(WorldbookPackage.created_at.asc())
+    ).all()
+    my_presets = db.scalars(
+        select(PromptPreset)
+        .where(PromptPreset.owner_id == current_user.id, PromptPreset.is_official.is_(False))
+        .order_by(PromptPreset.updated_at.asc())
+    ).all()
+    my_personas = db.scalars(
+        select(PlayerPersona)
+        .where(PlayerPersona.user_id == current_user.id)
+        .order_by(PlayerPersona.sort_order.asc())
+    ).all()
+    my_quick = db.scalars(
+        select(QuickReply).where(QuickReply.user_id == current_user.id)
+    ).all()
+
+    def _safe_json(raw: str, fallback: Any) -> Any:
+        try:
+            return json.loads(raw)
+        except Exception:
+            return fallback
+
+    return {
+        "schemaVersion": 1,
+        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "account": {
+            "nickname": current_user.nickname,
+            "userPersona": current_user.user_persona,
+            "gender": current_user.gender,
+            "desktopPrefs": normalize_desktop_prefs(current_user.desktop_prefs_json),
+        },
+        "characters": [
+            {
+                "name": c.name,
+                "title": c.title,
+                "tagline": c.tagline,
+                "tags": _safe_json(c.tags_json, []),
+                "systemPersona": c.system_persona,
+                "openingMessage": c.opening_message,
+                "alternateGreetings": _safe_json(getattr(c, "alternate_greetings_json", "[]") or "[]", []),
+                "initialLocation": c.initial_location,
+                "initialAffinity": c.initial_affinity,
+                "enableStatusBar": c.enable_status_bar,
+                "accentHex": c.accent_hex,
+                "themeColors": _safe_json(c.theme_colors_json, ["#1F163D", "#392363", "#12182D"]),
+                "portraitUrl": c.portrait_url,
+                "portraitType": c.portrait_type,
+                "portraitMeta": _safe_json(c.portrait_meta_json, {}),
+                "voiceConfig": _safe_json(c.voice_config_json, {}),
+                "embeddedLorebook": _safe_json(c.embedded_lorebook_json, []),
+            }
+            for c in my_chars
+        ],
+        "worldbooks": [
+            {
+                "title": w.title,
+                "authorName": w.author_name,
+                "summary": w.summary,
+                "accentHex": w.accent_hex,
+                "tags": _safe_json(w.tags_json, []),
+                "entries": _safe_json(w.entries_json, []),
+                "targetGender": w.target_gender,
+            }
+            for w in my_wbs
+        ],
+        "presets": [
+            {
+                "name": p.name,
+                "description": p.description,
+                "prompts": _safe_json(p.prompts_json, []),
+                "sampling": _safe_json(p.sampling_json, {}),
+            }
+            for p in my_presets
+        ],
+        "personas": [
+            {
+                "name": ps.name,
+                "description": ps.description,
+                "avatarUrl": ps.avatar_url,
+                "sortOrder": ps.sort_order,
+                "injectionDepth": ps.injection_depth,
+            }
+            for ps in my_personas
+        ],
+        "quickReplies": [q.content for q in my_quick if (q.content or "").strip()],
+    }
+
+
+@router.post("/me/import-bundle")
+def import_user_personal_bundle(
+    payload: Dict[str, Any] = Body(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """安全幂等导入个人资产备份包（按名称跳过已存在项，绝不影响其他账号或官方内容）。"""
+    from ..models.entities import (
+        Character,
+        PlayerPersona,
+        PromptPreset,
+        QuickReply,
+        UserWorldbookDownload,
+        WorldbookPackage,
+    )
+
+    if not isinstance(payload, dict) or int(payload.get("schemaVersion") or 0) < 1:
+        raise HTTPException(status_code=400, detail="备份文件格式无效或版本不受支持")
+
+    counts = {
+        "characters": 0,
+        "worldbooks": 0,
+        "presets": 0,
+        "personas": 0,
+        "quickReplies": 0,
+    }
+
+    # 1. 恢复自建角色（按 name 去重跳过）
+    existing_char_names = {
+        str(n).strip()
+        for n in db.scalars(
+            select(Character.name).where(
+                Character.owner_id == current_user.id, Character.is_official.is_(False)
+            )
+        ).all()
+    }
+    raw_chars = payload.get("characters")
+    if isinstance(raw_chars, list):
+        for item in raw_chars[:80]:
+            if not isinstance(item, dict):
+                continue
+            cname = str(item.get("name") or "").strip()[:100]
+            if not cname or cname in existing_char_names:
+                continue
+            existing_char_names.add(cname)
+            alts = item.get("alternateGreetings")
+            clean_alts = (
+                [str(x).strip() for x in alts if str(x or "").strip()][:20]
+                if isinstance(alts, list)
+                else []
+            )
+            db.add(
+                Character(
+                    owner_id=current_user.id,
+                    name=cname,
+                    title=str(item.get("title") or "导入备份角色")[:160],
+                    tagline=str(item.get("tagline") or "")[:300],
+                    tags_json=json.dumps(item.get("tags") if isinstance(item.get("tags"), list) else ["备份恢复"], ensure_ascii=False),
+                    system_persona=str(item.get("systemPersona") or ""),
+                    opening_message=str(item.get("openingMessage") or f"欢迎回来，我是{cname}。"),
+                    alternate_greetings_json=json.dumps(clean_alts, ensure_ascii=False),
+                    initial_location=str(item.get("initialLocation") or "酒馆内室")[:120],
+                    initial_affinity=max(0, min(100, int(item.get("initialAffinity") or 60))),
+                    enable_status_bar=bool(item.get("enableStatusBar", True)),
+                    accent_hex=str(item.get("accentHex") or "#FB7299")[:16],
+                    theme_colors_json=json.dumps(
+                        item.get("themeColors") if isinstance(item.get("themeColors"), list) else ["#1F163D", "#392363", "#12182D"]
+                    ),
+                    portrait_url=str(item.get("portraitUrl") or "")[:512],
+                    portrait_type=str(item.get("portraitType") or "image")[:24],
+                    portrait_meta_json=json.dumps(item.get("portraitMeta") if isinstance(item.get("portraitMeta"), dict) else {}, ensure_ascii=False),
+                    voice_config_json=json.dumps(item.get("voiceConfig") if isinstance(item.get("voiceConfig"), dict) else {}, ensure_ascii=False),
+                    embedded_lorebook_json=json.dumps(item.get("embeddedLorebook") if isinstance(item.get("embeddedLorebook"), list) else [], ensure_ascii=False),
+                    is_official=False,
+                )
+            )
+            counts["characters"] += 1
+
+    # 2. 恢复个人私有世界书
+    existing_wb_titles = {
+        str(t).strip()
+        for t in db.scalars(
+            select(WorldbookPackage.title).where(
+                WorldbookPackage.creator_id == current_user.id,
+                WorldbookPackage.is_official.is_(False),
+            )
+        ).all()
+    }
+    raw_wbs = payload.get("worldbooks")
+    if isinstance(raw_wbs, list):
+        for item in raw_wbs[:60]:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()[:160]
+            if not title or title in existing_wb_titles:
+                continue
+            existing_wb_titles.add(title)
+            wb = WorldbookPackage(
+                creator_id=current_user.id,
+                title=title,
+                author_name=str(item.get("authorName") or current_user.nickname or "旅人")[:80],
+                summary=str(item.get("summary") or "")[:500],
+                accent_hex=str(item.get("accentHex") or "#FB7299")[:16],
+                tags_json=json.dumps(item.get("tags") if isinstance(item.get("tags"), list) else ["备份恢复"], ensure_ascii=False),
+                entries_json=json.dumps(item.get("entries") if isinstance(item.get("entries"), list) else [], ensure_ascii=False),
+                is_official=False,
+                is_published=False,
+                is_private=True,
+                target_gender=str(item.get("targetGender") or "male")[:16],
+            )
+            db.add(wb)
+            db.flush()
+            db.add(UserWorldbookDownload(user_id=current_user.id, worldbook_id=wb.id))
+            counts["worldbooks"] += 1
+
+    # 3. 恢复个人预设
+    existing_preset_names = {
+        str(n).strip()
+        for n in db.scalars(
+            select(PromptPreset.name).where(
+                PromptPreset.owner_id == current_user.id,
+                PromptPreset.is_official.is_(False),
+            )
+        ).all()
+    }
+    raw_presets = payload.get("presets")
+    if isinstance(raw_presets, list):
+        for item in raw_presets[:40]:
+            if not isinstance(item, dict):
+                continue
+            pname = str(item.get("name") or "").strip()[:120]
+            if not pname or pname in existing_preset_names:
+                continue
+            existing_preset_names.add(pname)
+            db.add(
+                PromptPreset(
+                    owner_id=current_user.id,
+                    name=pname,
+                    description=str(item.get("description") or "")[:500],
+                    prompts_json=json.dumps(item.get("prompts") if isinstance(item.get("prompts"), list) else [], ensure_ascii=False),
+                    sampling_json=json.dumps(item.get("sampling") if isinstance(item.get("sampling"), dict) else {}, ensure_ascii=False),
+                    is_official=False,
+                )
+            )
+            counts["presets"] += 1
+
+    # 4. 恢复玩家身份
+    existing_persona_names = {
+        str(n).strip()
+        for n in db.scalars(
+            select(PlayerPersona.name).where(PlayerPersona.user_id == current_user.id)
+        ).all()
+    }
+    raw_personas = payload.get("personas")
+    if isinstance(raw_personas, list):
+        for item in raw_personas[:30]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()[:80]
+            if not name or name in existing_persona_names:
+                continue
+            existing_persona_names.add(name)
+            db.add(
+                PlayerPersona(
+                    user_id=current_user.id,
+                    name=name,
+                    description=str(item.get("description") or ""),
+                    avatar_url=str(item.get("avatarUrl") or "")[:512],
+                    sort_order=int(item.get("sortOrder") or 100),
+                    injection_depth=int(item.get("injectionDepth") if item.get("injectionDepth") is not None else -1),
+                )
+            )
+            counts["personas"] += 1
+
+    # 5. 恢复快捷短语
+    existing_quick = {
+        str(c).strip()
+        for c in db.scalars(
+            select(QuickReply.content).where(QuickReply.user_id == current_user.id)
+        ).all()
+    }
+    raw_quick = payload.get("quickReplies")
+    if isinstance(raw_quick, list):
+        for text_item in raw_quick[:50]:
+            s = str(text_item or "").strip()[:400]
+            if not s or s in existing_quick:
+                continue
+            existing_quick.add(s)
+            db.add(QuickReply(user_id=current_user.id, content=s))
+            counts["quickReplies"] += 1
+
+    # 6. 可选合并桌面工作台偏好
+    acct = payload.get("account")
+    if isinstance(acct, dict) and isinstance(acct.get("desktopPrefs"), dict):
+        merged = merge_desktop_prefs(current_user.desktop_prefs_json, acct["desktopPrefs"])
+        current_user.desktop_prefs_json = dump_desktop_prefs(merged)
+
+    db.commit()
+    return {"ok": True, "imported": counts}

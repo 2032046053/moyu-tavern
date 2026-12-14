@@ -1,0 +1,835 @@
+part of 'desktop_chat_stage.dart';
+
+/// 桌面端中枢对话剧场顶栏
+class _DesktopChatHeaderBar extends StatelessWidget {
+  const _DesktopChatHeaderBar({
+    required this.character,
+    required this.session,
+    required this.prefs,
+    required this.showPortraitWing,
+    required this.showInspector,
+    required this.cinemaFocusMode,
+    required this.crystalBackdropMode,
+    this.isPinned = false,
+    this.onTogglePin,
+    required this.onBackHome,
+    required this.onTogglePortraitWing,
+    required this.onToggleCrystalMode,
+    required this.onToggleCinemaFocus,
+    required this.onTogglePureShowcase,
+    required this.onOpenThemeWorkshop,
+    required this.onSwitchModel,
+    required this.onToggleReadingMode,
+    required this.onToggleInspector,
+    this.bookmarkCount = 0,
+    required this.onSearchChat,
+    required this.onOpenBookmarks,
+    required this.onOpenCheckpoints,
+    required this.onExportNovel,
+    required this.onExportPngCard,
+  });
+
+  final CharacterCardModel character;
+  final ChatSessionState session;
+  final UiPreferences prefs;
+  final bool showPortraitWing;
+  final bool showInspector;
+  final bool cinemaFocusMode;
+  final bool crystalBackdropMode;
+  final bool isPinned;
+  final VoidCallback? onTogglePin;
+  final VoidCallback onBackHome;
+  final VoidCallback onTogglePortraitWing;
+  final VoidCallback onToggleCrystalMode;
+  final VoidCallback onToggleCinemaFocus;
+  final VoidCallback onTogglePureShowcase;
+  final VoidCallback onOpenThemeWorkshop;
+  final VoidCallback onSwitchModel;
+  final VoidCallback onToggleReadingMode;
+  final VoidCallback onToggleInspector;
+  final int bookmarkCount;
+  final VoidCallback onSearchChat;
+  final VoidCallback onOpenBookmarks;
+  final VoidCallback onOpenCheckpoints;
+  final VoidCallback onExportNovel;
+  final VoidCallback onExportPngCard;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: LayoutBuilder(
+        builder: (context, headerBox) {
+          final barW = headerBox.maxWidth;
+          final compactPills = barW < 640;
+          final ultraCompact = barW < 520;
+          final modelMaxW =
+              ultraCompact ? 96.0 : (compactPills ? 128.0 : 176.0);
+
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (!showPortraitWing) ...[
+                IconButton(
+                  tooltip: '返回酒馆大厅',
+                  visualDensity: VisualDensity.compact,
+                  constraints:
+                      const BoxConstraints.tightFor(width: 30, height: 30),
+                  padding: EdgeInsets.zero,
+                  onPressed: onBackHome,
+                  icon: Icon(
+                    Icons.arrow_back_ios_new_rounded,
+                    size: 16,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
+              Tooltip(
+                message: showPortraitWing ? '收起左侧立绘舞台' : '展开左侧立绘舞台',
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: onTogglePortraitWing,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(
+                        color: showPortraitWing
+                            ? character.accentColor.withOpacityCompat(
+                                tokens.isDark ? 0.18 : 0.12,
+                              )
+                            : tokens.surfaceGlass.withOpacityCompat(0.55),
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: showPortraitWing
+                              ? character.accentColor.withOpacityCompat(0.42)
+                              : tokens.glassBorder,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: CustomPaint(
+                        size: const Size(15, 15),
+                        painter: _HeaderVectorIconPainter(
+                          kind: _HeaderGlyphKind.sidebar,
+                          color: showPortraitWing
+                              ? character.accentColor
+                              : tokens.primaryText,
+                          filled: showPortraitWing,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (onTogglePin != null) ...[
+                const SizedBox(width: 6),
+                Tooltip(
+                  message: isPinned ? '取消星标置顶' : '星标置顶到桌面大厅',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      key: const Key('desktop_chat_pin_btn'),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        onTogglePin?.call();
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        width: 30,
+                        height: 30,
+                        decoration: BoxDecoration(
+                          color: isPinned
+                              ? const Color(0xFFF59E0B).withValues(alpha: 0.22)
+                              : tokens.surfaceGlass.withOpacityCompat(0.55),
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: isPinned
+                                ? const Color(0xFFF59E0B)
+                                    .withValues(alpha: 0.72)
+                                : tokens.glassBorder,
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          isPinned
+                              ? Icons.star_rounded
+                              : Icons.star_border_rounded,
+                          size: 16,
+                          color: isPinned
+                              ? const Color(0xFFF59E0B)
+                              : tokens.secondaryText,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      character.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: compactPills ? 16.0 : 17.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.2,
+                        color: tokens.primaryText,
+                        height: 1.22,
+                      ),
+                    ),
+                    const SizedBox(height: 1.5),
+                    Text(
+                      session.isGenerating
+                          ? '正在为你编织下一段剧情…'
+                          : (compactPills
+                              ? character.title
+                              : '${character.title} · Enter 发送 / Shift+Enter 换行'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.6,
+                        height: 1.28,
+                        color: session.isGenerating
+                            ? character.accentColor
+                            : tokens.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              // 模型切换胶囊（与右侧 4 枚微光胶囊严格 30px 等高齐平，平板横屏下自动限宽）
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: onSwitchModel,
+                  child: Container(
+                    height: 32,
+                    constraints: BoxConstraints(maxWidth: modelMaxW),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: ultraCompact ? 8 : 11,
+                    ),
+                    decoration: BoxDecoration(
+                      color: character.accentColor.withOpacityCompat(0.14),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: character.accentColor.withOpacityCompat(0.38),
+                      ),
+                    ),
+                    alignment: Alignment.center,
+                    child: ValueListenableBuilder<LocalSubscriptionState>(
+                      valueListenable: localSubscriptionManager.stateNotifier,
+                      builder: (context, subState, _) {
+                        final label = subState.isActive
+                            ? subState.activeModelId
+                            : (session.lastBilling.isEmpty
+                                ? session.activeModelName
+                                : session.lastBilling.split('\n').first);
+                        final leadIcon = subState.isGemini
+                            ? Icons.auto_awesome_rounded
+                            : (subState.isChatGpt
+                                ? Icons.computer_rounded
+                                : Icons.bolt_rounded);
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Icon(
+                              leadIcon,
+                              size: 14.5,
+                              color: character.accentColor,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.4,
+                                  height: 1.24,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 1),
+                            Icon(
+                              Icons.arrow_drop_down_rounded,
+                              size: 16,
+                              color: tokens.secondaryText,
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 5),
+              _HeaderActionPill(
+                key: const Key('desktop_crystal_mode_btn'),
+                tooltip: crystalBackdropMode
+                    ? '当前：水晶清透模式（透出背后 16:9 横版大立绘，Alt+T 切护眼）'
+                    : '当前：专注护眼模式（点击 Alt+T 切水晶清透透视背景）',
+                glyph: _HeaderGlyphKind.crystal,
+                label: crystalBackdropMode ? '清透' : '护眼',
+                compactIconOnly: compactPills,
+                active: crystalBackdropMode,
+                accentColor: character.accentColor,
+                onTap: onToggleCrystalMode,
+              ),
+              const SizedBox(width: 4),
+              _HeaderActionPill(
+                key: const Key('desktop_cinema_focus_btn'),
+                tooltip: cinemaFocusMode
+                    ? '退出影院巨幕聚焦（Alt+F）'
+                    : '影院巨幕聚焦模式：扩宽立绘大舞台（Alt+F）',
+                glyph: _HeaderGlyphKind.cinema,
+                label: '巨幕',
+                compactIconOnly: compactPills,
+                active: cinemaFocusMode,
+                accentColor: character.accentColor,
+                onTap: onToggleCinemaFocus,
+              ),
+              const SizedBox(width: 4),
+              _HeaderActionPill(
+                key: const Key('desktop_pure_portrait_btn'),
+                tooltip: '纯享立绘 / 16:9 横版大背景欣赏模式（Alt+H）',
+                glyph: _HeaderGlyphKind.showcase,
+                label: '纯享',
+                compactIconOnly: compactPills,
+                active: false,
+                accentColor: character.accentColor,
+                onTap: onTogglePureShowcase,
+              ),
+              const SizedBox(width: 4),
+              _HeaderActionPill(
+                key: const Key('desktop_chat_theme_workshop_btn'),
+                tooltip: '高定风格工坊：星穹光波极速换肤（Alt+P）',
+                glyph: _HeaderGlyphKind.palette,
+                label: '风格',
+                compactIconOnly: compactPills,
+                active: false,
+                accentColor: tokens.accent,
+                onTap: onOpenThemeWorkshop,
+              ),
+              const SizedBox(width: 4),
+              PopupMenuButton<String>(
+                key: const Key('desktop_rp_tools_menu_btn'),
+                tooltip: '深度 RP 工具箱（搜索 / 金句书签 / 剧情存档 / 导出电子书）',
+                padding: EdgeInsets.zero,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                onSelected: (v) {
+                  switch (v) {
+                    case 'search':
+                      onSearchChat();
+                      break;
+                    case 'bookmarks':
+                      onOpenBookmarks();
+                      break;
+                    case 'checkpoints':
+                      onOpenCheckpoints();
+                      break;
+                    case 'export_novel':
+                      onExportNovel();
+                      break;
+                    case 'export_png':
+                      onExportPngCard();
+                      break;
+                  }
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem<String>(
+                    value: 'search',
+                    child: Row(
+                      children: [
+                        Icon(Icons.search_rounded, size: 17),
+                        SizedBox(width: 8),
+                        Text('搜剧情关键词 (Ctrl+F)'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'bookmarks',
+                    child: Row(
+                      children: [
+                        const Icon(Icons.bookmarks_rounded, size: 17),
+                        const SizedBox(width: 8),
+                        Text('金句书签集 ($bookmarkCount)'),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'checkpoints',
+                    child: Row(
+                      children: [
+                        Icon(Icons.flag_rounded, size: 17),
+                        SizedBox(width: 8),
+                        Text('Galgame 剧情存档 / 多世界线'),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuDivider(height: 6),
+                  const PopupMenuItem<String>(
+                    value: 'export_novel',
+                    child: Row(
+                      children: [
+                        Icon(Icons.auto_stories_rounded, size: 17),
+                        SizedBox(width: 8),
+                        Text('导出轻小说电子书 (HTML/MD/TXT)'),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'export_png',
+                    child: Row(
+                      children: [
+                        Icon(Icons.download_for_offline_outlined, size: 17),
+                        SizedBox(width: 8),
+                        Text('导出标准 PNG 角色卡'),
+                      ],
+                    ),
+                  ),
+                ],
+                child: Container(
+                  width: 30,
+                  height: 30,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: tokens.surfaceElevated.withOpacityCompat(0.65),
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(
+                      color: tokens.glassBorder.withOpacityCompat(0.85),
+                    ),
+                  ),
+                  child: Icon(
+                    Icons.auto_awesome_mosaic_rounded,
+                    size: 16,
+                    color: character.accentColor,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              IconButton(
+                tooltip: prefs.readingMode == ReadingMode.immersive
+                    ? '当前：沉浸小说模式（点击切气泡）'
+                    : '当前：现代气泡模式（点击切沉浸小说）',
+                visualDensity: VisualDensity.compact,
+                constraints:
+                    const BoxConstraints.tightFor(width: 30, height: 30),
+                padding: EdgeInsets.zero,
+                onPressed: onToggleReadingMode,
+                icon: Icon(
+                  prefs.readingMode == ReadingMode.immersive
+                      ? Icons.auto_stories_rounded
+                      : Icons.chat_bubble_outline_rounded,
+                  size: 18,
+                  color: tokens.primaryText,
+                ),
+              ),
+              const SizedBox(width: 2),
+              IconButton(
+                key: const Key('desktop_chat_inspector_btn'),
+                tooltip: showInspector ? '收起右侧控制台' : '展开右侧会话与世界书控制台',
+                visualDensity: VisualDensity.compact,
+                constraints:
+                    const BoxConstraints.tightFor(width: 30, height: 30),
+                padding: EdgeInsets.zero,
+                onPressed: onToggleInspector,
+                icon: Icon(
+                  Icons.tune_rounded,
+                  size: 18.5,
+                  color:
+                      showInspector ? character.accentColor : tokens.primaryText,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+enum _HeaderGlyphKind { sidebar, crystal, cinema, showcase, palette }
+
+/// 桌面聊天室顶栏高定迷你微光胶囊（严格 30px 等高 + 零字体依赖高精度矢量图标 + 平板紧凑纯图标自适应）
+class _HeaderActionPill extends StatefulWidget {
+  const _HeaderActionPill({
+    super.key,
+    required this.tooltip,
+    required this.glyph,
+    required this.label,
+    required this.active,
+    required this.accentColor,
+    required this.onTap,
+    this.compactIconOnly = false,
+  });
+
+  final String tooltip;
+  final _HeaderGlyphKind glyph;
+  final String label;
+  final bool active;
+  final Color accentColor;
+  final VoidCallback onTap;
+  final bool compactIconOnly;
+
+  @override
+  State<_HeaderActionPill> createState() => _HeaderActionPillState();
+}
+
+class _HeaderActionPillState extends State<_HeaderActionPill> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final highlight = widget.active || _hovered;
+    final iconColor = highlight ? widget.accentColor : tokens.primaryText;
+
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            height: 32,
+            width: widget.compactIconOnly ? 32 : null,
+            padding: EdgeInsets.symmetric(
+              horizontal: widget.compactIconOnly ? 0 : 10.5,
+            ),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: widget.active
+                  ? widget.accentColor.withOpacityCompat(
+                      tokens.isDark ? 0.24 : 0.16,
+                    )
+                  : (_hovered
+                      ? widget.accentColor.withOpacityCompat(0.12)
+                      : tokens.surfaceGlass.withOpacityCompat(0.65)),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: highlight
+                    ? widget.accentColor.withOpacityCompat(
+                        widget.active ? 0.65 : 0.45,
+                      )
+                    : tokens.glassBorder,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                CustomPaint(
+                  size: const Size(13, 13),
+                  painter: _HeaderVectorIconPainter(
+                    kind: widget.glyph,
+                    color: iconColor,
+                    filled: widget.active,
+                  ),
+                ),
+                if (!widget.compactIconOnly) ...[
+                  const SizedBox(width: 4.5),
+                  Text(
+                    widget.label,
+                    maxLines: 1,
+                    softWrap: false,
+                    strutStyle: const StrutStyle(
+                      fontSize: 12.2,
+                      height: 1.0,
+                      forceStrutHeight: true,
+                    ),
+                    style: TextStyle(
+                      fontSize: 12.2,
+                      height: 1.0,
+                      fontWeight:
+                          widget.active ? FontWeight.w700 : FontWeight.w600,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 零字体依赖高精度 13px 线性矢量微图标（彻底规避浏览器旧版 MaterialIcons 字体缓存造成的图标隐形与偏位）
+class _HeaderVectorIconPainter extends CustomPainter {
+  const _HeaderVectorIconPainter({
+    required this.kind,
+    required this.color,
+    this.filled = false,
+  });
+
+  final _HeaderGlyphKind kind;
+  final Color color;
+  final bool filled;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.45
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final fill = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    switch (kind) {
+      case _HeaderGlyphKind.sidebar:
+        final outer = RRect.fromRectAndRadius(
+          Rect.fromLTWH(1, 1.5, w - 2, h - 3),
+          const Radius.circular(2.6),
+        );
+        canvas.drawRRect(outer, stroke);
+        final divX = w * 0.40;
+        canvas.drawLine(Offset(divX, 2), Offset(divX, h - 2), stroke);
+        if (filled) {
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromLTWH(2.4, 3.0, divX - 3.6, h - 6.0),
+              const Radius.circular(1.0),
+            ),
+            Paint()..color = color.withOpacityCompat(0.55),
+          );
+        }
+      case _HeaderGlyphKind.crystal:
+        // 四芒星钻 + 晶莹内光，象征水晶清透
+        final cx = w * 0.5;
+        final cy = h * 0.5;
+        final r = w * 0.45;
+        final star = Path()
+          ..moveTo(cx, cy - r)
+          ..quadraticBezierTo(cx, cy, cx + r, cy)
+          ..quadraticBezierTo(cx, cy, cx, cy + r)
+          ..quadraticBezierTo(cx, cy, cx - r, cy)
+          ..quadraticBezierTo(cx, cy, cx, cy - r)
+          ..close();
+        if (filled) {
+          canvas.drawPath(star, fill);
+        } else {
+          canvas.drawPath(star, stroke);
+        }
+      case _HeaderGlyphKind.cinema:
+        // 宽屏 16:9 双框展幕图标
+        final rect = RRect.fromRectAndRadius(
+          Rect.fromLTWH(0.9, 2.2, w - 1.8, h - 4.4),
+          const Radius.circular(2.2),
+        );
+        canvas.drawRRect(rect, stroke);
+        canvas.drawLine(
+          Offset(w * 0.42, 2.6),
+          Offset(w * 0.42, h - 2.6),
+          stroke,
+        );
+        if (filled) {
+          canvas.drawRect(
+            Rect.fromLTWH(2.0, 3.4, w * 0.42 - 2.8, h - 6.8),
+            Paint()..color = color.withOpacityCompat(0.45),
+          );
+        }
+      case _HeaderGlyphKind.showcase:
+        // 无界纯享取景四角框 + 中心星点
+        final pad = 1.2;
+        final arm = w * 0.28;
+        // 左上
+        canvas.drawPath(
+          Path()
+            ..moveTo(pad, pad + arm)
+            ..lineTo(pad, pad)
+            ..lineTo(pad + arm, pad),
+          stroke,
+        );
+        // 右上
+        canvas.drawPath(
+          Path()
+            ..moveTo(w - pad - arm, pad)
+            ..lineTo(w - pad, pad)
+            ..lineTo(w - pad, pad + arm),
+          stroke,
+        );
+        // 右下
+        canvas.drawPath(
+          Path()
+            ..moveTo(w - pad, h - pad - arm)
+            ..lineTo(w - pad, h - pad)
+            ..lineTo(w - pad - arm, h - pad),
+          stroke,
+        );
+        // 左下
+        canvas.drawPath(
+          Path()
+            ..moveTo(pad + arm, h - pad)
+            ..lineTo(pad, h - pad)
+            ..lineTo(pad, h - pad - arm),
+          stroke,
+        );
+        canvas.drawCircle(Offset(w * 0.5, h * 0.5), 1.45, fill);
+      case _HeaderGlyphKind.palette:
+        // 精致圆环调色宝石图标
+        final center = Offset(w * 0.5, h * 0.5);
+        canvas.drawCircle(center, w * 0.42, stroke);
+        canvas.drawCircle(Offset(w * 0.36, h * 0.40), 1.05, fill);
+        canvas.drawCircle(Offset(w * 0.62, h * 0.38), 1.05, fill);
+        canvas.drawCircle(Offset(w * 0.52, h * 0.64), 1.15, fill);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _HeaderVectorIconPainter oldDelegate) =>
+      oldDelegate.kind != kind ||
+      oldDelegate.color != color ||
+      oldDelegate.filled != filled;
+}
+
+/// 桌面聊天室顶部「最近活跃旅伴」速切胶囊条（不退大厅一键在多位角色间秒切）
+class _DesktopRecentCompanionsStrip extends StatelessWidget {
+  const _DesktopRecentCompanionsStrip({
+    required this.activeCharacterId,
+    required this.allCharacters,
+    required this.recentIds,
+    required this.pinnedIds,
+    required this.onSelectCharacter,
+  });
+
+  final String activeCharacterId;
+  final List<CharacterCardModel> allCharacters;
+  final List<String> recentIds;
+  final List<String> pinnedIds;
+  final ValueChanged<String> onSelectCharacter;
+
+  List<CharacterCardModel> _orderedCompanions() {
+    final byId = {for (final c in allCharacters) c.id: c};
+    final out = <CharacterCardModel>[];
+    final seen = <String>{};
+    void addById(String id) {
+      final c = byId[id];
+      if (c != null && seen.add(c.id)) {
+        out.add(c);
+      }
+    }
+
+    addById(activeCharacterId);
+    for (final id in recentIds) {
+      addById(id);
+      if (out.length >= 7) return out;
+    }
+    for (final id in pinnedIds) {
+      addById(id);
+      if (out.length >= 7) return out;
+    }
+    for (final c in allCharacters) {
+      if (seen.add(c.id)) {
+        out.add(c);
+      }
+      if (out.length >= 7) break;
+    }
+    return out;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final items = _orderedCompanions();
+    if (items.length <= 1) return const SizedBox.shrink();
+
+    return Container(
+      key: const Key('desktop_recent_companions_strip'),
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      alignment: Alignment.centerLeft,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: items.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 6),
+        itemBuilder: (context, index) {
+          final c = items[index];
+          final active = c.id == activeCharacterId;
+          return Center(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => onSelectCharacter(c.id),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                padding: const EdgeInsets.fromLTRB(4, 3, 10, 3),
+                decoration: BoxDecoration(
+                  color: active
+                      ? c.accentColor.withOpacityCompat(0.22)
+                      : tokens.surfaceElevated.withOpacityCompat(0.55),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: active
+                        ? c.accentColor.withOpacityCompat(0.75)
+                        : tokens.glassBorder.withOpacityCompat(0.7),
+                    width: active ? 1.15 : 0.8,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ClipOval(
+                      child: SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: TavernPortraitImage(
+                          source: c.avatarMediaSource ??
+                              TavernPortraitImage.seraphinaPortrait,
+                          portraitType: PortraitMediaType.image,
+                          enableVideo: false,
+                          enableLive2d: false,
+                          maxDecodeWidth: 96,
+                          fallbackColors: c.themeColors,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 88),
+                      child: Text(
+                        c.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight:
+                              active ? FontWeight.w700 : FontWeight.w500,
+                          color: active
+                              ? tokens.primaryText
+                              : tokens.secondaryText,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

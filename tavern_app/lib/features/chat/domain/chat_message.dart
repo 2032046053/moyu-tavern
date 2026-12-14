@@ -22,7 +22,40 @@ class CharacterStatusData {
 /// 消息角色类型
 enum MessageRole { user, assistant }
 
-/// 聊天消息实体（支持多分支 Swipe、流式状态与语音消息气泡）
+/// 本轮对话实时命中的世界书词条摘要（Lorebook Hit Inspector）
+@immutable
+class WorldbookHitItem {
+  const WorldbookHitItem({
+    required this.title,
+    this.bookTitle = '',
+    this.zone = 'dynamic',
+    this.matchedKeyword = '',
+    this.tokens = 0,
+    this.excerpt = '',
+  });
+
+  final String title;
+  final String bookTitle;
+  final String zone; // static | dynamic
+  final String matchedKeyword;
+  final int tokens;
+  final String excerpt;
+
+  bool get isStatic => zone == 'static';
+
+  factory WorldbookHitItem.fromJson(Map<String, dynamic> json) {
+    return WorldbookHitItem(
+      title: (json['title'] ?? '未命名设定').toString(),
+      bookTitle: (json['bookTitle'] ?? '').toString(),
+      zone: (json['zone'] ?? 'dynamic').toString(),
+      matchedKeyword: (json['matchedKeyword'] ?? '').toString(),
+      tokens: (json['tokens'] as num?)?.toInt() ?? 0,
+      excerpt: (json['excerpt'] ?? '').toString(),
+    );
+  }
+}
+
+/// 聊天消息实体（支持多分支 Swipe、流式状态、世界书命中透视与语音消息气泡）
 @immutable
 class ChatMessage {
   const ChatMessage({
@@ -32,6 +65,7 @@ class ChatMessage {
     this.activeBranchIndex = 0,
     this.isStreaming = false,
     this.statusData,
+    this.worldbookHits = const <WorldbookHitItem>[],
     this.voiceDurationSec,
     this.voiceFilePath,
     required this.createdAt,
@@ -43,6 +77,7 @@ class ChatMessage {
   final int activeBranchIndex;
   final bool isStreaming;
   final CharacterStatusData? statusData;
+  final List<WorldbookHitItem> worldbookHits;
   final int? voiceDurationSec; // 非空代表这是一条语音消息（秒）
   final String? voiceFilePath; // 真机录制的 .m4a 路径
   final DateTime createdAt;
@@ -60,6 +95,7 @@ class ChatMessage {
     int? activeBranchIndex,
     bool? isStreaming,
     CharacterStatusData? statusData,
+    List<WorldbookHitItem>? worldbookHits,
   }) {
     return ChatMessage(
       id: id,
@@ -68,6 +104,7 @@ class ChatMessage {
       activeBranchIndex: activeBranchIndex ?? this.activeBranchIndex,
       isStreaming: isStreaming ?? this.isStreaming,
       statusData: statusData ?? this.statusData,
+      worldbookHits: worldbookHits ?? this.worldbookHits,
       voiceDurationSec: voiceDurationSec,
       voiceFilePath: voiceFilePath,
       createdAt: createdAt,

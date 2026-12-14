@@ -71,6 +71,7 @@ class Character(Base):
     tags_json: Mapped[str] = mapped_column(Text, default="[]")
     system_persona: Mapped[str] = mapped_column(Text, default="")
     opening_message: Mapped[str] = mapped_column(Text, default="")
+    alternate_greetings_json: Mapped[str] = mapped_column(Text, default="[]")
     initial_location: Mapped[str] = mapped_column(String(120), default="酒馆内室")
     initial_affinity: Mapped[int] = mapped_column(Integer, default=60)
     enable_status_bar: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -190,6 +191,7 @@ class ChatMessageEntity(Base):
     active_branch_index: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(20), default="done")  # "generating" | "done" | "aborted" | "error"
     status_data_json: Mapped[str] = mapped_column(Text, default="")
+    meta_json: Mapped[str] = mapped_column(Text, default="{}")
     voice_duration_sec: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 

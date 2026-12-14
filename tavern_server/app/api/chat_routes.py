@@ -241,6 +241,16 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
         except Exception:
             status_data = None
 
+    worldbook_hits: List[Dict[str, Any]] = []
+    raw_meta = getattr(m, "meta_json", "") or ""
+    if raw_meta:
+        try:
+            meta_obj = json.loads(raw_meta)
+            if isinstance(meta_obj, dict) and isinstance(meta_obj.get("worldbookHits"), list):
+                worldbook_hits = meta_obj["worldbookHits"]
+        except Exception:
+            worldbook_hits = []
+
     return {
         "id": m.id,
         "seq": m.seq,
@@ -250,9 +260,54 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
         "status": m.status,
         "isStreaming": m.status == "generating",
         "statusData": status_data,
+        "worldbookHits": worldbook_hits,
         "voiceDurationSec": m.voice_duration_sec,
         "createdAt": m.created_at.isoformat(),
     }
+
+
+def _build_opening_branches(
+    character: Character,
+    opening_name: str,
+    opening_persona: str,
+) -> List[str]:
+    """展开主开场白与角色卡多开场白（alternate_greetings）为首楼可切换分支列表。"""
+    main_opening = expand_macros(
+        character.opening_message or f"欢迎光临，{opening_name}。",
+        character.name,
+        opening_name,
+        persona=opening_persona,
+    )
+    branches = [main_opening]
+    try:
+        raw_alts = json.loads(getattr(character, "alternate_greetings_json", "") or "[]")
+    except Exception:
+        raw_alts = []
+    if isinstance(raw_alts, list):
+        for item in raw_alts[:20]:
+            s = str(item or "").strip()
+            if not s:
+                continue
+            expanded = expand_macros(
+                s,
+                character.name,
+                opening_name,
+                persona=opening_persona,
+            )
+            if expanded and expanded not in branches:
+                branches.append(expanded)
+    return branches
+
+
+def _set_message_worldbook_hits(msg: ChatMessageEntity, hits: List[Dict[str, Any]]) -> None:
+    try:
+        cur = json.loads(getattr(msg, "meta_json", "") or "{}")
+        if not isinstance(cur, dict):
+            cur = {}
+    except Exception:
+        cur = {}
+    cur["worldbookHits"] = hits[:40]
+    msg.meta_json = json.dumps(cur, ensure_ascii=False)
 
 
 def _parse_bound_worldbooks(raw_json: str) -> List[Dict[str, Any]]:
@@ -809,10 +864,8 @@ def get_or_create_chat_session(
         db.flush()
 
         opening_name, opening_persona, _ = _player_identity(db, current_user, session)
-        opening_text = expand_macros(
-            character.opening_message or f"欢迎光临，{opening_name}。",
-            character.name,
-            opening_name, persona=opening_persona,
+        opening_branches = _build_opening_branches(
+            character, opening_name, opening_persona
         )
         init_status = (
             json.dumps(
@@ -832,7 +885,7 @@ def get_or_create_chat_session(
             chat_id=session.id,
             seq=1,
             role="assistant",
-            branches_json=json.dumps([opening_text], ensure_ascii=False),
+            branches_json=json.dumps(opening_branches, ensure_ascii=False),
             active_branch_index=0,
             status="done",
             status_data_json=init_status,
@@ -867,6 +920,25 @@ def get_or_create_chat_session(
             .where(ChatMessageEntity.chat_id == session.id)
             .order_by(ChatMessageEntity.seq.asc())
         ).all()
+
+    # 若当前会话仍停留在开局首楼，自动同步角色卡新增的多开场白（alternate_greetings）
+    if len(msgs) == 1 and msgs[0].seq == 1 and msgs[0].role == "assistant":
+        try:
+            cur_branches = json.loads(msgs[0].branches_json or "[]")
+        except Exception:
+            cur_branches = []
+        opening_name, opening_persona, _ = _player_identity(db, current_user, session)
+        desired_branches = _build_opening_branches(
+            character, opening_name, opening_persona
+        )
+        if len(desired_branches) > len(cur_branches):
+            merged = list(cur_branches) if cur_branches else [desired_branches[0]]
+            for b in desired_branches:
+                if b not in merged:
+                    merged.append(b)
+            msgs[0].branches_json = json.dumps(merged, ensure_ascii=False)
+            db.commit()
+            db.refresh(msgs[0])
 
     wb_payload = _build_session_worldbooks_payload(
         db=db,
@@ -1124,6 +1196,7 @@ async def send_chat_message(
     _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
     player_name, player_description, persona_depth = _player_identity(db, current_user, session)
     opts, archived_count, summary = _archive(db, session, history_pairs, False)
+    lore_hits: List[Dict[str, Any]] = []
     prompt_messages = _bounded_messages(budget, preset_dict,
         **_macro_times(all_msgs),
         char_name=character.name,
@@ -1143,7 +1216,9 @@ async def send_chat_message(
         archived_summary=summary,
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
+        lore_hits_out=lore_hits,
     )
+    _set_message_worldbook_hits(ai_msg, lore_hits)
     used_tokens = estimate_messages_tokens(prompt_messages)
 
     task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex
@@ -1231,6 +1306,7 @@ async def regenerate_last_reply(
     _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
     player_name, player_description, persona_depth = _player_identity(db, current_user, session)
     opts, archived_count, summary = _archive(db, session, history_pairs, False)
+    lore_hits_regen: List[Dict[str, Any]] = []
     prompt_messages = _bounded_messages(budget, preset_dict,
         **_macro_times(prior_msgs),
         char_name=character.name,
@@ -1250,6 +1326,7 @@ async def regenerate_last_reply(
         archived_summary=summary,
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
+        lore_hits_out=lore_hits_regen,
     )
 
     official_model = budget["officialModel"]
@@ -1271,6 +1348,7 @@ async def regenerate_last_reply(
     target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
     target_msg.active_branch_index = new_branch_idx
     target_msg.status = "generating"
+    _set_message_worldbook_hits(target_msg, lore_hits_regen)
     db.flush()
 
     task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex
@@ -1435,6 +1513,7 @@ async def prepare_local_chat_message(
     _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
     player_name, player_description, persona_depth = _player_identity(db, current_user, session)
     opts, archived_count, summary = _archive(db, session, history_pairs, False)
+    local_lore_hits: List[Dict[str, Any]] = []
     prompt_messages = _bounded_messages(
         budget,
         preset_dict,
@@ -1457,7 +1536,9 @@ async def prepare_local_chat_message(
         archived_summary=summary,
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
+        lore_hits_out=local_lore_hits,
     )
+    _set_message_worldbook_hits(ai_msg, local_lore_hits)
     used_tokens = estimate_messages_tokens(prompt_messages)
 
     return _commit_local_prepare(db, receipt, {
@@ -1525,6 +1606,7 @@ async def prepare_local_regenerate(
     _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
     player_name, player_description, persona_depth = _player_identity(db, current_user, session)
     opts, archived_count, summary = _archive(db, session, history_pairs, False)
+    local_regen_hits: List[Dict[str, Any]] = []
     prompt_messages = _bounded_messages(
         budget,
         preset_dict,
@@ -1547,12 +1629,14 @@ async def prepare_local_regenerate(
         archived_summary=summary,
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
+        lore_hits_out=local_regen_hits,
     )
     used_tokens = estimate_messages_tokens(prompt_messages)
 
     target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
     # 客户端在新分支上展示流式内容，数据库保留原选中分支，直到新回复提交。
     target_msg.status = "generating"
+    _set_message_worldbook_hits(target_msg, local_regen_hits)
 
     return _commit_local_prepare(db, receipt, {
         "assistantMessage": {**_serialize_message(target_msg), "activeBranchIndex": new_branch_idx},
@@ -2137,3 +2221,207 @@ def delete_chat_checkpoint(
     db.delete(cp)
     db.commit()
     return {"ok": True}
+
+
+# ───────────────────────── 多开场白同步 & 卡文灵感助手 ─────────────────────────
+
+
+@router.post("/chats/{chat_id}/sync-greetings")
+def sync_chat_opening_greetings(
+    chat_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """将角色当前主开场白与全部 alternate_greetings 同步到首楼分支列表。"""
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    character = db.get(Character, session.character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="角色不存在")
+    first_msg = db.scalar(
+        select(ChatMessageEntity)
+        .where(ChatMessageEntity.chat_id == chat_id)
+        .order_by(ChatMessageEntity.seq.asc())
+        .limit(1)
+    )
+    if not first_msg or first_msg.role != "assistant":
+        raise HTTPException(status_code=400, detail="当前会话没有可同步的角色开场白首楼")
+    opening_name, opening_persona, _ = _player_identity(db, current_user, session)
+    desired = _build_opening_branches(character, opening_name, opening_persona)
+    first_msg.branches_json = json.dumps(desired, ensure_ascii=False)
+    if first_msg.active_branch_index >= len(desired):
+        first_msg.active_branch_index = 0
+    db.commit()
+    db.refresh(first_msg)
+    return {"ok": True, "message": _serialize_message(first_msg)}
+
+
+def _build_fallback_suggestions(char_name: str, location: str, last_ai_text: str) -> List[Dict[str, str]]:
+    clean_loc = (location or "酒馆里").strip()
+    short_hint = (last_ai_text or "").strip().replace("\n", " ")[:40]
+    return [
+        {
+            "style": "温柔互动",
+            "text": f"*轻轻靠近一步，放柔了声音看向{char_name}。* 「别一个人扛着了，先坐下来歇一会儿，把刚才没说完的话慢慢告诉我吧。」",
+        },
+        {
+            "style": "推进剧情",
+            "text": f"*目光扫过{clean_loc}周围的动静，压低嗓音问道。* 「刚才那件事绝对没那么简单——{char_name}，你是不是还有什么线索没告诉我？」",
+        },
+        {
+            "style": "整活反差",
+            "text": (
+                f"*忽然一本正经地打量起{char_name}，嘴角藏不住笑意。* "
+                f"「等等，你刚才那句话我可记小本本上了——现在坦白从宽，请客还是给我个惊喜？」"
+                if not short_hint
+                else f"*眨了眨眼，故意顺着{char_name}的话头调侃起来。* 「听起来很有故事嘛，那我可要搬好小板凳细听了，不许敷衍我哦。」"
+            ),
+        },
+    ]
+
+
+class ReplySuggestionRequest(BaseModel):
+    useFallbackOnly: bool = False
+
+
+@router.post("/chats/{chat_id}/suggestions")
+async def generate_reply_suggestions(
+    chat_id: str,
+    req: ReplySuggestionRequest = ReplySuggestionRequest(),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """卡文灵感助手：根据最近剧情生成 3 条不同风格（温柔互动 / 推进剧情 / 整活反差）的玩家回复建议。"""
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    character = db.get(Character, session.character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="角色不存在")
+
+    recent_msgs = list(
+        reversed(
+            db.scalars(
+                select(ChatMessageEntity)
+                .where(ChatMessageEntity.chat_id == chat_id)
+                .order_by(ChatMessageEntity.seq.desc())
+                .limit(6)
+            ).all()
+        )
+    )
+    excerpt_lines: List[str] = []
+    last_ai = ""
+    for m in recent_msgs:
+        ser = _serialize_message(m)
+        txt = (ser["branches"][ser["activeBranchIndex"]] or "").strip()
+        if not txt:
+            continue
+        clean, _ = extract_clean_reply_and_status(txt)
+        clean = (clean or txt).strip()[:400]
+        speaker = character.name if m.role == "assistant" else "玩家"
+        excerpt_lines.append(f"{speaker}: {clean}")
+        if m.role == "assistant":
+            last_ai = clean
+
+    fallback = _build_fallback_suggestions(
+        character.name, character.initial_location, last_ai
+    )
+    if req.useFallbackOnly:
+        return {"source": "fallback", "suggestions": fallback}
+
+    budget = _resolve_context_budget(db, current_user, session)
+    official_model = budget.get("officialModel")
+    has_custom = bool(
+        (getattr(current_user, "custom_llm_base_url", "") or "").strip()
+        and (getattr(current_user, "custom_llm_api_key", "") or "").strip()
+    )
+    # 若既没有可用官方模型（或余额为 0 且需付费）又没有个人配置，直接秒返本地灵感
+    if official_model is not None:
+        has_price = (
+            float(official_model.input_price_per_m or 0) > 0
+            or float(official_model.output_price_per_m or 0) > 0
+        )
+        if has_price and float(current_user.wallet_balance or 0.0) <= 0.0:
+            return {"source": "fallback", "suggestions": fallback}
+    elif not has_custom:
+        return {"source": "fallback", "suggestions": fallback}
+
+    player_name, _, _ = _player_identity(db, current_user, session)
+    prompt = [
+        {
+            "role": "system",
+            "content": (
+                "你是二次元角色扮演剧情灵感助手。请根据当前对话上下文，站在玩家视角提供 3 条风格各异、可直接发送的中文回复建议"
+                "（包含简短动作描写与台词，每条 25~75 字）。\n"
+                "严格只输出 JSON 数组，格式为："
+                '[{"style":"温柔互动","text":"..."},{"style":"推进剧情","text":"..."},{"style":"整活反差","text":"..."}]'
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"角色：{character.name}（{character.title}）\n"
+                f"玩家名：{player_name}\n"
+                f"最近剧情：\n" + ("\n".join(excerpt_lines) or character.opening_message[:300])
+            ),
+        },
+    ]
+
+    user_snapshot = SimpleNamespace(
+        id=current_user.id,
+        custom_llm_base_url=getattr(current_user, "custom_llm_base_url", "") or "",
+        custom_llm_api_key=getattr(current_user, "custom_llm_api_key", "") or "",
+        custom_llm_model=getattr(current_user, "custom_llm_model", "") or "",
+    )
+    model_snapshot = (
+        SimpleNamespace(
+            id=official_model.id,
+            display_name=official_model.display_name,
+            model_name=official_model.model_name,
+            base_url=official_model.base_url,
+            api_key=official_model.api_key,
+            input_price_per_m=official_model.input_price_per_m,
+            cached_input_price_per_m=official_model.cached_input_price_per_m,
+            output_price_per_m=official_model.output_price_per_m,
+        )
+        if official_model is not None
+        else None
+    )
+    usage: Dict[str, Any] = {}
+    db.close()
+    try:
+        async with asyncio.timeout(15):
+            raw = "".join(
+                [
+                    part
+                    async for part in stream_llm_completion(
+                        prompt,
+                        temperature=0.9,
+                        sampling={"max_tokens": 360},
+                        user=user_snapshot,
+                        official_model=model_snapshot,
+                        usage_out=usage,
+                    )
+                ]
+            )
+        start = raw.find("[")
+        end = raw.rfind("]")
+        if start >= 0 and end > start:
+            parsed = json.loads(raw[start : end + 1])
+            if isinstance(parsed, list):
+                cleaned: List[Dict[str, str]] = []
+                for idx, item in enumerate(parsed[:3]):
+                    if isinstance(item, dict) and str(item.get("text") or "").strip():
+                        default_style = ("温柔互动", "推进剧情", "整活反差")[min(idx, 2)]
+                        cleaned.append(
+                            {
+                                "style": str(item.get("style") or default_style).strip()[:16],
+                                "text": str(item.get("text")).strip()[:260],
+                            }
+                        )
+                if cleaned:
+                    return {"source": "llm", "suggestions": cleaned}
+    except Exception:
+        pass
+    return {"source": "fallback", "suggestions": fallback}

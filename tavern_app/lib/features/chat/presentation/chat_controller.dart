@@ -9,6 +9,7 @@ import '../../worldbook/domain/worldbook_package.dart';
 import '../../worldbook/presentation/worldbook_controller.dart';
 import '../data/mock_chat_repository.dart';
 import '../domain/chat_message.dart';
+import 'widgets/chat_inspiration_and_lore_sheets.dart';
 
 String expandTavernMacros(
   String raw, {
@@ -287,6 +288,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     required this.enableStatusBar,
     required this.chatRepository,
     required String openingMessage,
+    List<String> alternateGreetings = const <String>[],
     required String initialLocation,
     required int initialAffinity,
     required List<WorldbookPackageModel> downloadedBooks,
@@ -305,6 +307,13 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
                     charName: characterName,
                     userName: userName,
                   ),
+                  for (final alt in alternateGreetings)
+                    if (alt.trim().isNotEmpty)
+                      expandTavernMacros(
+                        alt.trim(),
+                        charName: characterName,
+                        userName: userName,
+                      ),
                 ],
                 statusData: enableStatusBar
                     ? CharacterStatusData(
@@ -430,6 +439,14 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     );
   }
 
+  static List<WorldbookHitItem> _parseWorldbookHits(dynamic raw) {
+    if (raw is! List) return const <WorldbookHitItem>[];
+    return raw
+        .whereType<Map>()
+        .map((e) => WorldbookHitItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
   static ChatMessage _parseServerMessage(Map<String, dynamic> m) {
     final rawBranches = m['branches'];
     final branches = rawBranches is List && rawBranches.isNotEmpty
@@ -442,6 +459,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       activeBranchIndex: (m['activeBranchIndex'] as num?)?.toInt() ?? 0,
       isStreaming: m['isStreaming'] == true,
       statusData: _parseStatus(m['statusData']),
+      worldbookHits: _parseWorldbookHits(m['worldbookHits']),
       voiceDurationSec: (m['voiceDurationSec'] as num?)?.toInt(),
       createdAt: DateTime.tryParse((m['createdAt'] ?? '').toString()) ??
           DateTime.now(),
@@ -1748,6 +1766,46 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     _localCheckpoints.removeWhere((e) => e.summary.id == checkpointId);
   }
 
+  /// 卡文灵感助手：拉取 3 条不同风格（温柔互动 / 推进剧情 / 整活反差）的玩家回复建议
+  Future<List<ReplySuggestionItem>> fetchReplySuggestions() async {
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken &&
+        chatId != null &&
+        chatId.isNotEmpty) {
+      try {
+        final res = await TavernApiClient.instance.postJson(
+          '/api/chats/$chatId/suggestions',
+          const <String, dynamic>{},
+        );
+        final raw = res['suggestions'];
+        if (raw is List && raw.isNotEmpty) {
+          return raw
+              .whereType<Map>()
+              .map((e) =>
+                  ReplySuggestionItem.fromJson(Map<String, dynamic>.from(e)))
+              .where((s) => s.text.trim().isNotEmpty)
+              .toList();
+        }
+      } catch (_) {
+        // 回退到本地高质量剧情灵感模板
+      }
+    }
+    return <ReplySuggestionItem>[
+      ReplySuggestionItem(
+        style: '温柔互动',
+        text: '*轻轻走近一步，放柔声音看向$characterName。* 「别急，先把心里的想法慢慢告诉我，我一直在听。」',
+      ),
+      ReplySuggestionItem(
+        style: '推进剧情',
+        text: '*压低嗓音，目光带着几分试探望向$characterName。* 「刚才那件事绝对没那么简单——接下来我们该去哪里找线索？」',
+      ),
+      ReplySuggestionItem(
+        style: '整活反差',
+        text: '*忽然弯起眼角，一本正经地打量起$characterName。* 「先说好，刚才那句话我可记小本本上了，打算怎么补偿我？」',
+      ),
+    ];
+  }
+
   @override
   void dispose() {
     _subscriptions.stateNotifier.removeListener(_onChannelChanged);
@@ -1791,6 +1849,11 @@ final chatSessionProvider = StateNotifierProvider.family<
   // 使用 ref.read 避免世界书详情懒加载或书库刷新时重建当前聊天会话并重复拉取服务器
   final downloadedBooks =
       ref.read(worldbookLibraryProvider).booksForUser(userId);
+  final altGreetings = ref
+          .read(characterListProvider.notifier)
+          .getById(characterId)
+          ?.alternateGreetings ??
+      const <String>[];
 
   return ChatSessionController(
     characterId: characterId,
@@ -1800,6 +1863,7 @@ final chatSessionProvider = StateNotifierProvider.family<
     enableStatusBar: character?.enableStatusBar ?? true,
     chatRepository: chatRepo,
     openingMessage: character?.openingMessage ?? '你好，{{user}}，欢迎来到酒馆。',
+    alternateGreetings: altGreetings,
     initialLocation: character?.initialLocation ?? '酒馆内室',
     initialAffinity: character?.initialAffinity ?? 60,
     downloadedBooks: downloadedBooks,

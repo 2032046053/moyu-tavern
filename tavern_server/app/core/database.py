@@ -102,6 +102,10 @@ def run_lightweight_migrations() -> None:
                 "portrait_type": "VARCHAR(24) NOT NULL DEFAULT 'image'",
                 "portrait_meta_json": "TEXT NOT NULL DEFAULT '{}'",
                 "voice_config_json": "TEXT NOT NULL DEFAULT '{}'",
+                "alternate_greetings_json": "TEXT NOT NULL DEFAULT '[]'",
+            },
+            "chat_messages": {
+                "meta_json": "TEXT NOT NULL DEFAULT '{}'",
             },
             "player_personas": {"avatar_url": "VARCHAR(512) NOT NULL DEFAULT ''",
                                 "sort_order": "INTEGER NOT NULL DEFAULT 100",
@@ -200,12 +204,17 @@ def run_lightweight_migrations() -> None:
         composite_indexes = [
             ("chat_messages", "idx_chat_messages_chat_seq", "chat_messages (chat_id, seq)"),
             ("chat_messages", "idx_chat_messages_chat_status_seq", "chat_messages (chat_id, status, seq)"),
+            ("chat_messages", "idx_chat_messages_created_chat", "chat_messages (created_at, chat_id)"),
             ("wallet_transactions", "idx_wallet_tx_user_created", "wallet_transactions (user_id, created_at)"),
+            ("wallet_transactions", "idx_wallet_tx_type_created", "wallet_transactions (tx_type, created_at)"),
             ("worldbook_packages", "idx_worldbooks_store_filter", "worldbook_packages (is_published, is_private, target_gender, created_at)"),
             ("user_worldbook_downloads", "idx_user_wb_dl_user_time", "user_worldbook_downloads (user_id, downloaded_at)"),
             ("characters", "idx_characters_official_owner_time", "characters (is_official, owner_id, created_at)"),
             ("prompt_presets", "idx_presets_official_owner_time", "prompt_presets (is_official, owner_id, updated_at)"),
             ("chat_sessions", "idx_chat_sessions_user_updated", "chat_sessions (user_id, updated_at)"),
+            ("chat_checkpoints", "idx_chat_checkpoints_chat_created", "chat_checkpoints (chat_id, created_at)"),
+            ("admin_audit_logs", "idx_admin_audit_created_action", "admin_audit_logs (created_at, action)"),
+            ("system_error_logs", "idx_sys_error_created_cat", "system_error_logs (created_at, category)"),
         ]
         for table_name, idx_name, idx_def in composite_indexes:
             if table_name in tables:

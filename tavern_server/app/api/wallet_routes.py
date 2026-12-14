@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from ..services.wallet_holds import apply_wallet_delta, recover_expired
 from ..core.database import get_db
+from ..core.rate_limit import clear_attempts, enforce_rate_limit, record_attempt
 from ..core.security import get_current_user
 from ..models.entities import (
     OfficialModel,
@@ -135,11 +136,20 @@ def redeem_voucher_code(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    enforce_rate_limit(
+        "voucher_redeem_fail",
+        current_user.id,
+        max_attempts=10,
+        window_seconds=600,
+        detail="兑换码尝试错误次数过多，已触发防猜解保护",
+        record_error_source="wallet.redeem",
+    )
     clean_code = req.code.strip().upper()
     voucher = db.scalar(
         select(RedeemVoucher).where(RedeemVoucher.code == clean_code)
     )
     if not voucher or not voucher.is_active:
+        record_attempt("voucher_redeem_fail", current_user.id, window_seconds=600)
         raise HTTPException(status_code=404, detail="兑换券不存在或已失效")
     amount = positive_amount(voucher.amount)
     result = db.execute(
@@ -154,6 +164,7 @@ def redeem_voucher_code(
     )
     if result.rowcount != 1:
         db.rollback()
+        record_attempt("voucher_redeem_fail", current_user.id, window_seconds=600)
         raise HTTPException(status_code=400, detail="该兑换券已领完或失效")
 
     db.add(VoucherRedemption(voucher_id=voucher.id, user_id=current_user.id))
@@ -162,6 +173,7 @@ def redeem_voucher_code(
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail="您已经兑换过该兑换券，不可重复领取") from exc
+    clear_attempts("voucher_redeem_fail", current_user.id)
 
     if not apply_wallet_delta(db, current_user.id, amount):
         db.rollback()

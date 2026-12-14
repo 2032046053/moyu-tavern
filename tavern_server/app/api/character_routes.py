@@ -38,6 +38,7 @@ class CreateCharacterRequest(BaseModel):
     tags: List[str] = Field(default_factory=lambda: ["自建"])
     systemPersona: str = ""
     openingMessage: str = ""
+    alternateGreetings: List[str] = Field(default_factory=list)
     initialLocation: str = "专属酒馆 · 吧台前"
     initialAffinity: int = 65
     enableStatusBar: bool = True
@@ -58,6 +59,7 @@ class UpdateCharacterRequest(BaseModel):
     tags: Optional[List[str]] = None
     systemPersona: Optional[str] = None
     openingMessage: Optional[str] = None
+    alternateGreetings: Optional[List[str]] = None
     initialLocation: Optional[str] = None
     initialAffinity: Optional[int] = None
     enableStatusBar: Optional[bool] = None
@@ -132,6 +134,16 @@ def serialize_character(
         raw_portrait_meta,
     )
 
+    try:
+        raw_alts = json.loads(getattr(c, "alternate_greetings_json", "") or "[]")
+        alt_greetings = (
+            [str(x).strip() for x in raw_alts if str(x or "").strip()][:20]
+            if isinstance(raw_alts, list)
+            else []
+        )
+    except Exception:
+        alt_greetings = []
+
     return {
         "id": c.id,
         "name": c.name,
@@ -140,6 +152,7 @@ def serialize_character(
         "tags": tags,
         "systemPersona": c.system_persona,
         "openingMessage": c.opening_message,
+        "alternateGreetings": alt_greetings,
         "initialLocation": c.initial_location,
         "initialAffinity": c.initial_affinity,
         "enableStatusBar": c.enable_status_bar,
@@ -228,6 +241,10 @@ def create_custom_character(
         tags_json=json.dumps(req.tags or ["自建"], ensure_ascii=False),
         system_persona=req.systemPersona.strip(),
         opening_message=opening,
+        alternate_greetings_json=json.dumps(
+            [str(x).strip() for x in req.alternateGreetings if str(x or "").strip()][:20],
+            ensure_ascii=False,
+        ),
         initial_location=req.initialLocation.strip() or "专属酒馆 · 吧台前",
         initial_affinity=max(0, min(100, req.initialAffinity)),
         enable_status_bar=req.enableStatusBar,
@@ -305,6 +322,9 @@ async def import_character_card_file(
         tags_json=json.dumps(norm["tags"], ensure_ascii=False),
         system_persona=norm["system_persona"],
         opening_message=norm["opening_message"],
+        alternate_greetings_json=json.dumps(
+            norm.get("alternate_greetings") or [], ensure_ascii=False
+        ),
         portrait_url=saved_portrait_url,
         embedded_lorebook_json=json.dumps(norm["embedded_entries"], ensure_ascii=False),
         raw_card_json=json.dumps(raw_card, ensure_ascii=False),
@@ -345,7 +365,13 @@ def export_character_card(
     for key in ("description", "personality", "scenario", "mes_example", "system_prompt",
                 "creator_notes", "post_history_instructions", "creator", "character_version"):
         data.setdefault(key, "")
-    data.setdefault("alternate_greetings", [])
+    try:
+        saved_alts = json.loads(getattr(character, "alternate_greetings_json", "") or "[]")
+        if not isinstance(saved_alts, list):
+            saved_alts = []
+    except Exception:
+        saved_alts = []
+    data["alternate_greetings"] = [str(x).strip() for x in saved_alts if str(x or "").strip()]
     data.setdefault("extensions", {})
     headers = {"Content-Disposition": f'attachment; filename="character.{format}"'}
     if format == "json":
@@ -393,6 +419,9 @@ def update_custom_character(
         char.title = req.title.strip() or char.title
     if req.openingMessage is not None and req.openingMessage.strip():
         char.opening_message = req.openingMessage.strip()
+    if req.alternateGreetings is not None:
+        clean_alts = [str(x).strip() for x in req.alternateGreetings if str(x or "").strip()][:20]
+        char.alternate_greetings_json = json.dumps(clean_alts, ensure_ascii=False)
     if req.tagline is not None:
         clean_tag = req.tagline.strip()
         char.tagline = clean_tag or char.opening_message.replace("\n", " ")[:90]

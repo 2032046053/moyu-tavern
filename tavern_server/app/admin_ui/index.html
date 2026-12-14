@@ -2457,6 +2457,54 @@
           </div>
         </div>
 
+        <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:16px; margin-bottom:18px;">
+          <div class="table-card" style="padding:18px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+              <div>
+                <h3 style="font-size:15px; margin-bottom:2px;">💾 每日自动滚存热备份（保留 7 份）</h3>
+                <div style="font-size:12px; color:var(--text-muted);">系统每 20 小时自动无锁备份 SQLite，也可随时手动存档或下载任意历史快照</div>
+              </div>
+              <button class="btn btn-primary btn-sm" onclick="createBackupArchive()">＋ 立即存档</button>
+            </div>
+            <div id="ops-backups-list" style="max-height:210px; overflow-y:auto;">
+              <div class="empty-state">加载中...</div>
+            </div>
+          </div>
+
+          <div class="table-card" style="padding:18px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+              <div>
+                <h3 style="font-size:15px; margin-bottom:2px;">🔔 异常 Webhook 实时告警</h3>
+                <div style="font-size:12px; color:var(--text-muted);">支持飞书 / 钉钉 / 企业微信 / Discord / Bark，报错突增或切换维护自动推送</div>
+              </div>
+              <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:600; cursor:pointer;">
+                <input id="wh-enabled" type="checkbox" /> 启用告警
+              </label>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 130px; gap:8px; margin-bottom:8px;">
+              <input id="wh-url" class="input" placeholder="粘贴飞书/钉钉/企微/Discord/Bark Webhook URL..." />
+              <select id="wh-provider" class="select">
+                <option value="auto">自动识别平台</option>
+                <option value="feishu">飞书机器人</option>
+                <option value="dingtalk">钉钉机器人</option>
+                <option value="wecom">企业微信</option>
+                <option value="discord">Discord</option>
+                <option value="bark">Bark</option>
+                <option value="generic">通用 JSON</option>
+              </select>
+            </div>
+            <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px; font-size:12px;">
+              <label>10分钟报错 ≥ <input id="wh-threshold" type="number" min="1" max="200" value="5" class="input" style="width:66px; display:inline-block; padding:4px 6px;" /> 条触发</label>
+              <label>冷却 <input id="wh-cooldown" type="number" min="1" max="1440" value="15" class="input" style="width:66px; display:inline-block; padding:4px 6px;" /> 分钟</label>
+              <label style="cursor:pointer;"><input id="wh-maint" type="checkbox" checked /> 维护变更提醒</label>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm" onclick="saveWebhookConfig()">保存告警配置</button>
+              <button class="btn btn-ghost btn-sm" onclick="testWebhookAlert()">📨 发送测试告警</button>
+            </div>
+          </div>
+        </div>
+
         <div class="table-card" style="padding:20px; margin-bottom:18px;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
             <div>
@@ -5786,7 +5834,92 @@
     }
 
     async function loadOpsCenter() {
-      await Promise.all([loadErrorLogs(), loadAuditLogs()]);
+      await Promise.all([loadSqliteBackups(), loadWebhookConfig(), loadErrorLogs(), loadAuditLogs()]);
+    }
+
+    async function loadSqliteBackups() {
+      const box = document.getElementById('ops-backups-list');
+      if (!box) return;
+      try {
+        const res = await api('/api/admin/backups');
+        const list = res.backups || [];
+        if (!list.length) {
+          box.innerHTML = '<div class="empty-state" style="padding:18px;">暂无磁盘归档备份，点击右上角「立即存档」即可生成</div>';
+          return;
+        }
+        box.innerHTML = list.map((b) => `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:7px 4px; border-bottom:1px solid var(--border);">
+            <div style="min-width:0;">
+              <div style="font-size:12.5px; font-weight:600; overflow:hidden; text-overflow:ellipsis;">
+                <span class="tag ${b.kind === 'manual' ? 'tag-pub' : 'tag-unpub'}">${b.kind === 'manual' ? '手动' : '自动'}</span>
+                ${esc(b.filename)}
+              </div>
+              <div style="font-size:11px; color:var(--text-muted);">${fmtTime(b.createdAt)} · ${Number(b.sizeKb || 0).toFixed(1)} KB</div>
+            </div>
+            <button class="btn btn-ghost btn-sm" onclick="downloadArchivedBackup('${esc(b.filename)}')">下载</button>
+          </div>
+        `).join('');
+      } catch (err) {
+        box.innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+      }
+    }
+
+    async function createBackupArchive() {
+      try {
+        toast('正在服务器生成一致性 SQLite 归档热备…');
+        await api('/api/admin/backups/create', { method: 'POST' });
+        toast('归档热备份已创建');
+        loadSqliteBackups();
+        loadAuditLogs();
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function downloadArchivedBackup(filename) {
+      try {
+        await downloadAuthedFile(`/api/admin/backups/${encodeURIComponent(filename)}`, filename);
+        toast(`已开始下载 ${filename}`);
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function loadWebhookConfig() {
+      try {
+        const res = await api('/api/admin/alerts/webhook');
+        const c = res.config || {};
+        if (document.getElementById('wh-enabled')) document.getElementById('wh-enabled').checked = !!c.enabled;
+        if (document.getElementById('wh-url')) document.getElementById('wh-url').value = c.url || '';
+        if (document.getElementById('wh-provider')) document.getElementById('wh-provider').value = c.provider || 'auto';
+        if (document.getElementById('wh-threshold')) document.getElementById('wh-threshold').value = c.errorBurstThreshold || 5;
+        if (document.getElementById('wh-cooldown')) document.getElementById('wh-cooldown').value = c.cooldownMinutes || 15;
+        if (document.getElementById('wh-maint')) document.getElementById('wh-maint').checked = c.notifyOnMaintenance !== false;
+      } catch (_) {}
+    }
+
+    async function saveWebhookConfig() {
+      const payload = {
+        enabled: !!document.getElementById('wh-enabled')?.checked,
+        url: (document.getElementById('wh-url')?.value || '').trim(),
+        provider: document.getElementById('wh-provider')?.value || 'auto',
+        errorBurstThreshold: Number(document.getElementById('wh-threshold')?.value || 5),
+        cooldownMinutes: Number(document.getElementById('wh-cooldown')?.value || 15),
+        notifyOnMaintenance: !!document.getElementById('wh-maint')?.checked,
+      };
+      try {
+        await api('/api/admin/alerts/webhook', { method: 'PUT', body: JSON.stringify(payload) });
+        toast('异常 Webhook 告警配置已保存');
+        loadAuditLogs();
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function testWebhookAlert() {
+      const payload = {
+        enabled: true,
+        url: (document.getElementById('wh-url')?.value || '').trim(),
+        provider: document.getElementById('wh-provider')?.value || 'auto',
+      };
+      try {
+        const res = await api('/api/admin/alerts/webhook/test', { method: 'POST', body: JSON.stringify(payload) });
+        toast(res.detail || (res.ok ? '测试告警已发送' : '测试发送失败'), res.ok ? 'ok' : 'err');
+      } catch (err) { toast(err.message, 'err'); }
     }
 
     async function loadErrorLogs() {

@@ -357,6 +357,17 @@ async def _periodic_storage_maintenance():
             force_vacuum=False,
             vacuum_threshold_bytes=4 * 1024 * 1024,
         )
+        try:
+            from .services.admin_ops import create_scheduled_sqlite_backup
+
+            create_scheduled_sqlite_backup(
+                settings.database_url,
+                keep=7,
+                only_if_due_hours=20.0,
+                manual=False,
+            )
+        except Exception:
+            pass
 
     # 启动后稍作延迟，避免与服务刚拉起时的健康检查争抢 IO
     await asyncio.sleep(30)
@@ -389,6 +400,35 @@ async def lifespan(_: FastAPI):
         await close_shared_http_client()
 
 
+class _SecurityHeadersMiddleware:
+    """为所有 HTTP 响应附加基础安全响应头（纯 ASGI，零缓冲不阻塞 SSE 流）。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers", []))
+                existing = {k.lower() for k, _ in headers}
+                defaults = [
+                    (b"x-content-type-options", b"nosniff"),
+                    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+                    (b"x-frame-options", b"SAMEORIGIN"),
+                ]
+                for k, v in defaults:
+                    if k not in existing:
+                        headers.append((k, v))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 def create_app() -> FastAPI:
     # 显式注册动态立绘与 Live2D 资源 MIME 类型（兼容 Windows 与 Linux 静态服务）
     mimetypes.add_type("image/webp", ".webp")
@@ -414,6 +454,7 @@ def create_app() -> FastAPI:
     ] or ["*"]
     app.add_middleware(_MaintenanceGuardMiddleware)
     app.add_middleware(_SafeGZipMiddleware, minimum_size=1024, compresslevel=5)
+    app.add_middleware(_SecurityHeadersMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,

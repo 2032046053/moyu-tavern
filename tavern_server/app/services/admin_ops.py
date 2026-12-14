@@ -7,10 +7,12 @@ from datetime import datetime, timedelta, timezone
 import gzip
 import json
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
+import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 import httpx
 from sqlalchemy import delete, func, select
@@ -329,6 +331,7 @@ def record_system_error(
                 if keep_ids:
                     db.execute(delete(SystemErrorLog).where(SystemErrorLog.id.not_in(keep_ids)))
                     db.commit()
+            _maybe_dispatch_error_burst_alert(db, cat, clean_msg)
     except Exception:
         pass
 
@@ -625,3 +628,305 @@ def create_sqlite_backup_gzip_bytes(database_url: str) -> bytes:
             src_conn.close()
         raw_bytes = dst_path.read_bytes()
     return gzip.compress(raw_bytes, compresslevel=6)
+
+
+_SAFE_BACKUP_NAME_RE = re.compile(r"^moyu_tavern_(?:auto|manual)_\d{8}_\d{6}\.db\.gz$")
+
+
+def get_sqlite_backup_dir(database_url: str) -> Path:
+    if not database_url.startswith("sqlite:///"):
+        raise ValueError("当前数据库非本地 SQLite 文件，不支持归档热备份")
+    raw_path = database_url.replace("sqlite:///", "", 1)
+    if raw_path == ":memory:" or raw_path.startswith(":memory:"):
+        raise ValueError("内存测试数据库不支持文件归档热备份")
+    db_file = Path(raw_path).resolve()
+    backup_dir = db_file.parent / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    return backup_dir
+
+
+def list_sqlite_backups(database_url: str) -> List[Dict[str, Any]]:
+    try:
+        backup_dir = get_sqlite_backup_dir(database_url)
+    except ValueError:
+        return []
+    items: List[Dict[str, Any]] = []
+    for p in sorted(backup_dir.glob("*.db.gz"), key=lambda x: x.stat().st_mtime, reverse=True):
+        if not _SAFE_BACKUP_NAME_RE.match(p.name):
+            continue
+        st = p.stat()
+        items.append(
+            {
+                "filename": p.name,
+                "sizeBytes": int(st.st_size),
+                "sizeKb": round(st.st_size / 1024.0, 1),
+                "kind": "manual" if "_manual_" in p.name else "auto",
+                "createdAt": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+            }
+        )
+    return items
+
+
+def create_scheduled_sqlite_backup(
+    database_url: str,
+    *,
+    keep: int = 7,
+    only_if_due_hours: float = 0.0,
+    manual: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """生成 SQLite GZip 热备份文件并按 keep 份自动滚存清理旧备份。"""
+    backup_dir = get_sqlite_backup_dir(database_url)
+    existing = list_sqlite_backups(database_url)
+    if only_if_due_hours > 0 and existing:
+        newest = backup_dir / existing[0]["filename"]
+        age_hours = (time.time() - newest.stat().st_mtime) / 3600.0
+        if age_hours < only_if_due_hours:
+            return None
+
+    gz_bytes = create_sqlite_backup_gzip_bytes(database_url)
+    stamp = _utcnow().strftime("%Y%m%d_%H%M%S")
+    tag = "manual" if manual else "auto"
+    filename = f"moyu_tavern_{tag}_{stamp}.db.gz"
+    target = backup_dir / filename
+    tmp = backup_dir / f".{filename}.tmp"
+    tmp.write_bytes(gz_bytes)
+    tmp.replace(target)
+
+    # 按修改时间倒序保留最新 keep 份
+    keep_n = max(1, min(int(keep or 7), 30))
+    all_files = sorted(
+        [p for p in backup_dir.glob("*.db.gz") if _SAFE_BACKUP_NAME_RE.match(p.name)],
+        key=lambda x: x.stat().st_mtime,
+        reverse=True,
+    )
+    for stale in all_files[keep_n:]:
+        try:
+            stale.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    st = target.stat()
+    return {
+        "filename": filename,
+        "sizeBytes": int(st.st_size),
+        "sizeKb": round(st.st_size / 1024.0, 1),
+        "kind": tag,
+        "createdAt": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+    }
+
+
+def resolve_sqlite_backup_file(database_url: str, filename: str) -> Path:
+    clean = (filename or "").strip()
+    if not _SAFE_BACKUP_NAME_RE.match(clean):
+        raise ValueError("非法的备份文件名")
+    backup_dir = get_sqlite_backup_dir(database_url)
+    target = (backup_dir / clean).resolve()
+    if target.parent != backup_dir.resolve() or not target.is_file():
+        raise FileNotFoundError("指定的备份文件不存在")
+    return target
+
+
+# ───────────────────────── 异常 Webhook 实时告警引擎 ─────────────────────────
+
+ALERT_WEBHOOK_SETTING_KEY = "alert_webhook_config"
+_ALERT_COOLDOWN_LOCK = threading.Lock()
+_LAST_BURST_ALERT_AT: float = 0.0
+
+_DEFAULT_WEBHOOK_CONFIG: Dict[str, Any] = {
+    "enabled": False,
+    "url": "",
+    "provider": "auto",  # auto | feishu | dingtalk | wecom | discord | bark | generic
+    "errorBurstThreshold": 5,
+    "cooldownMinutes": 15,
+    "notifyOnMaintenance": True,
+    "updatedAt": "",
+}
+
+
+def get_webhook_config(db: Session) -> Dict[str, Any]:
+    cfg = dict(_DEFAULT_WEBHOOK_CONFIG)
+    row = db.get(SiteSetting, ALERT_WEBHOOK_SETTING_KEY)
+    if row and row.value_json:
+        try:
+            saved = json.loads(row.value_json)
+            if isinstance(saved, dict):
+                cfg.update(saved)
+        except Exception:
+            pass
+    cfg["enabled"] = bool(cfg.get("enabled", False))
+    cfg["url"] = str(cfg.get("url") or "").strip()[:600]
+    provider = str(cfg.get("provider") or "auto").strip().lower()
+    if provider not in ("auto", "feishu", "dingtalk", "wecom", "discord", "bark", "generic"):
+        provider = "auto"
+    cfg["provider"] = provider
+    cfg["errorBurstThreshold"] = max(1, min(int(cfg.get("errorBurstThreshold") or 5), 200))
+    cfg["cooldownMinutes"] = max(1, min(int(cfg.get("cooldownMinutes") or 15), 1440))
+    cfg["notifyOnMaintenance"] = bool(cfg.get("notifyOnMaintenance", True))
+    return cfg
+
+
+def save_webhook_config(db: Session, payload: Dict[str, Any]) -> Dict[str, Any]:
+    cur = get_webhook_config(db)
+    cur["enabled"] = bool(payload.get("enabled", cur["enabled"]))
+    if "url" in payload and payload["url"] is not None:
+        cur["url"] = str(payload["url"]).strip()[:600]
+    if "provider" in payload and payload["provider"]:
+        p = str(payload["provider"]).strip().lower()
+        if p in ("auto", "feishu", "dingtalk", "wecom", "discord", "bark", "generic"):
+            cur["provider"] = p
+    if "errorBurstThreshold" in payload and payload["errorBurstThreshold"] is not None:
+        cur["errorBurstThreshold"] = max(1, min(int(payload["errorBurstThreshold"]), 200))
+    if "cooldownMinutes" in payload and payload["cooldownMinutes"] is not None:
+        cur["cooldownMinutes"] = max(1, min(int(payload["cooldownMinutes"]), 1440))
+    if "notifyOnMaintenance" in payload:
+        cur["notifyOnMaintenance"] = bool(payload["notifyOnMaintenance"])
+    cur["updatedAt"] = _utcnow().isoformat()
+
+    raw = json.dumps(cur, ensure_ascii=False)
+    row = db.get(SiteSetting, ALERT_WEBHOOK_SETTING_KEY)
+    if not row:
+        db.add(SiteSetting(key=ALERT_WEBHOOK_SETTING_KEY, value_json=raw))
+    else:
+        row.value_json = raw
+    db.commit()
+    return cur
+
+
+def _detect_webhook_provider(url: str, configured: str) -> str:
+    if configured and configured != "auto":
+        return configured
+    low = (url or "").lower()
+    if "feishu.cn" in low or "larksuite.com" in low:
+        return "feishu"
+    if "dingtalk.com" in low:
+        return "dingtalk"
+    if "qyapi.weixin.qq.com" in low:
+        return "wecom"
+    if "discord.com/api/webhooks" in low or "discordapp.com/api/webhooks" in low:
+        return "discord"
+    if "api.day.app" in low or "/push" in low and "bark" in low:
+        return "bark"
+    return "generic"
+
+
+def build_webhook_payload(
+    url: str,
+    provider: str,
+    *,
+    title: str,
+    body: str,
+    level: str = "warning",
+) -> Dict[str, Any]:
+    actual = _detect_webhook_provider(url, provider)
+    text_msg = f"【墨屿酒馆告警】{title}\n{body}"
+    if actual == "feishu":
+        return {"msg_type": "text", "content": {"text": text_msg}}
+    if actual == "dingtalk":
+        return {"msgtype": "text", "text": {"content": text_msg}}
+    if actual == "wecom":
+        return {"msgtype": "markdown", "markdown": {"content": f"**{title}**\n{body}"}}
+    if actual == "discord":
+        return {"content": f"**{title}**\n{body}"}
+    if actual == "bark":
+        return {"title": title, "body": body, "group": "墨屿酒馆"}
+    return {
+        "event": "moyu_tavern_alert",
+        "level": level,
+        "title": title,
+        "message": body,
+        "timestamp": _utcnow().isoformat(),
+    }
+
+
+async def send_webhook_alert_async(
+    cfg: Dict[str, Any],
+    *,
+    title: str,
+    body: str,
+    level: str = "warning",
+) -> Tuple[bool, str]:
+    url = str(cfg.get("url") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        return False, "请先填写有效的 http(s) Webhook 地址"
+    payload = build_webhook_payload(
+        url,
+        str(cfg.get("provider") or "auto"),
+        title=title,
+        body=body,
+        level=level,
+    )
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            resp = await client.post(url, json=payload)
+        if 200 <= resp.status_code < 300:
+            return True, f"推送成功（HTTP {resp.status_code}）"
+        return False, f"目标返回 HTTP {resp.status_code}: {resp.text[:160].strip()}"
+    except Exception as exc:
+        return False, f"请求失败：{str(exc)[:160]}"
+
+
+def _dispatch_webhook_in_background(
+    cfg: Dict[str, Any], *, title: str, body: str, level: str = "warning"
+) -> None:
+    url = str(cfg.get("url") or "").strip()
+    if not cfg.get("enabled") or not url.startswith(("http://", "https://")):
+        return
+    payload = build_webhook_payload(
+        url,
+        str(cfg.get("provider") or "auto"),
+        title=title,
+        body=body,
+        level=level,
+    )
+
+    def _worker() -> None:
+        try:
+            with httpx.Client(timeout=6.0, follow_redirects=True) as client:
+                client.post(url, json=payload)
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _maybe_dispatch_error_burst_alert(db: Session, category: str, recent_msg: str) -> None:
+    global _LAST_BURST_ALERT_AT
+    cfg = get_webhook_config(db)
+    if not cfg.get("enabled") or not cfg.get("url"):
+        return
+    cooldown_sec = int(cfg.get("cooldownMinutes") or 15) * 60
+    now_mono = time.monotonic()
+    with _ALERT_COOLDOWN_LOCK:
+        if _LAST_BURST_ALERT_AT > 0 and (now_mono - _LAST_BURST_ALERT_AT) < cooldown_sec:
+            return
+    since = _utcnow() - timedelta(minutes=10)
+    recent_cnt = int(
+        db.scalar(select(func.count(SystemErrorLog.id)).where(SystemErrorLog.created_at >= since))
+        or 0
+    )
+    threshold = int(cfg.get("errorBurstThreshold") or 5)
+    if recent_cnt < threshold:
+        return
+    with _ALERT_COOLDOWN_LOCK:
+        if _LAST_BURST_ALERT_AT > 0 and (now_mono - _LAST_BURST_ALERT_AT) < cooldown_sec:
+            return
+        _LAST_BURST_ALERT_AT = now_mono
+    _dispatch_webhook_in_background(
+        cfg,
+        title=f"近 10 分钟线上报错已达 {recent_cnt} 条",
+        body=f"最新分类：{category}\n摘要：{recent_msg[:220]}\n请前往管理后台「审计与运维」查看详情。",
+        level="error",
+    )
+
+
+def notify_maintenance_changed_if_enabled(db: Session, saved_broadcast: Dict[str, Any], operator: str) -> None:
+    cfg = get_webhook_config(db)
+    if not cfg.get("enabled") or not cfg.get("notifyOnMaintenance"):
+        return
+    state = "开启停服维护" if saved_broadcast.get("maintenanceEnabled") else "关闭维护（恢复服务）"
+    _dispatch_webhook_in_background(
+        cfg,
+        title=f"全站维护状态变更：{state}",
+        body=f"操作管理员：{operator}\n维护提示：{saved_broadcast.get('maintenanceTitle', '')}",
+        level="info",
+    )

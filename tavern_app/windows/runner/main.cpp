@@ -18,6 +18,21 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  // Single-instance guard: if Moyu Tavern is already running (even hidden in
+  // the system tray), restore and focus the existing window instead of spawning
+  // a duplicate process that would collide on the global boss-key hotkey.
+  HANDLE single_instance_mutex = ::CreateMutexW(
+      nullptr, TRUE, L"Local\\MoyuTavernDesktopSingleInstance");
+  if (single_instance_mutex != nullptr &&
+      ::GetLastError() == ERROR_ALREADY_EXISTS) {
+    const UINT restore_msg = Win32Window::GetRestoreInstanceMessage();
+    if (restore_msg != 0) {
+      ::PostMessageW(HWND_BROADCAST, restore_msg, 0, 0);
+    }
+    ::CloseHandle(single_instance_mutex);
+    return EXIT_SUCCESS;
+  }
+
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
@@ -45,10 +60,20 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
+  bool start_minimized = false;
+  for (const auto& arg : command_line_arguments) {
+    if (arg == "--minimized" || arg == "--tray") {
+      start_minimized = true;
+      break;
+    }
+  }
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
+  if (start_minimized) {
+    window.SetStartHiddenInTray(true);
+  }
   RECT work_area{};
   ::SystemParametersInfo(SPI_GETWORKAREA, 0, &work_area, 0);
   const UINT sys_dpi = ::GetDpiForSystem();
@@ -77,6 +102,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // 主消息循环退出后显式释放窗口与 Flutter 引擎；同时挂接 1.8s 守护看门狗，
   // 防止第三方音视频 DLL（如 libmpv）在 DllMain 卸载阶段死锁导致后台僵尸进程持续占用 CPU/内存。
   window.Destroy();
+  if (single_instance_mutex != nullptr) {
+    ::ReleaseMutex(single_instance_mutex);
+    ::CloseHandle(single_instance_mutex);
+    single_instance_mutex = nullptr;
+  }
   if (SUCCEEDED(ole_hr)) {
     ::OleUninitialize();
   } else {

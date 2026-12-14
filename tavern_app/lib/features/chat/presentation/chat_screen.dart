@@ -800,6 +800,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             // 底部悬浮输入栏（支持按角色草稿持久化与文字/语音双模发送）
             ChatInputBar(
               draftKey: '${currentUser?.id ?? 'guest'}::${activeChar.id}',
+              characterName: activeChar.name,
+              onFetchSuggestions: controller.fetchReplySuggestions,
               isGenerating: session.isGenerating,
               accentColor: activeChar.accentColor,
               blur: prefs.glassBlur,

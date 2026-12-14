@@ -21,6 +21,7 @@ import 'client_download_sheet.dart';
 import 'custom_background_sheet.dart';
 import 'font_picker_sheet.dart';
 import 'media_cache_tile.dart';
+import 'personal_backup_tile.dart';
 import 'rp_typography_studio.dart';
 
 /// 全局设置与外观偏好页面（对话与配音大模型密钥接口已独立至「模型与语音接口」抽屉）
@@ -34,6 +35,8 @@ class AppSettingsScreen extends ConsumerStatefulWidget {
 class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
   ({int fileCount, int totalBytes})? _winCacheStats;
   bool _clearingWinCache = false;
+  bool _winAutoStart = false;
+  bool _updatingAutoStart = false;
 
   @override
   void initState() {
@@ -43,7 +46,34 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
     });
     if (supportsWindowsUpdate) {
       _refreshWindowsCacheStats();
+      _refreshWindowsAutoStart();
     }
+  }
+
+  Future<void> _refreshWindowsAutoStart() async {
+    final enabled = await getDesktopAutoStartEnabled();
+    if (!mounted) return;
+    setState(() => _winAutoStart = enabled);
+  }
+
+  Future<void> _toggleWindowsAutoStart(bool next) async {
+    if (_updatingAutoStart) return;
+    setState(() => _updatingAutoStart = true);
+    final ok = await setDesktopAutoStartEnabled(next);
+    if (!mounted) return;
+    setState(() {
+      _updatingAutoStart = false;
+      if (ok) _winAutoStart = next;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? (next ? '已开启开机自动启动（静默缩入托盘）' : '已取消开机自动启动')
+              : '修改开机自启动失败，请检查系统权限',
+        ),
+      ),
+    );
   }
 
   Future<void> _refreshWindowsCacheStats() async {
@@ -355,6 +385,43 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                       Switch.adaptive(
                         value: dPrefs.closeToTray,
                         onChanged: dCtrl.setCloseToTray,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    key: const Key('settings_windows_autostart_row'),
+                    children: [
+                      Icon(Icons.power_settings_new_rounded,
+                          size: 20, color: tokens.accent),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '开机自动启动（静默进托盘）',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                            Text(
+                              '开机后自动在右下角托盘待命，不弹窗打扰，随时用老板键唤出',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch.adaptive(
+                        value: _winAutoStart,
+                        onChanged: _updatingAutoStart
+                            ? null
+                            : _toggleWindowsAutoStart,
                       ),
                     ],
                   ),
@@ -1357,6 +1424,9 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           ),
           onTap: () => showChangePasswordSheet(context),
         ),
+        const Divider(height: 14),
+        const PersonalBackupTile(),
+        const Divider(height: 14),
         ListTile(
           contentPadding: EdgeInsets.zero,
           dense: true,

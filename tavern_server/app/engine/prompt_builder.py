@@ -2,7 +2,7 @@ import json
 from typing import Any, Dict, List, Optional
 from .model_context import enforce_prompt_budget, estimate_messages_tokens
 from .history_memory import build_history_memory
-from .lorebook_engine import resolve_lorebook_zones
+from .lorebook_engine import resolve_lorebook_zones, summarize_lorebook_hits
 from .macro_and_status import apply_regex_scripts, clean_prompt_history, expand_macros, split_card_prompt_scripts
 from .preset_engine import get_default_preset_dict, normalize_prompts
 
@@ -169,6 +169,7 @@ def build_tavern_messages(
     input_limit: Optional[int] = None,
     preview_only: bool = False,
     zone_usage: Optional[dict] = None,
+    lore_hits_out: Optional[List[Dict[str, Any]]] = None,
     preset: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, str]]:
     """基于预设编排管道（Prompt Orchestration Pipeline）与 KV-Cache 静态前缀保护组装最终 messages：
@@ -204,6 +205,11 @@ def build_tavern_messages(
     )
     static_entries = zones["static"]
     dynamic_entries = zones["dynamic"]
+    if lore_hits_out is not None:
+        lore_hits_out.clear()
+        lore_hits_out.extend(
+            summarize_lorebook_hits(static_entries, dynamic_entries, recent_text)
+        )
 
     prefix_messages: List[Dict[str, str]] = []
     suffix_messages: List[Dict[str, str]] = []

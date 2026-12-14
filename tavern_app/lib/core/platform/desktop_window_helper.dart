@@ -285,6 +285,29 @@ Future<bool> setDesktopBossKey({
   }
 }
 
+Future<bool> getDesktopAutoStartEnabled() async {
+  if (!isWindowsDesktopApp) return false;
+  try {
+    final res = await _desktopWindowChannel.invokeMethod<bool>('getAutoStart');
+    return res == true;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<bool> setDesktopAutoStartEnabled(bool enabled) async {
+  if (!isWindowsDesktopApp) return false;
+  try {
+    final res = await _desktopWindowChannel.invokeMethod<bool>(
+      'setAutoStart',
+      {'enabled': enabled},
+    );
+    return res == true;
+  } catch (_) {
+    return false;
+  }
+}
+
 Future<bool> setDesktopAlwaysOnTop(bool alwaysOnTop) async {
   if (!isWindowsDesktopApp) return false;
   try {
