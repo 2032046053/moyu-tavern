@@ -17,14 +17,37 @@ _INVALID_REFRESH = {
     "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
     "refresh_token_invalidated", "refresh_token_reused",
 }
+_CAPACITY_CODES = {
+    "server_is_overloaded", "server_overloaded", "model_overloaded",
+    "capacity_exceeded", "capacity_limit", "overloaded_error", "engine_overloaded",
+}
+_CAPACITY_HINTS = (
+    "at capacity",
+    "server_overloaded",
+    "server_is_overloaded",
+    "overloaded",
+    "too busy",
+    "temporarily unavailable",
+)
+_CAPACITY_RETRY_DELAY = 1.5
 
 
 class PlanError(RuntimeError):
     """Safe to display over the local bridge."""
 
-    def __init__(self, message, *, reauthorize=False):
+    def __init__(self, message, *, reauthorize=False, at_capacity=False):
         super().__init__(message)
         self.reauthorize = reauthorize
+        self.at_capacity = at_capacity
+
+
+def _is_capacity_error(status, code, detail):
+    if status in (503, 529):
+        return True
+    if isinstance(code, str) and code.strip().lower() in _CAPACITY_CODES:
+        return True
+    lower = (detail or "").lower()
+    return any(hint in lower for hint in _CAPACITY_HINTS)
 
 
 @dataclass(frozen=True, repr=False)
@@ -82,6 +105,12 @@ def response_error(response, tokens, *, refreshing=False):
     code, detail = _error_details(_json_object(response), tokens, response.headers.get("x-request-id"))
     if refreshing and status in (400, 401) and code in _INVALID_REFRESH:
         return PlanError(f"ChatGPT 刷新凭据已失效（HTTP {status}），请重新授权{detail}", reauthorize=True)
+    at_capacity = not refreshing and _is_capacity_error(status, code, detail)
+    if at_capacity:
+        return PlanError(
+            f"ChatGPT 所选模型当前算力满载，请切换其他备用模型或稍后重试（您的订阅额度不受影响，HTTP {status}）{detail}",
+            at_capacity=True,
+        )
     if status == 403:
         reason = {
             "subscription_sharing_user_not_eligible": "当前账号或工作区不允许使用 ChatGPT 套餐",
@@ -199,18 +228,32 @@ async def _open_stream(session, body):
     # The launcher also uses this synchronous session before uvicorn starts.
     # Run refresh off the event loop, including the lock protecting rotation.
     tokens = await asyncio.to_thread(session.current)
+    refreshed = False
+    capacity_retried = False
     async with httpx.AsyncClient(timeout=120) as client:
-        for attempt in range(2):
+        while True:
+            action = None
             async with client.stream("POST", RESOURCE + "/responses", json=body,
                                      headers=session.headers(tokens, streaming=True)) as response:
                 if response.status_code == 200:
                     yield response, tokens
                     return
                 await response.aread()
-                if response.status_code != 401 or attempt or not tokens.refresh:
-                    raise response_error(response, tokens)
+                if response.status_code == 401 and not refreshed and tokens.refresh:
+                    refreshed = True
+                    action = "refresh"
+                else:
+                    err = response_error(response, tokens)
+                    if err.at_capacity and not capacity_retried:
+                        capacity_retried = True
+                        action = "capacity"
+                    else:
+                        raise err
             # Retry only before any SSE content could have been delivered.
-            tokens = await asyncio.to_thread(session.refresh, tokens)
+            if action == "refresh":
+                tokens = await asyncio.to_thread(session.refresh, tokens)
+            elif action == "capacity" and _CAPACITY_RETRY_DELAY > 0:
+                await asyncio.sleep(_CAPACITY_RETRY_DELAY)
 
 
 async def stream(plan, messages, usage, on_payload):
@@ -236,7 +279,12 @@ async def stream(plan, messages, usage, on_payload):
                 yield delta
             elif kind in ("response.failed", "response.incomplete", "error"):
                 error_data = event.get("response") or event
-                _, detail = _error_details(error_data, tokens, response.headers.get("x-request-id"))
+                code, detail = _error_details(error_data, tokens, response.headers.get("x-request-id"))
+                if _is_capacity_error(None, code, detail):
+                    raise PlanError(
+                        f"ChatGPT 所选模型当前算力满载，请切换其他备用模型或稍后重试（您的订阅额度不受影响）{detail}",
+                        at_capacity=True,
+                    )
                 raise PlanError(f"ChatGPT 未完成本次回复{detail}")
             elif kind == "response.completed":
                 if not has_text:

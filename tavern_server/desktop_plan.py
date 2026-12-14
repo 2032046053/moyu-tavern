@@ -113,6 +113,8 @@ def serve_bridge(access, models):
                 payload = {"message": str(exc)}
                 if exc.reauthorize:
                     payload["reauthorize"] = True
+                if exc.at_capacity:
+                    payload["at_capacity"] = True
                 yield f"event: error\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
             except (ValueError, KeyError, TypeError):
                 yield 'event: error\ndata: {"message":"ChatGPT 订阅请求或响应格式无效，请检查文本消息"}\n\n'

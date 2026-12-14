@@ -821,6 +821,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       required String status,
       Map<String, dynamic>? usageMap,
       String? errorMessage,
+      bool atCapacity = false,
     }) async {
       if (!_current(token)) return;
       _isLocalStreaming = false;
@@ -878,6 +879,23 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       final estimatedTokens = state.contextTokensUsed +
           (finalContent.length * 0.6).round().clamp(16, 4000);
 
+      ({String label, Future<void> Function() run})? retryAction;
+      if (syncError == null && status == 'error') {
+        final fallback =
+            atCapacity ? _subscriptions.state.suggestFallbackModel() : null;
+        if (fallback != null) {
+          retryAction = (
+            label: '切到 ${fallback.name} 重试',
+            run: () async {
+              _subscriptions.selectModel(fallback);
+              await regenerateLastAssistantMessage();
+            },
+          );
+        } else {
+          retryAction = _regenerateRetry;
+        }
+      }
+
       state = state.copyWith(
         lastBilling: receipt?.formatSummary() ?? state.lastBilling,
         lastBillingReceipt: receipt ?? state.lastBillingReceipt,
@@ -885,7 +903,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         isGenerating: false,
         clearActiveTask: true,
         streamError: syncError ?? errorMessage,
-        retry: syncError == null && status == 'error' ? _regenerateRetry : null,
+        retry: retryAction,
         clearStreamError: syncError == null && status != 'error',
         contextTokensUsed:
             (realTokens != null && realTokens > 0) ? realTokens : estimatedTokens,
@@ -931,10 +949,14 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       onError: (Object err) {
         if (completed || !_current(token)) return;
         completed = true;
+        final msg = err.toString();
+        final isCap = (err is LocalSubscriptionException && err.atCapacity) ||
+            isSubscriptionCapacityErrorText(msg);
         unawaited(
           finishStream(
             status: 'error',
-            errorMessage: err.toString(),
+            errorMessage: msg,
+            atCapacity: isCap,
           ),
         );
       },

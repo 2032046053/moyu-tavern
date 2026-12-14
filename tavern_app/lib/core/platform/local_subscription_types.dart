@@ -77,6 +77,31 @@ class LocalSubscriptionState {
   String get activeModelId => activeModel?.id ?? '';
   String get activeModelName => activeModel?.name ?? activeModel?.id ?? '';
 
+  /// 当当前订阅模型遭遇算力满载（at capacity）时，智能推荐一个同订阅内的低拥堵备用模型
+  LocalSubscriptionModel? suggestFallbackModel() {
+    if (!isActive || models.length < 2) return null;
+    final currentId = activeModelId;
+    final candidates = models.where((m) => m.id != currentId).toList();
+    if (candidates.isEmpty) return null;
+    // 优先挑选实测拥堵度较低的兄弟模型（terra / 6.1-sol / 6-sol / flash / mini / sonnet）
+    const preferredHints = <String>[
+      'terra',
+      '6.1-sol',
+      '6-sol',
+      'flash',
+      'mini',
+      'sonnet',
+    ];
+    for (final hint in preferredHints) {
+      for (final m in candidates) {
+        if (m.id.toLowerCase().contains(hint)) {
+          return m;
+        }
+      }
+    }
+    return candidates.first;
+  }
+
   LocalSubscriptionState copyWith({
     LocalSubscriptionKind? kind,
     LocalSubscriptionModel? activeModel,
@@ -122,9 +147,26 @@ class LocalStreamEvent {
   final bool done;
 }
 
+/// 识别上游订阅模型算力满载 / 服务器繁忙文案（与个人额度用完区分）
+bool isSubscriptionCapacityErrorText(String text) {
+  final lower = text.toLowerCase();
+  return lower.contains('at capacity') ||
+      lower.contains('server_overloaded') ||
+      lower.contains('server_is_overloaded') ||
+      lower.contains('overloaded') ||
+      lower.contains('算力满载') ||
+      lower.contains('resource_exhausted') ||
+      lower.contains('too busy') ||
+      lower.contains('temporarily unavailable') ||
+      lower.contains('http 503') ||
+      lower.contains('http 529');
+}
+
 class LocalSubscriptionException implements Exception {
-  const LocalSubscriptionException(this.message);
+  const LocalSubscriptionException(this.message, {this.atCapacity = false});
+
   final String message;
+  final bool atCapacity;
 
   @override
   String toString() => message;

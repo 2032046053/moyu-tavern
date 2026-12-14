@@ -440,7 +440,13 @@ class LocalSubscriptionManager {
           final st = (res['status'] ?? '').toString().toLowerCase();
           if (st == 'error') {
             final errMsg = (res['error'] ?? 'Gemini 订阅返回错误').toString();
-            throw LocalSubscriptionException(errMsg);
+            final cap = isSubscriptionCapacityErrorText(errMsg);
+            throw LocalSubscriptionException(
+              cap
+                  ? 'Gemini 所选模型当前算力满载，建议切换备用模型重试（$errMsg）'
+                  : errMsg,
+              atCapacity: cap,
+            );
           }
           final respText = res['response'];
           if (!yielded && respText is String && respText.isNotEmpty) {
@@ -470,10 +476,14 @@ class LocalSubscriptionManager {
       return;
     }
     if (exitCode != 0) {
+      final cap = isSubscriptionCapacityErrorText(errText);
       throw LocalSubscriptionException(
-        errText.isNotEmpty
-            ? 'Gemini 订阅异常中断（退出码 $exitCode）：$errText'
-            : 'Gemini 订阅异常中断（退出码 $exitCode），请检查登录状态与订阅额度',
+        cap
+            ? 'Gemini 所选模型当前算力满载或临时繁忙，建议切换备用模型重试（$errText）'
+            : (errText.isNotEmpty
+                ? 'Gemini 订阅异常中断（退出码 $exitCode）：$errText'
+                : 'Gemini 订阅异常中断（退出码 $exitCode），请检查登录状态与订阅额度'),
+        atCapacity: cap,
       );
     }
     if (!sawResultEvent && yielded) {
@@ -588,11 +598,13 @@ class LocalSubscriptionManager {
                 break;
               } else if (currentEvent == 'error') {
                 final message = payload['message']?.toString() ?? 'ChatGPT 订阅生成失败';
+                final cap = payload['at_capacity'] == true ||
+                    isSubscriptionCapacityErrorText(message);
                 if (payload['reauthorize'] == true) {
                   if (_bridgeTicket == ticket) _stopChatGptBridge();
                   throw LocalSubscriptionException('$message。$reconnect');
                 }
-                throw LocalSubscriptionException(message);
+                throw LocalSubscriptionException(message, atCapacity: cap);
               }
             }
           }

@@ -278,5 +278,42 @@ void main() {
       expect(activated, isFalse);
       expect(localSubscriptionManager.state.isActive, isFalse);
     });
+
+    test('订阅满载文案识别与智能备用低负载模型推荐', () {
+      expect(
+        isSubscriptionCapacityErrorText(
+          'Selected model is at capacity. Please try a different model.',
+        ),
+        isTrue,
+      );
+      expect(
+        isSubscriptionCapacityErrorText('ChatGPT 所选模型当前算力满载（HTTP 503）'),
+        isTrue,
+      );
+      expect(
+        isSubscriptionCapacityErrorText('Gemini RESOURCE_EXHAUSTED'),
+        isTrue,
+      );
+      expect(isSubscriptionCapacityErrorText('登录凭据已失效'), isFalse);
+
+      const luna = LocalSubscriptionModel(id: 'gpt-6-luna', name: 'GPT-6 Luna');
+      const sol62 = LocalSubscriptionModel(id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol');
+      const terra = LocalSubscriptionModel(id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra');
+
+      const state = LocalSubscriptionState(
+        kind: LocalSubscriptionKind.chatgpt,
+        activeModel: luna,
+        models: [sol62, luna, terra],
+      );
+      final fallback = state.suggestFallbackModel();
+      expect(fallback?.id, 'gpt-6.1-terra');
+
+      const singleState = LocalSubscriptionState(
+        kind: LocalSubscriptionKind.chatgpt,
+        activeModel: luna,
+        models: [luna],
+      );
+      expect(singleState.suggestFallbackModel(), isNull);
+    });
   });
 }

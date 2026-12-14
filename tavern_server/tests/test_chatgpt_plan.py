@@ -389,3 +389,50 @@ def test_launcher_migrates_legacy_users_before_lookup(monkeypatch, launcher):
     with legacy.connect() as conn:
         assert conn.execute(text("SELECT is_active, totp_enabled FROM users")).one() == (1, 0)
     legacy.dispose()
+
+
+@pytest.mark.asyncio
+async def test_capacity_transient_503_retries_once_and_recovers(monkeypatch):
+    monkeypatch.setattr(plan, "_CAPACITY_RETRY_DELAY", 0.0)
+    session = credentials()
+    calls = 0
+
+    def handle(req):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                503,
+                json={"error": {"code": "server_is_overloaded", "message": "Selected model is at capacity."}},
+            )
+        return success()
+
+    mock_stream(monkeypatch, handle)
+    parts = await collect(session)
+    assert parts == ["ok"]
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_capacity_sse_failure_marks_at_capacity_without_reauth(monkeypatch):
+    monkeypatch.setattr(plan, "_CAPACITY_RETRY_DELAY", 0.0)
+    session = credentials()
+
+    def handle(req):
+        event = {
+            "type": "response.failed",
+            "response": {
+                "error": {
+                    "code": "server_is_overloaded",
+                    "message": "Selected model is at capacity. Please try a different model.",
+                }
+            },
+        }
+        return httpx.Response(200, text="data: " + json.dumps(event) + "\n\n")
+
+    mock_stream(monkeypatch, handle)
+    with pytest.raises(plan.PlanError, match="算力满载") as exc_info:
+        await collect(session)
+    assert exc_info.value.at_capacity is True
+    assert exc_info.value.reauthorize is False
+

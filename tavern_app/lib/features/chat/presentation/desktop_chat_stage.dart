@@ -1009,15 +1009,19 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                           ),
                                         ),
                                         TextButton(
+                                          key: const Key('chat_stream_retry_btn'),
                                           style: TextButton.styleFrom(
                                             visualDensity:
                                                 VisualDensity.compact,
                                           ),
                                           onPressed: session.isGenerating
                                               ? null
-                                              : controller
-                                                  .regenerateLastAssistantMessage,
-                                          child: const Text('重新生成'),
+                                              : (session.retry?.run ??
+                                                  controller
+                                                      .regenerateLastAssistantMessage),
+                                          child: Text(
+                                            session.retry?.label ?? '重新生成',
+                                          ),
                                         ),
                                         IconButton(
                                           tooltip: '关闭提示',

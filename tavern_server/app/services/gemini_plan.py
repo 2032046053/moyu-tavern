@@ -27,6 +27,23 @@ from .native_llm import merge_token_usage, token_count
 _STREAM_LINE_LIMIT = 4 * 1024 * 1024  # 4 MiB，防止长剧情 JSON 行触发 64 KiB LimitOverrunError
 _STREAM_TIMEOUT = 300.0
 _EXIT_TIMEOUT = 5.0
+_CAPACITY_HINTS = (
+    "at capacity",
+    "overloaded",
+    "resource_exhausted",
+    "too busy",
+    "temporarily unavailable",
+    "503",
+    "529",
+)
+
+
+def _format_gemini_error(raw: str) -> str:
+    clean = (raw or "").strip()
+    lower = clean.lower()
+    if any(hint in lower for hint in _CAPACITY_HINTS):
+        return f"Gemini 所选模型当前算力满载或临时繁忙，请切换其他备用模型重试（{clean[:260]}）"
+    return clean or "Gemini 返回错误"
 
 
 @dataclass(frozen=True)
@@ -354,7 +371,7 @@ async def stream(
             except json.JSONDecodeError:
                 continue
             if event.get("event") == "error":
-                raise RuntimeError(str(event.get("error") or "Gemini 返回错误"))
+                raise RuntimeError(_format_gemini_error(str(event.get("error") or "Gemini 返回错误")))
             if event.get("event") == "step_update" and isinstance(event.get("step_update"), dict):
                 step = event["step_update"]
                 delta = step.get("text_delta")
@@ -371,7 +388,7 @@ async def stream(
                     _merge_usage(final_usage, u)
                 if str(result.get("status")).upper() != "SUCCESS" or result.get("error"):
                     err_msg = result.get("error") or "Gemini 回复中断，未收到成功终态"
-                    raise RuntimeError(str(err_msg))
+                    raise RuntimeError(_format_gemini_error(str(err_msg)))
                 succeeded = True
                 if not yielded and isinstance(result.get("response"), str) and result["response"]:
                     yielded = True
@@ -384,6 +401,8 @@ async def stream(
         code = exit_task.result()
         if code != 0:
             err = stderr_task.result().decode("utf-8", errors="replace").strip()
+            if err and any(hint in err.lower() for hint in _CAPACITY_HINTS):
+                raise RuntimeError(_format_gemini_error(err))
             raise RuntimeError(f"agy 退出码 {code}：{err or '请检查登录与额度'}")
         writer.result()
     except asyncio.TimeoutError as exc:
