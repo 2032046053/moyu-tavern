@@ -52,8 +52,12 @@ class DesktopChatStage extends ConsumerStatefulWidget {
 }
 
 class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
+  /// 旅伴速切条是否已由用户主动展开常驻（默认平时隐藏，点开后跨切换角色保持常驻直到再次点击收起）
+  static bool _recentCompanionsStripPinned = false;
+
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   bool _showPortraitWing = true;
+  bool _showRecentCompanionsStrip = _recentCompanionsStripPinned;
   bool? _manualInspectorOpen; // null 表示超宽屏自动展开、标准宽屏默认折叠，手动点击后按用户偏好锁定
   bool _cinemaFocusMode = false; // 桌面端独占「影院巨幕聚焦模式」（右栏收起 + 左翼立绘扩宽至 37% 黄金大展台）
   bool _purePortraitShowcase = false; // 桌面端独占「纯享立绘写真模式」（隐去对话与侧栏，全屏大赏横版/竖版动态立绘）
@@ -787,6 +791,21 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 .togglePinCharacter(
                                                     activeChar.id)
                                             : null,
+                                        showRecentCompanionsStrip:
+                                            _showRecentCompanionsStrip,
+                                        onToggleRecentCompanionsStrip:
+                                            allCharacters.length > 1
+                                                ? () {
+                                                    HapticFeedback
+                                                        .selectionClick();
+                                                    setState(() {
+                                                      _showRecentCompanionsStrip =
+                                                          !_showRecentCompanionsStrip;
+                                                      _recentCompanionsStripPinned =
+                                                          _showRecentCompanionsStrip;
+                                                    });
+                                                  }
+                                                : null,
                                         onBackHome: () {
                                           if (context.canPop()) {
                                             context.pop();
@@ -902,18 +921,39 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         },
                                       ),
 
-                              // 桌面端「最近活跃旅伴」速切胶囊条（不退回大厅即可在多位旅伴间丝滑跳切）
+                              // 桌面端「最近活跃旅伴」速切胶囊条（默认平时隐藏，点击顶栏旅伴速切键后常驻展开）
                               if (allCharacters.length > 1)
-                                _DesktopRecentCompanionsStrip(
-                                  activeCharacterId: activeChar.id,
-                                  allCharacters: allCharacters,
-                                  recentIds: desktopPrefs.recentCharacterIds,
-                                  pinnedIds: desktopPrefs.pinnedCharacterIds,
-                                  onSelectCharacter: (id) {
-                                    if (id == activeChar.id) return;
-                                    desktopPrefsCtrl.recordRecentCharacter(id);
-                                    context.go('/chat/$id');
-                                  },
+                                AnimatedSize(
+                                  duration: desktopResizingNotifier.value
+                                      ? Duration.zero
+                                      : const Duration(milliseconds: 180),
+                                  curve: Curves.easeOutCubic,
+                                  alignment: Alignment.topCenter,
+                                  child: _showRecentCompanionsStrip
+                                      ? _DesktopRecentCompanionsStrip(
+                                          activeCharacterId: activeChar.id,
+                                          allCharacters: allCharacters,
+                                          recentIds:
+                                              desktopPrefs.recentCharacterIds,
+                                          pinnedIds:
+                                              desktopPrefs.pinnedCharacterIds,
+                                          onSelectCharacter: (id) {
+                                            if (id == activeChar.id) return;
+                                            desktopPrefsCtrl
+                                                .recordRecentCharacter(id);
+                                            context.go('/chat/$id');
+                                          },
+                                          onCollapse: () {
+                                            HapticFeedback.selectionClick();
+                                            setState(() {
+                                              _showRecentCompanionsStrip =
+                                                  false;
+                                              _recentCompanionsStripPinned =
+                                                  false;
+                                            });
+                                          },
+                                        )
+                                      : const SizedBox.shrink(),
                                 ),
 
                               // 阶段 C：剧情全文搜索栏（Ctrl+F 唤起，实时高亮与楼层跳转）

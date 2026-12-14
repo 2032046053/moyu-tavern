@@ -503,7 +503,6 @@ class _DesktopNavRail extends StatelessWidget {
                     glyph: TavernVectorGlyph.hall,
                     iconKey: const Key('desktop_rail_icon_hall'),
                     label: '酒馆大厅',
-                    badge: isWindowsDesktopApp ? 'Alt+1' : 'HALL',
                     selected: activeTabIndex == 0,
                     collapsed: collapsed,
                     onTap: () => onSelectTab(0),
@@ -513,7 +512,6 @@ class _DesktopNavRail extends StatelessWidget {
                     glyph: TavernVectorGlyph.worldbook,
                     iconKey: const Key('desktop_rail_icon_worldbook'),
                     label: '世界书库',
-                    badge: isWindowsDesktopApp ? 'Alt+2' : null,
                     selected: activeTabIndex == 1,
                     collapsed: collapsed,
                     onTap: () => onSelectTab(1),
@@ -570,7 +568,7 @@ class _DesktopNavRail extends StatelessWidget {
                     label: '模型与语音',
                     badge: (user?.enabledSavedLlmModels.isNotEmpty ?? false)
                         ? '${user!.enabledSavedLlmModels.length}启'
-                        : (isWindowsDesktopApp ? 'Ctrl+M' : 'API'),
+                        : null,
                     selected: false,
                     collapsed: collapsed,
                     onTap: () => context.push('/model-hub'),
@@ -595,7 +593,6 @@ class _DesktopNavRail extends StatelessWidget {
                     glyph: TavernVectorGlyph.settings,
                     iconKey: const Key('desktop_rail_icon_settings'),
                     label: '外观与设置',
-                    badge: isWindowsDesktopApp ? 'Ctrl+,' : null,
                     selected: false,
                     collapsed: collapsed,
                     onTap: () => context.push('/settings'),

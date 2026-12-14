@@ -416,6 +416,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           PopupMenuButton<String>(
                             tooltip: '剧情工具箱',
                             padding: EdgeInsets.zero,
+                            offset: const Offset(0, 38),
+                            color: Color.alphaBlend(
+                              activeChar.accentColor.withOpacityCompat(
+                                tokens.isDark ? 0.12 : 0.05,
+                              ),
+                              tokens.surfaceElevated,
+                            ).withOpacityCompat(tokens.isDark ? 0.94 : 0.97),
+                            surfaceTintColor: Colors.transparent,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                              side: BorderSide(
+                                color: activeChar.accentColor.withOpacityCompat(
+                                  tokens.isDark ? 0.40 : 0.28,
+                                ),
+                              ),
+                            ),
                             icon: Icon(
                               Icons.auto_awesome_mosaic_rounded,
                               size: 18,

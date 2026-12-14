@@ -59,7 +59,7 @@ class NewPlayerGuideScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            '3 分钟带你玩转角色扮演、PNG/JSON 角色卡导入、多世界书挂载、提示词预设与专属动态背景装扮。点击卡片内按钮可直达对应功能。',
+            '3 分钟带你玩转角色扮演、V2/V3 角色卡导入导出、多开场白世界线、世界书命中透视、Galgame 剧情存档、情感配音、整号备份迁移与 Windows 旗舰桌面交互。点击卡片内按钮可直达对应功能。',
             style: TextStyle(
               fontSize: 12.8,
               height: 1.55,
@@ -85,10 +85,11 @@ class NewPlayerGuideScreen extends ConsumerWidget {
         const SizedBox(height: 10),
         const _GuideBullet(
           badge: '2',
-          title: '选择大模型通道（二选一）',
+          title: '选择大模型与语音通道（支持多模型混存）',
           body:
-              '• 官方自带模型（最省心）：前往「我的钱包」核销兑换券或查看余额，选好官方模型即可开聊。\n'
-              '• 自填第三方 API：前往「外观与全局设置」填好 Base URL 与 API Key，点「查询可用模型」勾选保存即可。',
+              '• 官方自带模型（最省心）：前往「我的钱包」核销兑换券或查看余额，选好官方模型即可开聊（后台自带主备容灾切换）。\n'
+              '• 自填第三方 API：前往「模型与语音接口」填好 Base URL（标准中转通常以 /v1 结尾）与 API Key，支持单 Key 多选保存多模型、多 Key 混存及一键切回站长兜底模型。\n'
+              '• Windows 桌面端专属：支持本机 ChatGPT / Gemini 官方订阅通道直连，高峰遇上游满载支持自动轻退避重试或错误条一键切换备用模型。',
         ),
         const SizedBox(height: 10),
         const _GuideBullet(
@@ -113,8 +114,13 @@ class NewPlayerGuideScreen extends ConsumerWidget {
               onTap: () => context.push('/wallet'),
             ),
             _QuickActionChip(
+              icon: Icons.hub_outlined,
+              label: '模型与语音接口',
+              onTap: () => context.push('/model-hub'),
+            ),
+            _QuickActionChip(
               icon: Icons.settings_outlined,
-              label: '配置自填 API',
+              label: '外观与全局设置',
               onTap: () => context.push('/settings'),
             ),
           ],
@@ -129,27 +135,29 @@ class NewPlayerGuideScreen extends ConsumerWidget {
       blur: prefs.glassBlur,
       children: const [
         _GuidePoint(
-          title: '沉浸小说 / 气泡聊天一键切换',
-          body: '点击聊天室顶部右上角图标，可在全宽沉浸小说排版与头像气泡聊天之间随时切换。',
-        ),
-        _GuidePoint(
-          title: '重说、分支切换与自由编辑',
-          body: '不满意当前回复？可直接重新生成、左右切换多个回答分支，或手动编辑/删除任意消息。',
-        ),
-        _GuidePoint(
-          title: '折叠块自动美化',
+          title: '深度 RP 工具箱（搜索 / 金句书签 / Galgame 存档 / 导电子书）',
           body:
-              '<think> 思考过程、<状态栏>、<小剧场>、<记忆> 等内容会自动收起为精致折叠卡片，点击即可展开。',
+              '点击聊天室顶栏工具箱图标即可使用：剧情全文搜索、按角色持久化的金句书签收藏夹、Galgame 云端多世界线剧情存档（支持任意楼层分叉，读档前自动保存防丢备份），以及一键导出双主题精装 HTML 轻小说 / Markdown / TXT。',
         ),
         _GuidePoint(
-          title: '电脑快捷键 & 断网续写',
+          title: '世界书实时命中透视 &「✨ 灵感」卡文助手',
           body:
-              '电脑网页端按 Enter 直接发送，Shift + Enter 换行（兼容中文选词）；AI 回复在云端后台生成，锁屏或切后台回来依然完整续写。',
+              '每条 AI 回复下方若触发了设定，会展示轻量「命中 N 条设定」徽章，点开可透视本轮动态唤醒的关键词与 Token 占用；卡文时点击输入框旁「✨ 灵感」即可生成温柔互动 / 推进剧情 / 整活反差 3 种风格回复建议。',
         ),
         _GuidePoint(
-          title: '右上角 🎛️ 会话控制抽屉',
+          title: '角色情感语音演绎（TTS）与三区独立字体排版',
           body:
-              '不退出聊天即可切换模型、调整上下文预算（32K~1M）、切换预设、绑定多本世界书或微调字号与背景遮罩。',
+              '点击 AI 回复旁「念台词」即可按 12 类剧情情感朗读台词（内置免费微软神经语音，也支持 Gemini / OpenAI / Fish Audio）；在「外观与设置」可选 10 款字体并分别定制正文、对话与内心旁白的字号、粗细与配色。',
+        ),
+        _GuidePoint(
+          title: '沉浸小说 / 气泡切换 · 旅伴速切条 · 折叠块美化',
+          body:
+              '顶栏可一键切换沉浸小说/现代气泡模式；点顶栏人群图标可按需常驻「最近活跃旅伴速切条」（平时默认隐藏）；<think>、<状态栏>、<小剧场>、<记忆> 会自动渲染为精致折叠卡片。',
+        ),
+        _GuidePoint(
+          title: '右上角 🎛️ 会话控制台 & 云端断网续写',
+          body:
+              '不退出聊天即可切换模型、调整上下文预算（32K~1M）、切换预设、挂载多本世界书或微调背景遮罩；AI 回复在云端后台生成，切后台或断网重连后依然完整续写。',
         ),
       ],
     );
@@ -161,9 +169,14 @@ class NewPlayerGuideScreen extends ConsumerWidget {
       blur: prefs.glassBlur,
       children: [
         const _GuidePoint(
-          title: 'PNG 角色卡原图直导（V1 / V2 / V3）',
+          title: 'PNG / JSON 角色卡双向导入与 V2 PNG 反向导出',
           body:
-              '支持直接选择 SillyTavern 的 .png 角色卡原图，自动提取人设、开场白、标签与内嵌世界书，并将原图自动保存为背景立绘！',
+              '支持直接导入 SillyTavern V1 / V2 / V3 的 .png 角色卡原图或 JSON（自动提取人设、开场白、多开场白与内嵌世界书）；在角色卡片菜单、右键或聊天工具箱中还可随时反向导出带完整 chara 数据的标准 V2 PNG 角色卡。',
+        ),
+        const _GuidePoint(
+          title: '角色卡多开场白（平行世界开局切换）',
+          body:
+              '支持在角色工坊自由添加多条「平行世界备用开场白」（兼容 alternate_greetings）；进入聊天室后在首楼直接点击 ◀ 1/N ▶ 即可切换不同时间线或场景开局。',
         ),
         Container(
           margin: const EdgeInsets.only(bottom: 10),
@@ -229,19 +242,19 @@ class NewPlayerGuideScreen extends ConsumerWidget {
       blur: prefs.glassBlur,
       children: [
         const _GuidePoint(
-          title: '3 套官方开箱预设 + ST 预设导入导出',
+          title: '3 套官方开箱预设 + 正则实时调试沙盒',
           body:
-              '内置「墨屿通用」「细腻文学」「深度扮演 CoT」3 套预设，支持拖拽排序、深度注入（Depth 0~20）与 SillyTavern 大文件无卡顿导入。',
+              '内置「墨屿通用」「细腻文学」「深度扮演 CoT」3 套预设，支持拖拽排序、深度注入（Depth 0~20）与 ST 预设导入导出；每条正则脚本均带「调试沙盒」，可双栏实时预览替换结果、命中次数与语法提示。',
         ),
         _GuidePoint(
-          title: '${TavernThemePreset.values.length} 套二次元主题装扮与 2K 动态剧场',
+          title: '${TavernThemePreset.values.length} 套二次元主题装扮与 2K 双比例动态剧场',
           body:
-              '在「个性装扮」中可随心切换含动态 MP4 / WebP 立绘、2K 宽屏剧场背景与 8 系氛围粒子在内的 ${TavernThemePreset.values.length} 套精选主题，同步联动配色与挂件框。',
+              '在「个性装扮」中可随心切换含动态 MP4 / WebP 立绘、2K 宽屏剧场背景与 8 系氛围粒子在内的 ${TavernThemePreset.values.length} 套精选主题，桌面端自动联动「9:16 竖版立绘 + 16:9 横版大背景」。',
         ),
         const _GuidePoint(
-          title: '自定义专属背景与动态立绘',
+          title: '自定义专属背景、动态立绘与整号备份迁移',
           body:
-              '支持本地上传动态 WebP / GIF / MP4、真 Live2D (.moc3) 或高清静图，可分别定制「首页背景」「全部聊天室」或「仅当前角色」背景，并实时调节遮罩浓度。',
+              '支持本地上传动态 WebP / GIF / MP4、真 Live2D (.moc3) 或高清静图；在「外观与全局设置」可一键导出整号个人资产备份包（自建角色、世界书、预设、身份与金句书签，自动脱敏不含密码/密钥），支持跨号幂等恢复。',
         ),
         const SizedBox(height: 4),
         Wrap(
@@ -306,9 +319,37 @@ class NewPlayerGuideScreen extends ConsumerWidget {
           a: '用 Safari 打开本网站，点底部「分享」→「添加到主屏幕」→「添加」，桌面就会生成带墨屿酒馆图标的独立全屏应用，永不掉签且自动更新。',
         ),
         const _FaqItem(
+          q: '自填中转 API 回复时报错 404 Not Found？',
+          a: '绝大多数 OpenAI 兼容中转站的接口地址末尾需要带上 /v1（例如 https://你的中转域名/v1）。前往「模型与语音接口」补齐 /v1 后重新查询保存即可。',
+        ),
+        const _FaqItem(
+          q: 'Windows 桌面端开启「关闭缩入托盘」后怎么恢复或彻底退出？',
+          a: '点击系统右下角托盘图标、再按一次老板键，或直接重新双击桌面快捷方式（单实例防多开会自动唤起原窗）均可恢复窗口；在托盘图标上右键即可选择「彻底退出墨屿酒馆」。',
+        ),
+        const _FaqItem(
           q: '如何恢复默认的角色立绘背景？',
           a: '打开「自定义背景」弹窗，点击「恢复默认」或右上角「全部恢复默认」即可一键还原。',
         ),
+      ],
+    );
+
+    final section6 = _GuideSectionCard(
+      icon: Icons.keyboard_rounded,
+      iconColor: const Color(0xFF38BDF8),
+      title: '六、桌面端快捷键、托盘与高阶操作速查',
+      blur: prefs.glassBlur,
+      children: const [
+        _ShortcutRow(keys: 'Ctrl + K', desc: '唤起全局星穹命令面板（搜索角色、世界书与快捷指令）'),
+        _ShortcutRow(keys: 'Alt + 1 / 2 / 3', desc: '快速切换「酒馆大厅 / 世界书库 / 个性装扮」'),
+        _ShortcutRow(keys: 'Ctrl + M', desc: '快捷打开「模型与语音接口」工作台'),
+        _ShortcutRow(keys: 'Ctrl + ,', desc: '快捷打开「外观与全局设置」'),
+        _ShortcutRow(keys: 'Ctrl + F', desc: '在聊天室内唤起剧情全文搜索（Esc 立即收起）'),
+        _ShortcutRow(keys: 'F11 / Esc', desc: '进入或退出无边框全屏剧场模式'),
+        _ShortcutRow(keys: 'Alt + F / H / P', desc: '聊天室内快速切换巨幕聚焦 / 纯享立绘 / 风格工坊'),
+        _ShortcutRow(keys: 'Alt + ~（可改）', desc: '全局「老板键」：任意界面秒隐入系统托盘并立即静音配音，再按即刻恢复（在外观设置中开启与换键）'),
+        _ShortcutRow(keys: 'Enter / Shift+Enter', desc: '发送消息 / 换行（兼容中文输入法选词）'),
+        _ShortcutRow(keys: '托盘与静默自启', desc: '外观设置支持开启「关闭最小化到托盘」与「开机静默进托盘自启」，窗口位置尺寸自动记忆且支持单实例防多开'),
+        _ShortcutRow(keys: '拖拽导入 & 右键', desc: '直接将 PNG/JSON 角色卡、世界书、预设或立绘壁纸拖进窗口即可一键导入；大厅角色卡与聊天气泡均支持原生右键菜单'),
       ],
     );
 
@@ -348,6 +389,8 @@ class NewPlayerGuideScreen extends ConsumerWidget {
                         section2,
                         const SizedBox(height: 16),
                         section5,
+                        const SizedBox(height: 16),
+                        section6,
                       ],
                     ),
                   ),
@@ -395,6 +438,8 @@ class NewPlayerGuideScreen extends ConsumerWidget {
             section4,
             const SizedBox(height: 14),
             section5,
+            const SizedBox(height: 14),
+            section6,
           ],
         ),
       ),
@@ -642,6 +687,62 @@ class _FaqItem extends StatelessWidget {
                 fontSize: 12.2,
                 height: 1.55,
                 color: tokens.secondaryText,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ShortcutRow extends StatelessWidget {
+  const _ShortcutRow({
+    required this.keys,
+    required this.desc,
+  });
+
+  final String keys;
+  final String desc;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: tokens.accent.withOpacityCompat(tokens.isDark ? 0.16 : 0.10),
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(
+                color: tokens.accent.withOpacityCompat(0.32),
+                width: 0.75,
+              ),
+            ),
+            child: Text(
+              keys,
+              style: TextStyle(
+                fontSize: 11.4,
+                fontWeight: FontWeight.w700,
+                color: tokens.accent,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                desc,
+                style: TextStyle(
+                  fontSize: 12.2,
+                  height: 1.45,
+                  color: tokens.secondaryText,
+                ),
               ),
             ),
           ),

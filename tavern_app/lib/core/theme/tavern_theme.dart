@@ -1871,9 +1871,46 @@ ThemeData buildTavernTheme(
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: tokens.surfaceElevated,
+      surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: tokens.glassBorder.withOpacityCompat(tokens.isDark ? 0.85 : 0.75),
+        ),
       ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: Color.alphaBlend(
+        tokens.accent.withOpacityCompat(tokens.isDark ? 0.08 : 0.04),
+        tokens.surfaceElevated,
+      ).withOpacityCompat(tokens.isDark ? 0.94 : 0.97),
+      surfaceTintColor: Colors.transparent,
+      elevation: 14,
+      shadowColor: Colors.black.withOpacityCompat(tokens.isDark ? 0.50 : 0.14),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: tokens.glassBorder.withOpacityCompat(tokens.isDark ? 0.92 : 0.85),
+          width: 1.0,
+        ),
+      ),
+      textStyle: TextStyle(
+        fontFamily: primaryFamily,
+        fontFamilyFallback: applyCustomTextTheme ? fallbackFamilies : null,
+        fontSize: 13.5,
+        fontWeight: FontWeight.w500,
+        color: tokens.primaryText,
+      ),
+      labelTextStyle: WidgetStatePropertyAll(
+        TextStyle(
+          fontFamily: primaryFamily,
+          fontFamilyFallback: applyCustomTextTheme ? fallbackFamilies : null,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w500,
+          color: tokens.primaryText,
+        ),
+      ),
+      iconColor: tokens.accent,
     ),
     pageTransitionsTheme: const PageTransitionsTheme(
       builders: {

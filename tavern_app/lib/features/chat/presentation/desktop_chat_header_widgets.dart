@@ -12,6 +12,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     required this.crystalBackdropMode,
     this.isPinned = false,
     this.onTogglePin,
+    this.showRecentCompanionsStrip = false,
+    this.onToggleRecentCompanionsStrip,
     required this.onBackHome,
     required this.onTogglePortraitWing,
     required this.onToggleCrystalMode,
@@ -38,6 +40,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final bool crystalBackdropMode;
   final bool isPinned;
   final VoidCallback? onTogglePin;
+  final bool showRecentCompanionsStrip;
+  final VoidCallback? onToggleRecentCompanionsStrip;
   final VoidCallback onBackHome;
   final VoidCallback onTogglePortraitWing;
   final VoidCallback onToggleCrystalMode;
@@ -161,6 +165,49 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                           size: 16,
                           color: isPinned
                               ? const Color(0xFFF59E0B)
+                              : tokens.secondaryText,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              if (onToggleRecentCompanionsStrip != null) ...[
+                const SizedBox(width: 6),
+                Tooltip(
+                  message: showRecentCompanionsStrip
+                      ? '隐藏最近活跃旅伴速切条'
+                      : '展开最近活跃旅伴速切条（常驻）',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      key: const Key('desktop_recent_companions_toggle_btn'),
+                      onTap: onToggleRecentCompanionsStrip,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        width: 30,
+                        height: 30,
+                        decoration: BoxDecoration(
+                          color: showRecentCompanionsStrip
+                              ? character.accentColor.withOpacityCompat(
+                                  tokens.isDark ? 0.22 : 0.14,
+                                )
+                              : tokens.surfaceGlass.withOpacityCompat(0.55),
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: showRecentCompanionsStrip
+                                ? character.accentColor.withOpacityCompat(0.62)
+                                : tokens.glassBorder,
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          showRecentCompanionsStrip
+                              ? Icons.groups_rounded
+                              : Icons.groups_outlined,
+                          size: 16.5,
+                          color: showRecentCompanionsStrip
+                              ? character.accentColor
                               : tokens.secondaryText,
                         ),
                       ),
@@ -328,8 +375,24 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                 key: const Key('desktop_rp_tools_menu_btn'),
                 tooltip: '深度 RP 工具箱（搜索 / 金句书签 / 剧情存档 / 导出电子书）',
                 padding: EdgeInsets.zero,
+                offset: const Offset(0, 38),
+                color: Color.alphaBlend(
+                  character.accentColor
+                      .withOpacityCompat(tokens.isDark ? 0.12 : 0.05),
+                  tokens.surfaceElevated,
+                ).withOpacityCompat(tokens.isDark ? 0.93 : 0.97),
+                surfaceTintColor: Colors.transparent,
+                elevation: 16,
+                shadowColor:
+                    Colors.black.withOpacityCompat(tokens.isDark ? 0.55 : 0.15),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(
+                    color: character.accentColor.withOpacityCompat(
+                      tokens.isDark ? 0.42 : 0.30,
+                    ),
+                    width: 1.0,
+                  ),
                 ),
                 onSelected: (v) {
                   switch (v) {
@@ -350,59 +413,114 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                       break;
                   }
                 },
-                itemBuilder: (_) => [
-                  const PopupMenuItem<String>(
-                    value: 'search',
-                    child: Row(
-                      children: [
-                        Icon(Icons.search_rounded, size: 17),
-                        SizedBox(width: 8),
-                        Text('搜剧情关键词 (Ctrl+F)'),
-                      ],
+                itemBuilder: (_) {
+                  PopupMenuItem<String> buildToolItem({
+                    required String value,
+                    required IconData icon,
+                    required String label,
+                    String? badge,
+                    Color? tint,
+                  }) {
+                    final tone = tint ?? character.accentColor;
+                    return PopupMenuItem<String>(
+                      value: value,
+                      height: 42,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 26,
+                            height: 26,
+                            decoration: BoxDecoration(
+                              color: tone.withOpacityCompat(
+                                tokens.isDark ? 0.18 : 0.12,
+                              ),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: tone.withOpacityCompat(0.32),
+                                width: 0.75,
+                              ),
+                            ),
+                            alignment: Alignment.center,
+                            child: Icon(icon, size: 15, color: tone),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: 13.2,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                          ),
+                          if (badge != null && badge.isNotEmpty) ...[
+                            const SizedBox(width: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tone.withOpacityCompat(
+                                  tokens.isDark ? 0.16 : 0.10,
+                                ),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                badge,
+                                style: TextStyle(
+                                  fontSize: 10.8,
+                                  fontWeight: FontWeight.w700,
+                                  color: tone,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  }
+
+                  return <PopupMenuEntry<String>>[
+                    buildToolItem(
+                      value: 'search',
+                      icon: Icons.search_rounded,
+                      label: '搜剧情关键词',
                     ),
-                  ),
-                  PopupMenuItem<String>(
-                    value: 'bookmarks',
-                    child: Row(
-                      children: [
-                        const Icon(Icons.bookmarks_rounded, size: 17),
-                        const SizedBox(width: 8),
-                        Text('金句书签集 ($bookmarkCount)'),
-                      ],
+                    buildToolItem(
+                      value: 'bookmarks',
+                      icon: Icons.bookmarks_rounded,
+                      label: '金句书签集',
+                      badge: '$bookmarkCount',
+                      tint: const Color(0xFFF59E0B),
                     ),
-                  ),
-                  const PopupMenuItem<String>(
-                    value: 'checkpoints',
-                    child: Row(
-                      children: [
-                        Icon(Icons.flag_rounded, size: 17),
-                        SizedBox(width: 8),
-                        Text('Galgame 剧情存档 / 多世界线'),
-                      ],
+                    buildToolItem(
+                      value: 'checkpoints',
+                      icon: Icons.flag_rounded,
+                      label: 'Galgame 剧情存档 / 多世界线',
+                      tint: tokens.secondaryAccent,
                     ),
-                  ),
-                  const PopupMenuDivider(height: 6),
-                  const PopupMenuItem<String>(
-                    value: 'export_novel',
-                    child: Row(
-                      children: [
-                        Icon(Icons.auto_stories_rounded, size: 17),
-                        SizedBox(width: 8),
-                        Text('导出轻小说电子书 (HTML/MD/TXT)'),
-                      ],
+                    PopupMenuDivider(
+                      height: 10,
+                      thickness: 0.7,
+                      color: tokens.glassBorder.withOpacityCompat(0.55),
                     ),
-                  ),
-                  const PopupMenuItem<String>(
-                    value: 'export_png',
-                    child: Row(
-                      children: [
-                        Icon(Icons.download_for_offline_outlined, size: 17),
-                        SizedBox(width: 8),
-                        Text('导出标准 PNG 角色卡'),
-                      ],
+                    buildToolItem(
+                      value: 'export_novel',
+                      icon: Icons.auto_stories_rounded,
+                      label: '导出轻小说电子书',
+                      badge: 'HTML/MD',
                     ),
-                  ),
-                ],
+                    buildToolItem(
+                      value: 'export_png',
+                      icon: Icons.download_for_offline_outlined,
+                      label: '导出标准 PNG 角色卡',
+                      badge: 'V2',
+                    ),
+                  ];
+                },
                 child: Container(
                   width: 30,
                   height: 30,
@@ -714,6 +832,7 @@ class _DesktopRecentCompanionsStrip extends StatelessWidget {
     required this.recentIds,
     required this.pinnedIds,
     required this.onSelectCharacter,
+    this.onCollapse,
   });
 
   final String activeCharacterId;
@@ -721,6 +840,7 @@ class _DesktopRecentCompanionsStrip extends StatelessWidget {
   final List<String> recentIds;
   final List<String> pinnedIds;
   final ValueChanged<String> onSelectCharacter;
+  final VoidCallback? onCollapse;
 
   List<CharacterCardModel> _orderedCompanions() {
     final byId = {for (final c in allCharacters) c.id: c};
@@ -762,73 +882,98 @@ class _DesktopRecentCompanionsStrip extends StatelessWidget {
       height: 36,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       alignment: Alignment.centerLeft,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: items.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 6),
-        itemBuilder: (context, index) {
-          final c = items[index];
-          final active = c.id == activeCharacterId;
-          return Center(
-            child: InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: () => onSelectCharacter(c.id),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                padding: const EdgeInsets.fromLTRB(4, 3, 10, 3),
-                decoration: BoxDecoration(
-                  color: active
-                      ? c.accentColor.withOpacityCompat(0.22)
-                      : tokens.surfaceElevated.withOpacityCompat(0.55),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: active
-                        ? c.accentColor.withOpacityCompat(0.75)
-                        : tokens.glassBorder.withOpacityCompat(0.7),
-                    width: active ? 1.15 : 0.8,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ClipOval(
-                      child: SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: TavernPortraitImage(
-                          source: c.avatarMediaSource ??
-                              TavernPortraitImage.seraphinaPortrait,
-                          portraitType: PortraitMediaType.image,
-                          enableVideo: false,
-                          enableLive2d: false,
-                          maxDecodeWidth: 96,
-                          fallbackColors: c.themeColors,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 88),
-                      child: Text(
-                        c.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight:
-                              active ? FontWeight.w700 : FontWeight.w500,
+      child: Row(
+        children: [
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: items.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 6),
+              itemBuilder: (context, index) {
+                final c = items[index];
+                final active = c.id == activeCharacterId;
+                return Center(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () => onSelectCharacter(c.id),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.fromLTRB(4, 3, 10, 3),
+                      decoration: BoxDecoration(
+                        color: active
+                            ? c.accentColor.withOpacityCompat(0.22)
+                            : tokens.surfaceElevated.withOpacityCompat(0.55),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
                           color: active
-                              ? tokens.primaryText
-                              : tokens.secondaryText,
+                              ? c.accentColor.withOpacityCompat(0.75)
+                              : tokens.glassBorder.withOpacityCompat(0.7),
+                          width: active ? 1.15 : 0.8,
                         ),
                       ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ClipOval(
+                            child: SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: TavernPortraitImage(
+                                source: c.avatarMediaSource ??
+                                    TavernPortraitImage.seraphinaPortrait,
+                                portraitType: PortraitMediaType.image,
+                                enableVideo: false,
+                                enableLive2d: false,
+                                maxDecodeWidth: 96,
+                                fallbackColors: c.themeColors,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 88),
+                            child: Text(
+                              c.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight:
+                                    active ? FontWeight.w700 : FontWeight.w500,
+                                color: active
+                                    ? tokens.primaryText
+                                    : tokens.secondaryText,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ],
+                  ),
+                );
+              },
+            ),
+          ),
+          if (onCollapse != null) ...[
+            const SizedBox(width: 4),
+            Tooltip(
+              message: '收起旅伴速切条',
+              child: InkWell(
+                key: const Key('desktop_recent_companions_collapse_btn'),
+                borderRadius: BorderRadius.circular(999),
+                onTap: onCollapse,
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.keyboard_arrow_up_rounded,
+                    size: 18,
+                    color: tokens.secondaryText,
+                  ),
                 ),
               ),
             ),
-          );
-        },
+          ],
+        ],
       ),
     );
   }

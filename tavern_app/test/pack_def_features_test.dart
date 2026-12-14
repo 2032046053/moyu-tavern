@@ -3,9 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:tavern_app/core/theme/tavern_theme.dart';
+import 'package:tavern_app/features/characters/data/mock_character_repository.dart';
 import 'package:tavern_app/features/characters/domain/character.dart';
 import 'package:tavern_app/features/characters/domain/character_card_exporter.dart';
 import 'package:tavern_app/features/chat/domain/chat_message.dart';
+import 'package:tavern_app/features/chat/presentation/chat_screen.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/chat_inspiration_and_lore_sheets.dart';
 import 'package:tavern_app/features/settings/presentation/personal_backup_tile.dart';
 
@@ -138,5 +140,43 @@ void main() {
 
     expect(find.byKey(const Key('settings_personal_backup_export_btn')), findsOneWidget);
     expect(find.byKey(const Key('settings_personal_backup_import_btn')), findsOneWidget);
+  });
+
+  testWidgets('桌面聊天室最近旅伴速切条默认隐藏，点击顶栏开关展开常驻，点收起恢复隐藏', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final firstChar = container.read(characterListProvider).first;
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: buildTavernTheme(TavernThemePreset.values.first),
+          home: ChatScreen(characterId: firstChar.id),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // 默认隐藏
+    expect(find.byKey(const Key('desktop_recent_companions_strip')), findsNothing);
+    expect(find.byKey(const Key('desktop_recent_companions_toggle_btn')), findsOneWidget);
+
+    // 点开顶栏开关后展开常驻
+    await tester.tap(find.byKey(const Key('desktop_recent_companions_toggle_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(find.byKey(const Key('desktop_recent_companions_strip')), findsOneWidget);
+
+    // 点击速切条右侧收起按钮恢复隐藏
+    await tester.tap(find.byKey(const Key('desktop_recent_companions_collapse_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(find.byKey(const Key('desktop_recent_companions_strip')), findsNothing);
   });
 }
