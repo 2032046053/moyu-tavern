@@ -85,6 +85,18 @@ def run_lightweight_migrations() -> None:
                 "saved_llm_models_json": "TEXT NOT NULL DEFAULT '[]'",
                 "active_saved_llm_id": "VARCHAR(48) NOT NULL DEFAULT ''",
                 "desktop_prefs_json": "TEXT NOT NULL DEFAULT '{}'",
+                "token_version": "INTEGER NOT NULL DEFAULT 0",
+                "last_login_at": "DATETIME",
+                "last_client_platform": "VARCHAR(24) NOT NULL DEFAULT ''",
+                "daily_spend_limit": "FLOAT NOT NULL DEFAULT 0.0",
+                "discount_rate": "FLOAT NOT NULL DEFAULT 1.0",
+            },
+            "official_models": {
+                "cost_input_per_m": "FLOAT NOT NULL DEFAULT 0.0",
+                "cost_output_per_m": "FLOAT NOT NULL DEFAULT 0.0",
+                "fallback_base_url": "VARCHAR(256) NOT NULL DEFAULT ''",
+                "fallback_api_key": "VARCHAR(256) NOT NULL DEFAULT ''",
+                "fallback_model_name": "VARCHAR(160) NOT NULL DEFAULT ''",
             },
             "characters": {
                 "portrait_type": "VARCHAR(24) NOT NULL DEFAULT 'image'",

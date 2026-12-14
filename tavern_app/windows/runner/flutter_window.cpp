@@ -124,6 +124,46 @@ bool FlutterWindow::OnCreate() {
           }
           this->SetBackgroundColor(argb);
           result->Success(flutter::EncodableValue(true));
+        } else if (method == "setCloseToTray") {
+          bool enabled = false;
+          if (const auto* map =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = map->find(flutter::EncodableValue("enabled"));
+            if (it != map->end()) {
+              if (const auto* flag = std::get_if<bool>(&it->second)) {
+                enabled = *flag;
+              }
+            }
+          }
+          this->SetCloseToTray(enabled);
+          result->Success(flutter::EncodableValue(true));
+        } else if (method == "hideToTray") {
+          result->Success(flutter::EncodableValue(this->HideToTray()));
+        } else if (method == "restoreFromTray") {
+          result->Success(flutter::EncodableValue(this->RestoreFromTray()));
+        } else if (method == "forceQuit") {
+          this->ForceQuitWindow();
+          result->Success(flutter::EncodableValue(true));
+        } else if (method == "setBossKey") {
+          bool enabled = false;
+          std::string combo = "alt+grave";
+          if (const auto* map =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it_en = map->find(flutter::EncodableValue("enabled"));
+            if (it_en != map->end()) {
+              if (const auto* flag = std::get_if<bool>(&it_en->second)) {
+                enabled = *flag;
+              }
+            }
+            auto it_combo = map->find(flutter::EncodableValue("combo"));
+            if (it_combo != map->end()) {
+              if (const auto* str = std::get_if<std::string>(&it_combo->second)) {
+                combo = *str;
+              }
+            }
+          }
+          result->Success(
+              flutter::EncodableValue(this->SetBossKeyConfig(enabled, combo)));
         } else {
           result->NotImplemented();
         }
@@ -177,6 +217,34 @@ void FlutterWindow::OnWindowResizeStateChanged(bool is_resizing) {
       flutter::EncodableValue(is_resizing);
   desktop_window_channel_->InvokeMethod(
       "windowResizeStateChanged",
+      std::make_unique<flutter::EncodableValue>(payload));
+}
+
+void FlutterWindow::OnBossKeyToggled(bool hidden) {
+  if (!desktop_window_channel_) {
+    return;
+  }
+  flutter::EncodableMap payload;
+  payload[flutter::EncodableValue("hidden")] =
+      flutter::EncodableValue(hidden);
+  desktop_window_channel_->InvokeMethod(
+      "bossKeyToggled",
+      std::make_unique<flutter::EncodableValue>(payload));
+}
+
+void FlutterWindow::OnFilesDropped(const std::vector<std::string>& paths) {
+  if (!desktop_window_channel_) {
+    return;
+  }
+  flutter::EncodableList list;
+  list.reserve(paths.size());
+  for (const auto& p : paths) {
+    list.emplace_back(p);
+  }
+  flutter::EncodableMap payload;
+  payload[flutter::EncodableValue("paths")] = flutter::EncodableValue(list);
+  desktop_window_channel_->InvokeMethod(
+      "filesDropped",
       std::make_unique<flutter::EncodableValue>(payload));
 }
 

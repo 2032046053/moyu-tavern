@@ -23,6 +23,7 @@ import '../../worldbook/presentation/worldbook_controller.dart';
 import '../../worldbook/presentation/worldbook_library_view.dart';
 import '../data/mock_character_repository.dart';
 import '../domain/character.dart';
+import '../domain/character_card_exporter.dart';
 import '../domain/portrait_media.dart';
 import 'desktop_studio_modules.dart';
 
@@ -2825,19 +2826,146 @@ class _DesktopCharacterPosterCardState
       ],
     );
 
+    Future<void> showCardContextMenu(Offset globalPos) async {
+      final overlay =
+          Overlay.of(context).context.findRenderObject() as RenderBox?;
+      if (overlay == null) return;
+      final selected = await showMenu<String>(
+        context: context,
+        position: RelativeRect.fromRect(
+          Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+          Offset.zero & overlay.size,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        items: [
+          const PopupMenuItem<String>(
+            value: 'chat',
+            child: Row(
+              children: [
+                Icon(Icons.chat_bubble_outline_rounded, size: 17),
+                SizedBox(width: 8),
+                Text('进入沉浸对话'),
+              ],
+            ),
+          ),
+          if (widget.onTogglePin != null)
+            PopupMenuItem<String>(
+              value: 'pin',
+              child: Row(
+                children: [
+                  Icon(
+                    widget.pinned
+                        ? Icons.star_border_rounded
+                        : Icons.star_rounded,
+                    size: 17,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(widget.pinned ? '取消大厅置顶' : '星标置顶到大厅前排'),
+                ],
+              ),
+            ),
+          if (c.isCustom)
+            const PopupMenuItem<String>(
+              value: 'edit',
+              child: Row(
+                children: [
+                  Icon(Icons.edit_outlined, size: 17),
+                  SizedBox(width: 8),
+                  Text('编辑角色设定'),
+                ],
+              ),
+            ),
+          const PopupMenuItem<String>(
+            value: 'export_png',
+            child: Row(
+              children: [
+                Icon(Icons.download_for_offline_outlined, size: 17),
+                SizedBox(width: 8),
+                Text('导出标准 PNG 角色卡'),
+              ],
+            ),
+          ),
+          const PopupMenuItem<String>(
+            value: 'copy_open',
+            child: Row(
+              children: [
+                Icon(Icons.content_copy_rounded, size: 17),
+                SizedBox(width: 8),
+                Text('复制开场白'),
+              ],
+            ),
+          ),
+          const PopupMenuDivider(height: 6),
+          const PopupMenuItem<String>(
+            value: 'more',
+            child: Row(
+              children: [
+                Icon(Icons.more_horiz_rounded, size: 17),
+                SizedBox(width: 8),
+                Text('更多操作 / 管理'),
+              ],
+            ),
+          ),
+        ],
+      );
+      if (!mounted || selected == null) return;
+      switch (selected) {
+        case 'chat':
+          widget.onTap();
+          break;
+        case 'pin':
+          widget.onTogglePin?.call();
+          break;
+        case 'edit':
+          context.push('/create-tavern?edit=${Uri.encodeComponent(c.id)}');
+          break;
+        case 'export_png':
+          try {
+            final saved =
+                await CharacterCardPngExporter.exportCharacterCardPng(c);
+            if (!mounted) return;
+            if (saved != null) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('已导出标准 PNG 角色卡：$saved')),
+              );
+            }
+          } catch (e) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('导出角色卡失败：$e')),
+            );
+          }
+          break;
+        case 'copy_open':
+          await Clipboard.setData(ClipboardData(text: c.openingMessage));
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('已复制「${c.name}」的开场白')),
+          );
+          break;
+        case 'more':
+          widget.onMoreTap();
+          break;
+      }
+    }
+
     if (widget.useStudioTiltFx) {
       return RepaintBoundary(
-        child: DesktopTiltSpotlightCard(
-          borderRadius: 22,
-          accentColor: c.accentColor,
-          secondaryColor: tokens.secondaryAccent,
-          surfaceColor: const Color(0xFF0E1220),
-          borderColor: c.accentColor.withValues(alpha: 0.35),
-          isDark: true,
-          focused: widget.focused || widget.pinned,
-          onTap: widget.onTap,
-          onHoverChanged: _setHovered,
-          child: cardInner,
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onSecondaryTapUp: (d) => showCardContextMenu(d.globalPosition),
+          child: DesktopTiltSpotlightCard(
+            borderRadius: 22,
+            accentColor: c.accentColor,
+            secondaryColor: tokens.secondaryAccent,
+            surfaceColor: const Color(0xFF0E1220),
+            borderColor: c.accentColor.withValues(alpha: 0.35),
+            isDark: true,
+            focused: widget.focused || widget.pinned,
+            onTap: widget.onTap,
+            onHoverChanged: _setHovered,
+            child: cardInner,
+          ),
         ),
       );
     }
@@ -2854,6 +2982,7 @@ class _DesktopCharacterPosterCardState
           cursor: SystemMouseCursors.click,
           child: GestureDetector(
             onTap: widget.onTap,
+            onSecondaryTapUp: (d) => showCardContextMenu(d.globalPosition),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 220),
               curve: Curves.easeOutCubic,

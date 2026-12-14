@@ -244,6 +244,41 @@ class ChatSessionState {
   }
 }
 
+class ChatCheckpointSummary {
+  const ChatCheckpointSummary({
+    required this.id,
+    required this.title,
+    required this.note,
+    required this.messageCount,
+    required this.previewText,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String title;
+  final String note;
+  final int messageCount;
+  final String previewText;
+  final String createdAt;
+
+  factory ChatCheckpointSummary.fromJson(Map<String, dynamic> j) {
+    return ChatCheckpointSummary(
+      id: (j['id'] ?? '').toString(),
+      title: (j['title'] ?? '未命名存档').toString(),
+      note: (j['note'] ?? '').toString(),
+      messageCount: (j['messageCount'] as num?)?.toInt() ?? 0,
+      previewText: (j['previewText'] ?? '').toString(),
+      createdAt: (j['createdAt'] ?? '').toString(),
+    );
+  }
+}
+
+class _LocalCheckpointEntry {
+  _LocalCheckpointEntry(this.summary, this.messages);
+  final ChatCheckpointSummary summary;
+  final List<ChatMessage> messages;
+}
+
 class ChatSessionController extends StateNotifier<ChatSessionState> {
   ChatSessionController({
     required this.characterId,
@@ -1585,6 +1620,132 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         stopGeneration();
       },
     );
+  }
+
+  final List<_LocalCheckpointEntry> _localCheckpoints = <_LocalCheckpointEntry>[];
+
+  Future<List<ChatCheckpointSummary>> listCheckpoints() async {
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken && chatId != null && chatId.isNotEmpty) {
+      final res =
+          await TavernApiClient.instance.getJson('/api/chats/$chatId/checkpoints');
+      final raw = res['checkpoints'];
+      if (raw is List) {
+        return raw
+            .whereType<Map<String, dynamic>>()
+            .map(ChatCheckpointSummary.fromJson)
+            .toList();
+      }
+      return const <ChatCheckpointSummary>[];
+    }
+    return _localCheckpoints.map((e) => e.summary).toList();
+  }
+
+  Future<ChatCheckpointSummary> createCheckpoint({
+    required String title,
+    String note = '',
+    String? upToMessageId,
+  }) async {
+    final cleanTitle = title.trim().isEmpty ? '剧情存档' : title.trim();
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken && chatId != null && chatId.isNotEmpty) {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/chats/$chatId/checkpoints',
+        {
+          'title': cleanTitle,
+          'note': note.trim(),
+          if (upToMessageId != null && upToMessageId.isNotEmpty)
+            'upToMessageId': upToMessageId,
+        },
+      );
+      final raw = res['checkpoint'];
+      if (raw is Map<String, dynamic>) {
+        return ChatCheckpointSummary.fromJson(raw);
+      }
+      throw const ApiException('服务器未返回有效的存档信息');
+    }
+
+    var snap = List<ChatMessage>.from(state.messages);
+    if (upToMessageId != null && upToMessageId.isNotEmpty) {
+      final idx = snap.indexWhere((m) => m.id == upToMessageId);
+      if (idx >= 0) {
+        snap = snap.sublist(0, idx + 1);
+      }
+    }
+    final summary = ChatCheckpointSummary(
+      id: 'local_chk_${DateTime.now().millisecondsSinceEpoch}',
+      title: cleanTitle,
+      note: note.trim(),
+      messageCount: snap.length,
+      previewText: snap.isNotEmpty
+          ? snap.last.content.replaceAll('\n', ' ').trim()
+          : '',
+      createdAt: DateTime.now().toIso8601String(),
+    );
+    _localCheckpoints.insert(0, _LocalCheckpointEntry(summary, snap));
+    return summary;
+  }
+
+  Future<void> restoreCheckpoint(
+    String checkpointId, {
+    bool autoBackup = true,
+  }) async {
+    if (state.isGenerating) {
+      stopGeneration();
+    }
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken && chatId != null && chatId.isNotEmpty) {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/chats/$chatId/checkpoints/$checkpointId/restore',
+        {'autoBackup': autoBackup},
+      );
+      final rawMsgs = res['messages'];
+      if (rawMsgs is List) {
+        final parsed = rawMsgs
+            .whereType<Map<String, dynamic>>()
+            .map(_parseServerMessage)
+            .toList();
+        state = state.copyWith(
+          messages: parsed,
+          isGenerating: false,
+          clearStreamError: true,
+        );
+      }
+      return;
+    }
+
+    final idx = _localCheckpoints.indexWhere((e) => e.summary.id == checkpointId);
+    if (idx < 0) return;
+    final target = _localCheckpoints[idx];
+    if (autoBackup && state.messages.isNotEmpty) {
+      final bk = ChatCheckpointSummary(
+        id: 'local_chk_bk_${DateTime.now().millisecondsSinceEpoch}',
+        title: '读档前自动备份',
+        note: '切回「${target.summary.title}」前自动留档',
+        messageCount: state.messages.length,
+        previewText: state.messages.last.content.replaceAll('\n', ' ').trim(),
+        createdAt: DateTime.now().toIso8601String(),
+      );
+      _localCheckpoints.insert(
+        0,
+        _LocalCheckpointEntry(bk, List<ChatMessage>.from(state.messages)),
+      );
+    }
+    state = state.copyWith(
+      messages: List<ChatMessage>.from(target.messages),
+      isGenerating: false,
+      clearStreamError: true,
+    );
+  }
+
+  Future<void> deleteCheckpoint(String checkpointId) async {
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken && chatId != null && chatId.isNotEmpty) {
+      await TavernApiClient.instance
+          .deleteJson('/api/chats/$chatId/checkpoints/$checkpointId');
+      return;
+    }
+    _localCheckpoints.removeWhere((e) => e.summary.id == checkpointId);
   }
 
   @override

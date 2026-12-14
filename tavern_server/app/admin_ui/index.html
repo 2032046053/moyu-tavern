@@ -1686,6 +1686,12 @@
           </button>
 
           <div class="nav-group-label">站点与外观</div>
+          <button class="nav-item" data-tab="broadcast" title="全站公告与维护模式" onclick="switchTab('broadcast')">
+            <span class="nav-ico">📢</span><span class="nav-text">公告与维护</span>
+          </button>
+          <button class="nav-item" data-tab="ops" title="审计日志、异常与备份" onclick="switchTab('ops')">
+            <span class="nav-ico">🛡️</span><span class="nav-text">审计与运维</span>
+          </button>
           <button class="nav-item" data-tab="community" title="站长与QQ群" onclick="switchTab('community')">
             <span class="nav-ico">💬</span><span class="nav-text">站长与QQ群</span>
           </button>
@@ -1782,6 +1788,82 @@
               </div>
             </div>
           </div>
+
+        <div class="table-card" style="padding: 22px; margin-bottom: 18px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px;">
+            <div>
+              <h3 style="font-size:16px; margin-bottom:4px;">📈 经营趋势与官方模型毛利分析</h3>
+              <p id="trends-summary-line" style="font-size:12.5px; color:var(--text-sub);">正在汇总日活、对话增长、充消流水与官方模型毛利…</p>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <div class="pill-group" id="trends-days-pills">
+                <button class="pill-btn" data-days="7" onclick="loadDashboardTrends(7)">近 7 天</button>
+                <button class="pill-btn active" data-days="14" onclick="loadDashboardTrends(14)">近 14 天</button>
+                <button class="pill-btn" data-days="30" onclick="loadDashboardTrends(30)">近 30 天</button>
+              </div>
+              <button class="btn btn-ghost btn-sm" onclick="downloadSqliteBackup()">📥 热备份 SQLite</button>
+            </div>
+          </div>
+
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap:12px; margin-bottom:16px;">
+            <div class="entry-card" style="margin:0; padding:12px;">
+              <div style="font-size:12px; color:var(--text-sub);">周期新增旅人 / 峰值 DAU</div>
+              <div id="tr-users-val" style="font-size:18px; font-weight:700; margin:4px 0;">-</div>
+              <div style="font-size:11.5px; color:var(--text-muted);">活跃设备按当日对话与消费去重</div>
+            </div>
+            <div class="entry-card" style="margin:0; padding:12px;">
+              <div style="font-size:12px; color:var(--text-sub);">周期总对话消息</div>
+              <div id="tr-msgs-val" style="font-size:18px; font-weight:700; margin:4px 0;">-</div>
+              <div id="tr-tokens-sub" style="font-size:11.5px; color:var(--text-muted);">官方模型消耗 Token -</div>
+            </div>
+            <div class="entry-card" style="margin:0; padding:12px;">
+              <div style="font-size:12px; color:var(--text-sub);">周期充值入账</div>
+              <div id="tr-recharge-val" style="font-size:18px; font-weight:700; margin:4px 0; color:var(--success-text);">¥0.00</div>
+              <div style="font-size:11.5px; color:var(--text-muted);">统计周期内实收充值</div>
+            </div>
+            <div class="entry-card" style="margin:0; padding:12px;">
+              <div style="font-size:12px; color:var(--text-sub);">周期模型实收消耗</div>
+              <div id="tr-usage-val" style="font-size:18px; font-weight:700; margin:4px 0; color:var(--primary);">¥0.00</div>
+              <div style="font-size:11.5px; color:var(--text-muted);">官方通道实际扣费总额</div>
+            </div>
+          </div>
+
+          <div class="grid-2" style="gap:14px; margin-bottom:16px;">
+            <div class="entry-card" style="margin:0; padding:14px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <span style="font-size:12.5px; font-weight:700;">每日消息量与日活趋势</span>
+                <span style="font-size:11px; color:var(--text-muted);">柱=消息 · 线=日活</span>
+              </div>
+              <div id="chart-activity-svg" style="width:100%; min-height:150px;"></div>
+            </div>
+            <div class="entry-card" style="margin:0; padding:14px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <span style="font-size:12.5px; font-weight:700;">每日充值 vs 官方模型消耗 (¥)</span>
+                <span style="font-size:11px; color:var(--text-muted);">绿=充值 · 粉=消耗</span>
+              </div>
+              <div id="chart-finance-svg" style="width:100%; min-height:150px;"></div>
+            </div>
+          </div>
+
+          <div style="font-size:13px; font-weight:700; margin-bottom:8px;">官方模型收益与估算毛利排行</div>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>模型名称</th>
+                  <th>调用 / 缓存命中</th>
+                  <th>Token (入 / 出)</th>
+                  <th>站内实收</th>
+                  <th>估算采购成本</th>
+                  <th>预估毛利 / 毛利率</th>
+                </tr>
+              </thead>
+              <tbody id="tr-model-ranking-tbody">
+                <tr><td colspan="6" class="empty-state">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
 
         <div class="table-card" style="padding: 22px; margin-bottom: 18px;">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px;">
@@ -1969,6 +2051,7 @@
             <p>管理用户充值入账、赠送金额、退款扣回，实时追踪官方模型调用扣费与 KV 缓存命中情况</p>
           </div>
           <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button class="btn btn-ghost" onclick="exportFinanceCsv()">📥 导出对账 CSV</button>
             <button class="btn btn-ghost" onclick="loadFinance()">刷新账本</button>
             <button class="btn btn-primary" onclick="openWalletAdjustModal()">+ 充值 / 赠送 / 退款</button>
           </div>
@@ -2038,7 +2121,8 @@
             <h2>余额兑换券管理</h2>
             <p>批量生成单次或多人通用的余额兑换券，用户在 APP 钱包中输入券码即可实时入账</p>
           </div>
-          <div style="display:flex; gap:10px;">
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button class="btn btn-ghost" onclick="exportVouchersCsv()">📥 导出券码 CSV</button>
             <button class="btn btn-ghost" onclick="loadVouchers()">刷新列表</button>
             <button class="btn btn-primary" onclick="openVoucherModal()">+ 生成兑换券</button>
           </div>
@@ -2070,7 +2154,8 @@
             <h2>官方自带模型与定价配置</h2>
             <p>绑定上游 URL 与 API Key 查询选取模型，设置每百万 Token 输入价、缓存命中价与输出价，APP 用户可直接选用并从钱包自动扣费</p>
           </div>
-          <div style="display:flex; gap:10px;">
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button id="btn-om-health-all" class="btn btn-accent" onclick="runOfficialModelsHealthCheck()">🩺 一键全模型巡检</button>
             <button class="btn btn-ghost" onclick="loadOfficialModels()">刷新列表</button>
             <button class="btn btn-primary" onclick="openOfficialModelModal()">+ 添加官方模型</button>
           </div>
@@ -2254,6 +2339,192 @@
               <button type="submit" class="btn btn-primary">保存并同步至全站抽屉</button>
             </div>
           </form>
+        </div>
+      </section>
+
+      <!-- ────── Tab: 全站公告与维护模式 ────── -->
+      <section id="view-broadcast" class="hidden">
+        <div class="page-header">
+          <div>
+            <h2>📢 全站公告推送与酒馆维护模式</h2>
+            <p>向 Web / Android / Windows 全端实时下发顶部横幅或首次弹窗公告，或一键开启优雅停服维护守卫（管理员照常通行验收）</p>
+          </div>
+          <div style="display:flex; gap:10px;">
+            <button class="btn btn-ghost" onclick="loadBroadcastConfig()">重新读取</button>
+            <button class="btn btn-primary" onclick="saveBroadcastConfig()">保存并立即生效</button>
+          </div>
+        </div>
+
+        <div class="grid-2" style="gap:18px; align-items:start;">
+          <div class="table-card" style="padding:22px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+              <h3 style="font-size:15.5px;">📣 全站运营公告配置</h3>
+              <label class="switch-row">
+                <input type="checkbox" id="bc-ann-enabled" onchange="renderBroadcastPreview()" />
+                <span>开启全站公告</span>
+              </label>
+            </div>
+            <div class="form-group">
+              <label>公告标题</label>
+              <input id="bc-ann-title" class="input" type="text" placeholder="例如：周末福利活动 / 新角色立绘上线通知" oninput="renderBroadcastPreview()" />
+            </div>
+            <div class="form-group">
+              <label>公告正文（支持多行）</label>
+              <textarea id="bc-ann-content" class="textarea" style="min-height:96px;" placeholder="填写你想向全体旅人推送的公告内容..." oninput="renderBroadcastPreview()"></textarea>
+            </div>
+            <div class="grid-2">
+              <div class="form-group">
+                <label>重要级别与视觉配色</label>
+                <select id="bc-ann-level" class="select" onchange="renderBroadcastPreview()">
+                  <option value="info">💙 普通通知 (Info)</option>
+                  <option value="promo">💖 活动上新 (Promo)</option>
+                  <option value="warning">💛 重要提醒 (Warning)</option>
+                  <option value="urgent">❤️ 紧急公告 (Urgent)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>展示形态</label>
+                <select id="bc-ann-mode" class="select">
+                  <option value="banner">顶部玻璃横幅</option>
+                  <option value="modal">首次打开弹窗</option>
+                  <option value="both">横幅 + 首次弹窗</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label>投放端型（可多选，勾选「全端」即所有平台生效）</label>
+              <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:13px; margin-top:4px;">
+                <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="bc-plat-all" checked /> 全端</label>
+                <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="bc-plat-windows" /> Windows 桌面端</label>
+                <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="bc-plat-android" /> Android App</label>
+                <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="bc-plat-web" /> 网页端 / PWA</label>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="form-group">
+                <label>生效时间（可选 ISO / YYYY-MM-DD HH:MM）</label>
+                <input id="bc-ann-starts" class="input" type="text" placeholder="留空立即生效" />
+              </div>
+              <div class="form-group">
+                <label>截止时间（可选）</label>
+                <input id="bc-ann-ends" class="input" type="text" placeholder="留空长期有效" />
+              </div>
+            </div>
+            <div style="margin-top:10px;">
+              <div style="font-size:12px; color:var(--text-muted); margin-bottom:6px;">客户端横幅实时预览：</div>
+              <div id="bc-preview-box" style="padding:10px 14px; border-radius:12px; border:1px solid var(--border); background:var(--primary-soft); font-size:13px;">暂未开启公告</div>
+            </div>
+          </div>
+
+          <div class="table-card" style="padding:22px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+              <h3 style="font-size:15.5px;">🚧 酒馆停服维护模式守卫</h3>
+              <label class="switch-row" style="color:var(--danger-text); font-weight:700;">
+                <input type="checkbox" id="bc-maint-enabled" />
+                <span>开启维护拦截</span>
+              </label>
+            </div>
+            <p style="font-size:12.5px; color:var(--text-sub); margin-bottom:14px; line-height:1.55;">
+              开启后，普通玩家的业务请求将收到 HTTP 503 并展示优雅的维护公告页；<strong>管理员账号、登录接口与本后台均正常放行</strong>，便于你在发版或迁移期间安全验收。
+            </p>
+            <div class="form-group">
+              <label>维护页面主标题</label>
+              <input id="bc-maint-title" class="input" type="text" placeholder="墨屿酒馆正在修缮升级" />
+            </div>
+            <div class="form-group">
+              <label>维护公告正文</label>
+              <textarea id="bc-maint-msg" class="textarea" style="min-height:104px;" placeholder="酒馆正在进行短暂维护升级，请稍候片刻再推门入座。"></textarea>
+            </div>
+            <div class="form-group">
+              <label>预计恢复时间（可选）</label>
+              <input id="bc-maint-eta" class="input" type="text" placeholder="例如：预计今晚 22:30 恢复开放" />
+            </div>
+            <div id="bc-updated-hint" style="font-size:12px; color:var(--text-muted); margin-top:8px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ────── Tab: 审计日志、线上异常与运维备份 ────── -->
+      <section id="view-ops" class="hidden">
+        <div class="page-header">
+          <div>
+            <h2>🛡️ 审计日志、线上报错与一键热备份</h2>
+            <p>免 SSH 排查上游报错、全留痕审计后台调账与配置变更、随时在线一致性热备份 SQLite 数据库</p>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button class="btn btn-primary" onclick="downloadSqliteBackup()">📥 一键热备份 SQLite (.db.gz)</button>
+            <button class="btn btn-ghost" onclick="loadOpsCenter()">全部刷新</button>
+          </div>
+        </div>
+
+        <div class="table-card" style="padding:20px; margin-bottom:18px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+            <div>
+              <h3 style="font-size:15.5px; margin-bottom:4px;">🚨 线上异常报错聚合（最近滚动保留 500 条）</h3>
+              <div id="ops-error-badges" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;"></div>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <select id="ops-err-cat" class="select" style="width:auto; min-width:130px;" onchange="loadErrorLogs()">
+                <option value="all">全部类别</option>
+                <option value="capacity">上游满载 (capacity)</option>
+                <option value="rate_limit">触发限流 (rate_limit)</option>
+                <option value="auth">鉴权/密钥 (auth)</option>
+                <option value="timeout">网络超时 (timeout)</option>
+                <option value="upstream">上游故障 (upstream)</option>
+                <option value="internal">内部异常 (internal)</option>
+              </select>
+              <button class="btn btn-danger btn-sm" onclick="clearErrorLogs()">清空报错记录</button>
+            </div>
+          </div>
+          <div style="overflow-x:auto; max-height:320px; overflow-y:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>类别 / 来源</th>
+                  <th>模型 / 用户</th>
+                  <th>报错摘要</th>
+                </tr>
+              </thead>
+              <tbody id="ops-err-tbody">
+                <tr><td colspan="4" class="empty-state">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="table-card" style="padding:20px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+            <h3 style="font-size:15.5px;">📜 管理员操作审计日志</h3>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <input id="ops-audit-q" class="input" style="width:220px; padding:6px 10px; font-size:12.5px;" placeholder="搜索操作人 / 摘要 / 目标ID..." onkeydown="if(event.key==='Enter') loadAuditLogs()" />
+              <select id="ops-audit-action" class="select" style="width:auto; min-width:130px;" onchange="loadAuditLogs()">
+                <option value="">全部动作</option>
+                <option value="wallet.">钱包调账</option>
+                <option value="voucher.">兑换券</option>
+                <option value="user.">用户管理</option>
+                <option value="official_model.">官方模型</option>
+                <option value="site.">公告/维护</option>
+                <option value="ops.">备份/导出/清理</option>
+              </select>
+              <button class="btn btn-ghost btn-sm" onclick="loadAuditLogs()">筛选</button>
+            </div>
+          </div>
+          <div style="overflow-x:auto; max-height:400px; overflow-y:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>操作馆长</th>
+                  <th>动作</th>
+                  <th>操作摘要与变更明细</th>
+                </tr>
+              </thead>
+              <tbody id="ops-audit-tbody">
+                <tr><td colspan="4" class="empty-state">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
     </main>
@@ -2603,6 +2874,35 @@
             <input id="om-out-price" class="input" type="number" step="0.01" min="0" value="30" />
           </div>
         </div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label>上游采购输入成本（元 / 1M，选填用于算毛利）</label>
+            <input id="om-cost-in" class="input" type="number" step="0.01" min="0" value="0" />
+          </div>
+          <div class="form-group">
+            <label>上游采购输出成本（元 / 1M，选填用于算毛利）</label>
+            <input id="om-cost-out" class="input" type="number" step="0.01" min="0" value="0" />
+          </div>
+        </div>
+        <details style="margin-bottom:12px; padding:10px 12px; border-radius:12px; border:1px solid var(--border); background:rgba(15,23,42,0.12);">
+          <summary style="cursor:pointer; font-size:12.5px; font-weight:700; color:var(--text-sub);">🛡️ 备用故障转移渠道（主上游遇 429/502/503/超时自动无缝切备线，可选）</summary>
+          <div style="margin-top:10px;">
+            <div class="grid-2">
+              <div class="form-group">
+                <label>备用上游 URL</label>
+                <input id="om-fb-url" class="input" type="text" placeholder="留空不启用自动切换" />
+              </div>
+              <div class="form-group">
+                <label>备用上游 API Key <span id="om-fb-key-hint" style="color:var(--primary);"></span></label>
+                <input id="om-fb-key" class="input" type="password" placeholder="sk-...（编辑时留空保留）" />
+              </div>
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label>备用模型 ID（留空则复用主模型名）</label>
+              <input id="om-fb-model" class="input" type="text" placeholder="例如 claude-3-7-sonnet-latest" />
+            </div>
+          </div>
+        </details>
         <label class="switch-row">
           <input type="checkbox" id="om-enabled" checked />
           <span>立即启用并在 APP「官方自带模型」列表中展示</span>
@@ -2611,6 +2911,22 @@
       <div class="modal-footer">
         <button class="btn btn-ghost" onclick="closeModal('official-model-modal')">取消</button>
         <button class="btn btn-primary" onclick="saveOfficialModel()">保存官方模型</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════ 弹窗 H：旅人 360° 详情与单户风控 ════════════════════ -->
+  <div id="user-detail-modal" class="modal-backdrop hidden" onclick="if(event.target===this) closeModal('user-detail-modal')">
+    <div class="modal" style="max-width:780px;">
+      <div class="modal-header">
+        <h3 id="ud-title">旅人 360° 详情</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('user-detail-modal')">关闭</button>
+      </div>
+      <div class="modal-body" id="ud-body">
+        <div class="empty-state">加载中...</div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeModal('user-detail-modal')">关闭</button>
       </div>
     </div>
   </div>
@@ -2840,6 +3156,8 @@
       vouchers: '兑换券管理 · 余额卡密发放',
       'official-models': '官方模型配置 · 渠道与定价',
       llm: '全局模型网关 · 兜底接口设置',
+      broadcast: '全站公告与维护模式 · 实时运营广播',
+      ops: '审计与运维 · 报错聚合与热备份',
       community: '站长与 QQ 群 · 前台社群入口',
     };
 
@@ -2847,8 +3165,9 @@
       document.querySelectorAll('.nav-item').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.tab === tab);
       });
-      ['dashboard', 'worldbooks', 'users', 'finance', 'vouchers', 'official-models', 'llm', 'community'].forEach((t) => {
-        document.getElementById(`view-${t}`).classList.toggle('hidden', t !== tab);
+      ['dashboard', 'worldbooks', 'users', 'finance', 'vouchers', 'official-models', 'llm', 'broadcast', 'ops', 'community'].forEach((t) => {
+        const el = document.getElementById(`view-${t}`);
+        if (el) el.classList.toggle('hidden', t !== tab);
       });
       const crumb = document.getElementById('topbar-tab-title');
       if (crumb) crumb.textContent = TAB_TITLES[tab] || '墨屿馆长控制台';
@@ -2859,10 +3178,13 @@
       if (tab === 'vouchers') loadVouchers();
       if (tab === 'official-models') loadOfficialModels();
       if (tab === 'llm') { loadSystemLlm(); loadAdminTtsConfig(); }
+      if (tab === 'broadcast') loadBroadcastConfig();
+      if (tab === 'ops') loadOpsCenter();
       if (tab === 'community') loadCommunityContact();
     }
 
     /* ─────────────── 1. 数据概览 ─────────────── */
+    let currentTrendDays = 14;
     async function loadDashboard() {
       try {
         const s = await api('/api/admin/stats');
@@ -2883,10 +3205,119 @@
         const llmEl = document.getElementById('st-llm-status');
         llmEl.textContent = s.llm.configured ? '🟢 已接入密钥' : '⚪ 待配置密钥';
         document.getElementById('st-llm-model').textContent = `模型: ${s.llm.model}`;
+        loadDashboardTrends(currentTrendDays);
         loadStorageSummary();
       } catch (err) {
         toast(err.message, 'err');
       }
+    }
+
+    async function loadDashboardTrends(days = 14) {
+      currentTrendDays = days;
+      document.querySelectorAll('#trends-days-pills .pill-btn').forEach((b) => {
+        b.classList.toggle('active', Number(b.dataset.days) === days);
+      });
+      try {
+        const data = await api(`/api/admin/analytics/trends?days=${days}`);
+        const totals = data.totals || {};
+        document.getElementById('trends-summary-line').textContent =
+          `近 ${data.days} 天统计（UTC 按日聚合）：新增 ${totals.newUsers || 0} 人 · 峰值日活 ${totals.peakDau || 0} 人 · 对话 ${totals.messages || 0} 条`;
+        document.getElementById('tr-users-val').textContent = `+${totals.newUsers || 0} / ${totals.peakDau || 0}`;
+        document.getElementById('tr-msgs-val').textContent = Number(totals.messages || 0).toLocaleString();
+        document.getElementById('tr-tokens-sub').textContent = `官方模型消耗 Token ${Number(totals.tokens || 0).toLocaleString()}`;
+        document.getElementById('tr-recharge-val').textContent = `¥${Number(totals.recharge || 0).toFixed(2)}`;
+        document.getElementById('tr-usage-val').textContent = `¥${Number(totals.usage || 0).toFixed(2)}`;
+
+        renderActivityTrendSvg(data.series || []);
+        renderFinanceTrendSvg(data.series || []);
+        renderModelRankingTable(data.modelRanking || []);
+      } catch (err) {
+        document.getElementById('trends-summary-line').textContent = `趋势加载失败：${err.message}`;
+      }
+    }
+
+    function renderActivityTrendSvg(series) {
+      const box = document.getElementById('chart-activity-svg');
+      if (!series.length) { box.innerHTML = '<div class="empty-state">暂无数据</div>'; return; }
+      const W = 520, H = 152, padL = 28, padR = 10, padT = 14, padB = 24;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const maxMsg = Math.max(1, ...series.map((d) => d.messages || 0));
+      const maxDau = Math.max(1, ...series.map((d) => d.activeUsers || 0));
+      const step = plotW / series.length;
+      const barW = Math.max(4, Math.min(18, step * 0.56));
+      let bars = '';
+      let pts = [];
+      let labels = '';
+      series.forEach((d, i) => {
+        const cx = padL + step * i + step / 2;
+        const bh = Math.max(2, ((d.messages || 0) / maxMsg) * plotH);
+        const by = padT + plotH - bh;
+        bars += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="var(--primary)" fill-opacity="0.42"><title>${d.date} 消息:${d.messages} 日活:${d.activeUsers} 新增:${d.newUsers}</title></rect>`;
+        const ly = padT + plotH - ((d.activeUsers || 0) / maxDau) * (plotH - 6);
+        pts.push(`${cx.toFixed(1)},${ly.toFixed(1)}`);
+        if (i === 0 || i === series.length - 1 || i % Math.ceil(series.length / 5) === 0) {
+          labels += `<text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="10" fill="var(--text-muted)">${d.date.slice(5)}</text>`;
+        }
+      });
+      box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%; height:152px; display:block;">
+        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="var(--border)" stroke-width="1"/>
+        ${bars}
+        <polyline fill="none" stroke="var(--accent)" stroke-width="2.2" points="${pts.join(' ')}"/>
+        ${pts.map((p) => { const [x, y] = p.split(','); return `<circle cx="${x}" cy="${y}" r="2.6" fill="var(--accent)"/>`; }).join('')}
+        ${labels}
+      </svg>`;
+    }
+
+    function renderFinanceTrendSvg(series) {
+      const box = document.getElementById('chart-finance-svg');
+      if (!series.length) { box.innerHTML = '<div class="empty-state">暂无数据</div>'; return; }
+      const W = 520, H = 152, padL = 28, padR = 10, padT = 14, padB = 24;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const maxVal = Math.max(0.01, ...series.map((d) => Math.max(d.recharge || 0, d.usage || 0)));
+      const step = plotW / series.length;
+      const bw = Math.max(3, Math.min(10, step * 0.34));
+      let bars = '';
+      let labels = '';
+      series.forEach((d, i) => {
+        const cx = padL + step * i + step / 2;
+        const rh = ((d.recharge || 0) / maxVal) * plotH;
+        const uh = ((d.usage || 0) / maxVal) * plotH;
+        if (rh > 0) bars += `<rect x="${(cx - bw - 1).toFixed(1)}" y="${(padT + plotH - rh).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(2, rh).toFixed(1)}" rx="2" fill="#22c55e" fill-opacity="0.78"><title>${d.date} 充值 ¥${Number(d.recharge).toFixed(2)}</title></rect>`;
+        if (uh > 0) bars += `<rect x="${(cx + 1).toFixed(1)}" y="${(padT + plotH - uh).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(2, uh).toFixed(1)}" rx="2" fill="var(--primary)" fill-opacity="0.82"><title>${d.date} 消耗 ¥${Number(d.usage).toFixed(2)}</title></rect>`;
+        if (i === 0 || i === series.length - 1 || i % Math.ceil(series.length / 5) === 0) {
+          labels += `<text x="${cx.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="10" fill="var(--text-muted)">${d.date.slice(5)}</text>`;
+        }
+      });
+      box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%; height:152px; display:block;">
+        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="var(--border)" stroke-width="1"/>
+        ${bars}
+        ${labels}
+      </svg>`;
+    }
+
+    function renderModelRankingTable(rows) {
+      const tbody = document.getElementById('tr-model-ranking-tbody');
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-state">暂无官方模型扣费记录</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map((r) => {
+        let profitHtml = '<span style="color:var(--text-muted);">未填成本价</span>';
+        if (r.costConfigured && r.grossProfit !== null) {
+          const pos = r.grossProfit >= 0;
+          profitHtml = `<span style="font-weight:700; color:${pos ? 'var(--success-text)' : 'var(--danger-text)'};">¥${Number(r.grossProfit).toFixed(4)} (${r.grossMarginPct ?? 0}%)</span>`;
+        }
+        return `
+          <tr>
+            <td><div style="font-weight:700;">${esc(r.displayName)}</div><div style="font-size:11.5px; color:var(--text-muted);">${esc(r.modelName)}</div></td>
+            <td style="font-size:12.5px;"><b>${r.calls}</b> 次 <span style="color:var(--accent-text);">(${r.cacheHitRate}% 命中)</span></td>
+            <td style="font-size:12px; color:var(--text-sub);">${Number(r.promptTokens || 0).toLocaleString()} / ${Number(r.completionTokens || 0).toLocaleString()}</td>
+            <td style="font-weight:700; color:var(--success-text);">¥${Number(r.revenue || 0).toFixed(4)}</td>
+            <td style="font-size:12.5px; color:var(--text-sub);">${r.costConfigured ? `¥${Number(r.estimatedCost || 0).toFixed(4)}` : '-'}</td>
+            <td>${profitHtml}</td>
+          </tr>
+        `;
+      }).join('');
     }
 
     function fmtBytes(bytes) {
@@ -3920,11 +4351,22 @@
           ? ''
           : `<button class="btn btn-danger btn-sm" onclick="deleteUser('${esc(u.id)}', '${esc(u.nickname)}')">删除</button>`;
 
+        const kickBtn = isSelf
+          ? ''
+          : `<button class="btn btn-warning btn-sm" onclick="kickUserSessions('${esc(u.id)}', '${esc(u.nickname)}')">踢下线</button>`;
+
+        const riskBadges = [
+          u.dailySpendLimit > 0 ? `<span class="tag tag-unpub">日限 ¥${Number(u.dailySpendLimit).toFixed(0)}</span>` : '',
+          u.discountRate > 0 && u.discountRate < 1 ? `<span class="tag tag-pub">${(Number(u.discountRate) * 10).toFixed(1)}折 VIP</span>` : '',
+          u.lastClientPlatform ? `<span class="tag tag-unpub">${esc(u.lastClientPlatform)}</span>` : '',
+        ].filter(Boolean).join(' ');
+
         return `
           <tr>
             <td>
               <div style="font-weight:700;">${esc(u.nickname)} ${isSelf ? '<span style="color:var(--primary); font-size:11.5px;">(当前登录)</span>' : ''}</div>
               <div style="font-size:12px; color:var(--text-sub);">${esc(u.email)}</div>
+              ${riskBadges ? `<div style="margin-top:4px; display:flex; gap:4px; flex-wrap:wrap;">${riskBadges}</div>` : ''}
             </td>
             <td>${roleTag}</td>
             <td>${activeTag}${twoFaTag}</td>
@@ -3932,10 +4374,15 @@
               <div style="color:var(--success-text); font-weight:700; margin-bottom:2px;">余额 ¥${Number(u.walletBalance || 0).toFixed(2)}</div>
               世界书 <b>${u.downloadedBooksCount}</b> 本 / 自建角色 <b>${u.customCharactersCount}</b> 位
             </td>
-            <td style="font-size:12px; color:var(--text-muted);">${fmtTime(u.createdAt)}</td>
+            <td style="font-size:12px; color:var(--text-muted);">
+              <div>注册 ${fmtTime(u.createdAt)}</div>
+              ${u.lastLoginAt ? `<div style="font-size:11px;">近登 ${fmtTime(u.lastLoginAt)}</div>` : ''}
+            </td>
             <td>
               <div class="row-actions">
+                <button class="btn btn-accent btn-sm" onclick="openUserDetailModal('${esc(u.id)}')">360° 详情</button>
                 <button class="btn btn-success btn-sm" onclick="openWalletAdjustModal('${esc(u.id)}')">钱包调账</button>
+                ${kickBtn}
                 ${blockBtn}
                 ${reset2faBtn}
                 <button class="btn btn-ghost btn-sm" onclick="openResetPwdModal('${esc(u.id)}', '${esc(u.nickname)}', '${esc(u.email)}')">重置密码</button>
@@ -4451,10 +4898,23 @@
           tbody.innerHTML = '<tr><td colspan="5" class="empty-state">暂未配置官方自带模型，点击右上角「添加官方模型」绑定 URL 与 Key</td></tr>';
           return;
         }
-        tbody.innerHTML = officialModelsCache.map((m) => `
+        let officialModelsHealthMap = window.__omHealthMap || {};
+        tbody.innerHTML = officialModelsCache.map((m) => {
+          const h = officialModelsHealthMap[m.id];
+          let healthBadge = '';
+          if (h) {
+            if (h.status === 'healthy') healthBadge = `<span class="tag tag-pub" title="${esc(h.checkedAt)}">🟢 ${h.latencyMs}ms</span>`;
+            else if (h.status === 'slow') healthBadge = `<span class="tag tag-admin" title="${esc(h.checkedAt)}">🟡 偏慢 ${h.latencyMs}ms</span>`;
+            else healthBadge = `<span class="tag tag-blocked" title="${esc(h.error || '异常')}">🔴 异常</span>`;
+          }
+          const fbTag = m.fallbackBaseUrl && m.hasFallbackApiKey ? ' <span class="tag tag-pub">已配主备</span>' : '';
+          const costTip = (m.costInputPerM > 0 || m.costOutputPerM > 0)
+            ? `<div style="font-size:11px; color:var(--text-muted); margin-top:2px;">采购成本: 入 ¥${m.costInputPerM} / 出 ¥${m.costOutputPerM}</div>`
+            : '';
+          return `
           <tr>
             <td>
-              <div style="font-weight:700;">${esc(m.displayName)}</div>
+              <div style="font-weight:700;">${esc(m.displayName)} ${fbTag}</div>
               <div style="font-size:12px; color:var(--text-sub);">${esc(m.modelName)}</div>
             </td>
             <td>
@@ -4463,16 +4923,19 @@
             </td>
             <td style="font-size:12.5px;">
               输入 <b>¥${m.inputPricePerM}</b> / <span style="color:var(--success-text);">缓存命中 <b>¥${m.cachedInputPricePerM}</b></span> / 输出 <b>¥${m.outputPricePerM}</b> <span style="color:var(--text-muted);">/1M</span>
+              ${costTip}
             </td>
-            <td>${m.isEnabled ? '<span class="tag tag-pub">已启用</span>' : '<span class="tag tag-unpub">已停用</span>'}</td>
+            <td>${m.isEnabled ? '<span class="tag tag-pub">已启用</span>' : '<span class="tag tag-unpub">已停用</span>'} ${healthBadge}</td>
             <td>
               <div class="row-actions">
+                <button class="btn btn-accent btn-sm" onclick="runOfficialModelsHealthCheck('${esc(m.id)}')">测通断</button>
                 <button class="btn btn-ghost btn-sm" onclick="openOfficialModelModal('${esc(m.id)}')">编辑</button>
                 <button class="btn btn-danger btn-sm" onclick="deleteOfficialModel('${esc(m.id)}')">删除</button>
               </div>
             </td>
           </tr>
-        `).join('');
+        `;
+        }).join('');
       } catch (err) {
         toast(err.message, 'err');
       }
@@ -4492,6 +4955,12 @@
       document.getElementById('om-in-price').value = m ? m.inputPricePerM : 10;
       document.getElementById('om-cache-price').value = m ? m.cachedInputPricePerM : 1.5;
       document.getElementById('om-out-price').value = m ? m.outputPricePerM : 30;
+      document.getElementById('om-cost-in').value = m ? (m.costInputPerM || 0) : 0;
+      document.getElementById('om-cost-out').value = m ? (m.costOutputPerM || 0) : 0;
+      document.getElementById('om-fb-url').value = m ? (m.fallbackBaseUrl || '') : '';
+      document.getElementById('om-fb-key').value = '';
+      document.getElementById('om-fb-key-hint').textContent = m && m.hasFallbackApiKey ? `(已配置 ${m.maskedFallbackApiKey})` : '';
+      document.getElementById('om-fb-model').value = m ? (m.fallbackModelName || '') : '';
       document.getElementById('om-enabled').checked = m ? Boolean(m.isEnabled) : true;
       document.getElementById('om-fetched-select').classList.add('hidden');
       const errBox = document.getElementById('om-query-error');
@@ -4568,6 +5037,11 @@
         inputPricePerM: parseFloat(document.getElementById('om-in-price').value) || 0,
         cachedInputPricePerM: parseFloat(document.getElementById('om-cache-price').value) || 0,
         outputPricePerM: parseFloat(document.getElementById('om-out-price').value) || 0,
+        costInputPerM: parseFloat(document.getElementById('om-cost-in').value) || 0,
+        costOutputPerM: parseFloat(document.getElementById('om-cost-out').value) || 0,
+        fallbackBaseUrl: document.getElementById('om-fb-url').value.trim(),
+        fallbackApiKey: document.getElementById('om-fb-key').value.trim(),
+        fallbackModelName: document.getElementById('om-fb-model').value.trim(),
         isEnabled: document.getElementById('om-enabled').checked,
       };
       if (!payload.displayName || !payload.modelName || !payload.baseUrl) {
@@ -5099,6 +5573,277 @@
         }
       };
       ambientRaf = requestAnimationFrame(tick);
+    }
+
+    /* ─────────────── 9. 用户 360° 详情、模型巡检、公告维护与运维中心 ─────────────── */
+    async function downloadAuthedFile(url, fallbackName) {
+      const token = localStorage.getItem(TOKEN_KEY) || '';
+      const resp = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!resp.ok) {
+        let msg = `下载失败 (${resp.status})`;
+        try { const j = await resp.json(); if (j.detail) msg = j.detail; } catch (_) {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      const cd = resp.headers.get('Content-Disposition') || '';
+      const m = cd.match(/filename="([^"]+)"/i);
+      const fname = m ? m[1] : fallbackName;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    }
+
+    async function downloadSqliteBackup() {
+      try {
+        toast('正在生成一致性 SQLite 热备份…');
+        await downloadAuthedFile('/api/admin/backup/sqlite', 'moyu_tavern_backup.db.gz');
+        toast('SQLite 热备份已开始下载');
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function exportFinanceCsv() {
+      try {
+        const txType = typeof currentFinFilter !== 'undefined' ? currentFinFilter : 'all';
+        await downloadAuthedFile(`/api/admin/export/finance.csv?tx_type=${encodeURIComponent(txType)}`, 'moyu_finance.csv');
+        toast('财务流水 CSV 已导出');
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function exportVouchersCsv() {
+      try {
+        await downloadAuthedFile('/api/admin/export/vouchers.csv', 'moyu_vouchers.csv');
+        toast('兑换券 CSV 已导出');
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function kickUserSessions(userId, nickname) {
+      if (!confirm(`确定强制将「${nickname}」从全部设备踢下线吗？其现有登录令牌将立即失效。`)) return;
+      try {
+        await api(`/api/admin/users/${userId}/kick`, { method: 'POST' });
+        toast(`已强制将「${nickname}」全端踢下线`);
+        loadUsers();
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function openUserDetailModal(userId) {
+      const modal = document.getElementById('user-detail-modal');
+      const body = document.getElementById('ud-body');
+      document.getElementById('ud-title').textContent = '旅人 360° 详情 · 加载中...';
+      body.innerHTML = '<div class="empty-state">正在读取用户画像、消费流水与报错明细...</div>';
+      modal.classList.remove('hidden');
+      try {
+        const res = await api(`/api/admin/users/${userId}/detail`);
+        const u = res.user;
+        const m = res.metrics || {};
+        const txs = res.recentTransactions || [];
+        const errs = res.recentErrors || [];
+        document.getElementById('ud-title').textContent = `旅人 360° 详情 · ${u.nickname}`;
+        body.innerHTML = `
+          <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin-bottom:14px;">
+            <div class="entry-card" style="margin:0; padding:10px;"><div style="font-size:11.5px; color:var(--text-muted);">当前余额</div><div style="font-size:17px; font-weight:700; color:var(--success-text);">¥${Number(u.walletBalance || 0).toFixed(2)}</div></div>
+            <div class="entry-card" style="margin:0; padding:10px;"><div style="font-size:11.5px; color:var(--text-muted);">今日已消耗</div><div style="font-size:17px; font-weight:700; color:var(--primary);">¥${Number(m.todaySpend || 0).toFixed(4)}</div></div>
+            <div class="entry-card" style="margin:0; padding:10px;"><div style="font-size:11.5px; color:var(--text-muted);">累计充值 / 消耗</div><div style="font-size:14px; font-weight:700;">¥${Number(m.totalRecharge || 0).toFixed(2)} / ¥${Number(m.totalUsage || 0).toFixed(2)}</div></div>
+            <div class="entry-card" style="margin:0; padding:10px;"><div style="font-size:11.5px; color:var(--text-muted);">会话 / 消息 / 角色</div><div style="font-size:14px; font-weight:700;">${m.sessionsCount || 0} / ${m.messagesCount || 0} / ${u.customCharactersCount || 0}</div></div>
+          </div>
+          <div class="entry-card" style="margin-bottom:14px; padding:14px;">
+            <div style="font-size:13px; font-weight:700; margin-bottom:10px;">🛡️ 单用户风控与 VIP 折扣配置（${esc(u.email)} · 近登端型：${esc(u.lastClientPlatform || '未知')}）</div>
+            <div class="grid-2" style="gap:10px;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label>每日官方模型消费上限（元，0 表示不限）</label>
+                <input id="ud-daily-limit" class="input" type="number" step="0.5" min="0" value="${Number(u.dailySpendLimit || 0)}" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label>VIP 折扣率（1.0 原价，0.8 表示 8 折，最低 0.05）</label>
+                <input id="ud-discount" class="input" type="number" step="0.05" min="0.05" max="1" value="${Number(u.discountRate || 1)}" />
+              </div>
+            </div>
+            <div style="display:flex; gap:8px; margin-top:12px; flex-wrap:wrap;">
+              <button class="btn btn-primary btn-sm" onclick="saveUserRiskPolicy('${esc(u.id)}')">保存风控与折扣</button>
+              ${currentAdmin && u.id === currentAdmin.id ? '' : `<button class="btn btn-warning btn-sm" onclick="kickUserSessions('${esc(u.id)}', '${esc(u.nickname)}')">⚡ 强制全端踢下线</button>`}
+            </div>
+          </div>
+          <div style="font-size:13px; font-weight:700; margin-bottom:6px;">最近 30 条资金与模型扣费流水</div>
+          <div style="max-height:200px; overflow-y:auto; margin-bottom:14px; border:1px solid var(--border); border-radius:10px;">
+            <table><thead><tr><th>时间</th><th>类型</th><th>变动</th><th>模型 / 说明</th></tr></thead><tbody>
+              ${txs.length ? txs.map((t) => `<tr><td style="font-size:11.5px;">${fmtTime(t.createdAt)}</td><td><span class="tag tag-unpub">${esc(t.txType)}</span></td><td style="font-weight:700; color:${t.amount >= 0 ? 'var(--success-text)' : 'var(--danger-text)'};">${t.amount >= 0 ? '+' : ''}¥${Number(t.amount).toFixed(4)}</td><td style="font-size:12px;">${esc(t.modelName || t.description || '')}</td></tr>`).join('') : '<tr><td colspan="4" class="empty-state">暂无流水记录</td></tr>'}
+            </tbody></table>
+          </div>
+          <div style="font-size:13px; font-weight:700; margin-bottom:6px;">该用户近期线上报错 (${errs.length})</div>
+          <div style="max-height:140px; overflow-y:auto; border:1px solid var(--border); border-radius:10px;">
+            <table><thead><tr><th>时间</th><th>分类</th><th>摘要</th></tr></thead><tbody>
+              ${errs.length ? errs.map((e) => `<tr><td style="font-size:11.5px;">${fmtTime(e.createdAt)}</td><td><span class="tag tag-blocked">${esc(e.category)}</span></td><td style="font-size:12px;">${esc(e.message)}</td></tr>`).join('') : '<tr><td colspan="3" class="empty-state">近期无报错</td></tr>'}
+            </tbody></table>
+          </div>
+        `;
+      } catch (err) {
+        body.innerHTML = `<div class="empty-state" style="color:var(--danger-text);">加载失败：${esc(err.message)}</div>`;
+      }
+    }
+
+    async function saveUserRiskPolicy(userId) {
+      const dailySpendLimit = Math.max(0, parseFloat(document.getElementById('ud-daily-limit').value) || 0);
+      const discountRate = Math.min(1, Math.max(0.05, parseFloat(document.getElementById('ud-discount').value) || 1));
+      try {
+        await api(`/api/admin/users/${userId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ dailySpendLimit, discountRate }),
+        });
+        toast('已保存单用户每日上限与 VIP 折扣策略');
+        loadUsers();
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function runOfficialModelsHealthCheck(modelId = '') {
+      const btn = document.getElementById('btn-om-health-all');
+      if (btn && !modelId) { btn.disabled = true; btn.textContent = '巡检中...'; }
+      try {
+        const res = await api('/api/admin/official-models/health-check', {
+          method: 'POST',
+          body: JSON.stringify({ modelId }),
+        });
+        window.__omHealthMap = window.__omHealthMap || {};
+        (res.results || []).forEach((item) => { window.__omHealthMap[item.modelId] = item; });
+        toast(`巡检完成：${res.healthyCount}/${res.checkedCount} 个模型连通正常`);
+        loadOfficialModels();
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        if (btn && !modelId) { btn.disabled = false; btn.textContent = '🩺 一键全模型巡检'; }
+      }
+    }
+
+    function renderBroadcastPreview() {
+      const enabled = document.getElementById('bc-ann-enabled')?.checked;
+      const title = (document.getElementById('bc-ann-title')?.value || '').trim();
+      const content = (document.getElementById('bc-ann-content')?.value || '').trim();
+      const level = document.getElementById('bc-ann-level')?.value || 'info';
+      const box = document.getElementById('bc-preview-box');
+      if (!box) return;
+      if (!enabled) {
+        box.style.background = 'var(--surface-soft)';
+        box.textContent = '（公告当前处于关闭状态，客户端不会展示）';
+        return;
+      }
+      const colors = { info: 'rgba(59,130,246,0.16)', promo: 'rgba(251,114,153,0.18)', warning: 'rgba(245,158,11,0.18)', urgent: 'rgba(239,68,68,0.2)' };
+      box.style.background = colors[level] || colors.info;
+      box.innerHTML = `<strong>${esc(title || '全站公告')}</strong>${content ? ` — ${esc(content)}` : ''}`;
+    }
+
+    async function loadBroadcastConfig() {
+      try {
+        const res = await api('/api/admin/broadcast');
+        const c = res.config || {};
+        document.getElementById('bc-ann-enabled').checked = Boolean(c.announcementEnabled);
+        document.getElementById('bc-ann-title').value = c.announcementTitle || '';
+        document.getElementById('bc-ann-content').value = c.announcementContent || '';
+        document.getElementById('bc-ann-level').value = c.announcementLevel || 'info';
+        document.getElementById('bc-ann-mode').value = c.displayMode || 'banner';
+        document.getElementById('bc-ann-starts').value = c.startsAt || '';
+        document.getElementById('bc-ann-ends').value = c.endsAt || '';
+        const plats = c.platforms || ['all'];
+        document.getElementById('bc-plat-all').checked = plats.includes('all');
+        document.getElementById('bc-plat-windows').checked = plats.includes('windows');
+        document.getElementById('bc-plat-android').checked = plats.includes('android');
+        document.getElementById('bc-plat-web').checked = plats.includes('web');
+
+        document.getElementById('bc-maint-enabled').checked = Boolean(c.maintenanceEnabled);
+        document.getElementById('bc-maint-title').value = c.maintenanceTitle || '';
+        document.getElementById('bc-maint-msg').value = c.maintenanceMessage || '';
+        document.getElementById('bc-maint-eta').value = c.maintenanceEta || '';
+        document.getElementById('bc-updated-hint').textContent = c.updatedAt ? `最近保存：${fmtTime(c.updatedAt)} · 公告ID：${c.announcementId || '-'}` : '';
+        renderBroadcastPreview();
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function saveBroadcastConfig() {
+      const platforms = [];
+      if (document.getElementById('bc-plat-all').checked) platforms.push('all');
+      if (document.getElementById('bc-plat-windows').checked) platforms.push('windows');
+      if (document.getElementById('bc-plat-android').checked) platforms.push('android');
+      if (document.getElementById('bc-plat-web').checked) platforms.push('web');
+      const payload = {
+        announcementEnabled: document.getElementById('bc-ann-enabled').checked,
+        announcementTitle: document.getElementById('bc-ann-title').value.trim(),
+        announcementContent: document.getElementById('bc-ann-content').value.trim(),
+        announcementLevel: document.getElementById('bc-ann-level').value,
+        displayMode: document.getElementById('bc-ann-mode').value,
+        platforms: platforms.length ? platforms : ['all'],
+        startsAt: document.getElementById('bc-ann-starts').value.trim(),
+        endsAt: document.getElementById('bc-ann-ends').value.trim(),
+        maintenanceEnabled: document.getElementById('bc-maint-enabled').checked,
+        maintenanceTitle: document.getElementById('bc-maint-title').value.trim(),
+        maintenanceMessage: document.getElementById('bc-maint-msg').value.trim(),
+        maintenanceEta: document.getElementById('bc-maint-eta').value.trim(),
+      };
+      try {
+        await api('/api/admin/broadcast', { method: 'PUT', body: JSON.stringify(payload) });
+        toast(payload.maintenanceEnabled ? '配置已保存（⚠️ 酒馆维护模式已开启）' : '全站公告与维护配置已实时生效');
+        loadBroadcastConfig();
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function loadOpsCenter() {
+      await Promise.all([loadErrorLogs(), loadAuditLogs()]);
+    }
+
+    async function loadErrorLogs() {
+      const cat = document.getElementById('ops-err-cat')?.value || 'all';
+      try {
+        const res = await api(`/api/admin/error-logs?category=${encodeURIComponent(cat)}&limit=120`);
+        const badges = document.getElementById('ops-error-badges');
+        const sum = res.summary || {};
+        badges.innerHTML = `<span class="tag tag-unpub">累计 ${res.total || 0} 条</span>` + Object.entries(sum)
+          .map(([k, v]) => `<span class="tag tag-blocked">${esc(k)}: ${v}</span>`).join('');
+        const tbody = document.getElementById('ops-err-tbody');
+        const rows = res.logs || [];
+        if (!rows.length) {
+          tbody.innerHTML = '<tr><td colspan="4" class="empty-state">🟢 暂无线上报错记录，服务健康平稳</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map((e) => `
+          <tr>
+            <td style="font-size:11.5px; white-space:nowrap;">${fmtTime(e.createdAt)}</td>
+            <td><span class="tag tag-blocked">${esc(e.category)}</span> <span style="font-size:11.5px; color:var(--text-muted);">${esc(e.source)}</span></td>
+            <td style="font-size:12px;">${esc(e.modelName || '-')}<div style="font-size:11px; color:var(--text-muted);">${esc(e.userId || '')}</div></td>
+            <td style="font-size:12px; word-break:break-word;">${esc(e.message)}</td>
+          </tr>
+        `).join('');
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function clearErrorLogs() {
+      if (!confirm('确定清空当前所有线上异常聚合记录吗？')) return;
+      try {
+        await api('/api/admin/error-logs', { method: 'DELETE' });
+        toast('已清空线上报错记录');
+        loadErrorLogs();
+        loadAuditLogs();
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    async function loadAuditLogs() {
+      const q = (document.getElementById('ops-audit-q')?.value || '').trim();
+      const action = document.getElementById('ops-audit-action')?.value || '';
+      try {
+        const res = await api(`/api/admin/audit-logs?action=${encodeURIComponent(action)}&q=${encodeURIComponent(q)}&limit=120`);
+        const tbody = document.getElementById('ops-audit-tbody');
+        const rows = res.logs || [];
+        if (!rows.length) {
+          tbody.innerHTML = '<tr><td colspan="4" class="empty-state">暂无匹配的审计日志</td></tr>';
+          return;
+        }
+        tbody.innerHTML = rows.map((a) => `
+          <tr>
+            <td style="font-size:11.5px; white-space:nowrap;">${fmtTime(a.createdAt)}</td>
+            <td style="font-size:12.5px;"><b>${esc(a.adminNickname || '馆长')}</b><div style="font-size:11px; color:var(--text-muted);">${esc(a.adminEmail || '')}</div></td>
+            <td><span class="tag tag-pub">${esc(a.action)}</span></td>
+            <td style="font-size:12.5px;">${esc(a.summary)}<div style="font-size:11px; color:var(--text-muted);">${esc(JSON.stringify(a.detail || {}))}</div></td>
+          </tr>
+        `).join('');
+      } catch (err) { toast(err.message, 'err'); }
     }
 
     applyAdminUiPrefs();

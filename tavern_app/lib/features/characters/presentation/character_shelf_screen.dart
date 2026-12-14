@@ -15,6 +15,7 @@ import '../../settings/presentation/theme_garb_store_view.dart';
 import '../../worldbook/presentation/worldbook_library_view.dart';
 import '../data/mock_character_repository.dart';
 import '../domain/character.dart';
+import '../domain/character_card_exporter.dart';
 import '../domain/portrait_media.dart';
 import 'desktop_tavern_shell.dart';
 import 'widgets/portrait_import_sheet.dart';
@@ -174,6 +175,30 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                       }
                     },
                   ),
+              if (!card.isCustom)
+                ListTile(
+                  leading: const Icon(Icons.file_download_outlined),
+                  title: const Text('导出标准 PNG 角色卡'),
+                  subtitle: const Text('封装 SillyTavern V2 元数据，可直接分享或二次导入'),
+                  onTap: () async {
+                    Navigator.pop(sheetCtx);
+                    try {
+                      final saved = await CharacterCardPngExporter
+                          .exportCharacterCardPng(card);
+                      if (!mounted) return;
+                      if (saved != null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('已导出 PNG 角色卡：$saved')),
+                        );
+                      }
+                    } catch (error) {
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('导出失败：$error')),
+                      );
+                    }
+                  },
+                ),
               ListTile(
                 leading: const Icon(
                   Icons.delete_outline_rounded,

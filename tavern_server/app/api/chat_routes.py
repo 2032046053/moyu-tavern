@@ -13,7 +13,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from ..core.config import get_settings
 from ..core.database import SessionLocal, get_db
-from ..core.security import decode_access_token, get_current_user
+from ..core.security import (
+    decode_access_token_claims,
+    get_current_user,
+)
 from ..engine.macro_and_status import (
     apply_regex_scripts,
     expand_macros,
@@ -28,6 +31,7 @@ from ..engine.preset_engine import get_default_preset_dict, normalize_prompts, n
 from ..engine.prompt_builder import build_tavern_messages
 from ..models.entities import (
     ArchivedMemoryBlock,
+    ChatCheckpoint,
     ChatRequestReceipt,
     Character,
     ChatMessageEntity,
@@ -1864,10 +1868,15 @@ async def stream_generation_task(
 ):
     """SSE 实时订阅生成任务增量输出（支持 Header Bearer 或 ?token= 鉴权）。"""
     credential = token or (authorization[7:] if authorization and authorization.startswith("Bearer ") else "")
-    uid = decode_access_token(credential) if credential else None
+    claims = decode_access_token_claims(credential) if credential else None
+    uid = str(claims.get("sub") or "") if claims else None
     with SessionLocal() as db:
-        if not uid or not db.get(User, uid):
+        u = db.get(User, uid) if uid else None
+        if not u or not u.is_active:
             raise HTTPException(status_code=401, detail="无效的访问令牌")
+        token_tv = int(claims.get("tv", 0) or 0) if claims else -1
+        if token_tv != int(getattr(u, "token_version", 0) or 0):
+            raise HTTPException(status_code=401, detail="登录会话已失效，请重新登录")
     task = generation_hub.get_task(task_id)
     if not task or task.owner_id != uid:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -1908,3 +1917,223 @@ async def transcribe_voice_upload(
         user=current_user,
     )
     return {"text": text}
+
+
+# ───────────────────────── Galgame 剧情存档点 / 多世界线分支 ─────────────────────────
+
+
+class CreateCheckpointRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    note: str = Field(default="", max_length=280)
+    upToMessageId: Optional[str] = None
+
+
+class RestoreCheckpointRequest(BaseModel):
+    autoBackup: bool = True
+
+
+def _serialize_checkpoint(cp: ChatCheckpoint) -> Dict[str, Any]:
+    return {
+        "id": cp.id,
+        "chatId": cp.chat_id,
+        "characterId": cp.character_id,
+        "title": cp.title,
+        "note": cp.note,
+        "messageCount": cp.message_count,
+        "previewText": cp.preview_text,
+        "createdAt": cp.created_at.isoformat() if cp.created_at else "",
+    }
+
+
+def _build_checkpoint_snapshot(
+    chat: ChatSession,
+    msgs: List[ChatMessageEntity],
+) -> tuple[str, str]:
+    serialized_msgs = [
+        {
+            "seq": m.seq,
+            "role": m.role,
+            "branchesJson": m.branches_json,
+            "activeBranchIndex": m.active_branch_index,
+            "status": "done" if m.status == "generating" else m.status,
+            "statusDataJson": m.status_data_json,
+            "voiceDurationSec": m.voice_duration_sec,
+        }
+        for m in msgs
+    ]
+    preview = ""
+    if msgs:
+        last = msgs[-1]
+        try:
+            branches = json.loads(last.branches_json)
+            if isinstance(branches, list) and branches:
+                idx = max(0, min(last.active_branch_index, len(branches) - 1))
+                preview = str(branches[idx] or "").replace("\n", " ").strip()[:180]
+        except Exception:
+            preview = ""
+    snap = {
+        "memoryNote": chat.memory_note or "",
+        "mergedSummary": chat.merged_summary or "",
+        "mergedCount": int(chat.merged_count or 0),
+        "mergedDigest": chat.merged_digest or "",
+        "messages": serialized_msgs,
+    }
+    return json.dumps(snap, ensure_ascii=False), preview
+
+
+@router.get("/chats/{chat_id}/checkpoints")
+def list_chat_checkpoints(
+    chat_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    chat = db.get(ChatSession, chat_id)
+    if not chat or chat.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    rows = db.scalars(
+        select(ChatCheckpoint)
+        .where(
+            ChatCheckpoint.chat_id == chat_id,
+            ChatCheckpoint.user_id == current_user.id,
+        )
+        .order_by(ChatCheckpoint.created_at.desc())
+        .limit(50)
+    ).all()
+    return {"checkpoints": [_serialize_checkpoint(cp) for cp in rows]}
+
+
+@router.post("/chats/{chat_id}/checkpoints")
+def create_chat_checkpoint(
+    chat_id: str,
+    req: CreateCheckpointRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    chat = db.get(ChatSession, chat_id)
+    if not chat or chat.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    msgs = list(
+        db.scalars(
+            select(ChatMessageEntity)
+            .where(ChatMessageEntity.chat_id == chat_id)
+            .order_by(ChatMessageEntity.seq.asc())
+        ).all()
+    )
+    if req.upToMessageId:
+        cutoff = next((i for i, m in enumerate(msgs) if m.id == req.upToMessageId), None)
+        if cutoff is None:
+            raise HTTPException(status_code=404, detail="指定的楼层消息不存在")
+        msgs = msgs[: cutoff + 1]
+
+    snap_json, preview = _build_checkpoint_snapshot(chat, msgs)
+    cp = ChatCheckpoint(
+        chat_id=chat.id,
+        user_id=current_user.id,
+        character_id=chat.character_id,
+        title=req.title.strip(),
+        note=req.note.strip(),
+        message_count=len(msgs),
+        preview_text=preview,
+        snapshot_json=snap_json,
+    )
+    db.add(cp)
+    db.commit()
+    db.refresh(cp)
+    return {"checkpoint": _serialize_checkpoint(cp)}
+
+
+@router.post("/chats/{chat_id}/checkpoints/{checkpoint_id}/restore")
+def restore_chat_checkpoint(
+    chat_id: str,
+    checkpoint_id: str,
+    req: RestoreCheckpointRequest = RestoreCheckpointRequest(),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """读取指定剧情存档切换世界线；默认读档前先自动备份当前进度，永不丢原剧情。"""
+    chat = db.get(ChatSession, chat_id)
+    if not chat or chat.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    cp = db.get(ChatCheckpoint, checkpoint_id)
+    if not cp or cp.chat_id != chat_id or cp.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="剧情存档不存在")
+
+    try:
+        snap = json.loads(cp.snapshot_json or "{}")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="存档数据损坏无法读取") from exc
+
+    cur_msgs = list(
+        db.scalars(
+            select(ChatMessageEntity)
+            .where(ChatMessageEntity.chat_id == chat_id)
+            .order_by(ChatMessageEntity.seq.asc())
+        ).all()
+    )
+    backup_cp = None
+    if req.autoBackup and cur_msgs:
+        bk_json, bk_preview = _build_checkpoint_snapshot(chat, cur_msgs)
+        stamp = datetime.now(timezone.utc).strftime("%m-%d %H:%M")
+        backup_cp = ChatCheckpoint(
+            chat_id=chat.id,
+            user_id=current_user.id,
+            character_id=chat.character_id,
+            title=f"读档前自动备份 ({stamp})",
+            note=f"切回「{cp.title}」前自动留档",
+            message_count=len(cur_msgs),
+            preview_text=bk_preview,
+            snapshot_json=bk_json,
+        )
+        db.add(backup_cp)
+
+    db.execute(delete(ChatMessageEntity).where(ChatMessageEntity.chat_id == chat_id))
+    db.execute(delete(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == chat_id))
+
+    restored_entities: List[ChatMessageEntity] = []
+    for idx, item in enumerate(snap.get("messages") or [], start=1):
+        entity = ChatMessageEntity(
+            chat_id=chat_id,
+            seq=int(item.get("seq") or idx),
+            role=str(item.get("role") or "assistant"),
+            branches_json=str(item.get("branchesJson") or '[""]'),
+            active_branch_index=int(item.get("activeBranchIndex") or 0),
+            status=str(item.get("status") or "done"),
+            status_data_json=str(item.get("statusDataJson") or ""),
+            voice_duration_sec=item.get("voiceDurationSec"),
+        )
+        db.add(entity)
+        restored_entities.append(entity)
+
+    chat.memory_note = str(snap.get("memoryNote") or "")
+    chat.merged_summary = str(snap.get("mergedSummary") or "")
+    chat.merged_count = int(snap.get("mergedCount") or 0)
+    chat.merged_digest = str(snap.get("mergedDigest") or "")
+    chat.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    for e in restored_entities:
+        db.refresh(e)
+    if backup_cp is not None:
+        db.refresh(backup_cp)
+
+    return {
+        "ok": True,
+        "checkpoint": _serialize_checkpoint(cp),
+        "autoBackup": _serialize_checkpoint(backup_cp) if backup_cp else None,
+        "messages": [_serialize_message(e) for e in restored_entities],
+    }
+
+
+@router.delete("/chats/{chat_id}/checkpoints/{checkpoint_id}")
+def delete_chat_checkpoint(
+    chat_id: str,
+    checkpoint_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    cp = db.get(ChatCheckpoint, checkpoint_id)
+    if not cp or cp.chat_id != chat_id or cp.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="剧情存档不存在")
+    db.delete(cp)
+    db.commit()
+    return {"ok": True}

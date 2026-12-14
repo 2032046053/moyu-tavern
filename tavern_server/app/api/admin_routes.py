@@ -1,3 +1,7 @@
+import asyncio
+import csv
+from datetime import datetime, timezone
+import io
 import json
 from pathlib import Path
 import secrets
@@ -5,6 +9,7 @@ import string
 from typing import Any, Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
@@ -21,6 +26,7 @@ from ..engine.card_parser import (
 )
 from ..engine.model_context import infer_model_context_tokens
 from ..models.entities import (
+    AdminAuditLog,
     Character,
     ChatRequestReceipt, ArchivedMemoryBlock,
     ChatMessageEntity,
@@ -28,11 +34,23 @@ from ..models.entities import (
     OfficialModel,
     RedeemVoucher,
     SiteSetting,
+    SystemErrorLog,
     User,
     UserWorldbookDownload,
     VoucherRedemption,
     WalletTransaction,
     WorldbookPackage,
+)
+from ..services.admin_ops import (
+    build_trends_analytics,
+    create_sqlite_backup_gzip_bytes,
+    get_broadcast_config,
+    get_user_today_spend,
+    probe_official_model_health,
+    record_admin_audit,
+    save_broadcast_config,
+    serialize_audit_log,
+    serialize_error_log,
 )
 from ..services.storage_manager import (
     cleanup_unreferenced_managed_files,
@@ -71,6 +89,8 @@ class AdminUpdateUserRequest(BaseModel):
     userPersona: Optional[str] = None
     isActive: Optional[bool] = None
     isAdmin: Optional[bool] = None
+    dailySpendLimit: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    discountRate: Optional[float] = Field(default=None, ge=0.05, le=1.0, allow_inf_nan=False)
 
 
 class AdminResetPasswordRequest(BaseModel):
@@ -684,6 +704,11 @@ def _serialize_admin_user(
         "hasCustomLlm": bool(u.custom_llm_api_key),
         "downloadedBooksCount": wb_counts.get(u.id, 0),
         "customCharactersCount": char_counts.get(u.id, 0),
+        "tokenVersion": int(getattr(u, "token_version", 0) or 0),
+        "lastLoginAt": u.last_login_at.isoformat() if getattr(u, "last_login_at", None) else "",
+        "lastClientPlatform": getattr(u, "last_client_platform", "") or "",
+        "dailySpendLimit": round(float(getattr(u, "daily_spend_limit", 0.0) or 0.0), 4),
+        "discountRate": round(float(getattr(u, "discount_rate", 1.0) or 1.0), 4),
         "createdAt": u.created_at.isoformat(),
     }
 
@@ -733,7 +758,7 @@ def admin_list_users(
 @router.post("/users")
 def admin_create_user(
     req: AdminCreateUserRequest,
-    _: User = Depends(require_admin_user),
+    admin_user: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
     clean_email = req.email.strip().lower()
@@ -753,6 +778,16 @@ def admin_create_user(
         is_active=True,
     )
     db.add(u)
+    db.flush()
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="user.create",
+        target_type="user",
+        target_id=u.id,
+        summary=f"手动创建账号 {u.nickname} ({u.email})",
+        detail={"isAdmin": u.is_admin},
+    )
     db.commit()
     db.refresh(u)
     return {"user": _serialize_admin_user(u, {}, {})}
@@ -775,31 +810,181 @@ def admin_update_user(
         if req.isAdmin is False:
             raise HTTPException(status_code=400, detail="不能取消自己当前的管理员权限")
 
+    changes: Dict[str, Any] = {}
     if req.nickname is not None and req.nickname.strip():
         target.nickname = req.nickname.strip()
+        changes["nickname"] = target.nickname
     if req.userPersona is not None:
         target.user_persona = req.userPersona.strip()
+        changes["userPersona"] = "updated"
     if req.isActive is not None:
+        was_active = target.is_active
         target.is_active = req.isActive
+        changes["isActive"] = req.isActive
+        if was_active and not req.isActive:
+            target.token_version = int(getattr(target, "token_version", 0) or 0) + 1
+            changes["tokenRevoked"] = True
     if req.isAdmin is not None:
         target.is_admin = req.isAdmin
+        changes["isAdmin"] = req.isAdmin
+    if req.dailySpendLimit is not None:
+        target.daily_spend_limit = round(float(req.dailySpendLimit), 4)
+        changes["dailySpendLimit"] = target.daily_spend_limit
+    if req.discountRate is not None:
+        target.discount_rate = round(float(req.discountRate), 4)
+        changes["discountRate"] = target.discount_rate
 
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="user.update",
+        target_type="user",
+        target_id=target.id,
+        summary=f"更新用户 {target.nickname} ({target.email})",
+        detail=changes,
+    )
     db.commit()
     db.refresh(target)
     return {"user": _serialize_admin_user(target, {}, {})}
+
+
+@router.get("/users/{user_id}/detail")
+def admin_get_user_detail(
+    user_id: str,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """旅人 360° 详情抽屉：画像、角色/会话/消息量、今日消费、近期资金流水与官方模型调用明细。"""
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="该用户不存在")
+
+    wb_cnt = int(
+        db.scalar(
+            select(func.count(UserWorldbookDownload.id)).where(
+                UserWorldbookDownload.user_id == user_id
+            )
+        )
+        or 0
+    )
+    char_cnt = int(
+        db.scalar(
+            select(func.count(Character.id)).where(Character.owner_id == user_id)
+        )
+        or 0
+    )
+    chat_ids = db.scalars(
+        select(ChatSession.id).where(ChatSession.user_id == user_id)
+    ).all()
+    msg_cnt = 0
+    if chat_ids:
+        msg_cnt = int(
+            db.scalar(
+                select(func.count(ChatMessageEntity.id)).where(
+                    ChatMessageEntity.chat_id.in_(chat_ids)
+                )
+            )
+            or 0
+        )
+
+    total_recharge = float(
+        db.scalar(
+            select(func.sum(WalletTransaction.amount)).where(
+                WalletTransaction.user_id == user_id,
+                WalletTransaction.tx_type == "recharge",
+            )
+        )
+        or 0.0
+    )
+    total_usage = abs(
+        float(
+            db.scalar(
+                select(func.sum(WalletTransaction.amount)).where(
+                    WalletTransaction.user_id == user_id,
+                    WalletTransaction.tx_type == "usage",
+                )
+            )
+            or 0.0
+        )
+    )
+    today_spend = get_user_today_spend(db, user_id)
+
+    recent_txs = db.scalars(
+        select(WalletTransaction)
+        .where(WalletTransaction.user_id == user_id)
+        .order_by(WalletTransaction.created_at.desc())
+        .limit(30)
+    ).all()
+    recent_errors = db.scalars(
+        select(SystemErrorLog)
+        .where(SystemErrorLog.user_id == user_id)
+        .order_by(SystemErrorLog.created_at.desc())
+        .limit(15)
+    ).all()
+
+    uinfo = {"nickname": target.nickname, "email": target.email}
+    return {
+        "user": _serialize_admin_user(
+            target, {user_id: wb_cnt}, {user_id: char_cnt}
+        ),
+        "metrics": {
+            "sessionsCount": len(chat_ids),
+            "messagesCount": msg_cnt,
+            "totalRecharge": round(total_recharge, 4),
+            "totalUsage": round(total_usage, 4),
+            "todaySpend": round(today_spend, 4),
+        },
+        "recentTransactions": [serialize_wallet_tx(t, uinfo) for t in recent_txs],
+        "recentErrors": [serialize_error_log(e) for e in recent_errors],
+    }
+
+
+@router.post("/users/{user_id}/kick")
+def admin_kick_user_sessions(
+    user_id: str,
+    admin_user: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """强制全端踢下线：递增 token_version 立即吊销该用户在所有设备上的登录凭证。"""
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="该用户不存在")
+    if target.id == admin_user.id:
+        raise HTTPException(status_code=400, detail="不能强制踢出当前正在登录的管理员自己")
+    target.token_version = int(getattr(target, "token_version", 0) or 0) + 1
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="user.kick",
+        target_type="user",
+        target_id=target.id,
+        summary=f"强制踢下线 {target.nickname} ({target.email})",
+        detail={"tokenVersion": target.token_version},
+    )
+    db.commit()
+    return {"ok": True, "tokenVersion": target.token_version}
 
 
 @router.post("/users/{user_id}/reset-password")
 def admin_reset_user_password(
     user_id: str,
     req: AdminResetPasswordRequest,
-    _: User = Depends(require_admin_user),
+    admin_user: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
     target = db.get(User, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="该用户不存在")
     target.password_hash = hash_password(req.newPassword)
+    target.token_version = int(getattr(target, "token_version", 0) or 0) + 1
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="user.reset_password",
+        target_type="user",
+        target_id=target.id,
+        summary=f"重置密码并吊销旧会话 {target.nickname} ({target.email})",
+    )
     db.commit()
     return {"ok": True}
 
@@ -807,7 +992,7 @@ def admin_reset_user_password(
 @router.post("/users/{user_id}/reset-2fa")
 def admin_reset_user_2fa(
     user_id: str,
-    _: User = Depends(require_admin_user),
+    admin_user: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
     """管理员紧急为用户解绑关闭 2FA（用于用户丢失验证器手机且遗失备用码时）。"""
@@ -817,6 +1002,14 @@ def admin_reset_user_2fa(
     target.totp_enabled = False
     target.totp_secret = ""
     target.totp_backup_codes_json = "[]"
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="user.reset_2fa",
+        target_type="user",
+        target_id=target.id,
+        summary=f"紧急解绑 2FA：{target.nickname} ({target.email})",
+    )
     db.commit()
     return {"ok": True}
 
@@ -1016,6 +1209,12 @@ class AdminUpsertOfficialModelRequest(BaseModel):
     inputPricePerM: float = Field(default=10.0, ge=0, allow_inf_nan=False)
     cachedInputPricePerM: float = Field(default=2.0, ge=0, allow_inf_nan=False)
     outputPricePerM: float = Field(default=30.0, ge=0, allow_inf_nan=False)
+    costInputPerM: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    costOutputPerM: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    fallbackBaseUrl: str = Field(default="", max_length=256)
+    fallbackApiKey: str = ""
+    fallbackModelName: str = Field(default="", max_length=160)
+    clearFallbackApiKey: bool = False
     isEnabled: bool = True
     sortOrder: int = 100
 
@@ -1182,6 +1381,15 @@ def admin_adjust_user_wallet(
         operator_id=admin_user.id,
     )
     db.add(tx)
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action=f"wallet.{req.action}",
+        target_type="user",
+        target_id=target.id,
+        summary=f"用户调账({req.action}) {target.nickname} ¥{delta:+.2f}",
+        detail={"amount": delta, "balanceAfter": new_bal, "description": tx.description},
+    )
     db.commit()
     db.refresh(target)
     db.refresh(tx)
@@ -1231,7 +1439,7 @@ def admin_list_vouchers(
 @router.post("/vouchers")
 def admin_create_vouchers(
     req: AdminCreateVoucherRequest,
-    _: User = Depends(require_admin_user),
+    admin_user: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
     amount = positive_amount(req.amount)
@@ -1264,6 +1472,15 @@ def admin_create_vouchers(
             db.add(v)
             created.append(v)
 
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="voucher.create",
+        target_type="voucher",
+        target_id=created[0].code if created else "",
+        summary=f"批量生成 {len(created)} 张面值 ¥{amount:.2f} 兑换券",
+        detail={"count": len(created), "amount": amount, "maxUses": req.maxUses, "note": req.note.strip()},
+    )
     db.commit()
     for v in created:
         db.refresh(v)
@@ -1274,13 +1491,21 @@ def admin_create_vouchers(
 def admin_toggle_voucher(
     voucher_id: str,
     req: AdminToggleVoucherRequest,
-    _: User = Depends(require_admin_user),
+    admin_user: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
     v = db.get(RedeemVoucher, voucher_id)
     if not v:
         raise HTTPException(status_code=404, detail="兑换券不存在")
     v.is_active = req.isActive
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="voucher.toggle",
+        target_type="voucher",
+        target_id=v.id,
+        summary=f"{'启用' if req.isActive else '停用'}兑换券 {v.code}",
+    )
     db.commit()
     db.refresh(v)
     return {"voucher": _serialize_voucher(v)}
@@ -1289,16 +1514,25 @@ def admin_toggle_voucher(
 @router.delete("/vouchers/{voucher_id}")
 def admin_delete_voucher(
     voucher_id: str,
-    _: User = Depends(require_admin_user),
+    admin_user: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
     v = db.get(RedeemVoucher, voucher_id)
     if not v:
         raise HTTPException(status_code=404, detail="兑换券不存在")
+    code_copy = v.code
     db.execute(
         delete(VoucherRedemption).where(VoucherRedemption.voucher_id == voucher_id)
     )
     db.delete(v)
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="voucher.delete",
+        target_type="voucher",
+        target_id=voucher_id,
+        summary=f"删除兑换券 {code_copy}",
+    )
     db.commit()
     return {"ok": True}
 
@@ -1311,6 +1545,10 @@ def _serialize_admin_official_model(m: OfficialModel) -> Dict[str, Any]:
     if m.api_key:
         k = m.api_key.strip()
         masked = f"{k[:6]}...{k[-4:]}" if len(k) > 10 else "已配置"
+    fb_key = (getattr(m, "fallback_api_key", "") or "").strip()
+    fb_masked = ""
+    if fb_key:
+        fb_masked = f"{fb_key[:6]}...{fb_key[-4:]}" if len(fb_key) > 10 else "已配置"
     return {
         "id": m.id,
         "displayName": m.display_name,
@@ -1322,6 +1560,12 @@ def _serialize_admin_official_model(m: OfficialModel) -> Dict[str, Any]:
         "inputPricePerM": round(float(m.input_price_per_m or 0.0), 6),
         "cachedInputPricePerM": round(float(m.cached_input_price_per_m or 0.0), 6),
         "outputPricePerM": round(float(m.output_price_per_m or 0.0), 6),
+        "costInputPerM": round(float(getattr(m, "cost_input_per_m", 0.0) or 0.0), 6),
+        "costOutputPerM": round(float(getattr(m, "cost_output_per_m", 0.0) or 0.0), 6),
+        "fallbackBaseUrl": getattr(m, "fallback_base_url", "") or "",
+        "fallbackModelName": getattr(m, "fallback_model_name", "") or "",
+        "hasFallbackApiKey": bool(fb_key),
+        "maskedFallbackApiKey": fb_masked,
         "isEnabled": m.is_enabled,
         "sortOrder": m.sort_order,
         "createdAt": m.created_at.isoformat(),
@@ -1365,7 +1609,7 @@ def admin_list_official_models(
 @router.post("/official-models")
 def admin_create_official_model(
     req: AdminUpsertOfficialModelRequest,
-    _: User = Depends(require_admin_user),
+    admin_user: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
     req.validate_channel()
@@ -1383,10 +1627,25 @@ def admin_create_official_model(
         input_price_per_m=round(float(req.inputPricePerM), 6),
         cached_input_price_per_m=round(float(req.cachedInputPricePerM), 6),
         output_price_per_m=round(float(req.outputPricePerM), 6),
+        cost_input_per_m=round(float(req.costInputPerM), 6),
+        cost_output_per_m=round(float(req.costOutputPerM), 6),
+        fallback_base_url=req.fallbackBaseUrl.strip().rstrip("/"),
+        fallback_api_key=req.fallbackApiKey.strip(),
+        fallback_model_name=req.fallbackModelName.strip(),
         is_enabled=req.isEnabled,
         sort_order=req.sortOrder,
     )
     db.add(m)
+    db.flush()
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="official_model.create",
+        target_type="official_model",
+        target_id=m.id,
+        summary=f"新增官方模型「{m.display_name}」({m.model_name})",
+        detail={"inputPrice": m.input_price_per_m, "outputPrice": m.output_price_per_m},
+    )
     db.commit()
     db.refresh(m)
     return {"model": _serialize_admin_official_model(m)}
@@ -1396,7 +1655,7 @@ def admin_create_official_model(
 def admin_update_official_model(
     model_id: str,
     req: AdminUpsertOfficialModelRequest,
-    _: User = Depends(require_admin_user),
+    admin_user: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
     m = db.get(OfficialModel, model_id)
@@ -1416,8 +1675,25 @@ def admin_update_official_model(
     m.input_price_per_m = round(float(req.inputPricePerM), 6)
     m.cached_input_price_per_m = round(float(req.cachedInputPricePerM), 6)
     m.output_price_per_m = round(float(req.outputPricePerM), 6)
+    m.cost_input_per_m = round(float(req.costInputPerM), 6)
+    m.cost_output_per_m = round(float(req.costOutputPerM), 6)
+    m.fallback_base_url = req.fallbackBaseUrl.strip().rstrip("/")
+    m.fallback_model_name = req.fallbackModelName.strip()
+    if req.clearFallbackApiKey:
+        m.fallback_api_key = ""
+    elif req.fallbackApiKey.strip():
+        m.fallback_api_key = req.fallbackApiKey.strip()
     m.is_enabled = req.isEnabled
     m.sort_order = req.sortOrder
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="official_model.update",
+        target_type="official_model",
+        target_id=m.id,
+        summary=f"更新官方模型「{m.display_name}」({m.model_name})",
+        detail={"inputPrice": m.input_price_per_m, "outputPrice": m.output_price_per_m, "isEnabled": m.is_enabled},
+    )
     db.commit()
     db.refresh(m)
     return {"model": _serialize_admin_official_model(m)}
@@ -1426,15 +1702,53 @@ def admin_update_official_model(
 @router.delete("/official-models/{model_id}")
 def admin_delete_official_model(
     model_id: str,
-    _: User = Depends(require_admin_user),
+    admin_user: User = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
     m = db.get(OfficialModel, model_id)
     if not m:
         raise HTTPException(status_code=404, detail="官方模型不存在")
+    name_copy = f"{m.display_name} ({m.model_name})"
     db.delete(m)
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="official_model.delete",
+        target_type="official_model",
+        target_id=model_id,
+        summary=f"删除官方模型「{name_copy}」",
+    )
     db.commit()
     return {"ok": True}
+
+
+class AdminModelHealthCheckRequest(BaseModel):
+    modelId: str = ""
+
+
+@router.post("/official-models/health-check")
+async def admin_check_official_models_health(
+    req: AdminModelHealthCheckRequest = AdminModelHealthCheckRequest(),
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """并发巡检全部（或指定）官方模型的上游接口连通性与延迟。"""
+    if req.modelId.strip():
+        m = db.get(OfficialModel, req.modelId.strip())
+        if not m:
+            raise HTTPException(status_code=404, detail="官方模型不存在")
+        targets = [m]
+    else:
+        targets = db.scalars(
+            select(OfficialModel).order_by(OfficialModel.sort_order.asc())
+        ).all()
+    results = await asyncio.gather(*(probe_official_model_health(m) for m in targets))
+    healthy_count = sum(1 for r in results if r["ok"])
+    return {
+        "checkedCount": len(results),
+        "healthyCount": healthy_count,
+        "results": list(results),
+    }
 
 
 # ───────────────────────── 8. 站长 QQ 与官方 QQ 群配置 ─────────────────────────
@@ -1676,3 +1990,284 @@ async def admin_test_tts_config(
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"result": res}
+
+
+# ───────────────────────── 11. 经营趋势、毛利排行、全站公告/维护、审计、异常与备份导出 ─────────────────────────
+
+
+@router.get("/analytics/trends")
+def admin_analytics_trends(
+    days: int = Query(default=14, ge=3, le=90),
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """返回最近 N 天经营趋势序列（新增/日活/消息/充值/消耗/Token）与官方模型毛利排行。"""
+    return build_trends_analytics(db, days=days)
+
+
+class AdminBroadcastRequest(BaseModel):
+    announcementEnabled: bool = False
+    announcementId: str = ""
+    announcementTitle: str = Field(default="", max_length=120)
+    announcementContent: str = Field(default="", max_length=2000)
+    announcementLevel: str = "info"
+    displayMode: str = "banner"
+    platforms: List[str] = Field(default_factory=lambda: ["all"])
+    startsAt: str = ""
+    endsAt: str = ""
+    maintenanceEnabled: bool = False
+    maintenanceTitle: str = Field(default="墨屿酒馆正在修缮升级", max_length=120)
+    maintenanceMessage: str = Field(
+        default="酒馆正在进行短暂维护升级，请稍候片刻再推门入座。",
+        max_length=1000,
+    )
+    maintenanceEta: str = Field(default="", max_length=80)
+
+
+@router.get("/broadcast")
+def admin_get_broadcast(
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    return {"config": get_broadcast_config(db, use_cache=False)}
+
+
+@router.put("/broadcast")
+def admin_update_broadcast(
+    req: AdminBroadcastRequest,
+    admin_user: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    saved = save_broadcast_config(db, req.model_dump())
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="site.broadcast_update",
+        target_type="site_setting",
+        target_id="site_broadcast_config",
+        summary=(
+            f"更新全站公告({ '开' if saved['announcementEnabled'] else '关' })"
+            f"与维护模式({ '开' if saved['maintenanceEnabled'] else '关' })"
+        ),
+        detail={
+            "announcementEnabled": saved["announcementEnabled"],
+            "announcementTitle": saved["announcementTitle"],
+            "maintenanceEnabled": saved["maintenanceEnabled"],
+        },
+        commit=True,
+    )
+    return {"config": saved}
+
+
+@router.get("/audit-logs")
+def admin_list_audit_logs(
+    action: str = Query(default=""),
+    q: str = Query(default=""),
+    limit: int = Query(default=100, ge=1, le=300),
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    stmt = select(AdminAuditLog).order_by(AdminAuditLog.created_at.desc())
+    if action.strip():
+        stmt = stmt.where(AdminAuditLog.action.like(f"{action.strip()}%"))
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                AdminAuditLog.summary.ilike(like),
+                AdminAuditLog.admin_nickname.ilike(like),
+                AdminAuditLog.target_id.ilike(like),
+            )
+        )
+    rows = db.scalars(stmt.limit(limit)).all()
+    return {"logs": [serialize_audit_log(r) for r in rows]}
+
+
+@router.get("/error-logs")
+def admin_list_error_logs(
+    category: str = Query(default=""),
+    limit: int = Query(default=120, ge=1, le=300),
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    cat_counts_rows = db.execute(
+        select(SystemErrorLog.category, func.count(SystemErrorLog.id)).group_by(
+            SystemErrorLog.category
+        )
+    ).all()
+    summary = {str(cat): int(cnt) for cat, cnt in cat_counts_rows}
+    stmt = select(SystemErrorLog).order_by(SystemErrorLog.created_at.desc())
+    if category.strip() and category.strip() != "all":
+        stmt = stmt.where(SystemErrorLog.category == category.strip())
+    rows = db.scalars(stmt.limit(limit)).all()
+    return {
+        "total": sum(summary.values()),
+        "summary": summary,
+        "logs": [serialize_error_log(r) for r in rows],
+    }
+
+
+@router.delete("/error-logs")
+def admin_clear_error_logs(
+    admin_user: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    deleted = db.execute(delete(SystemErrorLog)).rowcount or 0
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="ops.clear_errors",
+        target_type="system_error_log",
+        summary=f"清空线上异常日志（共 {deleted} 条）",
+    )
+    db.commit()
+    return {"ok": True, "deleted": int(deleted)}
+
+
+@router.get("/backup/sqlite")
+def admin_download_sqlite_backup(
+    admin_user: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """在线一致性 SQLite 热备份并 GZip 压缩直下（绝不锁库）。"""
+    settings = get_settings()
+    try:
+        gz_bytes = create_sqlite_backup_gzip_bytes(settings.database_url)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="ops.sqlite_backup",
+        target_type="database",
+        summary=f"下载 SQLite 一致性热备份 ({len(gz_bytes) // 1024} KB)",
+        commit=True,
+    )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=gz_bytes,
+        media_type="application/gzip",
+        headers={
+            "Content-Disposition": f'attachment; filename="moyu_tavern_backup_{stamp}.db.gz"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/export/finance.csv")
+def admin_export_finance_csv(
+    tx_type: str = Query(default="all"),
+    admin_user: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """导出财务与官方模型调用流水 CSV（带 UTF-8 BOM 方便 Excel 直接打开）。"""
+    stmt = select(WalletTransaction).order_by(WalletTransaction.created_at.desc())
+    if tx_type in ("recharge", "gift", "voucher", "refund", "usage"):
+        stmt = stmt.where(WalletTransaction.tx_type == tx_type)
+    rows = db.scalars(stmt.limit(5000)).all()
+    uids = {t.user_id for t in rows}
+    umap = {
+        u.id: (u.nickname, u.email)
+        for u in (db.scalars(select(User).where(User.id.in_(uids))).all() if uids else [])
+    }
+
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "流水ID",
+            "时间(UTC)",
+            "类型",
+            "用户昵称",
+            "用户邮箱",
+            "金额(元)",
+            "变动后余额",
+            "模型",
+            "输入Token",
+            "缓存命中Token",
+            "输出Token",
+            "备注说明",
+        ]
+    )
+    for t in rows:
+        nick, mail = umap.get(t.user_id, ("", ""))
+        writer.writerow(
+            [
+                t.id,
+                t.created_at.isoformat() if t.created_at else "",
+                t.tx_type,
+                nick,
+                mail,
+                f"{float(t.amount or 0.0):.6f}",
+                f"{float(t.balance_after or 0.0):.6f}",
+                t.model_name or "",
+                int(t.prompt_tokens or 0),
+                int(t.cached_tokens or 0),
+                int(t.completion_tokens or 0),
+                t.description or "",
+            ]
+        )
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="ops.export_finance_csv",
+        target_type="wallet_transaction",
+        summary=f"导出财务对账 CSV（{len(rows)} 条）",
+        commit=True,
+    )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=buf.getvalue().encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="moyu_finance_{stamp}.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/export/vouchers.csv")
+def admin_export_vouchers_csv(
+    admin_user: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """导出全部兑换券 CSV（带 UTF-8 BOM）。"""
+    rows = db.scalars(
+        select(RedeemVoucher).order_by(RedeemVoucher.created_at.desc())
+    ).all()
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    writer = csv.writer(buf)
+    writer.writerow(
+        ["券码", "面值(元)", "最大次数", "已用次数", "状态", "备注", "创建时间(UTC)"]
+    )
+    for v in rows:
+        writer.writerow(
+            [
+                v.code,
+                f"{float(v.amount or 0.0):.2f}",
+                int(v.max_uses or 1),
+                int(v.used_count or 0),
+                "启用" if v.is_active else "停用",
+                v.note or "",
+                v.created_at.isoformat() if v.created_at else "",
+            ]
+        )
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="ops.export_vouchers_csv",
+        target_type="voucher",
+        summary=f"导出兑换券 CSV（{len(rows)} 张）",
+        commit=True,
+    )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=buf.getvalue().encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="moyu_vouchers_{stamp}.csv"',
+            "Cache-Control": "no-store",
+        },
+    )

@@ -8,6 +8,8 @@
 #include <flutter/standard_method_codec.h>
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "win32_window.h"
 
@@ -24,6 +26,8 @@ class FlutterWindow : public Win32Window {
   void OnDestroy() override;
   void OnWindowStateChanged() override;
   void OnWindowResizeStateChanged(bool is_resizing) override;
+  void OnBossKeyToggled(bool hidden) override;
+  void OnFilesDropped(const std::vector<std::string>& paths) override;
   LRESULT MessageHandler(HWND window, UINT const message, WPARAM const wparam,
                          LPARAM const lparam) noexcept override;
 

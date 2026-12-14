@@ -16,6 +16,9 @@ DEFAULT_DESKTOP_PREFS: dict[str, Any] = {
     "railCollapsed": False,
     "fxProfile": "cinematic",
     "windowAlwaysOnTop": False,
+    "closeToTray": False,
+    "bossKeyEnabled": True,
+    "bossKeyCombo": "alt+grave",
 }
 
 _LIST_LIMITS = {
@@ -28,12 +31,15 @@ _ENUM_VALUES = {
     "hallSortMode": {"pinned_recent", "newest", "name"},
     "mediaFilter": {"all", "dynamic", "static"},
     "fxProfile": {"cinematic", "balanced", "calm"},
+    "bossKeyCombo": {"alt+grave", "ctrl+shift+h", "alt+q"},
 }
 
 _BOOL_FIELDS = {
     "spotlightOpen",
     "railCollapsed",
     "windowAlwaysOnTop",
+    "closeToTray",
+    "bossKeyEnabled",
 }
 
 

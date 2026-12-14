@@ -17,6 +17,7 @@ import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
+import '../../characters/domain/character_card_exporter.dart';
 import '../../characters/domain/portrait_media.dart';
 import '../../characters/presentation/widgets/portrait_import_sheet.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
@@ -25,6 +26,7 @@ import '../domain/chat_message.dart';
 import 'chat_controller.dart';
 import 'widgets/character_voice_sheet.dart';
 import 'widgets/chat_input_bar.dart';
+import 'widgets/chat_rp_tools_sheets.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
 
@@ -63,6 +65,14 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       ValueNotifier<Offset>(Offset.zero);
   final ScrollController _chatScrollController = ScrollController();
   bool _showScrollToBottom = false;
+
+  // 阶段 C：剧情全文搜索 (Ctrl+F) + 金句书签
+  bool _showSearchBar = false;
+  final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+  List<String> _searchMatchIds = const <String>[];
+  int _activeSearchOrder = 0;
+  Set<String> _bookmarkedIds = <String>{};
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -112,9 +122,97 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   }
 
   bool _handleStageEscape() {
-    if (!mounted || !_purePortraitShowcase) return false;
+    if (!mounted) return false;
+    if (_showSearchBar) {
+      _closeSearchBar();
+      return true;
+    }
+    if (!_purePortraitShowcase) return false;
     _exitPurePortraitIfActive();
     return true;
+  }
+
+  Future<void> _loadBookmarks() async {
+    final ids = await ChatBookmarkStore.load(widget.character.id);
+    if (mounted) {
+      setState(() => _bookmarkedIds = ids);
+    }
+  }
+
+  void _toggleBookmark(String messageId) {
+    final next = Set<String>.from(_bookmarkedIds);
+    final added = next.add(messageId);
+    if (!added) next.remove(messageId);
+    setState(() => _bookmarkedIds = next);
+    unawaited(ChatBookmarkStore.save(widget.character.id, next));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(added ? '已收藏到本剧金句书签' : '已取消金句收藏')),
+    );
+  }
+
+  void _openSearchBar() {
+    setState(() => _showSearchBar = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocus.requestFocus();
+    });
+  }
+
+  void _closeSearchBar() {
+    setState(() {
+      _showSearchBar = false;
+      _searchCtrl.clear();
+      _searchMatchIds = const <String>[];
+      _activeSearchOrder = 0;
+    });
+  }
+
+  void _updateSearchMatches(String query, List<ChatMessage> messages) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) {
+      setState(() {
+        _searchMatchIds = const <String>[];
+        _activeSearchOrder = 0;
+      });
+      return;
+    }
+    final hits = <String>[];
+    for (final m in messages) {
+      if (m.content.toLowerCase().contains(q)) {
+        hits.add(m.id);
+      }
+    }
+    setState(() {
+      _searchMatchIds = hits;
+      _activeSearchOrder = hits.isEmpty ? 0 : hits.length - 1;
+    });
+    if (hits.isNotEmpty) {
+      _jumpToMessageId(hits.last, messages);
+    }
+  }
+
+  void _stepSearchMatch(int delta, List<ChatMessage> messages) {
+    if (_searchMatchIds.isEmpty) return;
+    final nextOrder =
+        (_activeSearchOrder + delta + _searchMatchIds.length) %
+            _searchMatchIds.length;
+    setState(() => _activeSearchOrder = nextOrder);
+    _jumpToMessageId(_searchMatchIds[nextOrder], messages);
+  }
+
+  void _jumpToMessageId(String messageId, List<ChatMessage> messages) {
+    if (!_chatScrollController.hasClients || messages.isEmpty) return;
+    final idx = messages.indexWhere((m) => m.id == messageId);
+    if (idx < 0) return;
+    final maxScroll = _chatScrollController.position.maxScrollExtent;
+    final ratio = messages.length <= 1
+        ? 0.0
+        : (messages.length - 1 - idx) / (messages.length - 1);
+    final targetOffset = (maxScroll * ratio).clamp(0.0, maxScroll);
+    _chatScrollController.animateTo(
+      targetOffset,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   @override
@@ -124,6 +222,16 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     _chatScrollController.addListener(_onChatScroll);
     desktopLiveDragResizingNotifier.addListener(_handleLiveDragEnd);
     desktopEscapeInterceptor = _handleStageEscape;
+    unawaited(_loadBookmarks());
+  }
+
+  @override
+  void didUpdateWidget(covariant DesktopChatStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.character.id != widget.character.id) {
+      _closeSearchBar();
+      unawaited(_loadBookmarks());
+    }
   }
 
   @override
@@ -133,6 +241,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     }
     _chatScrollController.removeListener(_onChatScroll);
     _chatScrollController.dispose();
+    _searchCtrl.dispose();
+    _searchFocus.dispose();
     desktopLiveDragResizingNotifier.removeListener(_handleLiveDragEnd);
     _wingAnimTimer?.cancel();
     _inspectorAnimTimer?.cancel();
@@ -375,6 +485,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+            _openSearchBar,
         const SingleActivator(LogicalKeyboardKey.keyF, alt: true):
             _toggleCinemaFocusMode,
         const SingleActivator(LogicalKeyboardKey.keyP, alt: true): () =>
@@ -383,7 +495,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             _togglePurePortraitShowcase,
         const SingleActivator(LogicalKeyboardKey.keyT, alt: true):
             _toggleCrystalBackdropMode,
-        if (_purePortraitShowcase)
+        if (_showSearchBar)
+          const SingleActivator(LogicalKeyboardKey.escape): _closeSearchBar
+        else if (_purePortraitShowcase)
           const SingleActivator(LogicalKeyboardKey.escape):
               _exitPurePortraitIfActive,
       },
@@ -713,7 +827,63 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                               )
                                               .setReadingMode(next);
                                         },
-                                        onToggleInspector: () {
+                                        bookmarkCount: _bookmarkedIds.length,
+                                        onSearchChat: _openSearchBar,
+                                        onOpenBookmarks: () =>
+                                            showChatBookmarksDialog(
+                                          context: context,
+                                          characterName: activeChar.name,
+                                          userName:
+                                              currentUser?.nickname ?? '旅人',
+                                          messages: messages,
+                                          bookmarkedIds: _bookmarkedIds,
+                                          onJumpToMessage: (id) =>
+                                              _jumpToMessageId(id, messages),
+                                          onRemoveBookmark: _toggleBookmark,
+                                        ),
+                                        onOpenCheckpoints: () =>
+                                            showChatCheckpointsDialog(
+                                          context: context,
+                                          characterName: activeChar.name,
+                                          controller: controller,
+                                        ),
+                                        onExportNovel: () =>
+                                            showChatNovelExportDialog(
+                                          context: context,
+                                          characterName: activeChar.name,
+                                          userName:
+                                              currentUser?.nickname ?? '旅人',
+                                          messages: messages,
+                                        ),
+                                        onExportPngCard: () async {
+                                          try {
+                                            final saved =
+                                                await CharacterCardPngExporter
+                                                    .exportCharacterCardPng(
+                                              activeChar,
+                                            );
+                                            if (mounted && saved != null) {
+                                              ScaffoldMessenger.of(context)
+                                                  .showSnackBar(
+                                                SnackBar(
+                                                  content: Text(
+                                                    '已导出标准 PNG 角色卡：$saved',
+                                                  ),
+                                                ),
+                                              );
+                                            }
+                                          } catch (e) {
+                                            if (mounted) {
+                                              ScaffoldMessenger.of(context)
+                                                  .showSnackBar(
+                                                SnackBar(
+                                                  content: Text('导出角色卡失败：$e'),
+                                                ),
+                                              );
+                                            }
+                                          }
+                                        },
+                                          onToggleInspector: () {
                                           HapticFeedback.selectionClick();
                                           if (useDrawerInspector) {
                                             _scaffoldKey.currentState
@@ -728,6 +898,35 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                           });
                                         },
                                       ),
+
+                              // 桌面端「最近活跃旅伴」速切胶囊条（不退回大厅即可在多位旅伴间丝滑跳切）
+                              if (allCharacters.length > 1)
+                                _DesktopRecentCompanionsStrip(
+                                  activeCharacterId: activeChar.id,
+                                  allCharacters: allCharacters,
+                                  recentIds: desktopPrefs.recentCharacterIds,
+                                  pinnedIds: desktopPrefs.pinnedCharacterIds,
+                                  onSelectCharacter: (id) {
+                                    if (id == activeChar.id) return;
+                                    desktopPrefsCtrl.recordRecentCharacter(id);
+                                    context.go('/chat/$id');
+                                  },
+                                ),
+
+                              // 阶段 C：剧情全文搜索栏（Ctrl+F 唤起，实时高亮与楼层跳转）
+                              if (_showSearchBar)
+                                ChatInlineSearchBar(
+                                  controller: _searchCtrl,
+                                  focusNode: _searchFocus,
+                                  matchCount: _searchMatchIds.length,
+                                  activeMatchOrder: _activeSearchOrder,
+                                  accentColor: activeChar.accentColor,
+                                  onChanged: (q) =>
+                                      _updateSearchMatches(q, messages),
+                                  onPrev: () => _stepSearchMatch(-1, messages),
+                                  onNext: () => _stepSearchMatch(1, messages),
+                                  onClose: _closeSearchBar,
+                                ),
 
                               Divider(
                                 height: 1,
@@ -903,6 +1102,25 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         streamingPatchListenable: msg.isStreaming
                                             ? controller.streamingPatchNotifier
                                             : null,
+                                        isBookmarked:
+                                            _bookmarkedIds.contains(msg.id),
+                                        onToggleBookmark: () =>
+                                            _toggleBookmark(msg.id),
+                                        onCreateCheckpoint: () =>
+                                            showChatCheckpointsDialog(
+                                          context: context,
+                                          characterName: activeChar.name,
+                                          controller: controller,
+                                          prefillUpToMessageId: msg.id,
+                                          prefillFloor: msgIndex + 1,
+                                        ),
+                                        isSearchHighlighted:
+                                            _searchMatchIds.isNotEmpty &&
+                                                _activeSearchOrder <
+                                                    _searchMatchIds.length &&
+                                                _searchMatchIds[
+                                                        _activeSearchOrder] ==
+                                                    msg.id,
                                       );
                                     },
                                   ),
@@ -2298,6 +2516,12 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     required this.onSwitchModel,
     required this.onToggleReadingMode,
     required this.onToggleInspector,
+    this.bookmarkCount = 0,
+    required this.onSearchChat,
+    required this.onOpenBookmarks,
+    required this.onOpenCheckpoints,
+    required this.onExportNovel,
+    required this.onExportPngCard,
   });
 
   final CharacterCardModel character;
@@ -2318,6 +2542,12 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final VoidCallback onSwitchModel;
   final VoidCallback onToggleReadingMode;
   final VoidCallback onToggleInspector;
+  final int bookmarkCount;
+  final VoidCallback onSearchChat;
+  final VoidCallback onOpenBookmarks;
+  final VoidCallback onOpenCheckpoints;
+  final VoidCallback onExportNovel;
+  final VoidCallback onExportPngCard;
 
   @override
   Widget build(BuildContext context) {
@@ -2587,6 +2817,104 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                 active: false,
                 accentColor: tokens.accent,
                 onTap: onOpenThemeWorkshop,
+              ),
+              const SizedBox(width: 4),
+              PopupMenuButton<String>(
+                key: const Key('desktop_rp_tools_menu_btn'),
+                tooltip: '深度 RP 工具箱（搜索 / 金句书签 / 剧情存档 / 导出电子书）',
+                padding: EdgeInsets.zero,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                onSelected: (v) {
+                  switch (v) {
+                    case 'search':
+                      onSearchChat();
+                      break;
+                    case 'bookmarks':
+                      onOpenBookmarks();
+                      break;
+                    case 'checkpoints':
+                      onOpenCheckpoints();
+                      break;
+                    case 'export_novel':
+                      onExportNovel();
+                      break;
+                    case 'export_png':
+                      onExportPngCard();
+                      break;
+                  }
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem<String>(
+                    value: 'search',
+                    child: Row(
+                      children: [
+                        Icon(Icons.search_rounded, size: 17),
+                        SizedBox(width: 8),
+                        Text('搜剧情关键词 (Ctrl+F)'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'bookmarks',
+                    child: Row(
+                      children: [
+                        const Icon(Icons.bookmarks_rounded, size: 17),
+                        const SizedBox(width: 8),
+                        Text('金句书签集 ($bookmarkCount)'),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'checkpoints',
+                    child: Row(
+                      children: [
+                        Icon(Icons.flag_rounded, size: 17),
+                        SizedBox(width: 8),
+                        Text('Galgame 剧情存档 / 多世界线'),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuDivider(height: 6),
+                  const PopupMenuItem<String>(
+                    value: 'export_novel',
+                    child: Row(
+                      children: [
+                        Icon(Icons.auto_stories_rounded, size: 17),
+                        SizedBox(width: 8),
+                        Text('导出轻小说电子书 (HTML/MD/TXT)'),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'export_png',
+                    child: Row(
+                      children: [
+                        Icon(Icons.download_for_offline_outlined, size: 17),
+                        SizedBox(width: 8),
+                        Text('导出标准 PNG 角色卡'),
+                      ],
+                    ),
+                  ),
+                ],
+                child: Container(
+                  width: 30,
+                  height: 30,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: tokens.surfaceElevated.withOpacityCompat(0.65),
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(
+                      color: tokens.glassBorder.withOpacityCompat(0.85),
+                    ),
+                  ),
+                  child: Icon(
+                    Icons.auto_awesome_mosaic_rounded,
+                    size: 16,
+                    color: character.accentColor,
+                  ),
+                ),
               ),
               const SizedBox(width: 4),
               IconButton(
@@ -2871,4 +3199,132 @@ class _HeaderVectorIconPainter extends CustomPainter {
       oldDelegate.kind != kind ||
       oldDelegate.color != color ||
       oldDelegate.filled != filled;
+}
+
+/// 桌面聊天室顶部「最近活跃旅伴」速切胶囊条（不退大厅一键在多位角色间秒切）
+class _DesktopRecentCompanionsStrip extends StatelessWidget {
+  const _DesktopRecentCompanionsStrip({
+    required this.activeCharacterId,
+    required this.allCharacters,
+    required this.recentIds,
+    required this.pinnedIds,
+    required this.onSelectCharacter,
+  });
+
+  final String activeCharacterId;
+  final List<CharacterCardModel> allCharacters;
+  final List<String> recentIds;
+  final List<String> pinnedIds;
+  final ValueChanged<String> onSelectCharacter;
+
+  List<CharacterCardModel> _orderedCompanions() {
+    final byId = {for (final c in allCharacters) c.id: c};
+    final out = <CharacterCardModel>[];
+    final seen = <String>{};
+    void addById(String id) {
+      final c = byId[id];
+      if (c != null && seen.add(c.id)) {
+        out.add(c);
+      }
+    }
+
+    addById(activeCharacterId);
+    for (final id in recentIds) {
+      addById(id);
+      if (out.length >= 7) return out;
+    }
+    for (final id in pinnedIds) {
+      addById(id);
+      if (out.length >= 7) return out;
+    }
+    for (final c in allCharacters) {
+      if (seen.add(c.id)) {
+        out.add(c);
+      }
+      if (out.length >= 7) break;
+    }
+    return out;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final items = _orderedCompanions();
+    if (items.length <= 1) return const SizedBox.shrink();
+
+    return Container(
+      key: const Key('desktop_recent_companions_strip'),
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      alignment: Alignment.centerLeft,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: items.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 6),
+        itemBuilder: (context, index) {
+          final c = items[index];
+          final active = c.id == activeCharacterId;
+          return Center(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => onSelectCharacter(c.id),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                padding: const EdgeInsets.fromLTRB(4, 3, 10, 3),
+                decoration: BoxDecoration(
+                  color: active
+                      ? c.accentColor.withOpacityCompat(0.22)
+                      : tokens.surfaceElevated.withOpacityCompat(0.55),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: active
+                        ? c.accentColor.withOpacityCompat(0.75)
+                        : tokens.glassBorder.withOpacityCompat(0.7),
+                    width: active ? 1.15 : 0.8,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ClipOval(
+                      child: SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: TavernPortraitImage(
+                          source: c.avatarMediaSource ??
+                              TavernPortraitImage.seraphinaPortrait,
+                          portraitType: PortraitMediaType.image,
+                          enableVideo: false,
+                          enableLive2d: false,
+                          maxDecodeWidth: 96,
+                          fallbackColors: c.themeColors,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 88),
+                      child: Text(
+                        c.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight:
+                              active ? FontWeight.w700 : FontWeight.w500,
+                          color: active
+                              ? tokens.primaryText
+                              : tokens.secondaryText,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }

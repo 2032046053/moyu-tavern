@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,6 +17,7 @@ import '../domain/chat_message.dart';
 import 'chat_controller.dart';
 import 'desktop_chat_stage.dart';
 import 'widgets/chat_input_bar.dart';
+import 'widgets/chat_rp_tools_sheets.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
 
@@ -37,12 +39,67 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   final ScrollController _chatScrollController = ScrollController();
   CharacterVoiceController? _voiceCtrl;
   bool _showScrollToBottom = false;
+  bool _showSearchBar = false;
+  final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
+  List<String> _searchMatchIds = const <String>[];
+  int _activeSearchOrder = 0;
+  Set<String> _bookmarkedIds = <String>{};
 
   @override
   void initState() {
     super.initState();
     _voiceCtrl = ref.read(characterVoiceProvider.notifier);
     _chatScrollController.addListener(_onChatScroll);
+    unawaited(_loadBookmarks());
+  }
+
+  Future<void> _loadBookmarks() async {
+    final ids = await ChatBookmarkStore.load(widget.characterId);
+    if (mounted) setState(() => _bookmarkedIds = ids);
+  }
+
+  void _toggleBookmark(String messageId) {
+    final next = Set<String>.from(_bookmarkedIds);
+    final added = next.add(messageId);
+    if (!added) next.remove(messageId);
+    setState(() => _bookmarkedIds = next);
+    unawaited(ChatBookmarkStore.save(widget.characterId, next));
+  }
+
+  void _updateSearchMatches(String query, List<ChatMessage> messages) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) {
+      setState(() {
+        _searchMatchIds = const <String>[];
+        _activeSearchOrder = 0;
+      });
+      return;
+    }
+    final hits = messages
+        .where((m) => m.content.toLowerCase().contains(q))
+        .map((m) => m.id)
+        .toList();
+    setState(() {
+      _searchMatchIds = hits;
+      _activeSearchOrder = hits.isEmpty ? 0 : hits.length - 1;
+    });
+    if (hits.isNotEmpty) _jumpToMessageId(hits.last, messages);
+  }
+
+  void _jumpToMessageId(String messageId, List<ChatMessage> messages) {
+    if (!_chatScrollController.hasClients || messages.isEmpty) return;
+    final idx = messages.indexWhere((m) => m.id == messageId);
+    if (idx < 0) return;
+    final maxScroll = _chatScrollController.position.maxScrollExtent;
+    final ratio = messages.length <= 1
+        ? 0.0
+        : (messages.length - 1 - idx) / (messages.length - 1);
+    _chatScrollController.animateTo(
+      (maxScroll * ratio).clamp(0.0, maxScroll),
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   void _onChatScroll() {
@@ -66,6 +123,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   void dispose() {
     _chatScrollController.removeListener(_onChatScroll);
     _chatScrollController.dispose();
+    _searchCtrl.dispose();
+    _searchFocus.dispose();
     _voiceCtrl?.stopOnLeaveRoom();
     _live2dController.dispose();
     super.dispose();
@@ -354,6 +413,62 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   .setReadingMode(next);
                             },
                           ),
+                          PopupMenuButton<String>(
+                            tooltip: '剧情工具箱',
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              Icons.auto_awesome_mosaic_rounded,
+                              size: 18,
+                              color: tokens.primaryText,
+                            ),
+                            onSelected: (v) {
+                              if (v == 'search') {
+                                setState(() => _showSearchBar = true);
+                                WidgetsBinding.instance
+                                    .addPostFrameCallback((_) {
+                                  if (mounted) _searchFocus.requestFocus();
+                                });
+                              } else if (v == 'bookmarks') {
+                                showChatBookmarksDialog(
+                                  context: context,
+                                  characterName: activeChar.name,
+                                  userName: currentUser?.nickname ?? '旅人',
+                                  messages: messages,
+                                  bookmarkedIds: _bookmarkedIds,
+                                  onJumpToMessage: (id) =>
+                                      _jumpToMessageId(id, messages),
+                                  onRemoveBookmark: _toggleBookmark,
+                                );
+                              } else if (v == 'checkpoints') {
+                                showChatCheckpointsDialog(
+                                  context: context,
+                                  characterName: activeChar.name,
+                                  controller: controller,
+                                );
+                              } else if (v == 'export_novel') {
+                                showChatNovelExportDialog(
+                                  context: context,
+                                  characterName: activeChar.name,
+                                  userName: currentUser?.nickname ?? '旅人',
+                                  messages: messages,
+                                );
+                              }
+                            },
+                            itemBuilder: (_) => [
+                              const PopupMenuItem(
+                                  value: 'search', child: Text('🔍 搜剧情关键词')),
+                              PopupMenuItem(
+                                value: 'bookmarks',
+                                child: Text('🔖 金句书签 (${_bookmarkedIds.length})'),
+                              ),
+                              const PopupMenuItem(
+                                  value: 'checkpoints',
+                                  child: Text('🚩 剧情存档 / 多世界线')),
+                              const PopupMenuItem(
+                                  value: 'export_novel',
+                                  child: Text('📖 导出轻小说电子书')),
+                            ],
+                          ),
                           Builder(
                             builder: (scaffoldCtx) => IconButton(
                               tooltip: '会话与外观控制',
@@ -379,6 +494,35 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ),
               ),
             ),
+
+            if (_showSearchBar)
+              ChatInlineSearchBar(
+                controller: _searchCtrl,
+                focusNode: _searchFocus,
+                matchCount: _searchMatchIds.length,
+                activeMatchOrder: _activeSearchOrder,
+                accentColor: activeChar.accentColor,
+                onChanged: (q) => _updateSearchMatches(q, messages),
+                onPrev: () {
+                  if (_searchMatchIds.isEmpty) return;
+                  final next = (_activeSearchOrder - 1 + _searchMatchIds.length) %
+                      _searchMatchIds.length;
+                  setState(() => _activeSearchOrder = next);
+                  _jumpToMessageId(_searchMatchIds[next], messages);
+                },
+                onNext: () {
+                  if (_searchMatchIds.isEmpty) return;
+                  final next = (_activeSearchOrder + 1) % _searchMatchIds.length;
+                  setState(() => _activeSearchOrder = next);
+                  _jumpToMessageId(_searchMatchIds[next], messages);
+                },
+                onClose: () => setState(() {
+                  _showSearchBar = false;
+                  _searchCtrl.clear();
+                  _searchMatchIds = const <String>[];
+                  _activeSearchOrder = 0;
+                }),
+              ),
 
             // 聊天内容区（挂载滚动锚点 + 离底「回到底部」悬浮胶囊）
             Expanded(
@@ -518,6 +662,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       streamingPatchListenable: msg.isStreaming
                           ? controller.streamingPatchNotifier
                           : null,
+                      isBookmarked: _bookmarkedIds.contains(msg.id),
+                      onToggleBookmark: () => _toggleBookmark(msg.id),
+                      onCreateCheckpoint: () => showChatCheckpointsDialog(
+                        context: context,
+                        characterName: activeChar.name,
+                        controller: controller,
+                        prefillUpToMessageId: msg.id,
+                        prefillFloor: msgIndex + 1,
+                      ),
+                      isSearchHighlighted: _searchMatchIds.isNotEmpty &&
+                          _activeSearchOrder < _searchMatchIds.length &&
+                          _searchMatchIds[_activeSearchOrder] == msg.id,
                     );
                   },
                 ),

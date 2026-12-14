@@ -2,11 +2,13 @@
 #define RUNNER_WIN32_WINDOW_H_
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
 // inherited from by classes that wish to specialize with custom
@@ -85,12 +87,23 @@ class Win32Window {
   // Restore saved window bounds and maximized flag from registry if valid.
   void RestoreSavedPlacement();
 
+  // System tray, close-to-tray, and global boss-key controls.
+  void SetCloseToTray(bool close_to_tray);
+  bool HideToTray();
+  bool RestoreFromTray();
+  void ForceQuitWindow();
+  bool SetBossKeyConfig(bool enabled, const std::string& combo);
+
  protected:
   // Called whenever maximized / fullscreen / always-on-top window state changes.
   virtual void OnWindowStateChanged() {}
   // Called when a native Win32 border-drag resize begins (WM_SIZING) or ends
   // (WM_EXITSIZEMOVE), allowing Flutter to enter a lightweight GPU fast-path.
   virtual void OnWindowResizeStateChanged(bool /*is_resizing*/) {}
+  // Called when boss key / tray hides or restores the window (so Flutter can mute audio).
+  virtual void OnBossKeyToggled(bool /*hidden*/) {}
+  // Called when local files are dragged & dropped onto the native window.
+  virtual void OnFilesDropped(const std::vector<std::string>& /*paths*/) {}
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
   // inheriting classes can handle.
@@ -137,8 +150,18 @@ class Win32Window {
   LRESULT HitTestResizeBorder(HWND hwnd, POINT screen_pt) const noexcept;
   void SyncChildContentBounds() noexcept;
   void NotifyWindowStateIfChanged(bool force = false);
+  void SaveCurrentPlacement();
+  void EnsureTrayIcon() noexcept;
+  void RemoveTrayIcon() noexcept;
+  void ShowTrayContextMenu() noexcept;
+  void HandleDropFiles(HDROP hdrop) noexcept;
 
   bool quit_on_close_ = false;
+  bool close_to_tray_ = false;
+  bool force_quit_ = false;
+  bool tray_icon_added_ = false;
+  bool boss_key_registered_ = false;
+  bool hidden_in_tray_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;
@@ -161,8 +184,6 @@ class Win32Window {
   LONG_PTR saved_style_ = 0;
   LONG_PTR saved_ex_style_ = 0;
   WINDOWPLACEMENT saved_placement_{};
-
-  void SaveCurrentPlacement();
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_

@@ -46,11 +46,12 @@ def verify_password(plain_password: str, stored_hash: str) -> bool:
         return False
 
 
-def create_access_token(user_id: str) -> str:
+def create_access_token(user_id: str, token_version: int = 0) -> str:
     settings = get_settings()
     now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
+        "tv": int(token_version or 0),
         "iat": int(now.timestamp()),
         "exp": int(
             (now + timedelta(minutes=settings.jwt_expire_minutes)).timestamp()
@@ -63,7 +64,7 @@ def create_access_token(user_id: str) -> str:
     )
 
 
-def decode_access_token(token: str) -> Optional[str]:
+def decode_access_token_claims(token: str) -> Optional[dict]:
     settings = get_settings()
     try:
         payload = jwt.decode(
@@ -74,9 +75,19 @@ def decode_access_token(token: str) -> Optional[str]:
         # 严格拒绝 2FA 临时挑战令牌冒充正式登录凭证
         if payload.get("typ") == "2fa_challenge":
             return None
-        return str(payload.get("sub") or "") or None
+        sub = str(payload.get("sub") or "")
+        if not sub:
+            return None
+        return payload
     except jwt.PyJWTError:
         return None
+
+
+def decode_access_token(token: str) -> Optional[str]:
+    payload = decode_access_token_claims(token)
+    if not payload:
+        return None
+    return str(payload.get("sub") or "") or None
 
 
 def create_2fa_challenge_token(user_id: str) -> str:
@@ -200,8 +211,9 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="未提供登录凭证，请先登录",
         )
-    user_id = decode_access_token(creds.credentials)
-    if not user_id:
+    claims = decode_access_token_claims(creds.credentials)
+    user_id = str(claims.get("sub") or "") if claims else None
+    if not user_id or claims is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="登录状态已过期或无效，请重新登录",
@@ -216,6 +228,13 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="该账号已被管理员停用",
+        )
+    token_tv = int(claims.get("tv", 0) or 0)
+    current_tv = int(getattr(user, "token_version", 0) or 0)
+    if token_tv != current_tv:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="当前登录会话已被吊销或密码已变更，请重新登录",
         )
     return user
 

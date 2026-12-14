@@ -6,12 +6,14 @@
 #include <flutter_windows.h>
 #include <imm.h>
 #include <ole2.h>
+#include <shellapi.h>
 #include <windowsx.h>
 #ifdef IsMaximized
 #undef IsMaximized
 #endif
 
 #include "resource.h"
+#include "utils.h"
 
 namespace {
 
@@ -34,6 +36,12 @@ namespace {
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 constexpr UINT_PTR kChildSubclassId = 0x4D54494Du;
+constexpr UINT kTrayCallbackMessage = WM_APP + 101;
+constexpr UINT kTrayIconUid = 0x4D59u;
+constexpr int kBossKeyHotKeyId = 0x4D54;
+constexpr UINT_PTR kTrayMenuRestore = 1001;
+constexpr UINT_PTR kTrayMenuHide = 1002;
+constexpr UINT_PTR kTrayMenuQuit = 1003;
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -159,6 +167,7 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
   RestoreSavedPlacement();
+  DragAcceptFiles(window, TRUE);
 
   // 触发 WM_NCCALCSIZE 移除顶部黑色系统标题栏，同时保留 Windows 11 原生圆角与 DWM 阴影
   SetWindowPos(window, nullptr, 0, 0, 0, 0,
@@ -207,8 +216,61 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case WM_CLOSE:
+      if (close_to_tray_ && !force_quit_) {
+        HideToTray();
+        return 0;
+      }
+      SaveCurrentPlacement();
+      return DefWindowProc(hwnd, message, wparam, lparam);
+
+    case WM_HOTKEY:
+      if (static_cast<int>(wparam) == kBossKeyHotKeyId) {
+        if (!hidden_in_tray_ && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+          HideToTray();
+        } else {
+          RestoreFromTray();
+        }
+        return 0;
+      }
+      break;
+
+    case kTrayCallbackMessage:
+      if (lparam == WM_LBUTTONUP || lparam == WM_LBUTTONDBLCLK) {
+        RestoreFromTray();
+        return 0;
+      }
+      if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
+        ShowTrayContextMenu();
+        return 0;
+      }
+      return 0;
+
+    case WM_COMMAND:
+      switch (LOWORD(wparam)) {
+        case kTrayMenuRestore:
+          RestoreFromTray();
+          return 0;
+        case kTrayMenuHide:
+          HideToTray();
+          return 0;
+        case kTrayMenuQuit:
+          ForceQuitWindow();
+          return 0;
+      }
+      break;
+
+    case WM_DROPFILES:
+      HandleDropFiles(reinterpret_cast<HDROP>(wparam));
+      return 0;
+
     case WM_DESTROY:
       SaveCurrentPlacement();
+      if (boss_key_registered_) {
+        UnregisterHotKey(hwnd, kBossKeyHotKeyId);
+        boss_key_registered_ = false;
+      }
+      RemoveTrayIcon();
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -362,6 +424,7 @@ Win32Window::MessageHandler(HWND hwnd,
         is_live_resizing_ = false;
         OnWindowResizeStateChanged(false);
       }
+      SaveCurrentPlacement();
       // 拖动自定义无边框标题栏或缩放窗口结束后，立刻恢复 FlutterView 键盘焦点与 IME 上下文
       EnsureChildImeFocus(false);
       return 0;
@@ -543,6 +606,10 @@ LRESULT CALLBACK Win32Window::ChildHitTestSubclassProc(
        message == WM_POINTERDOWN)) {
     host->EnsureChildImeFocus(true);
   }
+  if (host != nullptr && message == WM_DROPFILES) {
+    host->HandleDropFiles(reinterpret_cast<HDROP>(wparam));
+    return 0;
+  }
   if (host != nullptr && message == WM_NCHITTEST && host->window_handle_ &&
       !host->is_fullscreen_ && !IsZoomed(host->window_handle_)) {
     const POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
@@ -602,6 +669,7 @@ void Win32Window::SetChildContent(HWND content) {
   child_subclassed_ =
       SetWindowSubclass(content, ChildHitTestSubclassProc, kChildSubclassId,
                         reinterpret_cast<DWORD_PTR>(this)) != FALSE;
+  DragAcceptFiles(content, TRUE);
   SyncChildContentBounds();
   EnsureChildImeFocus(true);
 }
@@ -846,5 +914,149 @@ void Win32Window::RestoreSavedPlacement() {
                  static_cast<int>(w), static_cast<int>(h),
                  SWP_NOZORDER | SWP_NOACTIVATE);
     start_maximized_ = (maximized == 1u);
+  }
+}
+
+void Win32Window::EnsureTrayIcon() noexcept {
+  if (!window_handle_ || tray_icon_added_) {
+    return;
+  }
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(NOTIFYICONDATAW);
+  nid.hWnd = window_handle_;
+  nid.uID = kTrayIconUid;
+  nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+  nid.uCallbackMessage = kTrayCallbackMessage;
+  nid.hIcon = LoadIcon(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON));
+  wcsncpy_s(nid.szTip, L"墨屿酒馆 · 点击唤起 / 右键菜单", _TRUNCATE);
+  if (Shell_NotifyIconW(NIM_ADD, &nid)) {
+    tray_icon_added_ = true;
+  }
+}
+
+void Win32Window::RemoveTrayIcon() noexcept {
+  if (!tray_icon_added_ || !window_handle_) {
+    tray_icon_added_ = false;
+    return;
+  }
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(NOTIFYICONDATAW);
+  nid.hWnd = window_handle_;
+  nid.uID = kTrayIconUid;
+  Shell_NotifyIconW(NIM_DELETE, &nid);
+  tray_icon_added_ = false;
+}
+
+void Win32Window::ShowTrayContextMenu() noexcept {
+  if (!window_handle_) {
+    return;
+  }
+  HMENU menu = CreatePopupMenu();
+  if (!menu) {
+    return;
+  }
+  AppendMenuW(menu, MF_STRING, kTrayMenuRestore, L"显示墨屿酒馆");
+  AppendMenuW(menu, MF_STRING, kTrayMenuHide, L"隐身至托盘 (老板键)");
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kTrayMenuQuit, L"彻底退出墨屿酒馆");
+  POINT pt{};
+  GetCursorPos(&pt);
+  SetForegroundWindow(window_handle_);
+  TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_LEFTALIGN, pt.x,
+                 pt.y, 0, window_handle_, nullptr);
+  PostMessage(window_handle_, WM_NULL, 0, 0);
+  DestroyMenu(menu);
+}
+
+void Win32Window::SetCloseToTray(bool close_to_tray) {
+  close_to_tray_ = close_to_tray;
+  if (close_to_tray_) {
+    EnsureTrayIcon();
+  }
+}
+
+bool Win32Window::HideToTray() {
+  if (!window_handle_) {
+    return false;
+  }
+  SaveCurrentPlacement();
+  EnsureTrayIcon();
+  hidden_in_tray_ = true;
+  ShowWindow(window_handle_, SW_HIDE);
+  OnBossKeyToggled(true);
+  return true;
+}
+
+bool Win32Window::RestoreFromTray() {
+  if (!window_handle_) {
+    return false;
+  }
+  hidden_in_tray_ = false;
+  ShowWindow(window_handle_, IsIconic(window_handle_) ? SW_RESTORE : SW_SHOW);
+  SetForegroundWindow(window_handle_);
+  SyncChildContentBounds();
+  EnsureChildImeFocus(true);
+  OnBossKeyToggled(false);
+  return true;
+}
+
+void Win32Window::ForceQuitWindow() {
+  force_quit_ = true;
+  if (window_handle_) {
+    PostMessage(window_handle_, WM_CLOSE, 0, 0);
+  }
+}
+
+bool Win32Window::SetBossKeyConfig(bool enabled, const std::string& combo) {
+  if (!window_handle_) {
+    return false;
+  }
+  if (boss_key_registered_) {
+    UnregisterHotKey(window_handle_, kBossKeyHotKeyId);
+    boss_key_registered_ = false;
+  }
+  if (!enabled) {
+    return true;
+  }
+  UINT mods = MOD_ALT | MOD_NOREPEAT;
+  UINT vk = VK_OEM_3;  // Alt + ~
+  if (combo == "ctrl+shift+h") {
+    mods = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
+    vk = 'H';
+  } else if (combo == "alt+q") {
+    mods = MOD_ALT | MOD_NOREPEAT;
+    vk = 'Q';
+  }
+  if (RegisterHotKey(window_handle_, kBossKeyHotKeyId, mods, vk)) {
+    boss_key_registered_ = true;
+    EnsureTrayIcon();
+    return true;
+  }
+  return false;
+}
+
+void Win32Window::HandleDropFiles(HDROP hdrop) noexcept {
+  if (!hdrop) {
+    return;
+  }
+  std::vector<std::string> paths;
+  const UINT count = DragQueryFileW(hdrop, 0xFFFFFFFFu, nullptr, 0);
+  for (UINT i = 0; i < count && i < 16; ++i) {
+    const UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
+    if (len == 0) {
+      continue;
+    }
+    std::wstring buf(len + 1, L'\0');
+    if (DragQueryFileW(hdrop, i, buf.data(), len + 1) > 0) {
+      buf.resize(len);
+      const std::string utf8 = Utf8FromUtf16(buf.c_str());
+      if (!utf8.empty()) {
+        paths.push_back(utf8);
+      }
+    }
+  }
+  DragFinish(hdrop);
+  if (!paths.empty()) {
+    OnFilesDropped(paths);
   }
 }

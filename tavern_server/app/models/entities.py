@@ -50,6 +50,13 @@ class User(Base):
     totp_secret: Mapped[str] = mapped_column(String(64), default="")
     totp_backup_codes_json: Mapped[str] = mapped_column(Text, default="[]")
 
+    # 会话吊销版本、活跃画像与单户风控
+    token_version: Mapped[int] = mapped_column(Integer, default=0)
+    last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_client_platform: Mapped[str] = mapped_column(String(24), default="")
+    daily_spend_limit: Mapped[float] = mapped_column(Float, default=0.0)  # 0 = 不限，>0 为每日消费上限(元)
+    discount_rate: Mapped[float] = mapped_column(Float, default=1.0)  # 1.0 = 原价，0.8 = 8 折
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -201,6 +208,12 @@ class OfficialModel(Base):
     input_price_per_m: Mapped[float] = mapped_column(Float, default=10.0)
     cached_input_price_per_m: Mapped[float] = mapped_column(Float, default=2.0)
     output_price_per_m: Mapped[float] = mapped_column(Float, default=30.0)
+    # 上游采购成本（用于毛利分析）与主备自动故障转移渠道
+    cost_input_per_m: Mapped[float] = mapped_column(Float, default=0.0)
+    cost_output_per_m: Mapped[float] = mapped_column(Float, default=0.0)
+    fallback_base_url: Mapped[str] = mapped_column(String(256), default="")
+    fallback_api_key: Mapped[str] = mapped_column(String(256), default="")
+    fallback_model_name: Mapped[str] = mapped_column(String(160), default="")
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=100)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -283,10 +296,59 @@ class PromptPreset(Base):
 
 
 class SiteSetting(Base):
-    """全站动态键值对配置表（如站长QQ、官方QQ群等由管理后台实时编辑的设置）。"""
+    """全站动态键值对配置表（如站长QQ、官方QQ群、全站公告与维护模式等由管理后台实时编辑的设置）。"""
 
     __tablename__ = "site_settings"
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value_json: Mapped[str] = mapped_column(Text, default="{}")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class AdminAuditLog(Base):
+    """管理员后台关键操作审计日志（财务调账、发券、封号/踢下线、改价、公告与维护、备份等全留痕）。"""
+
+    __tablename__ = "admin_audit_logs"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("aud"))
+    admin_id: Mapped[str] = mapped_column(String(40), index=True, default="")
+    admin_email: Mapped[str] = mapped_column(String(160), default="")
+    admin_nickname: Mapped[str] = mapped_column(String(80), default="")
+    action: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    target_type: Mapped[str] = mapped_column(String(40), default="")
+    target_id: Mapped[str] = mapped_column(String(64), default="")
+    summary: Mapped[str] = mapped_column(String(280), default="")
+    detail_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class SystemErrorLog(Base):
+    """线上异常与上游模型故障聚合日志（滚动保留最新 500 条，免 SSH 排障）。"""
+
+    __tablename__ = "system_error_logs"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("err"))
+    category: Mapped[str] = mapped_column(String(32), index=True, default="internal")  # capacity | rate_limit | auth | timeout | upstream | internal
+    source: Mapped[str] = mapped_column(String(64), default="chat")
+    status_code: Mapped[int] = mapped_column(Integer, default=0)
+    user_id: Mapped[str] = mapped_column(String(40), default="")
+    model_name: Mapped[str] = mapped_column(String(160), default="")
+    message: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class ChatCheckpoint(Base):
+    """Galgame 剧情存档点 / 多世界线分支快照（完整冻存截止楼层的消息分支、状态栏与记忆笔记）。"""
+
+    __tablename__ = "chat_checkpoints"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("chk"))
+    chat_id: Mapped[str] = mapped_column(String(48), ForeignKey("chat_sessions.id", ondelete="CASCADE"), index=True, nullable=False)
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    character_id: Mapped[str] = mapped_column(String(48), index=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    note: Mapped[str] = mapped_column(String(280), default="")
+    message_count: Mapped[int] = mapped_column(Integer, default=0)
+    preview_text: Mapped[str] = mapped_column(String(240), default="")
+    snapshot_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)

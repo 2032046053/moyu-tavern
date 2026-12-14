@@ -1995,6 +1995,18 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                       ),
                     ),
                   ),
+                  OutlinedButton.icon(
+                    key: const Key('preset_regex_sandbox_btn'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                    ),
+                    onPressed: () => _openRegexSandboxDialog(regexScripts),
+                    icon: const Icon(Icons.science_outlined, size: 15),
+                    label: const Text('调试沙盒', style: TextStyle(fontSize: 12)),
+                  ),
+                  const SizedBox(width: 6),
                   FilledButton.tonalIcon(
                     style: FilledButton.styleFrom(
                       visualDensity: VisualDensity.compact,
@@ -2251,5 +2263,239 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
         ),
       ],
     );
+  }
+
+  /// 阶段 C：正则实时调试沙盒（所见即所得测试当前预设的全部启用正则脚本）
+  void _openRegexSandboxDialog(List<Map<String, dynamic>> regexScripts) {
+    const sampleText =
+        '<thinking>内部推理：角色此刻略带羞涩但假装镇定。</thinking>\n'
+        '*她轻拢长发，眼尾弯起一抹狡黠的弧度。*\n\n'
+        '「欢迎回到墨屿酒馆，{{user}}——今晚的剧情准备从哪一幕开始？」\n'
+        '<status>地点: 星渊观测塔 | 好感度: 78 | 心境: 欣喜</status>';
+    final inputCtrl = TextEditingController(text: sampleText);
+
+    ({String output, List<String> hits, List<String> errors}) runScripts(
+      String source,
+    ) {
+      var text = source;
+      final hits = <String>[];
+      final errors = <String>[];
+      for (var i = 0; i < regexScripts.length; i++) {
+        final script = regexScripts[i];
+        if (script['disabled'] == true) continue;
+        final name = (script['scriptName'] ?? '规则 #${i + 1}').toString().trim();
+        final rawPat = (script['findRegex'] ?? '').toString();
+        final replaceWith = (script['replaceString'] ?? '').toString();
+        if (rawPat.isEmpty) continue;
+
+        String pattern = rawPat;
+        bool caseSensitive = true;
+        bool multiLine = false;
+        bool dotAll = false;
+        if (rawPat.startsWith('/') && rawPat.lastIndexOf('/') > 0) {
+          final lastSlash = rawPat.lastIndexOf('/');
+          pattern = rawPat.substring(1, lastSlash);
+          final flags = rawPat.substring(lastSlash + 1);
+          caseSensitive = !flags.contains('i');
+          multiLine = flags.contains('m');
+          dotAll = flags.contains('s');
+        }
+        try {
+          final rx = RegExp(
+            pattern,
+            caseSensitive: caseSensitive,
+            multiLine: multiLine,
+            dotAll: dotAll,
+          );
+          final next = text.replaceAllMapped(rx, (m) {
+            var rep = replaceWith.replaceAll('{{match}}', m.group(0) ?? '');
+            for (var g = 1; g <= m.groupCount; g++) {
+              rep = rep.replaceAll('\$$g', m.group(g) ?? '');
+            }
+            return rep;
+          });
+          if (next != text) {
+            hits.add(name.isEmpty ? '规则 #${i + 1}' : name);
+            text = next;
+          }
+        } catch (e) {
+          errors.add('$name: 正则语法无效 ($e)');
+        }
+      }
+      return (output: text, hits: hits, errors: errors);
+    }
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final tokens = ctx.tavernTokens;
+          final res = runScripts(inputCtrl.text);
+          return AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: Row(
+              children: [
+                Icon(Icons.science_rounded, color: tokens.accent, size: 22),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    '正则实时调试沙盒',
+                    style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () {
+                    inputCtrl.text = sampleText;
+                    setDialogState(() {});
+                  },
+                  child: const Text('填入示例'),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 680,
+              height: 430,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      Chip(
+                        label: Text(
+                          '已启用 ${regexScripts.where((r) => r['disabled'] != true).length} / ${regexScripts.length} 条规则',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      if (res.hits.isEmpty)
+                        Chip(
+                          label: const Text('当前示例未命中任何替换',
+                              style: TextStyle(fontSize: 12)),
+                          visualDensity: VisualDensity.compact,
+                        )
+                      else
+                        for (final h in res.hits)
+                          Chip(
+                            label: Text('✓ 命中：$h',
+                                style: const TextStyle(fontSize: 12)),
+                            backgroundColor:
+                                tokens.accent.withOpacityCompat(0.16),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                    ],
+                  ),
+                  if (res.errors.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      res.errors.join(' | '),
+                      style: const TextStyle(
+                          fontSize: 12, color: Colors.redAccent),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '模拟 AI 原始回复（可任意编辑）',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: tokens.secondaryText,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Expanded(
+                                child: TextField(
+                                  key: const Key('regex_sandbox_input'),
+                                  controller: inputCtrl,
+                                  maxLines: null,
+                                  expands: true,
+                                  textAlignVertical: TextAlignVertical.top,
+                                  onChanged: (_) => setDialogState(() {}),
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    height: 1.55,
+                                    color: tokens.primaryText,
+                                  ),
+                                  decoration: const InputDecoration(
+                                    border: OutlineInputBorder(),
+                                    contentPadding: EdgeInsets.all(10),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '正则清洗后的最终显示正文',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: tokens.accent,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Expanded(
+                                child: Container(
+                                  key: const Key('regex_sandbox_output'),
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: tokens.surfaceElevated
+                                        .withOpacityCompat(0.85),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color:
+                                          tokens.accent.withOpacityCompat(0.32),
+                                    ),
+                                  ),
+                                  child: SingleChildScrollView(
+                                    child: SelectableText(
+                                      res.output.isEmpty
+                                          ? '（替换后正文为空，请检查正则是否误删了全部内容！）'
+                                          : res.output,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        height: 1.55,
+                                        color: res.output.isEmpty
+                                            ? Colors.orangeAccent
+                                            : tokens.primaryText,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('关闭沙盒'),
+              ),
+            ],
+          );
+        },
+      ),
+    ).whenComplete(inputCtrl.dispose);
   }
 }

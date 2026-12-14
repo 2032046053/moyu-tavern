@@ -16,6 +16,7 @@ from ..engine.macro_and_status import (
 )
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
 from ..models.entities import ChatMessageEntity, OfficialModel, User, WalletHold, WalletTransaction
+from ..services.admin_ops import check_user_daily_spend_limit, record_system_error
 from ..services.wallet_holds import reserve, release_hold
 from ..services.llm_client import stream_llm_completion
 
@@ -34,10 +35,29 @@ class OfficialModelSnapshot:
     input_price_per_m: float
     cached_input_price_per_m: float
     output_price_per_m: float
+    fallback_base_url: str = ""
+    fallback_api_key: str = field(default="", repr=False)
+    fallback_model_name: str = ""
 
     @property
     def has_api_key(self) -> bool:
         return bool(self.api_key.strip())
+
+    @property
+    def has_fallback(self) -> bool:
+        return bool(self.fallback_base_url.strip() and self.fallback_api_key.strip())
+
+    def to_fallback_snapshot(self) -> "OfficialModelSnapshot":
+        return OfficialModelSnapshot(
+            id=self.id,
+            display_name=self.display_name,
+            model_name=self.fallback_model_name.strip() or self.model_name,
+            base_url=self.fallback_base_url.strip(),
+            api_key=self.fallback_api_key.strip(),
+            input_price_per_m=self.input_price_per_m,
+            cached_input_price_per_m=self.cached_input_price_per_m,
+            output_price_per_m=self.output_price_per_m,
+        )
 
     @classmethod
     def from_model(cls, model: OfficialModel):
@@ -47,7 +67,35 @@ class OfficialModelSnapshot:
             input_price_per_m=model.input_price_per_m or 0.0,
             cached_input_price_per_m=model.cached_input_price_per_m or 0.0,
             output_price_per_m=model.output_price_per_m or 0.0,
+            fallback_base_url=getattr(model, "fallback_base_url", "") or "",
+            fallback_api_key=getattr(model, "fallback_api_key", "") or "",
+            fallback_model_name=getattr(model, "fallback_model_name", "") or "",
         )
+
+
+def _is_failover_eligible_error(exc: Exception) -> bool:
+    msg = str(exc or "").lower()
+    return any(
+        k in msg
+        for k in (
+            "429",
+            "502",
+            "503",
+            "504",
+            "529",
+            "overloaded",
+            "at capacity",
+            "rate limit",
+            "timeout",
+            "timed out",
+            "bad gateway",
+            "service unavailable",
+            "connection",
+            "满载",
+            "限流",
+            "超时",
+        )
+    )
 
 
 def _usage_count(value: Any) -> Optional[int]:
@@ -272,6 +320,7 @@ class GenerationHub:
                     custom_llm_model=user.custom_llm_model or "",
                 )
                 if model_snapshot is not None and model_snapshot.has_api_key:
+                    check_user_daily_spend_limit(init_db, user)
                     held = reserve(
                         init_db, user_id, task_state.task_id, model_snapshot, prompt_messages,
                         int((sampling or {}).get("max_tokens") or 2048),
@@ -313,14 +362,14 @@ class GenerationHub:
                     emitted_any = True
                 last_emit_ts = monotonic()
 
-            # 阶段 2（流式生成期间：0 数据库连接占用 + 55ms 正则/SSE 合并节流）
-            async with asyncio.timeout(300 if held else None):
+            # 阶段 2（流式生成期间：0 数据库连接占用 + 55ms 正则/SSE 合并节流；支持官方模型主备自动故障转移）
+            async def _consume_upstream(target_model: Optional[OfficialModelSnapshot]) -> None:
                 async for raw_delta in stream_llm_completion(
                     messages=prompt_messages,
                     temperature=temperature,
                     sampling=sampling,
                     user=user_snapshot,
-                    official_model=model_snapshot,
+                    official_model=target_model,
                     usage_out=usage_out,
                     on_payload=lambda payload: self._remember_payload(chat_id, payload),
                     char_name=char_name,
@@ -339,6 +388,27 @@ class GenerationHub:
                     )
                     if should_emit:
                         await _flush_stream_visible()
+
+            async with asyncio.timeout(300 if held else None):
+                try:
+                    await _consume_upstream(model_snapshot)
+                except Exception as primary_exc:
+                    if (
+                        model_snapshot is not None
+                        and model_snapshot.has_fallback
+                        and not task_state.raw_buffer
+                        and _is_failover_eligible_error(primary_exc)
+                    ):
+                        record_system_error(
+                            message=f"主渠道触发自动故障转移至备用上游：{primary_exc}",
+                            source="official_failover",
+                            user_id=user_id,
+                            model_name=model_snapshot.model_name,
+                        )
+                        usage_out.clear()
+                        await _consume_upstream(model_snapshot.to_fallback_snapshot())
+                    else:
+                        raise
 
             clean_prose, parsed_status = extract_clean_reply_and_status(
                 task_state.raw_buffer,
@@ -440,6 +510,12 @@ class GenerationHub:
             err_msg = f"生成异常：{exc}"
             task_state.error = err_msg
             task_state.finished = True
+            record_system_error(
+                message=str(exc),
+                source="chat_generation",
+                user_id=user_id,
+                model_name=model_snapshot.model_name if model_snapshot else "",
+            )
             with SessionLocal.begin() as err_db:
                 self._persist_message(
                     db=err_db,
@@ -538,6 +614,9 @@ class GenerationHub:
             + (completion_tokens / 1_000_000.0)
             * float(official_model.output_price_per_m or 0.0)
         )
+        discount = float(getattr(user, "discount_rate", 1.0) or 1.0)
+        if 0.05 <= discount < 1.0:
+            cost *= discount
         cost = round(max(0.0, cost), 6)
 
         # 释放预留时会锁住钱包行。未预留的请求也先取写锁，再检查幂等流水和余额。

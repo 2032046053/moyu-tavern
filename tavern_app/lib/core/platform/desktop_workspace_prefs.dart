@@ -98,6 +98,9 @@ class DesktopWorkspacePrefs {
     this.railCollapsed = false,
     this.fxProfile = DesktopFxProfile.cinematic,
     this.windowAlwaysOnTop = false,
+    this.closeToTray = false,
+    this.bossKeyEnabled = true,
+    this.bossKeyCombo = 'alt+grave',
   });
 
   final List<String> pinnedCharacterIds;
@@ -109,6 +112,9 @@ class DesktopWorkspacePrefs {
   final bool railCollapsed;
   final DesktopFxProfile fxProfile;
   final bool windowAlwaysOnTop;
+  final bool closeToTray;
+  final bool bossKeyEnabled;
+  final String bossKeyCombo;
 
   bool isPinned(String characterId) => pinnedCharacterIds.contains(characterId);
 
@@ -146,6 +152,15 @@ class DesktopWorkspacePrefs {
       windowAlwaysOnTop: json['windowAlwaysOnTop'] is bool
           ? json['windowAlwaysOnTop'] as bool
           : false,
+      closeToTray:
+          json['closeToTray'] is bool ? json['closeToTray'] as bool : false,
+      bossKeyEnabled: json['bossKeyEnabled'] is bool
+          ? json['bossKeyEnabled'] as bool
+          : true,
+      bossKeyCombo: const {'alt+grave', 'ctrl+shift+h', 'alt+q'}
+              .contains(json['bossKeyCombo']?.toString())
+          ? json['bossKeyCombo'].toString()
+          : 'alt+grave',
     );
   }
 
@@ -159,6 +174,9 @@ class DesktopWorkspacePrefs {
         'railCollapsed': railCollapsed,
         'fxProfile': fxProfile.id,
         'windowAlwaysOnTop': windowAlwaysOnTop,
+        'closeToTray': closeToTray,
+        'bossKeyEnabled': bossKeyEnabled,
+        'bossKeyCombo': bossKeyCombo,
       };
 
   DesktopWorkspacePrefs copyWith({
@@ -171,6 +189,9 @@ class DesktopWorkspacePrefs {
     bool? railCollapsed,
     DesktopFxProfile? fxProfile,
     bool? windowAlwaysOnTop,
+    bool? closeToTray,
+    bool? bossKeyEnabled,
+    String? bossKeyCombo,
   }) {
     return DesktopWorkspacePrefs(
       pinnedCharacterIds: pinnedCharacterIds ?? this.pinnedCharacterIds,
@@ -182,6 +203,9 @@ class DesktopWorkspacePrefs {
       railCollapsed: railCollapsed ?? this.railCollapsed,
       fxProfile: fxProfile ?? this.fxProfile,
       windowAlwaysOnTop: windowAlwaysOnTop ?? this.windowAlwaysOnTop,
+      closeToTray: closeToTray ?? this.closeToTray,
+      bossKeyEnabled: bossKeyEnabled ?? this.bossKeyEnabled,
+      bossKeyCombo: bossKeyCombo ?? this.bossKeyCombo,
     );
   }
 }
@@ -226,8 +250,15 @@ class DesktopWorkspacePrefsController extends Notifier<DesktopWorkspacePrefs> {
         final decoded = jsonDecode(raw);
         if (decoded is Map<String, dynamic>) {
           state = DesktopWorkspacePrefs.fromJson(decoded);
-          if (isWindowsDesktopApp && state.windowAlwaysOnTop) {
-            unawaited(setDesktopAlwaysOnTop(true));
+          if (isWindowsDesktopApp) {
+            if (state.windowAlwaysOnTop) {
+              unawaited(setDesktopAlwaysOnTop(true));
+            }
+            unawaited(setDesktopCloseToTray(state.closeToTray));
+            unawaited(setDesktopBossKey(
+              enabled: state.bossKeyEnabled,
+              combo: state.bossKeyCombo,
+            ));
           }
         }
       }
@@ -252,6 +283,11 @@ class DesktopWorkspacePrefsController extends Notifier<DesktopWorkspacePrefs> {
         unawaited(_persistLocal(parsed));
         if (isWindowsDesktopApp) {
           unawaited(setDesktopAlwaysOnTop(parsed.windowAlwaysOnTop));
+          unawaited(setDesktopCloseToTray(parsed.closeToTray));
+          unawaited(setDesktopBossKey(
+            enabled: parsed.bossKeyEnabled,
+            combo: parsed.bossKeyCombo,
+          ));
         }
       }
     } catch (_) {
@@ -388,6 +424,32 @@ class DesktopWorkspacePrefsController extends Notifier<DesktopWorkspacePrefs> {
     _applyPatch(
       state.copyWith(windowAlwaysOnTop: onTop),
       <String, dynamic>{'windowAlwaysOnTop': onTop},
+    );
+  }
+
+  void setCloseToTray(bool enabled) {
+    if (state.closeToTray == enabled) return;
+    unawaited(setDesktopCloseToTray(enabled));
+    _applyPatch(
+      state.copyWith(closeToTray: enabled),
+      <String, dynamic>{'closeToTray': enabled},
+    );
+  }
+
+  void setBossKey({bool? enabled, String? combo}) {
+    final nextEnabled = enabled ?? state.bossKeyEnabled;
+    final nextCombo = combo ?? state.bossKeyCombo;
+    if (state.bossKeyEnabled == nextEnabled &&
+        state.bossKeyCombo == nextCombo) {
+      return;
+    }
+    unawaited(setDesktopBossKey(enabled: nextEnabled, combo: nextCombo));
+    _applyPatch(
+      state.copyWith(bossKeyEnabled: nextEnabled, bossKeyCombo: nextCombo),
+      <String, dynamic>{
+        'bossKeyEnabled': nextEnabled,
+        'bossKeyCombo': nextCombo,
+      },
     );
   }
 }

@@ -5,6 +5,8 @@ import 'package:go_router/go_router.dart';
 import '../../../core/android_update.dart';
 import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
+import '../../../core/platform/desktop_window_helper.dart';
+import '../../../core/platform/desktop_workspace_prefs.dart';
 import '../../../core/platform/windows_media_cache.dart';
 import '../../../core/portrait_cache.dart';
 import '../../../core/theme/tavern_theme.dart';
@@ -308,6 +310,119 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                       : _confirmClearWindowsCache,
               child: const Text('清理'),
             ),
+          ),
+          const Divider(height: 12),
+          Consumer(
+            builder: (context, ref, _) {
+              final dPrefs = ref.watch(desktopWorkspacePrefsProvider);
+              final dCtrl = ref.read(desktopWorkspacePrefsProvider.notifier);
+              const combos = <(String, String)>[
+                ('alt+grave', 'Alt + ~'),
+                ('ctrl+shift+h', 'Ctrl+Shift+H'),
+                ('alt+q', 'Alt + Q'),
+              ];
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    key: const Key('settings_windows_tray_row'),
+                    children: [
+                      Icon(Icons.vertical_align_bottom_rounded,
+                          size: 20, color: tokens.accent),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '关闭窗口时最小化到系统托盘',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                            Text(
+                              '点右上角关闭缩入右下角托盘，后台生成与本机订阅不断线',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch.adaptive(
+                        value: dPrefs.closeToTray,
+                        onChanged: dCtrl.setCloseToTray,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    key: const Key('settings_windows_boss_key_row'),
+                    children: [
+                      Icon(Icons.visibility_off_rounded,
+                          size: 20, color: tokens.accent),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '启用全局「老板键」（瞬隐窗口 + 静音）',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                            Text(
+                              '任意界面按快捷键秒隐入托盘并暂停配音，再按一次即刻恢复',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch.adaptive(
+                        value: dPrefs.bossKeyEnabled,
+                        onChanged: (v) => dCtrl.setBossKey(enabled: v),
+                      ),
+                    ],
+                  ),
+                  if (dPrefs.bossKeyEnabled) ...[
+                    const SizedBox(height: 8),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 32),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          for (final item in combos)
+                            ChoiceChip(
+                              label: Text(item.$2,
+                                  style: const TextStyle(fontSize: 12)),
+                              selected: dPrefs.bossKeyCombo == item.$1,
+                              onSelected: (_) =>
+                                  dCtrl.setBossKey(combo: item.$1),
+                            ),
+                          OutlinedButton.icon(
+                            onPressed: hideDesktopWindowToTray,
+                            icon: const Icon(Icons.bolt_rounded, size: 15),
+                            label: const Text('立即隐身测试',
+                                style: TextStyle(fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              );
+            },
           ),
         ],
         if (!supportsWindowsUpdate) ...[

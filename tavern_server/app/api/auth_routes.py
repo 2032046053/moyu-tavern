@@ -1,8 +1,9 @@
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import uuid
-from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -396,8 +397,30 @@ def _verify_user_2fa_code(user: User, code: str, db: Session) -> tuple[bool, boo
     return False, False
 
 
+def _detect_client_platform(request: Optional[Request]) -> str:
+    if request is None:
+        return "web"
+    header_plat = (request.headers.get("x-tavern-platform") or "").strip().lower()
+    if header_plat in ("windows", "android", "ios", "web", "macos", "linux"):
+        return header_plat
+    ua = (request.headers.get("user-agent") or "").lower()
+    if "android" in ua:
+        return "android"
+    if "iphone" in ua or "ipad" in ua:
+        return "ios"
+    if "dart/" in ua and "windows" in ua:
+        return "windows"
+    return "web"
+
+
+def _touch_user_login(user: User, request: Optional[Request], db: Session) -> None:
+    user.last_login_at = datetime.now(timezone.utc)
+    user.last_client_platform = _detect_client_platform(request)
+    db.commit()
+
+
 @router.post("/register")
-def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
+def register_user(req: RegisterRequest, request: Request, db: Session = Depends(get_db)):
     clean_email = req.email.strip().lower()
     if "@" not in clean_email:
         raise HTTPException(status_code=400, detail="请输入有效的邮箱地址")
@@ -422,17 +445,19 @@ def register_user(req: RegisterRequest, db: Session = Depends(get_db)):
         user_persona=f"以「{clean_name}」之名游历各处酒馆的旅人。",
         gender=clean_gender,
         is_admin=is_admin,
+        last_login_at=datetime.now(timezone.utc),
+        last_client_platform=_detect_client_platform(request),
     )
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
 
-    token = create_access_token(new_user.id)
+    token = create_access_token(new_user.id, token_version=new_user.token_version)
     return {"accessToken": token, "user": _serialize_user(new_user)}
 
 
 @router.post("/login")
-def login_user(req: LoginRequest, db: Session = Depends(get_db)):
+def login_user(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
     clean_email = req.email.strip().lower()
     user = db.scalar(select(User).where(User.email == clean_email))
     if not user or not verify_password(req.password, user.password_hash):
@@ -459,7 +484,8 @@ def login_user(req: LoginRequest, db: Session = Depends(get_db)):
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="动态验证码或备用恢复码不正确",
             )
-        token = create_access_token(user.id)
+        _touch_user_login(user, request, db)
+        token = create_access_token(user.id, token_version=user.token_version)
         return {
             "accessToken": token,
             "user": _serialize_user(user),
@@ -467,12 +493,13 @@ def login_user(req: LoginRequest, db: Session = Depends(get_db)):
             "remainingBackupCodes": len(_load_backup_hashes(user)),
         }
 
-    token = create_access_token(user.id)
+    _touch_user_login(user, request, db)
+    token = create_access_token(user.id, token_version=user.token_version)
     return {"accessToken": token, "user": _serialize_user(user)}
 
 
 @router.post("/login/verify-2fa")
-def verify_2fa_login(req: Verify2faLoginRequest, db: Session = Depends(get_db)):
+def verify_2fa_login(req: Verify2faLoginRequest, request: Request, db: Session = Depends(get_db)):
     user_id = decode_2fa_challenge_token(req.twoFactorToken)
     if not user_id:
         raise HTTPException(
@@ -486,7 +513,8 @@ def verify_2fa_login(req: Verify2faLoginRequest, db: Session = Depends(get_db)):
             detail="该账号不可用",
         )
     if not user.totp_enabled or not user.totp_secret:
-        token = create_access_token(user.id)
+        _touch_user_login(user, request, db)
+        token = create_access_token(user.id, token_version=user.token_version)
         return {"accessToken": token, "user": _serialize_user(user)}
 
     ok, used_backup = _verify_user_2fa_code(user, req.code, db)
@@ -495,7 +523,8 @@ def verify_2fa_login(req: Verify2faLoginRequest, db: Session = Depends(get_db)):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="动态验证码或备用恢复码不正确，请重试",
         )
-    token = create_access_token(user.id)
+    _touch_user_login(user, request, db)
+    token = create_access_token(user.id, token_version=user.token_version)
     return {
         "accessToken": token,
         "user": _serialize_user(user),

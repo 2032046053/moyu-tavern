@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:http/http.dart' as http;
 
 class ApiException implements Exception {
@@ -32,6 +34,25 @@ class TavernApiClient {
   int _sessionEpoch = 0;
   int get sessionEpoch => _sessionEpoch;
   void Function()? onUnauthorized;
+  void Function(Map<String, dynamic> info)? onMaintenance;
+
+  static String get currentClientPlatform {
+    if (kIsWeb) return 'web';
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.windows:
+        return 'windows';
+      case TargetPlatform.android:
+        return 'android';
+      case TargetPlatform.iOS:
+        return 'ios';
+      case TargetPlatform.macOS:
+        return 'macos';
+      case TargetPlatform.linux:
+        return 'linux';
+      default:
+        return 'web';
+    }
+  }
 
   // 请求发出时的会话已结束时，连成功响应也不可交给新账号。
   void _checkSession(int epoch) {
@@ -99,6 +120,7 @@ class TavernApiClient {
     return {
       if (jsonBody) 'Content-Type': 'application/json; charset=utf-8',
       'Accept': 'application/json',
+      'X-Tavern-Platform': currentClientPlatform,
       if (hasToken) 'Authorization': 'Bearer $_accessToken',
     };
   }
@@ -119,10 +141,18 @@ class TavernApiClient {
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
       return body;
     }
+    if (resp.statusCode == 503 && body['maintenance'] == true) {
+      onMaintenance?.call(body);
+    }
     final detail = body['detail']?.toString() ??
         body['message']?.toString() ??
         '请求失败 (HTTP ${resp.statusCode})';
     throw ApiException(detail, statusCode: resp.statusCode);
+  }
+
+  Future<Map<String, dynamic>> fetchSystemBroadcast() async {
+    final plat = Uri.encodeQueryComponent(currentClientPlatform);
+    return getJson('/api/system/broadcast?platform=$plat');
   }
 
   Future<Map<String, dynamic>> getJson(String path) {

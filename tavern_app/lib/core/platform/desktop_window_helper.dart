@@ -17,6 +17,17 @@ final ValueNotifier<bool> desktopAlwaysOnTopNotifier =
     ValueNotifier<bool>(false);
 final ValueNotifier<bool> desktopCommandPaletteOpenNotifier =
     ValueNotifier<bool>(false);
+final ValueNotifier<bool> desktopHiddenInTrayNotifier =
+    ValueNotifier<bool>(false);
+
+/// 原生 Win32 拖拽本地文件落到窗口时的广播路径流（Windows 桌面端专属）
+final StreamController<List<String>> _desktopDroppedFilesController =
+    StreamController<List<String>>.broadcast();
+Stream<List<String>> get desktopDroppedFilesStream =>
+    _desktopDroppedFilesController.stream;
+
+/// 老板键瞬间隐身时的音频紧急静音回调（由 TTS 服务注册）
+VoidCallback? desktopMuteAudioOnBossKey;
 
 /// 可选的 ESC 键拦截器（返回 true 表示已被最上层视图/纯享模式消费，不再同步退出全屏）。
 bool Function()? desktopEscapeInterceptor;
@@ -114,6 +125,23 @@ Future<void> ensureDesktopWindowBridgeInitialized() async {
         if (raw['isResizing'] is bool) {
           _setNativeLiveResizing(raw['isResizing'] as bool);
         }
+      } else if (call.method == 'bossKeyToggled' && call.arguments is Map) {
+        final hidden = (call.arguments as Map)['hidden'] == true;
+        desktopHiddenInTrayNotifier.value = hidden;
+        if (hidden) {
+          desktopMuteAudioOnBossKey?.call();
+        }
+      } else if (call.method == 'filesDropped' && call.arguments is Map) {
+        final rawPaths = (call.arguments as Map)['paths'];
+        if (rawPaths is List) {
+          final paths = rawPaths
+              .map((e) => e?.toString().trim() ?? '')
+              .where((e) => e.isNotEmpty)
+              .toList();
+          if (paths.isNotEmpty) {
+            _desktopDroppedFilesController.add(paths);
+          }
+        }
       }
       return null;
     });
@@ -191,6 +219,70 @@ Future<void> closeDesktopWindow() async {
   try {
     await _desktopWindowChannel.invokeMethod<bool>('closeWindow');
   } catch (_) {}
+}
+
+Future<bool> setDesktopCloseToTray(bool enabled) async {
+  if (!isWindowsDesktopApp) return false;
+  try {
+    final res = await _desktopWindowChannel.invokeMethod<bool>(
+      'setCloseToTray',
+      {'enabled': enabled},
+    );
+    return res == true;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<bool> hideDesktopWindowToTray() async {
+  if (!isWindowsDesktopApp) return false;
+  try {
+    final res = await _desktopWindowChannel.invokeMethod<bool>('hideToTray');
+    if (res == true) {
+      desktopHiddenInTrayNotifier.value = true;
+      desktopMuteAudioOnBossKey?.call();
+    }
+    return res == true;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<bool> restoreDesktopWindowFromTray() async {
+  if (!isWindowsDesktopApp) return false;
+  try {
+    final res =
+        await _desktopWindowChannel.invokeMethod<bool>('restoreFromTray');
+    if (res == true) {
+      desktopHiddenInTrayNotifier.value = false;
+    }
+    return res == true;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<void> forceQuitDesktopWindow() async {
+  if (!isWindowsDesktopApp) return;
+  try {
+    await _desktopWindowChannel.invokeMethod<bool>('forceQuit');
+  } catch (_) {}
+}
+
+Future<bool> setDesktopBossKey({
+  required bool enabled,
+  String combo = 'alt+grave',
+}) async {
+  if (!isWindowsDesktopApp) return false;
+  try {
+    final res = await _desktopWindowChannel.invokeMethod<bool>(
+      'setBossKey',
+      {'enabled': enabled, 'combo': combo},
+    );
+    return res == true;
+  } catch (_) {
+    return false;
+  }
 }
 
 Future<bool> setDesktopAlwaysOnTop(bool alwaysOnTop) async {

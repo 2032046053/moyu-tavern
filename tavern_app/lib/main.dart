@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/android_update.dart';
+import 'core/audio/tts_audio_player.dart';
+import 'core/platform/desktop_file_drop_handler.dart';
 import 'core/platform/desktop_media_init.dart';
 import 'core/platform/plan_stub.dart' if (dart.library.io) 'core/platform/plan_window.dart';
 import 'core/network/tavern_api_client.dart';
@@ -19,6 +21,7 @@ import 'core/router/app_router.dart';
 import 'core/theme/tavern_theme.dart';
 import 'core/windows_update.dart';
 import 'shared/widgets/desktop_cinema_fx.dart';
+import 'shared/widgets/site_broadcast_overlay.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
@@ -72,6 +75,9 @@ class _TavernAppState extends ConsumerState<TavernApp> {
   @override
   void initState() {
     super.initState();
+    desktopMuteAudioOnBossKey = () {
+      unawaited(TtsAudioPlayer.instance.stop());
+    };
     if (TavernApiClient.instance.planKind == null && supportsWindowsUpdate && kWindowsBuildNumber > 0) {
       _winUpdateTimer = Timer(const Duration(seconds: 3), () {
         if (mounted) {
@@ -122,7 +128,12 @@ class _TavernAppState extends ConsumerState<TavernApp> {
                     .read(desktopWorkspacePrefsProvider.notifier)
                     .setWindowAlwaysOnTopPref(pinned);
               },
-              child: UpdateObserver(child: child!),
+              child: UpdateObserver(
+                child: DesktopFileDropObserver(
+                  router: router,
+                  child: SiteBroadcastObserver(child: child!),
+                ),
+              ),
             ),
           );
         },

@@ -37,6 +37,10 @@ class ChatMessageItem extends StatelessWidget {
     this.isVoicePlaying = false,
     this.voiceEmotionLabel = '',
     this.streamingPatchListenable,
+    this.isBookmarked = false,
+    this.onToggleBookmark,
+    this.onCreateCheckpoint,
+    this.isSearchHighlighted = false,
   });
 
   final ChatMessage message;
@@ -60,6 +64,10 @@ class ChatMessageItem extends StatelessWidget {
   final bool isVoicePlaying;
   final String voiceEmotionLabel;
   final ValueListenable<StreamingMessagePatch?>? streamingPatchListenable;
+  final bool isBookmarked;
+  final VoidCallback? onToggleBookmark;
+  final VoidCallback? onCreateCheckpoint;
+  final bool isSearchHighlighted;
 
   Widget _buildRichText({
     required String text,
@@ -98,6 +106,144 @@ class ChatMessageItem extends StatelessWidget {
     );
   }
 
+  Future<void> _showDesktopContextMenu(
+    BuildContext context,
+    Offset globalPosition,
+  ) async {
+    if (message.isStreaming) return;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final selected = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+        Offset.zero & overlay.size,
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      items: [
+        const PopupMenuItem<String>(
+          value: 'copy',
+          child: Row(
+            children: [
+              Icon(Icons.content_copy_rounded, size: 17),
+              SizedBox(width: 8),
+              Text('复制此段正文'),
+            ],
+          ),
+        ),
+        if (onPlayVoice != null)
+          PopupMenuItem<String>(
+            value: 'voice',
+            child: Row(
+              children: [
+                Icon(
+                  isVoicePlaying
+                      ? Icons.stop_circle_outlined
+                      : Icons.record_voice_over_rounded,
+                  size: 17,
+                ),
+                const SizedBox(width: 8),
+                Text(isVoicePlaying ? '停止朗读此段' : '朗读此段台词'),
+              ],
+            ),
+          ),
+        if (onToggleBookmark != null)
+          PopupMenuItem<String>(
+            value: 'bookmark',
+            child: Row(
+              children: [
+                Icon(
+                  isBookmarked
+                      ? Icons.bookmark_remove_rounded
+                      : Icons.bookmark_add_outlined,
+                  size: 17,
+                ),
+                const SizedBox(width: 8),
+                Text(isBookmarked ? '取消金句收藏' : '收藏到金句书签'),
+              ],
+            ),
+          ),
+        if (onCreateCheckpoint != null && !isGenerating)
+          const PopupMenuItem<String>(
+            value: 'checkpoint',
+            child: Row(
+              children: [
+                Icon(Icons.flag_outlined, size: 17),
+                SizedBox(width: 8),
+                Text('在此楼层创建剧情存档'),
+              ],
+            ),
+          ),
+        if (!isGenerating)
+          const PopupMenuItem<String>(
+            value: 'edit',
+            child: Row(
+              children: [
+                Icon(Icons.edit_outlined, size: 17),
+                SizedBox(width: 8),
+                Text('编辑此条消息'),
+              ],
+            ),
+          ),
+        if (isLatestAssistant && !isGenerating)
+          const PopupMenuItem<String>(
+            value: 'regen',
+            child: Row(
+              children: [
+                Icon(Icons.refresh_rounded, size: 17),
+                SizedBox(width: 8),
+                Text('重新生成回复'),
+              ],
+            ),
+          ),
+        if (!isGenerating) ...[
+          const PopupMenuDivider(height: 6),
+          const PopupMenuItem<String>(
+            value: 'delete',
+            child: Row(
+              children: [
+                Icon(Icons.delete_outline_rounded,
+                    size: 17, color: Colors.redAccent),
+                SizedBox(width: 8),
+                Text('删除此条消息', style: TextStyle(color: Colors.redAccent)),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+    if (!context.mounted || selected == null) return;
+    switch (selected) {
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: message.content));
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('已复制此段内容')),
+          );
+        }
+        break;
+      case 'voice':
+        onPlayVoice?.call();
+        break;
+      case 'bookmark':
+        onToggleBookmark?.call();
+        break;
+      case 'checkpoint':
+        onCreateCheckpoint?.call();
+        break;
+      case 'edit':
+        _showEditDialog(context);
+        break;
+      case 'regen':
+        onRegenerate();
+        break;
+      case 'delete':
+        onDelete();
+        break;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isUser = message.role == MessageRole.user;
@@ -105,6 +251,25 @@ class ChatMessageItem extends StatelessWidget {
     Widget content = prefs.readingMode == ReadingMode.immersive
         ? _buildImmersiveLayout(context, isUser)
         : _buildBubbleLayout(context, isUser);
+
+    if (isSearchHighlighted || isBookmarked) {
+      content = AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: isSearchHighlighted
+                ? const Color(0xFFF59E0B)
+                : accentColor.withValues(alpha: 0.48),
+            width: isSearchHighlighted ? 1.8 : 1.0,
+          ),
+          color: isSearchHighlighted
+              ? const Color(0xFFF59E0B).withValues(alpha: 0.08)
+              : null,
+        ),
+        child: content,
+      );
+    }
 
     if (isLatestAssistant && !message.isStreaming) {
       content = GestureDetector(
@@ -125,11 +290,13 @@ class ChatMessageItem extends StatelessWidget {
           }
         },
         onLongPress: () => _showActionSheet(context),
+        onSecondaryTapUp: (d) => _showDesktopContextMenu(context, d.globalPosition),
         child: content,
       );
     } else {
       content = GestureDetector(
         onLongPress: () => _showActionSheet(context),
+        onSecondaryTapUp: (d) => _showDesktopContextMenu(context, d.globalPosition),
         child: content,
       );
     }

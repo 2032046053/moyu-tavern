@@ -3,7 +3,7 @@ import gzip
 import mimetypes
 from pathlib import Path
 import re
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -32,6 +32,13 @@ from .core.database import (
     get_db,
     run_lightweight_migrations,
 )
+from .core.security import decode_access_token_claims
+from .models.entities import User
+from .services.admin_ops import (
+    filter_public_broadcast,
+    get_broadcast_config,
+    get_cached_maintenance_state,
+)
 from .services.llm_client import close_shared_http_client
 from .services.seed_data import seed_defaults_if_empty
 
@@ -45,6 +52,71 @@ _COMPRESSIBLE_MIME_PREFIXES = (
     "text/javascript",
     "image/svg+xml",
 )
+
+
+class _MaintenanceGuardMiddleware:
+    """酒馆维护模式守卫：开启维护时拦截普通用户业务 API（返回 503），放行管理员、后台、登录、广播与静态资源。"""
+
+    _BYPASS_PREFIXES = (
+        "/health",
+        "/api/system/",
+        "/api/community/",
+        "/api/auth/",
+        "/api/admin/",
+        "/api/android/",
+        "/api/windows/",
+        "/api/fonts/",
+        "/admin",
+        "/uploads/",
+        "/official-media/",
+    )
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path") or ""
+        if not path.startswith("/api/") or any(path.startswith(p) for p in self._BYPASS_PREFIXES):
+            await self.app(scope, receive, send)
+            return
+
+        maint = get_cached_maintenance_state()
+        if not maint.get("enabled"):
+            await self.app(scope, receive, send)
+            return
+
+        # 管理员凭证放行以便验收线上状态
+        auth_header = ""
+        for k, v in scope.get("headers") or ():
+            if k.lower() == b"authorization":
+                auth_header = v.decode("latin1").strip()
+                break
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+            claims = decode_access_token_claims(token)
+            uid = str(claims.get("sub") or "") if claims else ""
+            if uid:
+                with SessionLocal() as db:
+                    user = db.get(User, uid)
+                    if user and user.is_active and user.is_admin:
+                        token_tv = int(claims.get("tv", 0) or 0)
+                        if token_tv == int(getattr(user, "token_version", 0) or 0):
+                            await self.app(scope, receive, send)
+                            return
+
+        resp = JSONResponse(
+            status_code=503,
+            content={
+                "detail": maint.get("message") or "墨屿酒馆正在维护升级，请稍后再试",
+                "maintenance": True,
+                "title": maint.get("title") or "墨屿酒馆正在修缮升级",
+                "eta": maint.get("eta") or "",
+            },
+        )
+        await resp(scope, receive, send)
 
 
 class _SafeGZipMiddleware:
@@ -340,6 +412,8 @@ def create_app() -> FastAPI:
     origins = [
         o.strip() for o in settings.cors_origins.split(",") if o.strip()
     ] or ["*"]
+    app.add_middleware(_MaintenanceGuardMiddleware)
+    app.add_middleware(_SafeGZipMiddleware, minimum_size=1024, compresslevel=5)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
@@ -347,7 +421,6 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    app.add_middleware(_SafeGZipMiddleware, minimum_size=1024, compresslevel=5)
 
     upload_path = Path(settings.upload_dir)
     upload_path.mkdir(parents=True, exist_ok=True)
@@ -401,6 +474,15 @@ def create_app() -> FastAPI:
     def public_community_contact(db: Session = Depends(get_db)):
         """公开获取站长 QQ 与官方 QQ 群配置（供 APP / 网页端抽屉实时展示）。"""
         return {"contact": get_community_contact_dict(db)}
+
+    @app.get("/api/system/broadcast", tags=["system"])
+    def public_system_broadcast(
+        platform: str = Query(default="all"),
+        db: Session = Depends(get_db),
+    ):
+        """公开获取全站公告与维护模式状态（供 Web / Android / Windows 客户端实时展示）。"""
+        cfg = get_broadcast_config(db, use_cache=True)
+        return filter_public_broadcast(cfg, platform=platform)
 
     # 独立网页版馆长管理后台（/admin）与统一站点图标，必须在 SPA 通配路由之前注册
     admin_ui_dir = Path(__file__).resolve().parent / "admin_ui"
