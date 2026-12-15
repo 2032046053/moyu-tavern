@@ -158,6 +158,10 @@ class ChatSession(Base):
     bound_worldbooks_json: Mapped[str] = mapped_column(Text, default="[]")
     voice_override_json: Mapped[str] = mapped_column(Text, default="{}")
     preset_id: Mapped[str] = mapped_column(String(48), default="")  # "" = 使用默认官方预设
+    context_compiler_config_json: Mapped[str] = mapped_column(Text, default="{}")
+    story_state_json: Mapped[str] = mapped_column(Text, default="{}")
+    worldlines_json: Mapped[str] = mapped_column(Text, default="{}")
+    group_config_json: Mapped[str] = mapped_column(Text, default="{}")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

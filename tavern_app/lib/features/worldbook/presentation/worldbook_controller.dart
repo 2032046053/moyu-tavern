@@ -599,49 +599,59 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     return (addedCharacter: false, characterName: null);
   }
 
+  /// 构造世界书发布请求体（P0-5：完整保留 SillyTavern 二级关键词、触发逻辑、排序与启用状态）
+  static Map<String, dynamic> buildPublishPayload(
+    WorldbookPackageModel newBook,
+  ) {
+    final bc = newBook.bundledCharacter;
+    return <String, dynamic>{
+      'title': newBook.title,
+      'summary': newBook.summary,
+      'coverUrl': newBook.coverAsset,
+      'accentHex': colorToHex(newBook.accentColor),
+      'tags': newBook.tags,
+      'entries': newBook.entries
+          .map(
+            (e) => <String, dynamic>{
+              'id': e.id,
+              'title': e.title,
+              'keywords': e.keywords,
+              'secondaryKeywords': e.secondaryKeywords,
+              'selectiveLogic': e.selectiveLogic,
+              'content': e.content,
+              'isConstant': e.isConstant,
+              'order': e.order,
+              'enabled': e.enabled,
+            },
+          )
+          .toList(),
+      if (bc != null)
+        'bundledCharacter': {
+          'name': bc.name,
+          'title': bc.title,
+          'openingMessage': bc.openingMessage,
+          'systemPersona': bc.systemPersona,
+          'accentHex': colorToHex(bc.accentColor),
+          'portraitUrl': bc.portraitAssetOrUrl ?? newBook.coverAsset,
+        },
+    };
+  }
+
   Future<void> publishNewWorldbook({
     required WorldbookPackageModel newBook,
     required String creatorUserId,
   }) async {
     if (TavernApiClient.instance.hasToken) {
-      try {
-        final bc = newBook.bundledCharacter;
-        final res = await TavernApiClient.instance.postJson(
-          '/api/worldbooks',
-          {
-            'title': newBook.title,
-            'summary': newBook.summary,
-            'coverUrl': newBook.coverAsset,
-            'accentHex': colorToHex(newBook.accentColor),
-            'tags': newBook.tags,
-            'entries': newBook.entries
-                .map(
-                  (e) => {
-                    'id': e.id,
-                    'title': e.title,
-                    'keywords': e.keywords,
-                    'content': e.content,
-                    'isConstant': e.isConstant,
-                  },
-                )
-                .toList(),
-            if (bc != null)
-              'bundledCharacter': {
-                'name': bc.name,
-                'title': bc.title,
-                'openingMessage': bc.openingMessage,
-                'systemPersona': bc.systemPersona,
-                'accentHex': colorToHex(bc.accentColor),
-                'portraitUrl': bc.portraitAssetOrUrl ?? newBook.coverAsset,
-              },
-          },
-        );
-        if (res['worldbook'] is Map<String, dynamic>) {
-          await syncFromServer();
-          await ref.read(characterListProvider.notifier).syncFromServer();
-          return;
-        }
-      } catch (_) {}
+      final res = await TavernApiClient.instance.postJson(
+        '/api/worldbooks',
+        buildPublishPayload(newBook),
+      );
+      if (res['worldbook'] is Map<String, dynamic>) {
+        await syncFromServer();
+        await ref.read(characterListProvider.notifier).syncFromServer();
+        return;
+      }
+      throw StateError('世界书发布未返回有效结果，请稍后重试。');
     }
 
     final currentOwned = {

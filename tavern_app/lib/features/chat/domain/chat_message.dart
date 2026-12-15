@@ -55,7 +55,35 @@ class WorldbookHitItem {
   }
 }
 
-/// 聊天消息实体（支持多分支 Swipe、流式状态、世界书命中透视与语音消息气泡）
+/// 本轮对话触发的结构化剧情状态变更条目（Story State Diff Badge）
+@immutable
+class StoryStateDiffItem {
+  const StoryStateDiffItem({
+    required this.key,
+    required this.label,
+    required this.summary,
+    this.before,
+    this.after,
+  });
+
+  final String key;
+  final String label;
+  final String summary;
+  final dynamic before;
+  final dynamic after;
+
+  factory StoryStateDiffItem.fromJson(Map<String, dynamic> json) {
+    return StoryStateDiffItem(
+      key: (json['key'] ?? '').toString(),
+      label: (json['label'] ?? json['key'] ?? '状态').toString(),
+      summary: (json['summary'] ?? '').toString(),
+      before: json['before'],
+      after: json['after'],
+    );
+  }
+}
+
+/// 聊天消息实体（支持多分支 Swipe、流式状态、世界书命中透视、剧情状态 diff、群聊发言人归属与语音消息气泡）
 @immutable
 class ChatMessage {
   const ChatMessage({
@@ -66,6 +94,11 @@ class ChatMessage {
     this.isStreaming = false,
     this.statusData,
     this.worldbookHits = const <WorldbookHitItem>[],
+    this.storyStateDiff = const <StoryStateDiffItem>[],
+    this.speakerCharacterId,
+    this.speakerName,
+    this.speakerAvatar,
+    this.speakerAccentHex,
     this.voiceDurationSec,
     this.voiceFilePath,
     required this.createdAt,
@@ -78,6 +111,11 @@ class ChatMessage {
   final bool isStreaming;
   final CharacterStatusData? statusData;
   final List<WorldbookHitItem> worldbookHits;
+  final List<StoryStateDiffItem> storyStateDiff;
+  final String? speakerCharacterId;
+  final String? speakerName;
+  final String? speakerAvatar;
+  final String? speakerAccentHex;
   final int? voiceDurationSec; // 非空代表这是一条语音消息（秒）
   final String? voiceFilePath; // 真机录制的 .m4a 路径
   final DateTime createdAt;
@@ -96,6 +134,11 @@ class ChatMessage {
     bool? isStreaming,
     CharacterStatusData? statusData,
     List<WorldbookHitItem>? worldbookHits,
+    List<StoryStateDiffItem>? storyStateDiff,
+    String? speakerCharacterId,
+    String? speakerName,
+    String? speakerAvatar,
+    String? speakerAccentHex,
   }) {
     return ChatMessage(
       id: id,
@@ -105,6 +148,11 @@ class ChatMessage {
       isStreaming: isStreaming ?? this.isStreaming,
       statusData: statusData ?? this.statusData,
       worldbookHits: worldbookHits ?? this.worldbookHits,
+      storyStateDiff: storyStateDiff ?? this.storyStateDiff,
+      speakerCharacterId: speakerCharacterId ?? this.speakerCharacterId,
+      speakerName: speakerName ?? this.speakerName,
+      speakerAvatar: speakerAvatar ?? this.speakerAvatar,
+      speakerAccentHex: speakerAccentHex ?? this.speakerAccentHex,
       voiceDurationSec: voiceDurationSec,
       voiceFilePath: voiceFilePath,
       createdAt: createdAt,

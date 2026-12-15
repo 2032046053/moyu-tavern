@@ -10,6 +10,7 @@ import '../../domain/chat_message.dart';
 import '../chat_controller.dart';
 import 'character_voice_sheet.dart';
 import 'chat_inspiration_and_lore_sheets.dart';
+import 'context_compiler_and_state_sheets.dart';
 import 'rich_rp_text.dart';
 import 'status_bar_card.dart';
 
@@ -41,6 +42,8 @@ class ChatMessageItem extends StatelessWidget {
     this.isBookmarked = false,
     this.onToggleBookmark,
     this.onCreateCheckpoint,
+    this.onForkWorldline,
+    this.onOpenStoryState,
     this.isSearchHighlighted = false,
   });
 
@@ -68,7 +71,32 @@ class ChatMessageItem extends StatelessWidget {
   final bool isBookmarked;
   final VoidCallback? onToggleBookmark;
   final VoidCallback? onCreateCheckpoint;
+  final VoidCallback? onForkWorldline;
+  final VoidCallback? onOpenStoryState;
   final bool isSearchHighlighted;
+
+  String get _effectiveSpeakerName =>
+      (message.speakerName != null && message.speakerName!.trim().isNotEmpty)
+          ? message.speakerName!.trim()
+          : characterName;
+
+  String? get _effectiveSpeakerPortrait =>
+      (message.speakerAvatar != null &&
+              message.speakerAvatar!.trim().isNotEmpty)
+          ? message.speakerAvatar!.trim()
+          : characterPortrait;
+
+  Color get _effectiveSpeakerAccent {
+    final hex = message.speakerAccentHex?.trim() ?? '';
+    if (hex.startsWith('#') && (hex.length == 7 || hex.length == 9)) {
+      final parsed = int.tryParse(
+        hex.length == 7 ? 'FF${hex.substring(1)}' : hex.substring(1),
+        radix: 16,
+      );
+      if (parsed != null) return Color(parsed);
+    }
+    return accentColor;
+  }
 
   Widget _buildRichText({
     required String text,
@@ -176,6 +204,17 @@ class ChatMessageItem extends StatelessWidget {
               ],
             ),
           ),
+        if (onForkWorldline != null && !isGenerating)
+          const PopupMenuItem<String>(
+            value: 'fork_worldline',
+            child: Row(
+              children: [
+                Icon(Icons.call_split_rounded, size: 17),
+                SizedBox(width: 8),
+                Text('从此楼层分叉平行世界线'),
+              ],
+            ),
+          ),
         if (!isGenerating)
           const PopupMenuItem<String>(
             value: 'edit',
@@ -232,6 +271,9 @@ class ChatMessageItem extends StatelessWidget {
         break;
       case 'checkpoint':
         onCreateCheckpoint?.call();
+        break;
+      case 'fork_worldline':
+        onForkWorldline?.call();
         break;
       case 'edit':
         _showEditDialog(context);
@@ -369,19 +411,19 @@ class ChatMessageItem extends StatelessWidget {
                 height: 7,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: accentColor,
+                  color: _effectiveSpeakerAccent,
                 ),
               ),
               const SizedBox(width: 7),
               Expanded(
                 child: Text(
-                  characterName,
+                  _effectiveSpeakerName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: isDesktopTavernLayout(context) ? 14.5 : 13.0,
                     fontWeight: FontWeight.w700,
-                    color: accentColor,
+                    color: _effectiveSpeakerAccent,
                     letterSpacing: 0.3,
                   ),
                 ),
@@ -432,17 +474,32 @@ class ChatMessageItem extends StatelessWidget {
               accentColor: accentColor,
               blur: prefs.glassBlur,
             ),
-          if (!message.isStreaming && message.worldbookHits.isNotEmpty)
+          if (!message.isStreaming &&
+              (message.worldbookHits.isNotEmpty ||
+                  message.storyStateDiff.isNotEmpty))
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: WorldbookHitsBadge(
-                hits: message.worldbookHits,
-                accentColor: accentColor,
-                onTap: () => showWorldbookHitsDialog(
-                  context,
-                  hits: message.worldbookHits,
-                  accentColor: accentColor,
-                ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (message.worldbookHits.isNotEmpty)
+                    WorldbookHitsBadge(
+                      hits: message.worldbookHits,
+                      accentColor: _effectiveSpeakerAccent,
+                      onTap: () => showWorldbookHitsDialog(
+                        context,
+                        hits: message.worldbookHits,
+                        accentColor: _effectiveSpeakerAccent,
+                      ),
+                    ),
+                  if (message.storyStateDiff.isNotEmpty)
+                    StoryStateDiffBadge(
+                      diffs: message.storyStateDiff,
+                      accentColor: _effectiveSpeakerAccent,
+                      onTap: onOpenStoryState,
+                    ),
+                ],
               ),
             ),
         ],
@@ -480,13 +537,19 @@ class ChatMessageItem extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(top: 2),
             child: TavernUserAvatar(
-              source: characterPortrait,
-              portraitType: characterPortraitType,
-              portraitMeta: characterPortraitMeta,
+              source: _effectiveSpeakerPortrait,
+              portraitType: message.speakerAvatar != null &&
+                      message.speakerAvatar!.isNotEmpty
+                  ? null
+                  : characterPortraitType,
+              portraitMeta: message.speakerAvatar != null &&
+                      message.speakerAvatar!.isNotEmpty
+                  ? null
+                  : characterPortraitMeta,
               enableDynamicMedia: enableDynamicCharacterAvatar,
               useDefaultUserAvatarFallback: false,
-              fallbackText: characterName,
-              accentColor: accentColor,
+              fallbackText: _effectiveSpeakerName,
+              accentColor: _effectiveSpeakerAccent,
               radius: 24,
               borderWidth: 2.0,
             ),
@@ -504,7 +567,7 @@ class ChatMessageItem extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(left: 4, bottom: 5),
                     child: Text(
-                      characterName,
+                      _effectiveSpeakerName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -600,12 +663,18 @@ class ChatMessageItem extends StatelessWidget {
                         if (message.worldbookHits.isNotEmpty)
                           WorldbookHitsBadge(
                             hits: message.worldbookHits,
-                            accentColor: accentColor,
+                            accentColor: _effectiveSpeakerAccent,
                             onTap: () => showWorldbookHitsDialog(
                               context,
                               hits: message.worldbookHits,
-                              accentColor: accentColor,
+                              accentColor: _effectiveSpeakerAccent,
                             ),
+                          ),
+                        if (message.storyStateDiff.isNotEmpty)
+                          StoryStateDiffBadge(
+                            diffs: message.storyStateDiff,
+                            accentColor: _effectiveSpeakerAccent,
+                            onTap: onOpenStoryState,
                           ),
                         if (isLatestAssistant)
                           _BranchIndicator(
@@ -714,6 +783,17 @@ class ChatMessageItem extends StatelessWidget {
                         _showEditDialog(context);
                       },
                     ),
+                  if (onForkWorldline != null &&
+                      !message.isStreaming &&
+                      !isGenerating)
+                    _ActionTile(
+                      icon: Icons.call_split_rounded,
+                      label: '从此楼层分叉平行世界线',
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        onForkWorldline!();
+                      },
+                    ),
                   if (isLatestAssistant && !message.isStreaming && !isGenerating)
                     _ActionTile(
                       icon: Icons.refresh_rounded,
@@ -778,15 +858,54 @@ class _EditMessageDialogState extends State<_EditMessageDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
     return AlertDialog(
       title: const Text('编辑消息'),
-      content: TextField(
-        controller: _controller,
-        maxLines: 7,
-        minLines: 3,
-        decoration: const InputDecoration(
-          border: OutlineInputBorder(),
-        ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: tokens.accent.withOpacityCompat(0.10),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: tokens.accent.withOpacityCompat(0.28),
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.info_outline_rounded,
+                  size: 16,
+                  color: tokens.accent,
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    '保存编辑后，服务端将自动重置并重新计算本会话的已合并/归档记忆，确保后续剧情与修改后的内容保持一致。',
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.4,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          TextField(
+            controller: _controller,
+            maxLines: 7,
+            minLines: 3,
+            decoration: const InputDecoration(
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ],
       ),
       actions: [
         TextButton(

@@ -242,6 +242,11 @@ class NewPlayerGuideScreen extends ConsumerWidget {
       blur: prefs.glassBlur,
       children: [
         const _GuidePoint(
+          title: '四合一高阶剧情工坊（群聊 / 世界线树 / 上下文编译器 / 剧情变量）',
+          body:
+              '在聊天室顶栏打开「剧情工具箱」即可直达：🎭 多角色群聊剧场（最多 6 人同台、4 种导演轮流策略、@点名与旁观静音，左翼立绘与情感声线随发言人自动联动）；🌿 世界线分支树（右键/长按任意楼层分叉、双线并排 Diff 对比、一键把高光剧情带回主线）；🧩 可视化上下文编译器（按真实 Prompt AST 查看每块 Token 占用、模拟 32K~1M 窗口截断、单轮排除/锁定与导演补充指令）；📊 结构化剧情状态档案（追踪信任/好感/体力/金钱/地点/道具/任务与自定义变量，气泡底部展示实时变化胶囊并支持一键版本回溯）。',
+        ),
+        const _GuidePoint(
           title: '3 套官方开箱预设 + 正则实时调试沙盒',
           body:
               '内置「墨屿通用」「细腻文学」「深度扮演 CoT」3 套预设，支持拖拽排序、深度注入（Depth 0~20）与 ST 预设导入导出；每条正则脚本均带「调试沙盒」，可双栏实时预览替换结果、命中次数与语法提示。',
@@ -343,8 +348,12 @@ class NewPlayerGuideScreen extends ConsumerWidget {
         _ShortcutRow(keys: 'Alt + 1 / 2 / 3', desc: '快速切换「酒馆大厅 / 世界书库 / 个性装扮」'),
         _ShortcutRow(keys: 'Ctrl + M', desc: '快捷打开「模型与语音接口」工作台'),
         _ShortcutRow(keys: 'Ctrl + ,', desc: '快捷打开「外观与全局设置」'),
-        _ShortcutRow(keys: 'Ctrl + F', desc: '在聊天室内唤起剧情全文搜索（Esc 立即收起）'),
-        _ShortcutRow(keys: 'F11 / Esc', desc: '进入或退出无边框全屏剧场模式'),
+        _ShortcutRow(keys: 'Ctrl + F', desc: '在聊天室内唤起剧情全文搜索（Esc 立即收起，精确滚动高亮定位）'),
+        _ShortcutRow(keys: 'Ctrl + S', desc: '在聊天室内快速打开「创建 Galgame 剧情存档点」面板'),
+        _ShortcutRow(keys: 'Ctrl + Shift + R', desc: '在聊天室内一键重新生成最新一条角色回复'),
+        _ShortcutRow(keys: 'Alt + ← / →', desc: '快速切换最新一条角色回复的左右候选分支'),
+        _ShortcutRow(keys: 'Esc', desc: '生成中按 Esc 立即停止生成；否则收起搜索栏或退出纯享立绘/全屏'),
+        _ShortcutRow(keys: 'F11', desc: '进入或退出无边框全屏剧场模式'),
         _ShortcutRow(keys: 'Alt + F / H / P', desc: '聊天室内快速切换巨幕聚焦 / 纯享立绘 / 风格工坊'),
         _ShortcutRow(keys: 'Alt + ~（可改）', desc: '全局「老板键」：任意界面秒隐入系统托盘并立即静音配音，再按即刻恢复（在外观设置中开启与换键）'),
         _ShortcutRow(keys: 'Enter / Shift+Enter', desc: '发送消息 / 换行（兼容中文输入法选词）'),

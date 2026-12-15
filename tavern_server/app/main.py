@@ -18,6 +18,7 @@ from .api.auth_routes import router as auth_router
 from .api.android_update_routes import router as android_update_router
 from .api.character_routes import router as character_router
 from .api.chat_routes import router as chat_router
+from .api.chat_studio_routes import router as chat_studio_router
 from .api.font_routes import router as font_router
 from .api.portrait_routes import router as portrait_router
 from .api.preset_routes import router as preset_router
@@ -497,6 +498,7 @@ def create_app() -> FastAPI:
     app.include_router(portrait_router)
     app.include_router(worldbook_router)
     app.include_router(chat_router)
+    app.include_router(chat_studio_router)
     app.include_router(preset_router)
     app.include_router(tts_router)
     app.include_router(wallet_router)

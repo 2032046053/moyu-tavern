@@ -242,14 +242,27 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
             status_data = None
 
     worldbook_hits: List[Dict[str, Any]] = []
+    story_state_diff: List[Dict[str, Any]] = []
+    speaker_id = None
+    speaker_name = None
+    speaker_avatar = None
+    speaker_accent = None
     raw_meta = getattr(m, "meta_json", "") or ""
     if raw_meta:
         try:
             meta_obj = json.loads(raw_meta)
-            if isinstance(meta_obj, dict) and isinstance(meta_obj.get("worldbookHits"), list):
-                worldbook_hits = meta_obj["worldbookHits"]
+            if isinstance(meta_obj, dict):
+                if isinstance(meta_obj.get("worldbookHits"), list):
+                    worldbook_hits = meta_obj["worldbookHits"]
+                if isinstance(meta_obj.get("storyStateDiff"), list):
+                    story_state_diff = meta_obj["storyStateDiff"]
+                speaker_id = meta_obj.get("speakerCharacterId")
+                speaker_name = meta_obj.get("speakerName")
+                speaker_avatar = meta_obj.get("speakerAvatar")
+                speaker_accent = meta_obj.get("speakerAccentHex")
         except Exception:
             worldbook_hits = []
+            story_state_diff = []
 
     return {
         "id": m.id,
@@ -261,9 +274,59 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
         "isStreaming": m.status == "generating",
         "statusData": status_data,
         "worldbookHits": worldbook_hits,
+        "storyStateDiff": story_state_diff,
+        "speakerCharacterId": speaker_id,
+        "speakerName": speaker_name,
+        "speakerAvatar": speaker_avatar,
+        "speakerAccentHex": speaker_accent,
         "voiceDurationSec": m.voice_duration_sec,
         "createdAt": m.created_at.isoformat(),
     }
+
+
+def _apply_studio_overlays_to_prompt(
+    prompt_messages: List[Dict[str, str]],
+    session: ChatSession,
+    character: Character,
+) -> List[Dict[str, str]]:
+    """将本会话的「结构化剧情状态档案」与「导演补充指令 (Author's Note)」注入常规生成链路。"""
+    from ..engine.story_studio import (
+        STORY_STATE_PROTOCOL_PROMPT,
+        format_story_state_for_prompt,
+        normalize_compiler_config,
+        normalize_story_state,
+    )
+
+    messages = [dict(m) for m in prompt_messages]
+    cfg = normalize_compiler_config(getattr(session, "context_compiler_config_json", "{}"))
+    excluded = set(cfg.get("excludedBlockIds") or [])
+
+    if "story_state" not in excluded:
+        st = normalize_story_state(
+            getattr(session, "story_state_json", "{}"),
+            initial_location=character.initial_location,
+            initial_affinity=character.initial_affinity,
+        )
+        state_block = format_story_state_for_prompt(st)
+        if state_block:
+            extra_parts = [state_block]
+            if st.get("autoExtract", True):
+                extra_parts.append(STORY_STATE_PROTOCOL_PROMPT)
+            combined = "\n\n".join(extra_parts)
+            if messages and messages[0].get("role") == "system":
+                messages[0]["content"] = messages[0]["content"] + "\n\n" + combined
+            else:
+                messages.insert(0, {"role": "system", "content": combined})
+
+    author_note = str(cfg.get("authorNote") or "").strip()
+    if author_note and "author_note" not in excluded:
+        depth = max(0, min(12, int(cfg.get("authorNoteDepth", 2) or 0)))
+        insert_at = max(1, len(messages) - depth) if messages else 0
+        messages.insert(
+            insert_at,
+            {"role": "system", "content": f"【本轮导演补充指令】\n{author_note}"},
+        )
+    return messages
 
 
 def _build_opening_branches(
@@ -1218,6 +1281,7 @@ async def send_chat_message(
         max_context_chars=budget["maxContextChars"],
         lore_hits_out=lore_hits,
     )
+    prompt_messages = _apply_studio_overlays_to_prompt(prompt_messages, session, character)
     _set_message_worldbook_hits(ai_msg, lore_hits)
     used_tokens = estimate_messages_tokens(prompt_messages)
 
@@ -1538,6 +1602,7 @@ async def prepare_local_chat_message(
         max_context_chars=budget["maxContextChars"],
         lore_hits_out=local_lore_hits,
     )
+    prompt_messages = _apply_studio_overlays_to_prompt(prompt_messages, session, character)
     _set_message_worldbook_hits(ai_msg, local_lore_hits)
     used_tokens = estimate_messages_tokens(prompt_messages)
 
@@ -1688,12 +1753,20 @@ def commit_local_chat_reply(
         req_status = "done"
 
     parsed_status: Optional[Dict[str, Any]] = None
+    story_state_diff: List[Dict[str, Any]] = []
     raw_content = req.rawContent or ""
     if req_status == "done" and not raw_content.strip():
         req_status = "error"
     if req_status == "done":
+        from ..engine.story_studio import (
+            apply_story_state_patch,
+            extract_story_state_tag,
+            normalize_story_state,
+        )
+
+        stripped_raw, state_patch = extract_story_state_tag(raw_content)
         clean_prose, parsed_status = extract_clean_reply_and_status(
-            raw_content,
+            stripped_raw,
             default_location=character.initial_location,
             fallback_affinity=fallback_aff,
         )
@@ -1707,6 +1780,31 @@ def commit_local_chat_reply(
                 user_name=player_name,
             )
             clean_prose = cleaned or clean_prose
+        if state_patch:
+            cur_st = normalize_story_state(
+                getattr(session, "story_state_json", "{}"),
+                initial_location=character.initial_location,
+                initial_affinity=character.initial_affinity,
+            )
+            if cur_st.get("enabled", True) and cur_st.get("autoExtract", True):
+                next_st, diff = apply_story_state_patch(
+                    cur_st,
+                    state_patch,
+                    source="ai",
+                    message_id=msg.id,
+                    note="剧情自动推进",
+                )
+                if diff:
+                    session.story_state_json = json.dumps(next_st, ensure_ascii=False)
+                    story_state_diff = diff
+                    try:
+                        meta_obj = json.loads(getattr(msg, "meta_json", "") or "{}")
+                        if not isinstance(meta_obj, dict):
+                            meta_obj = {}
+                    except Exception:
+                        meta_obj = {}
+                    meta_obj["storyStateDiff"] = diff
+                    msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
     elif req_status == "aborted":
         clean_prose = raw_content.strip() or "（已中断生成）"
     else:
@@ -1745,6 +1843,7 @@ def commit_local_chat_reply(
         "message": _serialize_message(msg),
         "content": clean_prose,
         "statusData": parsed_status,
+        "storyStateDiff": story_state_diff,
     }
 
 

@@ -114,7 +114,11 @@ def run_lightweight_migrations() -> None:
                               "merged_summary": "TEXT NOT NULL DEFAULT ''",
                               "merged_digest": "VARCHAR(64) NOT NULL DEFAULT ''",
                               "merged_count": "INTEGER NOT NULL DEFAULT 0",
-                              "voice_override_json": "TEXT NOT NULL DEFAULT '{}'"},
+                              "voice_override_json": "TEXT NOT NULL DEFAULT '{}'",
+                              "context_compiler_config_json": "TEXT NOT NULL DEFAULT '{}'",
+                              "story_state_json": "TEXT NOT NULL DEFAULT '{}'",
+                              "worldlines_json": "TEXT NOT NULL DEFAULT '{}'",
+                              "group_config_json": "TEXT NOT NULL DEFAULT '{}'"},
         }
         for table, fields in additions.items():
             if table in tables:

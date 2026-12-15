@@ -9,6 +9,7 @@ import '../../worldbook/domain/worldbook_package.dart';
 import '../../worldbook/presentation/worldbook_controller.dart';
 import '../data/mock_chat_repository.dart';
 import '../domain/chat_message.dart';
+import '../domain/chat_studio_models.dart';
 import 'widgets/chat_inspiration_and_lore_sheets.dart';
 
 String expandTavernMacros(
@@ -139,6 +140,9 @@ class ChatSessionState {
     this.isLoadingMore = false,
     this.oldestSeq = 0,
     this.totalMessages = 0,
+    this.groupConfig = const GroupTheaterConfig(),
+    this.activeSpeakerCharacterId,
+    this.activeWorldlineName = '当前主线',
   });
 
   final String characterId;
@@ -167,6 +171,9 @@ class ChatSessionState {
   final bool isLoadingMore;
   final int oldestSeq;
   final int totalMessages;
+  final GroupTheaterConfig groupConfig;
+  final String? activeSpeakerCharacterId;
+  final String activeWorldlineName;
 
   /// 当前会话静态区（常驻前缀）总词条数
   int get totalStaticEntries =>
@@ -207,6 +214,10 @@ class ChatSessionState {
     bool? isLoadingMore,
     int? oldestSeq,
     int? totalMessages,
+    GroupTheaterConfig? groupConfig,
+    String? activeSpeakerCharacterId,
+    bool clearActiveSpeaker = false,
+    String? activeWorldlineName,
   }) {
     return ChatSessionState(
       characterId: characterId,
@@ -241,6 +252,11 @@ class ChatSessionState {
       isLoadingMore: isLoadingMore ?? this.isLoadingMore,
       oldestSeq: oldestSeq ?? this.oldestSeq,
       totalMessages: totalMessages ?? this.totalMessages,
+      groupConfig: groupConfig ?? this.groupConfig,
+      activeSpeakerCharacterId: clearActiveSpeaker
+          ? null
+          : (activeSpeakerCharacterId ?? this.activeSpeakerCharacterId),
+      activeWorldlineName: activeWorldlineName ?? this.activeWorldlineName,
     );
   }
 }
@@ -418,6 +434,33 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   int _pendingStreamBranchIndex = 0;
   DateTime _lastStreamFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _variantCounter = 0;
+
+  // P0-4：每条消息独立的串行变更队列与递增版本号，防止快速切分支/编辑导致并发 PATCH 乱序或静默丢数据
+  final Map<String, Future<void>> _messageMutationQueues =
+      <String, Future<void>>{};
+  final Map<String, int> _messageMutationVersions = <String, int>{};
+
+  // 多角色群聊串行接力发言队列（避免多角色并发扣费竞争，可被 Esc/停止生成立即清空）
+  final List<String> _pendingGroupSpeakerIds = <String>[];
+  String _pendingGroupDirectorInstruction = '';
+
+  Future<void> _enqueueMessageMutation(
+    String messageId,
+    Future<void> Function(int version) task,
+  ) {
+    final version = (_messageMutationVersions[messageId] ?? 0) + 1;
+    _messageMutationVersions[messageId] = version;
+    final previous = _messageMutationQueues[messageId] ?? Future<void>.value();
+    final next = previous.then((_) async {
+      if (!mounted) return;
+      await task(version);
+    });
+    _messageMutationQueues[messageId] = next.catchError((_) {});
+    return next;
+  }
+
+  bool _isLatestMutation(String messageId, int version) =>
+      mounted && _messageMutationVersions[messageId] == version;
   bool _isLocalStreaming = false;
   String? _localStreamChatId;
   String? _localStreamMessageId;
@@ -447,6 +490,14 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         .toList();
   }
 
+  static List<StoryStateDiffItem> _parseStoryStateDiff(dynamic raw) {
+    if (raw is! List) return const <StoryStateDiffItem>[];
+    return raw
+        .whereType<Map>()
+        .map((e) => StoryStateDiffItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
   static ChatMessage _parseServerMessage(Map<String, dynamic> m) {
     final rawBranches = m['branches'];
     final branches = rawBranches is List && rawBranches.isNotEmpty
@@ -460,6 +511,11 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       isStreaming: m['isStreaming'] == true,
       statusData: _parseStatus(m['statusData']),
       worldbookHits: _parseWorldbookHits(m['worldbookHits']),
+      storyStateDiff: _parseStoryStateDiff(m['storyStateDiff']),
+      speakerCharacterId: m['speakerCharacterId']?.toString(),
+      speakerName: m['speakerName']?.toString(),
+      speakerAvatar: m['speakerAvatar']?.toString(),
+      speakerAccentHex: m['speakerAccentHex']?.toString(),
       voiceDurationSec: (m['voiceDurationSec'] as num?)?.toInt(),
       createdAt: DateTime.tryParse((m['createdAt'] ?? '').toString()) ??
           DateTime.now(),
@@ -574,6 +630,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         totalMessages:
             totalMessages > 0 ? totalMessages : parsedMsgs.length,
       ));
+      unawaited(refreshGroupConfig());
     } catch (_) {
       if (!mounted) return;
       _loadFailed = true;
@@ -622,23 +679,41 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       );
     } catch (_) {
       if (mounted) {
-        state = state.copyWith(isLoadingMore: false);
+        state = state.copyWith(
+          isLoadingMore: false,
+          streamError: '加载更早历史失败，请检查网络连接后重试。',
+          retry: (label: '重试加载历史', run: loadOlderMessages),
+        );
       }
     }
   }
 
-  Future<void> sendUserMessage(String rawText) {
+  Future<bool> sendUserMessage(
+    String rawText, {
+    List<String> mentionedCharacterIds = const <String>[],
+    String directorInstruction = '',
+  }) {
     final text = rawText.trim();
-    if (text.isEmpty) return Future.value();
+    if (text.isEmpty) return Future.value(false);
+    if (state.groupConfig.isGroupActive &&
+        state.remoteChatId != null &&
+        TavernApiClient.instance.hasToken) {
+      return sendGroupTurn(
+        content: text,
+        mentionedCharacterIds: mentionedCharacterIds,
+        directorInstruction: directorInstruction,
+      );
+    }
     return _generate(text: text);
   }
 
-  Future<void> sendVoiceMessage({
+  Future<bool> sendVoiceMessage({
     required int durationSec,
     String? filePath,
-  }) => _generate(voiceSeconds: durationSec.clamp(1, 60), voicePath: filePath);
+  }) =>
+      _generate(voiceSeconds: durationSec.clamp(1, 60), voicePath: filePath);
 
-  Future<void> regenerateLastAssistantMessage() => _generate();
+  Future<bool> regenerateLastAssistantMessage() => _generate();
 
   void _abortTask(String? id) {
     if (id == null || id.isEmpty || !TavernApiClient.instance.hasToken) return;
@@ -647,41 +722,54 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         .catchError((_) => const <String, dynamic>{}));
   }
 
-  Future<void> _generate({
+  Future<bool> _generate({
     String? text,
     int? voiceSeconds,
     String? voicePath,
   }) async {
-    if (!mounted || state.isGenerating) return;
+    if (!mounted || state.isGenerating) return false;
     final regenerate = text == null && voiceSeconds == null;
-    if (regenerate && (state.messages.isEmpty ||
-        state.messages.last.role != MessageRole.assistant)) return;
+    if (regenerate &&
+        (state.messages.isEmpty ||
+            state.messages.last.role != MessageRole.assistant)) {
+      return false;
+    }
 
     final retry = (
       label: regenerate ? '重新生成' : '重新发送',
-      run: () => _generate(text: text, voiceSeconds: voiceSeconds, voicePath: voicePath),
+      run: () async {
+        await _generate(
+          text: text,
+          voiceSeconds: voiceSeconds,
+          voicePath: voicePath,
+        );
+      },
     );
     final sub = _subscriptions.state;
     if (sub.needsChatGptReconnect) {
       state = state.copyWith(streamError: _reconnectHint, retry: retry);
-      return;
+      return false;
     }
     final api = TavernApiClient.instance;
     final chatId = state.remoteChatId;
-    if (_requiresRemote && (chatId == null || !api.hasToken ||
-        _loadingSession || _loadFailed)) {
+    if (_requiresRemote &&
+        (chatId == null || !api.hasToken || _loadingSession || _loadFailed)) {
       state = state.copyWith(
         streamError: _loadFailed ? '会话加载失败，正在重试加载。' : '会话正在加载，请稍后重试。',
         retry: retry,
       );
       if (!_loadingSession && api.hasToken) unawaited(_loadRemoteSession());
-      return;
+      return false;
     }
 
     final epoch = ++_generationEpoch;
     streamingPatchNotifier.value = null;
-    state = state.copyWith(isGenerating: true, clearStreamError: true, clearActiveTask: true);
-    if (!_current(epoch)) return;
+    state = state.copyWith(
+      isGenerating: true,
+      clearStreamError: true,
+      clearActiveTask: true,
+    );
+    if (!_current(epoch)) return false;
     var content = text ?? '[语音消息 $voiceSeconds"]';
     if (chatId == null) {
       if (regenerate) {
@@ -689,22 +777,22 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       } else {
         _sendOffline(content, voiceSeconds, voicePath);
       }
-      return;
+      return true;
     }
 
     if (voiceSeconds != null && voicePath != null && voicePath.isNotEmpty) {
       try {
         content = (await api.uploadVoiceForAsr(voicePath)).trim();
-        if (!_current(epoch)) return;
+        if (!_current(epoch)) return false;
         if (content.isEmpty) throw const FormatException('未识别到语音');
       } catch (_) {
-        if (!_current(epoch)) return;
+        if (!_current(epoch)) return false;
         state = state.copyWith(
           isGenerating: false,
           streamError: '语音转写失败，请重新发送。',
           retry: retry,
         );
-        return;
+        return false;
       }
     }
 
@@ -725,7 +813,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       taskId = res['taskId']?.toString();
       if (!_current(epoch)) {
         _abortTask(taskId);
-        return;
+        return false;
       }
       if (!local && (taskId == null || taskId.isEmpty)) {
         throw const FormatException('缺少任务标识');
@@ -733,12 +821,14 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       final assistant = _parseServerMessage(
         res['assistantMessage'] as Map<String, dynamic>,
       );
-      final branch = (res['branchIndex'] as num?)?.toInt() ?? assistant.activeBranchIndex;
+      final branch =
+          (res['branchIndex'] as num?)?.toInt() ?? assistant.activeBranchIndex;
       final messages = [...state.messages];
       if (regenerate) {
         messages.removeLast();
       } else {
-        var user = _parseServerMessage(res['userMessage'] as Map<String, dynamic>);
+        var user =
+            _parseServerMessage(res['userMessage'] as Map<String, dynamic>);
         if (voicePath != null) {
           user = ChatMessage(
             id: user.id,
@@ -751,14 +841,16 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         }
         messages.add(user);
       }
-      messages.add(assistant.copyWith(activeBranchIndex: branch, isStreaming: true));
+      messages.add(
+        assistant.copyWith(activeBranchIndex: branch, isStreaming: true),
+      );
       state = state.copyWith(
         messages: messages,
         activeTaskId: taskId,
         contextTokensUsed: (res['contextTokensUsed'] as num?)?.toInt(),
         contextTokensLimit: (res['contextLimitTokens'] as num?)?.toInt(),
       );
-      if (!_current(epoch)) return;
+      if (!_current(epoch)) return true;
       if (local) {
         _startLocalSubscriptionStream(
           chatId: chatId,
@@ -767,25 +859,39 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           promptMessages: _parsePromptMessages(res['promptMessages']),
         );
       } else {
-        _subscribeRemoteSse(taskId: taskId!, messageId: assistant.id, branchIndex: branch);
+        _subscribeRemoteSse(
+          taskId: taskId!,
+          messageId: assistant.id,
+          branchIndex: branch,
+        );
       }
+      return true;
     } catch (_) {
-      if (!_current(epoch)) return;
+      if (!_current(epoch)) return false;
       _abortTask(taskId);
-      final started = state.messages.isNotEmpty && state.messages.last.isStreaming;
+      final started =
+          state.messages.isNotEmpty && state.messages.last.isStreaming;
       state = state.copyWith(
         messages: started ? _mergeBufferedStreamIntoMessages() : null,
         isGenerating: false,
         clearActiveTask: true,
-        streamError: local ? '本机订阅请求失败，请检查连接后重试。'
-            : regenerate ? '重新生成请求失败，请稍后重试。' : '发送请求失败，请检查网络连接后重试。',
+        streamError: local
+            ? '本机订阅请求失败，草稿已为你保留，请检查连接后重试。'
+            : regenerate
+                ? '重新生成请求失败，请稍后重试。'
+                : '发送请求失败，你的内容已保留在输入框中，请检查网络后重试。',
         retry: started ? _regenerateRetry : retry,
       );
+      return started;
     }
   }
 
-  ({String label, Future<void> Function() run}) get _regenerateRetry =>
-      (label: '重新生成', run: regenerateLastAssistantMessage);
+  ({String label, Future<void> Function() run}) get _regenerateRetry => (
+        label: '重新生成',
+        run: () async {
+          await regenerateLastAssistantMessage();
+        },
+      );
 
   void _sendOffline(String text, int? seconds, String? path) {
     final userMsg = ChatMessage(
@@ -1059,6 +1165,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     int? branchIndex,
     String? overrideContent,
     CharacterStatusData? statusData,
+    List<StoryStateDiffItem>? storyStateDiff,
     bool markNotStreaming = true,
   }) {
     final activePatch = streamingPatchNotifier.value;
@@ -1092,6 +1199,9 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           branches: branches,
           isStreaming: markNotStreaming ? false : m.isStreaming,
           statusData: statusData ?? m.statusData,
+          storyStateDiff: (storyStateDiff != null && storyStateDiff.isNotEmpty)
+              ? storyStateDiff
+              : m.storyStateDiff,
         );
       }
       if (markNotStreaming && m.isStreaming) {
@@ -1171,11 +1281,13 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
                   fallbackBranch)
               .toString();
           final statusObj = _parseStatus(frame.data['statusData']);
+          final stateDiffs = _parseStoryStateDiff(frame.data['storyStateDiff']);
           final updated = _mergeBufferedStreamIntoMessages(
             messageId: messageId,
             branchIndex: branchIndex,
             overrideContent: finalContent,
             statusData: statusObj,
+            storyStateDiff: stateDiffs,
             markNotStreaming: true,
           );
           _cancelPendingStreamFlush();
@@ -1200,6 +1312,20 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           );
           if (receipt?.balanceAfter != null) {
             onBalanceChanged?.call();
+          }
+          // 若多角色群聊队列仍有下一位待发言角色，串行自动接力（防并发扣费竞争）
+          if (_pendingGroupSpeakerIds.isNotEmpty && mounted) {
+            final nextSpeakerId = _pendingGroupSpeakerIds.removeAt(0);
+            final dirInstr = _pendingGroupDirectorInstruction;
+            Future.microtask(() {
+              if (!mounted || state.isGenerating) return;
+              unawaited(
+                sendGroupTurn(
+                  mentionedCharacterIds: <String>[nextSpeakerId],
+                  directorInstruction: dirInstr,
+                ),
+              );
+            });
           }
         } else if (frame.event == 'error') {
           receivedTerminalEvent = true;
@@ -1268,31 +1394,78 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     );
   }
 
-  void swipeBranch(String messageId, int delta) {
-    if (state.isGenerating) return;
+  Future<void> swipeBranch(String messageId, int delta) async {
+    if (!mounted || state.isGenerating) return;
     final idx = state.messages.indexWhere((m) => m.id == messageId);
     if (idx == -1) return;
 
     final msg = state.messages[idx];
     if (msg.branchCount <= 1) return;
 
+    final previousIndex = msg.activeBranchIndex;
     final targetIndex =
-        (msg.activeBranchIndex + delta).clamp(0, msg.branchCount - 1);
-    if (targetIndex == msg.activeBranchIndex) return;
+        (previousIndex + delta).clamp(0, msg.branchCount - 1);
+    if (targetIndex == previousIndex) return;
 
-    final updated = msg.copyWith(activeBranchIndex: targetIndex);
-    final updatedList = [...state.messages]..[idx] = updated;
-    state = state.copyWith(messages: updatedList);
+    await _applyBranchIndex(
+      messageId: messageId,
+      previousIndex: previousIndex,
+      targetIndex: targetIndex,
+    );
+  }
 
-    if (TavernApiClient.instance.hasToken) {
-      TavernApiClient.instance.patchJson(
-        '/api/messages/$messageId',
-        {'activeBranchIndex': targetIndex},
-      ).catchError((_) => const <String, dynamic>{});
-    }
+  Future<void> _applyBranchIndex({
+    required String messageId,
+    required int previousIndex,
+    required int targetIndex,
+  }) async {
+    final idx = state.messages.indexWhere((m) => m.id == messageId);
+    if (idx == -1) return;
+    final msg = state.messages[idx];
+    final clamped = targetIndex.clamp(0, msg.branchCount - 1);
+
+    final updatedList = [...state.messages]
+      ..[idx] = msg.copyWith(activeBranchIndex: clamped);
+    state = state.copyWith(messages: updatedList, clearStreamError: true);
+
+    if (!TavernApiClient.instance.hasToken) return;
+    await _enqueueMessageMutation(messageId, (version) async {
+      // 若期间已有更新的分支切换排队，直接跳过陈旧中间请求，保证最终一致性与零乱序
+      if (!_isLatestMutation(messageId, version)) return;
+      try {
+        await TavernApiClient.instance.patchJson(
+          '/api/messages/$messageId',
+          {'activeBranchIndex': clamped},
+        );
+      } catch (_) {
+        if (!_isLatestMutation(messageId, version)) return;
+        final curIdx = state.messages.indexWhere((m) => m.id == messageId);
+        if (curIdx != -1) {
+          final curMsg = state.messages[curIdx];
+          final rolledBack = [...state.messages]
+            ..[curIdx] = curMsg.copyWith(
+              activeBranchIndex: previousIndex.clamp(0, curMsg.branchCount - 1),
+            );
+          state = state.copyWith(
+            messages: rolledBack,
+            streamError: '分支切换同步云端失败，已自动回滚到原分支。',
+            retry: (
+              label: '重试切分支',
+              run: () => _applyBranchIndex(
+                    messageId: messageId,
+                    previousIndex: previousIndex,
+                    targetIndex: clamped,
+                  ),
+            ),
+          );
+        }
+      }
+    });
   }
 
   void stopGeneration() {
+    _pendingGroupSpeakerIds.clear();
+    _pendingGroupDirectorInstruction = '';
     if (!mounted || !state.isGenerating) return;
     final epoch = ++_generationEpoch;
     _streamSub?.cancel();
@@ -1343,40 +1516,91 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     state = state.copyWith(clearStreamError: true);
   }
 
-  void editMessage(String messageId, String newContent) {
-    if (!mounted || state.isGenerating) return;
+  Future<bool> editMessage(String messageId, String newContent) async {
+    if (!mounted || state.isGenerating) return false;
     final trimmed = newContent.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty) return false;
 
     final idx = state.messages.indexWhere((m) => m.id == messageId);
-    if (idx == -1) return;
+    if (idx == -1) return false;
 
     final msg = state.messages[idx];
-    final branches = [...msg.branches];
-    branches[msg.activeBranchIndex] = trimmed;
+    final activeIdx = msg.activeBranchIndex;
+    final previousBranches = [...msg.branches];
+    final nextBranches = [...msg.branches];
+    nextBranches[activeIdx] = trimmed;
 
     final updatedList = [...state.messages]
-      ..[idx] = msg.copyWith(branches: branches);
-    state = state.copyWith(messages: updatedList);
+      ..[idx] = msg.copyWith(branches: nextBranches);
+    state = state.copyWith(messages: updatedList, clearStreamError: true);
 
-    if (TavernApiClient.instance.hasToken) {
-      TavernApiClient.instance.patchJson(
-        '/api/messages/$messageId',
-        {'content': trimmed},
-      ).catchError((_) => const <String, dynamic>{});
-    }
+    if (!TavernApiClient.instance.hasToken) return true;
+    var ok = true;
+    await _enqueueMessageMutation(messageId, (version) async {
+      if (!_isLatestMutation(messageId, version)) return;
+      try {
+        await TavernApiClient.instance.patchJson(
+          '/api/messages/$messageId',
+          {'content': trimmed, 'activeBranchIndex': activeIdx},
+        );
+      } catch (_) {
+        ok = false;
+        if (!_isLatestMutation(messageId, version)) return;
+        final curIdx = state.messages.indexWhere((m) => m.id == messageId);
+        if (curIdx != -1) {
+          final curMsg = state.messages[curIdx];
+          final rolledBack = [...state.messages]
+            ..[curIdx] = curMsg.copyWith(branches: previousBranches);
+          state = state.copyWith(
+            messages: rolledBack,
+            streamError: '消息编辑保存失败，已自动恢复原内容。',
+            retry: (
+              label: '重试保存编辑',
+              run: () async {
+                await editMessage(messageId, trimmed);
+              },
+            ),
+          );
+        }
+      }
+    });
+    return ok;
   }
 
-  void deleteMessage(String messageId) {
-    if (!mounted || state.isGenerating) return;
+  Future<bool> deleteMessage(String messageId) async {
+    if (!mounted || state.isGenerating) return false;
+    final idx = state.messages.indexWhere((m) => m.id == messageId);
+    if (idx == -1) return false;
+    final removedMsg = state.messages[idx];
     final updatedList = state.messages.where((m) => m.id != messageId).toList();
-    state = state.copyWith(messages: updatedList);
+    state = state.copyWith(messages: updatedList, clearStreamError: true);
 
-    if (TavernApiClient.instance.hasToken) {
-      TavernApiClient.instance
-          .deleteJson('/api/messages/$messageId')
-          .catchError((_) => const <String, dynamic>{});
-    }
+    if (!TavernApiClient.instance.hasToken) return true;
+    var ok = true;
+    await _enqueueMessageMutation(messageId, (version) async {
+      try {
+        await TavernApiClient.instance.deleteJson('/api/messages/$messageId');
+      } catch (_) {
+        ok = false;
+        if (!mounted) return;
+        if (!state.messages.any((m) => m.id == messageId)) {
+          final restored = [...state.messages];
+          final insertAt = idx.clamp(0, restored.length);
+          restored.insert(insertAt, removedMsg);
+          state = state.copyWith(
+            messages: restored,
+            streamError: '删除消息同步云端失败，已自动恢复该消息。',
+            retry: (
+              label: '重试删除',
+              run: () async {
+                await deleteMessage(messageId);
+              },
+            ),
+          );
+        }
+      }
+    });
+    return ok;
   }
 
   void toggleLorebook(String lorebookId) {
@@ -1804,6 +2028,475 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         text: '*忽然弯起眼角，一本正经地打量起$characterName。* 「先说好，刚才那句话我可记小本本上了，打算怎么补偿我？」',
       ),
     ];
+  }
+
+  // ==========================================================================
+  // 四合一剧情工坊能力：上下文编译器 / 剧情状态变量 / 世界线分支树 / 多角色群聊
+  // ==========================================================================
+
+  Future<CompiledPromptAst> compileContextAst({
+    int? simulateLimitTokens,
+    ContextCompilerConfig? previewConfig,
+  }) async {
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken &&
+        chatId != null &&
+        chatId.isNotEmpty) {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/chats/$chatId/context-compiler/compile',
+        <String, dynamic>{
+          if (simulateLimitTokens != null)
+            'simulateLimitTokens': simulateLimitTokens,
+          if (previewConfig != null) 'previewConfig': previewConfig.toJson(),
+        },
+      );
+      return CompiledPromptAst.fromJson(res);
+    }
+    // 离线预览模式
+    final limit = simulateLimitTokens ?? state.contextTokensLimit;
+    final used = state.contextTokensUsed;
+    return CompiledPromptAst(
+      targetLimitTokens: limit,
+      usedTokens: used,
+      excludedTokens: 0,
+      droppedTokens: 0,
+      utilization: limit > 0 ? (used / limit) : 0.0,
+      categoryBreakdown: <String, int>{'character': 320, 'history': used},
+      blocks: <CompiledPromptBlock>[
+        CompiledPromptBlock(
+          blockId: 'character_card',
+          sourceType: 'character',
+          title: '角色设定 · $characterName',
+          role: 'system',
+          tokenCount: 320,
+          priority: 100,
+          locked: true,
+          excluded: false,
+          truncated: false,
+          canExclude: false,
+          preview: '登录后可实时编译云端完整预设、世界书、剧情状态与历史分块。',
+        ),
+      ],
+      config: previewConfig ?? const ContextCompilerConfig(),
+    );
+  }
+
+  Future<CompiledPromptAst> saveCompilerConfig(
+    ContextCompilerConfig config,
+  ) async {
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken &&
+        chatId != null &&
+        chatId.isNotEmpty) {
+      final res = await TavernApiClient.instance.putJson(
+        '/api/chats/$chatId/context-compiler/config',
+        config.toJson(),
+      );
+      return CompiledPromptAst.fromJson(res);
+    }
+    return compileContextAst(previewConfig: config);
+  }
+
+  StoryStateModel _localStoryState = const StoryStateModel();
+
+  Future<StoryStateModel> fetchStoryState() async {
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken &&
+        chatId != null &&
+        chatId.isNotEmpty) {
+      final res = await TavernApiClient.instance
+          .getJson('/api/chats/$chatId/story-state');
+      final raw = res['storyState'];
+      if (raw is Map) {
+        _localStoryState =
+            StoryStateModel.fromJson(Map<String, dynamic>.from(raw));
+      }
+      return _localStoryState;
+    }
+    return _localStoryState;
+  }
+
+  Future<StoryStateModel> updateStoryState(Map<String, dynamic> patch) async {
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken &&
+        chatId != null &&
+        chatId.isNotEmpty) {
+      final res = await TavernApiClient.instance.putJson(
+        '/api/chats/$chatId/story-state',
+        patch,
+      );
+      final raw = res['storyState'];
+      if (raw is Map) {
+        _localStoryState =
+            StoryStateModel.fromJson(Map<String, dynamic>.from(raw));
+      }
+      return _localStoryState;
+    }
+    return _localStoryState;
+  }
+
+  Future<StoryStateModel> rollbackStoryState(int targetVersion) async {
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken &&
+        chatId != null &&
+        chatId.isNotEmpty) {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/chats/$chatId/story-state/rollback',
+        <String, dynamic>{'targetVersion': targetVersion},
+      );
+      final raw = res['storyState'];
+      if (raw is Map) {
+        _localStoryState =
+            StoryStateModel.fromJson(Map<String, dynamic>.from(raw));
+      }
+      return _localStoryState;
+    }
+    return _localStoryState;
+  }
+
+  Future<List<WorldlineNodeModel>> fetchWorldlineTree() async {
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken &&
+        chatId != null &&
+        chatId.isNotEmpty) {
+      final res = await TavernApiClient.instance
+          .getJson('/api/chats/$chatId/worldlines');
+      final raw = res['worldlines'];
+      if (raw is List) {
+        final list = raw
+            .whereType<Map>()
+            .map((e) =>
+                WorldlineNodeModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+        final activeNode = list.where((n) => n.isActive).firstOrNull;
+        if (activeNode != null && mounted) {
+          state = state.copyWith(activeWorldlineName: activeNode.name);
+        }
+        return list;
+      }
+    }
+    return <WorldlineNodeModel>[
+      WorldlineNodeModel(
+        id: 'main',
+        name: '当前主线',
+        tag: '主线',
+        summary: '初始剧情时间线',
+        messageCount: state.messages.length,
+        isActive: true,
+      ),
+    ];
+  }
+
+  Future<List<WorldlineNodeModel>> forkWorldline({
+    required String name,
+    required String tag,
+    required String summary,
+    String? forkFromMessageId,
+    bool switchImmediately = true,
+  }) async {
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken &&
+        chatId != null &&
+        chatId.isNotEmpty) {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/chats/$chatId/worldlines/fork',
+        <String, dynamic>{
+          'name': name.trim().isEmpty ? '新分叉世界线' : name.trim(),
+          'tag': tag.trim(),
+          'summary': summary.trim(),
+          if (forkFromMessageId != null && forkFromMessageId.isNotEmpty)
+            'forkFromMessageId': forkFromMessageId,
+          'switchImmediately': switchImmediately,
+        },
+      );
+      final rawMsgs = res['messages'];
+      if (rawMsgs is List && mounted) {
+        final parsed = rawMsgs
+            .whereType<Map<String, dynamic>>()
+            .map(_parseServerMessage)
+            .toList();
+        state = state.copyWith(
+          messages: parsed,
+          activeWorldlineName: switchImmediately ? name.trim() : null,
+          clearStreamError: true,
+        );
+      }
+      final raw = res['worldlines'];
+      if (raw is List) {
+        return raw
+            .whereType<Map>()
+            .map((e) =>
+                WorldlineNodeModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+    }
+    return fetchWorldlineTree();
+  }
+
+  Future<void> switchWorldline(String worldlineId) async {
+    if (state.isGenerating) stopGeneration();
+    final chatId = state.remoteChatId;
+    if (!TavernApiClient.instance.hasToken ||
+        chatId == null ||
+        chatId.isEmpty) {
+      return;
+    }
+    final res = await TavernApiClient.instance.postJson(
+      '/api/chats/$chatId/worldlines/$worldlineId/switch',
+      const <String, dynamic>{},
+    );
+    final rawMsgs = res['messages'];
+    final rawWls = res['worldlines'];
+    String? nextName;
+    if (rawWls is List) {
+      for (final item in rawWls.whereType<Map>()) {
+        if (item['isActive'] == true) {
+          nextName = item['name']?.toString();
+          break;
+        }
+      }
+    }
+    if (rawMsgs is List && mounted) {
+      final parsed = rawMsgs
+          .whereType<Map<String, dynamic>>()
+          .map(_parseServerMessage)
+          .toList();
+      state = state.copyWith(
+        messages: parsed,
+        activeWorldlineName: nextName,
+        isGenerating: false,
+        clearStreamError: true,
+      );
+    }
+  }
+
+  Future<WorldlineDiffResult> diffWorldlines(
+    String leftId,
+    String rightId,
+  ) async {
+    final chatId = state.remoteChatId;
+    if (!TavernApiClient.instance.hasToken ||
+        chatId == null ||
+        chatId.isEmpty) {
+      return const WorldlineDiffResult(
+        leftName: '左侧',
+        rightName: '右侧',
+        forkSeq: 0,
+        commonPrefixCount: 0,
+        divergenceCount: 0,
+        rows: <WorldlineDiffRow>[],
+      );
+    }
+    final res = await TavernApiClient.instance.postJson(
+      '/api/chats/$chatId/worldlines/diff',
+      <String, dynamic>{
+        'leftWorldlineId': leftId,
+        'rightWorldlineId': rightId,
+      },
+    );
+    return WorldlineDiffResult.fromJson(res);
+  }
+
+  Future<void> mergeWorldlineNode(String sourceWorldlineId, int seq) async {
+    final chatId = state.remoteChatId;
+    if (!TavernApiClient.instance.hasToken ||
+        chatId == null ||
+        chatId.isEmpty) {
+      return;
+    }
+    final res = await TavernApiClient.instance.postJson(
+      '/api/chats/$chatId/worldlines/merge-node',
+      <String, dynamic>{
+        'sourceWorldlineId': sourceWorldlineId,
+        'seq': seq,
+      },
+    );
+    final rawMsgs = res['messages'];
+    if (rawMsgs is List && mounted) {
+      final parsed = rawMsgs
+          .whereType<Map<String, dynamic>>()
+          .map(_parseServerMessage)
+          .toList();
+      state = state.copyWith(messages: parsed, clearStreamError: true);
+    }
+  }
+
+  Future<List<WorldlineNodeModel>> deleteWorldline(String worldlineId) async {
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken &&
+        chatId != null &&
+        chatId.isNotEmpty) {
+      final res = await TavernApiClient.instance
+          .deleteJson('/api/chats/$chatId/worldlines/$worldlineId');
+      final raw = res['worldlines'];
+      if (raw is List) {
+        return raw
+            .whereType<Map>()
+            .map((e) =>
+                WorldlineNodeModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      }
+    }
+    return fetchWorldlineTree();
+  }
+
+  Future<GroupTheaterConfig> refreshGroupConfig() async {
+    final chatId = state.remoteChatId;
+    if (!TavernApiClient.instance.hasToken ||
+        chatId == null ||
+        chatId.isEmpty) {
+      return state.groupConfig;
+    }
+    try {
+      final res =
+          await TavernApiClient.instance.getJson('/api/chats/$chatId/group');
+      final cfg = GroupTheaterConfig.fromJson(res);
+      if (mounted) {
+        state = state.copyWith(groupConfig: cfg);
+      }
+      return cfg;
+    } catch (_) {
+      return state.groupConfig;
+    }
+  }
+
+  Future<GroupTheaterConfig> saveGroupConfig({
+    required bool enabled,
+    required List<String> memberCharacterIds,
+    required GroupTurnPolicy turnPolicy,
+    required List<String> mutedCharacterIds,
+  }) async {
+    final chatId = state.remoteChatId;
+    if (!TavernApiClient.instance.hasToken ||
+        chatId == null ||
+        chatId.isEmpty) {
+      return state.groupConfig;
+    }
+    final res = await TavernApiClient.instance.putJson(
+      '/api/chats/$chatId/group',
+      <String, dynamic>{
+        'enabled': enabled,
+        'memberCharacterIds': memberCharacterIds,
+        'turnPolicy': turnPolicy.apiValue,
+        'mutedCharacterIds': mutedCharacterIds,
+      },
+    );
+    final cfg = GroupTheaterConfig.fromJson(res);
+    if (mounted) {
+      state = state.copyWith(
+        groupConfig: cfg,
+        clearActiveSpeaker: !cfg.isGroupActive,
+      );
+    }
+    return cfg;
+  }
+
+  /// 多角色群聊导演式发言（支持带用户台词，或仅由导演推动下一位角色接话）
+  Future<bool> sendGroupTurn({
+    String content = '',
+    List<String> mentionedCharacterIds = const <String>[],
+    String directorInstruction = '',
+    int? voiceDurationSec,
+  }) async {
+    if (!mounted || state.isGenerating) return false;
+    final chatId = state.remoteChatId;
+    if (!TavernApiClient.instance.hasToken ||
+        chatId == null ||
+        chatId.isEmpty) {
+      state = state.copyWith(streamError: '登录后方可使用多角色群聊剧场。');
+      return false;
+    }
+
+    final epoch = ++_generationEpoch;
+    streamingPatchNotifier.value = null;
+    state = state.copyWith(
+      isGenerating: true,
+      clearStreamError: true,
+      clearActiveTask: true,
+    );
+
+    String? taskId;
+    try {
+      final res = await TavernApiClient.instance.postChatRequest(
+        '/api/chats/$chatId/group/turn',
+        <String, dynamic>{
+          'content': content.trim(),
+          'mentionedCharacterIds': mentionedCharacterIds,
+          'directorInstruction': directorInstruction.trim(),
+          if (voiceDurationSec != null) 'voiceDurationSec': voiceDurationSec,
+        },
+      );
+      taskId = res['taskId']?.toString();
+      if (!_current(epoch)) {
+        _abortTask(taskId);
+        return false;
+      }
+      if (taskId == null || taskId.isEmpty) {
+        throw const FormatException('缺少群聊任务标识');
+      }
+
+      final nextMessages = [...state.messages];
+      final rawUser = res['userMessage'];
+      if (rawUser is Map<String, dynamic>) {
+        nextMessages.add(_parseServerMessage(rawUser));
+      }
+      final assistant = _parseServerMessage(
+        res['assistantMessage'] as Map<String, dynamic>,
+      );
+      nextMessages.add(assistant.copyWith(isStreaming: true));
+
+      final remaining = (res['remainingSpeakerIds'] as List?)
+              ?.map((e) => e.toString())
+              .where((e) => e.isNotEmpty)
+              .toList() ??
+          const <String>[];
+      if (remaining.isNotEmpty) {
+        _pendingGroupSpeakerIds
+          ..clear()
+          ..addAll(remaining);
+        _pendingGroupDirectorInstruction = directorInstruction.trim();
+      }
+
+      final speakerMap = res['speaker'];
+      final activeSpeakerId = speakerMap is Map
+          ? speakerMap['id']?.toString()
+          : assistant.speakerCharacterId;
+
+      state = state.copyWith(
+        messages: nextMessages,
+        activeTaskId: taskId,
+        activeSpeakerCharacterId: activeSpeakerId,
+        contextTokensUsed: (res['contextTokensUsed'] as num?)?.toInt(),
+        contextTokensLimit: (res['contextLimitTokens'] as num?)?.toInt(),
+      );
+      _subscribeRemoteSse(
+        taskId: taskId,
+        messageId: assistant.id,
+        branchIndex: assistant.activeBranchIndex,
+      );
+      return true;
+    } catch (_) {
+      if (!_current(epoch)) return false;
+      _abortTask(taskId);
+      _pendingGroupSpeakerIds.clear();
+      state = state.copyWith(
+        isGenerating: false,
+        clearActiveTask: true,
+        streamError: '群聊发言请求失败，草稿已保留，请检查连接后重试。',
+        retry: (
+          label: '重试群聊发言',
+          run: () async {
+            await sendGroupTurn(
+              content: content,
+              mentionedCharacterIds: mentionedCharacterIds,
+              directorInstruction: directorInstruction,
+              voiceDurationSec: voiceDurationSec,
+            );
+          },
+        ),
+      );
+      return false;
+    }
   }
 
   @override

@@ -29,6 +29,10 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     required this.onOpenCheckpoints,
     required this.onExportNovel,
     required this.onExportPngCard,
+    this.onOpenContextCompiler,
+    this.onOpenStoryState,
+    this.onOpenWorldlineTree,
+    this.onOpenGroupTheater,
   });
 
   final CharacterCardModel character;
@@ -57,6 +61,10 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final VoidCallback onOpenCheckpoints;
   final VoidCallback onExportNovel;
   final VoidCallback onExportPngCard;
+  final VoidCallback? onOpenContextCompiler;
+  final VoidCallback? onOpenStoryState;
+  final VoidCallback? onOpenWorldlineTree;
+  final VoidCallback? onOpenGroupTheater;
 
   @override
   Widget build(BuildContext context) {
@@ -396,6 +404,18 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                 ),
                 onSelected: (v) {
                   switch (v) {
+                    case 'context_compiler':
+                      onOpenContextCompiler?.call();
+                      break;
+                    case 'story_state':
+                      onOpenStoryState?.call();
+                      break;
+                    case 'worldline_tree':
+                      onOpenWorldlineTree?.call();
+                      break;
+                    case 'group_theater':
+                      onOpenGroupTheater?.call();
+                      break;
                     case 'search':
                       onSearchChat();
                       break;
@@ -484,6 +504,49 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                   }
 
                   return <PopupMenuEntry<String>>[
+                    if (onOpenGroupTheater != null)
+                      buildToolItem(
+                        value: 'group_theater',
+                        icon: Icons.theater_comedy_rounded,
+                        label: '多角色群聊剧场与导演席位',
+                        badge: session.groupConfig.isGroupActive
+                            ? '${session.groupConfig.members.length}人'
+                            : '群聊',
+                        tint: const Color(0xFFEC4899),
+                      ),
+                    if (onOpenWorldlineTree != null)
+                      buildToolItem(
+                        value: 'worldline_tree',
+                        icon: Icons.account_tree_rounded,
+                        label: '世界线分支树与并排对比',
+                        badge: 'Diff',
+                        tint: const Color(0xFF8B5CF6),
+                      ),
+                    if (onOpenContextCompiler != null)
+                      buildToolItem(
+                        value: 'context_compiler',
+                        icon: Icons.tune_rounded,
+                        label: '上下文编译器与 Token 预算',
+                        badge: 'AST',
+                        tint: const Color(0xFF06B6D4),
+                      ),
+                    if (onOpenStoryState != null)
+                      buildToolItem(
+                        value: 'story_state',
+                        icon: Icons.auto_graph_rounded,
+                        label: '剧情状态与关系变量档案',
+                        badge: '变量',
+                        tint: const Color(0xFF10B981),
+                      ),
+                    if (onOpenGroupTheater != null ||
+                        onOpenWorldlineTree != null ||
+                        onOpenContextCompiler != null ||
+                        onOpenStoryState != null)
+                      PopupMenuDivider(
+                        height: 10,
+                        thickness: 0.7,
+                        color: tokens.glassBorder.withOpacityCompat(0.55),
+                      ),
                     buildToolItem(
                       value: 'search',
                       icon: Icons.search_rounded,

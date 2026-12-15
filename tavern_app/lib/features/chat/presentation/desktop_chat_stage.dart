@@ -23,12 +23,16 @@ import '../../characters/presentation/widgets/portrait_import_sheet.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
+import '../domain/chat_studio_models.dart';
 import 'chat_controller.dart';
+import 'chat_scroll_anchor.dart';
 import 'widgets/character_voice_sheet.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
+import 'widgets/context_compiler_and_state_sheets.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
+import 'widgets/worldline_and_group_sheets.dart';
 
 part 'desktop_chat_portrait_wing.dart';
 part 'desktop_chat_header_widgets.dart';
@@ -71,7 +75,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   final ValueNotifier<Offset> _pointerParallaxNotifier =
       ValueNotifier<Offset>(Offset.zero);
   final ScrollController _chatScrollController = ScrollController();
-  bool _showScrollToBottom = false;
+  late final ChatScrollAnchorCoordinator _scrollAnchor =
+      ChatScrollAnchorCoordinator(scrollController: _chatScrollController);
 
   // 阶段 C：剧情全文搜索 (Ctrl+F) + 金句书签
   bool _showSearchBar = false;
@@ -80,6 +85,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   List<String> _searchMatchIds = const <String>[];
   int _activeSearchOrder = 0;
   Set<String> _bookmarkedIds = <String>{};
+  // 多角色群聊：当前轮次被 @点名 的角色 ID 集合
+  final Set<String> _selectedGroupMentionIds = <String>{};
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -87,20 +94,14 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   CharacterVoiceController? _voiceCtrl;
 
   void _onChatScroll() {
-    if (!_chatScrollController.hasClients) return;
-    final shouldShow = _chatScrollController.offset > 120;
-    if (shouldShow != _showScrollToBottom && mounted) {
-      setState(() => _showScrollToBottom = shouldShow);
+    if (_scrollAnchor.handleScrollUpdate() && mounted) {
+      setState(() {});
     }
   }
 
   void _scrollToBottom() {
-    if (!_chatScrollController.hasClients) return;
-    _chatScrollController.animateTo(
-      0,
-      duration: const Duration(milliseconds: 260),
-      curve: Curves.easeOutCubic,
-    );
+    _scrollAnchor.scrollToBottom();
+    if (mounted) setState(() {});
   }
 
   void _triggerWingAnimation() {
@@ -130,6 +131,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
 
   bool _handleStageEscape() {
     if (!mounted) return false;
+    final session = ref.read(chatSessionProvider(widget.character.id));
+    if (session.isGenerating) {
+      ref.read(chatSessionProvider(widget.character.id).notifier).stopGeneration();
+      return true;
+    }
     if (_showSearchBar) {
       _closeSearchBar();
       return true;
@@ -207,19 +213,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   }
 
   void _jumpToMessageId(String messageId, List<ChatMessage> messages) {
-    if (!_chatScrollController.hasClients || messages.isEmpty) return;
-    final idx = messages.indexWhere((m) => m.id == messageId);
-    if (idx < 0) return;
-    final maxScroll = _chatScrollController.position.maxScrollExtent;
-    final ratio = messages.length <= 1
-        ? 0.0
-        : (messages.length - 1 - idx) / (messages.length - 1);
-    final targetOffset = (maxScroll * ratio).clamp(0.0, maxScroll);
-    _chatScrollController.animateTo(
-      targetOffset,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeOutCubic,
-    );
+    unawaited(_scrollAnchor.jumpToMessage(messageId, messages));
   }
 
   @override
@@ -236,6 +230,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   void didUpdateWidget(covariant DesktopChatStage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.character.id != widget.character.id) {
+      _scrollAnchor.resetForCharacterSwitch();
+      _selectedGroupMentionIds.clear();
       _closeSearchBar();
       unawaited(_loadBookmarks());
     }
@@ -368,9 +364,13 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     final voiceState = ref.watch(characterVoiceProvider);
     final voiceCtrl = ref.read(characterVoiceProvider.notifier);
 
-    // 监听新剧情回复完成：若玩家开启「自动朗读」，自动提取台词与情绪深情念出
+    // 监听新剧情回复完成：若玩家开启「自动朗读」，自动提取台词与情绪深情念出；
+    // 同时在用户上翻查阅旧消息期间统计底部新消息数，不强行拉走阅读视口。
     ref.listen<ChatSessionState>(chatSessionProvider(activeChar.id),
         (prev, next) {
+      if (_scrollAnchor.observeMessages(next.messages) && mounted) {
+        setState(() {});
+      }
       if (prev?.isGenerating == true && !next.isGenerating) {
         final msgs = next.messages;
         if (msgs.isNotEmpty &&
@@ -399,6 +399,105 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
         messages.isNotEmpty && messages.last.role == MessageRole.assistant
             ? messages.last.id
             : null;
+    // 多角色群聊激活时，左翼动态立绘自动联动当前正在发言/刚发言的在场角色！
+    CharacterCardModel stagePortraitChar = activeChar;
+    final activeSpeakerId = session.activeSpeakerCharacterId ??
+        (messages.isNotEmpty ? messages.last.speakerCharacterId : null);
+    if (session.groupConfig.isGroupActive &&
+        activeSpeakerId != null &&
+        activeSpeakerId.isNotEmpty) {
+      for (final c in allCharacters) {
+        if (c.id == activeSpeakerId) {
+          stagePortraitChar = c;
+          break;
+        }
+      }
+    }
+    CharacterCardModel resolveVoiceCharacterFor(ChatMessage msg) {
+      final sid = msg.speakerCharacterId;
+      if (sid != null && sid.isNotEmpty) {
+        for (final c in allCharacters) {
+          if (c.id == sid) return c;
+        }
+      }
+      return activeChar;
+    }
+
+    void openContextCompiler() {
+      showContextCompilerDialog(
+        context: context,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        onCompile: ({simulateLimitTokens, previewConfig}) =>
+            controller.compileContextAst(
+          simulateLimitTokens: simulateLimitTokens,
+          previewConfig: previewConfig,
+        ),
+        onSaveConfig: controller.saveCompilerConfig,
+      );
+    }
+
+    void openStoryStateStudio() {
+      showStoryStateStudioDialog(
+        context: context,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        onFetchState: controller.fetchStoryState,
+        onUpdateState: controller.updateStoryState,
+        onRollbackVersion: controller.rollbackStoryState,
+      );
+    }
+
+    void openWorldlineTree({String? forkMessageId, int? forkFloor}) {
+      showWorldlineTreeDialog(
+        context: context,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        prefillForkMessageId: forkMessageId,
+        prefillForkFloor: forkFloor,
+        onFetchTree: controller.fetchWorldlineTree,
+        onCreateFork: ({
+          required String name,
+          required String tag,
+          required String summary,
+          String? forkFromMessageId,
+          bool switchImmediately = true,
+        }) =>
+            controller.forkWorldline(
+          name: name,
+          tag: tag,
+          summary: summary,
+          forkFromMessageId: forkFromMessageId,
+          switchImmediately: switchImmediately,
+        ),
+        onSwitchWorldline: controller.switchWorldline,
+        onDiffWorldlines: controller.diffWorldlines,
+        onMergeNodeToActive: controller.mergeWorldlineNode,
+        onDeleteWorldline: controller.deleteWorldline,
+      );
+    }
+
+    void openGroupTheater() {
+      showGroupTheaterDialog(
+        context: context,
+        primaryCharacter: activeChar,
+        allCharacters: allCharacters,
+        currentConfig: session.groupConfig,
+        accentColor: activeChar.accentColor,
+        onSaveConfig: ({
+          required bool enabled,
+          required List<String> memberCharacterIds,
+          required GroupTurnPolicy turnPolicy,
+          required List<String> mutedCharacterIds,
+        }) =>
+            controller.saveGroupConfig(
+          enabled: enabled,
+          memberCharacterIds: memberCharacterIds,
+          turnPolicy: turnPolicy,
+          mutedCharacterIds: mutedCharacterIds,
+        ),
+      );
+    }
     final latestStatus = _findLatestStatus(messages);
     final size = MediaQuery.sizeOf(context);
     final screenW = size.width;
@@ -494,6 +593,31 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.keyF, control: true):
             _openSearchBar,
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
+            showChatCheckpointsDialog(
+              context: context,
+              characterName: activeChar.name,
+              controller: controller,
+            ),
+        const SingleActivator(
+          LogicalKeyboardKey.keyR,
+          control: true,
+          shift: true,
+        ): () {
+          if (!session.isGenerating) {
+            unawaited(controller.regenerateLastAssistantMessage());
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): () {
+          if (!session.isGenerating && latestAssistantId != null) {
+            unawaited(controller.swipeBranch(latestAssistantId, -1));
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true): () {
+          if (!session.isGenerating && latestAssistantId != null) {
+            unawaited(controller.swipeBranch(latestAssistantId, 1));
+          }
+        },
         const SingleActivator(LogicalKeyboardKey.keyF, alt: true):
             _toggleCinemaFocusMode,
         const SingleActivator(LogicalKeyboardKey.keyP, alt: true): () =>
@@ -502,7 +626,10 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             _togglePurePortraitShowcase,
         const SingleActivator(LogicalKeyboardKey.keyT, alt: true):
             _toggleCrystalBackdropMode,
-        if (_showSearchBar)
+        if (session.isGenerating)
+          const SingleActivator(LogicalKeyboardKey.escape):
+              controller.stopGeneration
+        else if (_showSearchBar)
           const SingleActivator(LogicalKeyboardKey.escape): _closeSearchBar
         else if (_purePortraitShowcase)
           const SingleActivator(LogicalKeyboardKey.escape):
@@ -636,7 +763,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                   curve: Curves.easeOutCubic,
                                   width: portraitWingWidth,
                                   child: _DesktopPortraitTheaterWing(
-                                    character: activeChar,
+                                    character: stagePortraitChar,
                                     allCharacters: allCharacters,
                                     latestStatus: latestStatus,
                                     isGenerating: session.isGenerating,
@@ -869,6 +996,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                           characterName: activeChar.name,
                                           controller: controller,
                                         ),
+                                        onOpenContextCompiler:
+                                            openContextCompiler,
+                                        onOpenStoryState: openStoryStateStudio,
+                                        onOpenWorldlineTree: () =>
+                                            openWorldlineTree(),
+                                        onOpenGroupTheater: openGroupTheater,
                                         onExportNovel: () =>
                                             showChatNovelExportDialog(
                                           context: context,
@@ -956,6 +1089,34 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                       : const SizedBox.shrink(),
                                 ),
 
+                              // 多角色群聊席位与导演轮流发言控制条（开启群聊时自动浮现，支持 @点名与一键让 TA 接话）
+                              if (session.groupConfig.isGroupActive)
+                                GroupTheaterSeatStrip(
+                                  config: session.groupConfig,
+                                  selectedMentionIds: _selectedGroupMentionIds,
+                                  accentColor: activeChar.accentColor,
+                                  isGenerating: session.isGenerating,
+                                  onToggleMention: (charId) {
+                                    setState(() {
+                                      if (!_selectedGroupMentionIds
+                                          .remove(charId)) {
+                                        _selectedGroupMentionIds.add(charId);
+                                      }
+                                    });
+                                  },
+                                  onOpenGroupSettings: openGroupTheater,
+                                  onTriggerDirectorTurn: () {
+                                    final mentions =
+                                        _selectedGroupMentionIds.toList();
+                                    setState(_selectedGroupMentionIds.clear);
+                                    unawaited(
+                                      controller.sendGroupTurn(
+                                        mentionedCharacterIds: mentions,
+                                      ),
+                                    );
+                                  },
+                                ),
+
                               // 阶段 C：剧情全文搜索栏（Ctrl+F 唤起，实时高亮与楼层跳转）
                               if (_showSearchBar)
                                 ChatInlineSearchBar(
@@ -1013,8 +1174,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                   BorderRadius.circular(999),
                                               onTap: session.isLoadingMore
                                                   ? null
-                                                  : controller
-                                                      .loadOlderMessages,
+                                                  : () => _scrollAnchor
+                                                      .preserveOffsetWhileLoadingOlder(
+                                                        controller
+                                                            .loadOlderMessages,
+                                                      ),
                                               child: Container(
                                                 padding:
                                                     const EdgeInsets.symmetric(
@@ -1093,9 +1257,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         allowDynamicAvatar =
                                             msg.id == latestAssistantId;
                                       }
-                                      return ChatMessageItem(
-                                        key: ValueKey(msg.id),
-                                        message: msg,
+                                      return KeyedSubtree(
+                                        key: _scrollAnchor
+                                            .keyForMessage(msg.id),
+                                        child: ChatMessageItem(
+                                          key: ValueKey(msg.id),
+                                          message: msg,
                                         isGenerating: session.isGenerating,
                                         characterName: activeChar.name,
                                         characterPortrait:
@@ -1131,7 +1298,10 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                             ? () => voiceCtrl.toggleSpeakMessage(
                                                   messageId: msg.id,
                                                   rawText: msg.content,
-                                                  character: activeChar,
+                                                  character:
+                                                      resolveVoiceCharacterFor(
+                                                    msg,
+                                                  ),
                                                 )
                                             : null,
                                         isVoiceLoading: voiceState
@@ -1157,6 +1327,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                           prefillUpToMessageId: msg.id,
                                           prefillFloor: msgIndex + 1,
                                         ),
+                                        onForkWorldline: () =>
+                                            openWorldlineTree(
+                                          forkMessageId: msg.id,
+                                          forkFloor: msgIndex + 1,
+                                        ),
+                                        onOpenStoryState: openStoryStateStudio,
                                         isSearchHighlighted:
                                             _searchMatchIds.isNotEmpty &&
                                                 _activeSearchOrder <
@@ -1164,11 +1340,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 _searchMatchIds[
                                                         _activeSearchOrder] ==
                                                     msg.id,
+                                        ),
                                       );
                                     },
                                   ),
                                 ),
-                                      if (_showScrollToBottom)
+                                      if (_scrollAnchor.showScrollToBottom)
                                         Positioned(
                                           right: 18,
                                           bottom: 16,
@@ -1211,7 +1388,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                     Text(
                                                       session.isGenerating
                                                           ? '正在生成，回到底部'
-                                                          : '回到底部',
+                                                          : _scrollAnchor
+                                                                      .unreadWhileAway >
+                                                                  0
+                                                              ? '新消息 ${_scrollAnchor.unreadWhileAway} 条 · 回到底部'
+                                                              : '回到底部',
                                                       style: TextStyle(
                                                         fontSize: 12,
                                                         fontWeight:
@@ -1306,28 +1487,44 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                   ),
                                 ),
 
-                              // 底部创作输入台（支持 Enter 发送 / Shift+Enter 换行 + 按角色草稿持久化 + 语音）
+                              // 底部创作输入台（支持 Enter 发送 / Shift+Enter 换行 + 会话级草稿防丢 + 语音）
                               ChatInputBar(
-                                draftKey: '${currentUser?.id ?? 'guest'}::${activeChar.id}',
+                                draftKey:
+                                    '${currentUser?.id ?? 'guest'}::${activeChar.id}${session.remoteChatId != null ? '::${session.remoteChatId}' : ''}',
                                 characterName: activeChar.name,
                                 onFetchSuggestions:
                                     controller.fetchReplySuggestions,
                                 isGenerating: session.isGenerating,
                                 accentColor: activeChar.accentColor,
                                 blur: prefs.glassBlur,
-                                onSend: (text) {
-                                  controller.sendUserMessage(text);
-                                  WidgetsBinding.instance.addPostFrameCallback(
-                                    (_) => _scrollToBottom(),
+                                onSend: (text) async {
+                                  final mentions =
+                                      _selectedGroupMentionIds.toList();
+                                  final ok = await controller.sendUserMessage(
+                                    text,
+                                    mentionedCharacterIds: mentions,
                                   );
+                                  if (ok) {
+                                    if (_selectedGroupMentionIds.isNotEmpty &&
+                                        mounted) {
+                                      setState(_selectedGroupMentionIds.clear);
+                                    }
+                                    _scrollAnchor.scrollOnSendIfFollowing();
+                                  }
+                                  return ok;
                                 },
                                 onSendVoice: (sec, path) {
-                                  controller.sendVoiceMessage(
-                                    durationSec: sec,
-                                    filePath: path,
-                                  );
-                                  WidgetsBinding.instance.addPostFrameCallback(
-                                    (_) => _scrollToBottom(),
+                                  unawaited(
+                                    controller
+                                        .sendVoiceMessage(
+                                          durationSec: sec,
+                                          filePath: path,
+                                        )
+                                        .then((ok) {
+                                      if (ok) {
+                                        _scrollAnchor.scrollOnSendIfFollowing();
+                                      }
+                                    }),
                                   );
                                 },
                                 onStop: controller.stopGeneration,

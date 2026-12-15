@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import '../../core/motion/tavern_motion_policy.dart';
 import '../../core/platform/desktop_window_helper.dart';
 import '../../core/theme/tavern_theme.dart';
 import '../../features/characters/domain/portrait_media.dart';
@@ -511,7 +512,12 @@ class _DesktopCursorAuraOverlayState extends State<DesktopCursorAuraOverlay>
   }
 
   void _handlePointerMove(Offset localPos) {
-    if (!_enabled || desktopResizingNotifier.value) return;
+    if (!_enabled ||
+        desktopResizingNotifier.value ||
+        !TavernMotionPolicy.shouldAnimateCinemaFx(context)) {
+      if (_ticker.isAnimating) _ticker.stop();
+      return;
+    }
     _cursorPos = localPos;
     final now = DateTime.now().millisecondsSinceEpoch;
     final last = _lastSparkPos;
@@ -849,12 +855,18 @@ class _DesktopPrismaticRimState extends State<DesktopPrismaticRim>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
 
+  bool _reduceMotion = false;
+
   bool get _shouldAnimate =>
       widget.activeGlow &&
       !desktopResizingNotifier.value &&
+      !_reduceMotion &&
       !_isInWidgetTest();
 
   void _syncAnimationState() {
+    if (mounted) {
+      _reduceMotion = TavernMotionPolicy.reduceMotion(context);
+    }
     if (_shouldAnimate && !_controller.isAnimating) {
       _controller.repeat();
     } else if (!_shouldAnimate && _controller.isAnimating) {
@@ -871,6 +883,12 @@ class _DesktopPrismaticRimState extends State<DesktopPrismaticRim>
       value: 0.2,
     );
     desktopResizingNotifier.addListener(_syncAnimationState);
+    TavernMotionPolicy.userReduceMotion.addListener(_syncAnimationState);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
     _syncAnimationState();
   }
 
@@ -883,6 +901,7 @@ class _DesktopPrismaticRimState extends State<DesktopPrismaticRim>
   @override
   void dispose() {
     desktopResizingNotifier.removeListener(_syncAnimationState);
+    TavernMotionPolicy.userReduceMotion.removeListener(_syncAnimationState);
     _controller.dispose();
     super.dispose();
   }
@@ -1011,12 +1030,18 @@ class _DesktopCinemaAmbientAuroraState extends State<DesktopCinemaAmbientAurora>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
 
+  bool _reduceMotion = false;
+
   bool get _shouldAnimate =>
       !_isInWidgetTest() &&
       !desktopResizingNotifier.value &&
+      !_reduceMotion &&
       widget.effectLevel != AmbientEffectLevel.minimal;
 
   void _syncAnimationState() {
+    if (mounted) {
+      _reduceMotion = TavernMotionPolicy.reduceMotion(context);
+    }
     if (_shouldAnimate && !_controller.isAnimating) {
       _controller.repeat();
     } else if (!_shouldAnimate && _controller.isAnimating) {
@@ -1033,6 +1058,12 @@ class _DesktopCinemaAmbientAuroraState extends State<DesktopCinemaAmbientAurora>
       value: 0.35,
     );
     desktopResizingNotifier.addListener(_syncAnimationState);
+    TavernMotionPolicy.userReduceMotion.addListener(_syncAnimationState);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
     _syncAnimationState();
   }
 
@@ -1045,6 +1076,7 @@ class _DesktopCinemaAmbientAuroraState extends State<DesktopCinemaAmbientAurora>
   @override
   void dispose() {
     desktopResizingNotifier.removeListener(_syncAnimationState);
+    TavernMotionPolicy.userReduceMotion.removeListener(_syncAnimationState);
     _controller.dispose();
     super.dispose();
   }

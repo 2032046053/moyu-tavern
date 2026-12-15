@@ -552,7 +552,7 @@ void main() {
       }
     }
 
-    // 2. 动态 WebP 立绘头像：即使系统禁用过渡动画，依然强制开启动画播放
+    // 2. 动态 WebP 立绘头像：正常模式保留完整动态渲染，系统开启减少动效偏好（P0-6）时尊重系统设置不强行覆写
     await tester.pumpWidget(
       MaterialApp(
         builder: (ctx, child) => MediaQuery(
@@ -577,7 +577,7 @@ void main() {
     expect(webpImgFinder, findsOneWidget);
     final webpImg = tester.widget<Image>(webpImgFinder);
     expect((webpImg.image as AssetImage).assetName, TavernPortraitImage.sakuraBannerAnimated);
-    expect(MediaQuery.of(tester.element(webpImgFinder)).disableAnimations, isFalse);
+    expect(MediaQuery.of(tester.element(webpImgFinder)).disableAnimations, isTrue);
 
     // 3. Live2D 立绘头像：渲染非交互圆形 Live2D 视图
     const l2dMeta = PortraitMediaMeta(

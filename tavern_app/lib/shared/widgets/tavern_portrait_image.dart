@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../core/layout/tavern_responsive.dart';
+import '../../core/motion/tavern_motion_policy.dart';
 import '../../core/network/tavern_api_client.dart';
 import '../../core/platform/desktop_window_helper.dart';
 import '../../core/platform/web_env_helper.dart';
@@ -857,9 +858,11 @@ class TavernUserAvatar extends StatelessWidget {
         avatarMedia = letterFallback;
       } else {
         final imgType = PortraitMediaTypeExt.inferFromUrl(imageCandidate);
+        final allowMotion = TavernMotionPolicy.shouldAnimatePortrait(context);
         final isAnim = (resolvedType == PortraitMediaType.animatedImage ||
                 imgType == PortraitMediaType.animatedImage) &&
-            effectiveDynamic;
+            effectiveDynamic &&
+            allowMotion;
         Widget img = _buildFlexibleImage(
           path: imageCandidate,
           width: size,
@@ -870,13 +873,6 @@ class TavernUserAvatar extends StatelessWidget {
           fallback: letterFallback,
         );
         if (isAnim) {
-          final mq = MediaQuery.maybeOf(context);
-          if (mq != null && mq.disableAnimations) {
-            img = MediaQuery(
-              data: mq.copyWith(disableAnimations: false),
-              child: img,
-            );
-          }
           img = RepaintBoundary(child: img);
         }
         avatarMedia = img;

@@ -201,10 +201,18 @@ class _PublishWorldbookScreenState
     );
 
     final messenger = ScaffoldMessenger.of(context);
-    await ref.read(worldbookLibraryProvider.notifier).publishNewWorldbook(
-          newBook: newBook,
-          creatorUserId: user?.id ?? 'u_guest',
-        );
+    try {
+      await ref.read(worldbookLibraryProvider.notifier).publishNewWorldbook(
+            newBook: newBook,
+            creatorUserId: user?.id ?? 'u_guest',
+          );
+    } catch (error) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text('世界书上架失败（未发布）：$error')),
+      );
+      return;
+    }
 
     if (!mounted) return;
     context.pop();

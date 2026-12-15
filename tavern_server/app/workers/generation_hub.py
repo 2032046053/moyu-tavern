@@ -15,7 +15,7 @@ from ..engine.macro_and_status import (
     strip_partial_blocks_for_display,
 )
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
-from ..models.entities import ChatMessageEntity, OfficialModel, User, WalletHold, WalletTransaction
+from ..models.entities import ChatMessageEntity, ChatSession, OfficialModel, User, WalletHold, WalletTransaction
 from ..services.admin_ops import check_user_daily_spend_limit, record_system_error
 from ..services.wallet_holds import reserve, release_hold
 from ..services.llm_client import stream_llm_completion
@@ -338,6 +338,10 @@ class GenerationHub:
             async def _flush_stream_visible() -> None:
                 nonlocal prev_len, last_emit_ts, emitted_any
                 visible = strip_partial_blocks_for_display(task_state.raw_buffer)
+                # 流式吐字期间隐藏未闭合的 <story_state...> 协议标签，避免界面闪烁
+                state_idx = visible.lower().rfind("<story_state")
+                if state_idx != -1:
+                    visible = visible[:state_idx].rstrip()
                 if regex_scripts:
                     visible = apply_regex_scripts(
                         visible,
@@ -410,8 +414,15 @@ class GenerationHub:
                     else:
                         raise
 
+            from ..engine.story_studio import (
+                apply_story_state_patch,
+                extract_story_state_tag,
+                normalize_story_state,
+            )
+
+            stripped_raw, story_state_patch = extract_story_state_tag(task_state.raw_buffer)
             clean_prose, parsed_status = extract_clean_reply_and_status(
-                task_state.raw_buffer,
+                stripped_raw,
                 default_location=default_location,
                 fallback_affinity=fallback_affinity,
             )
@@ -451,6 +462,7 @@ class GenerationHub:
             task_state.status_data = parsed_status
             # 仅当本任务仍拥有活动分支时，才将最终回复与钱包结算一起提交。
             billing_info = None
+            story_state_diff: List[Dict[str, Any]] = []
             with SessionLocal.begin() as finish_db:
                 saved = self._persist_message(
                     db=finish_db,
@@ -462,6 +474,35 @@ class GenerationHub:
                 )
                 if not saved:
                     raise ValueError("消息或活动分支已更新，本次生成未结算")
+                if story_state_patch:
+                    chat_sess = finish_db.get(ChatSession, chat_id)
+                    if chat_sess is not None:
+                        cur_st = normalize_story_state(
+                            getattr(chat_sess, "story_state_json", "{}"),
+                            initial_location=default_location,
+                            initial_affinity=fallback_affinity,
+                        )
+                        if cur_st.get("enabled", True) and cur_st.get("autoExtract", True):
+                            next_st, diff = apply_story_state_patch(
+                                cur_st,
+                                story_state_patch,
+                                source="ai",
+                                message_id=task_state.message_id,
+                                note="剧情自动推进",
+                            )
+                            if diff:
+                                chat_sess.story_state_json = json.dumps(next_st, ensure_ascii=False)
+                                story_state_diff = diff
+                                msg_ent = finish_db.get(ChatMessageEntity, task_state.message_id)
+                                if msg_ent is not None:
+                                    try:
+                                        meta_obj = json.loads(getattr(msg_ent, "meta_json", "") or "{}")
+                                        if not isinstance(meta_obj, dict):
+                                            meta_obj = {}
+                                    except Exception:
+                                        meta_obj = {}
+                                    meta_obj["storyStateDiff"] = diff
+                                    msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
                 if model_snapshot is not None:
                     fresh_user = finish_db.get(User, user_id)
                     if fresh_user is None:
@@ -485,6 +526,8 @@ class GenerationHub:
                 "content": clean_prose,
                 "statusData": parsed_status,
             }
+            if story_state_diff:
+                done_payload["storyStateDiff"] = story_state_diff
             if billing_info is not None:
                 await self._broadcast(task_state, "billing_summary", billing_info)
                 done_payload["billing"] = billing_info

@@ -14,12 +14,16 @@ import '../../characters/domain/character.dart';
 import '../../characters/domain/portrait_media.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
+import '../domain/chat_studio_models.dart';
 import 'chat_controller.dart';
+import 'chat_scroll_anchor.dart';
 import 'desktop_chat_stage.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
+import 'widgets/context_compiler_and_state_sheets.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
+import 'widgets/worldline_and_group_sheets.dart';
 
 /// 核心聊天页面
 class ChatScreen extends ConsumerStatefulWidget {
@@ -37,14 +41,16 @@ class ChatScreen extends ConsumerStatefulWidget {
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   final TavernLive2dController _live2dController = TavernLive2dController();
   final ScrollController _chatScrollController = ScrollController();
+  late final ChatScrollAnchorCoordinator _scrollAnchor =
+      ChatScrollAnchorCoordinator(scrollController: _chatScrollController);
   CharacterVoiceController? _voiceCtrl;
-  bool _showScrollToBottom = false;
   bool _showSearchBar = false;
   final TextEditingController _searchCtrl = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
   List<String> _searchMatchIds = const <String>[];
   int _activeSearchOrder = 0;
   Set<String> _bookmarkedIds = <String>{};
+  final Set<String> _selectedGroupMentionIds = <String>{};
 
   @override
   void initState() {
@@ -88,35 +94,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   void _jumpToMessageId(String messageId, List<ChatMessage> messages) {
-    if (!_chatScrollController.hasClients || messages.isEmpty) return;
-    final idx = messages.indexWhere((m) => m.id == messageId);
-    if (idx < 0) return;
-    final maxScroll = _chatScrollController.position.maxScrollExtent;
-    final ratio = messages.length <= 1
-        ? 0.0
-        : (messages.length - 1 - idx) / (messages.length - 1);
-    _chatScrollController.animateTo(
-      (maxScroll * ratio).clamp(0.0, maxScroll),
-      duration: const Duration(milliseconds: 280),
-      curve: Curves.easeOutCubic,
-    );
+    unawaited(_scrollAnchor.jumpToMessage(messageId, messages));
   }
 
   void _onChatScroll() {
-    if (!_chatScrollController.hasClients) return;
-    final shouldShow = _chatScrollController.offset > 120;
-    if (shouldShow != _showScrollToBottom && mounted) {
-      setState(() => _showScrollToBottom = shouldShow);
+    if (_scrollAnchor.handleScrollUpdate() && mounted) {
+      setState(() {});
     }
   }
 
   void _scrollToBottom() {
-    if (!_chatScrollController.hasClients) return;
-    _chatScrollController.animateTo(
-      0,
-      duration: const Duration(milliseconds: 260),
-      curve: Curves.easeOutCubic,
-    );
+    _scrollAnchor.scrollToBottom();
+    if (mounted) setState(() {});
   }
 
   @override
@@ -178,8 +167,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final voiceState = ref.watch(characterVoiceProvider);
     final voiceCtrl = ref.read(characterVoiceProvider.notifier);
 
-    // 监听新剧情回复完成：若玩家开启「自动朗读」，自动提取台词与情绪深情念出
+    // 监听新剧情回复完成：若玩家开启「自动朗读」，自动提取台词与情绪深情念出；
+    // 同时在用户上翻查阅旧消息期间统计底部新消息数，不强行拉走阅读视口。
     ref.listen<ChatSessionState>(chatSessionProvider(characterId), (prev, next) {
+      if (_scrollAnchor.observeMessages(next.messages) && mounted) {
+        setState(() {});
+      }
       if (prev?.isGenerating == true && !next.isGenerating) {
         final msgs = next.messages;
         if (msgs.isNotEmpty &&
@@ -207,6 +200,91 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         messages.isNotEmpty && messages.last.role == MessageRole.assistant
             ? messages.last.id
             : null;
+    CharacterCardModel resolveVoiceCharacterFor(ChatMessage msg) {
+      final sid = msg.speakerCharacterId;
+      if (sid != null && sid.isNotEmpty) {
+        for (final c in allCharacters) {
+          if (c.id == sid) return c;
+        }
+      }
+      return activeChar;
+    }
+
+    void openContextCompiler() {
+      showContextCompilerDialog(
+        context: context,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        onCompile: ({simulateLimitTokens, previewConfig}) =>
+            controller.compileContextAst(
+          simulateLimitTokens: simulateLimitTokens,
+          previewConfig: previewConfig,
+        ),
+        onSaveConfig: controller.saveCompilerConfig,
+      );
+    }
+
+    void openStoryStateStudio() {
+      showStoryStateStudioDialog(
+        context: context,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        onFetchState: controller.fetchStoryState,
+        onUpdateState: controller.updateStoryState,
+        onRollbackVersion: controller.rollbackStoryState,
+      );
+    }
+
+    void openWorldlineTree({String? forkMessageId, int? forkFloor}) {
+      showWorldlineTreeDialog(
+        context: context,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        prefillForkMessageId: forkMessageId,
+        prefillForkFloor: forkFloor,
+        onFetchTree: controller.fetchWorldlineTree,
+        onCreateFork: ({
+          required String name,
+          required String tag,
+          required String summary,
+          String? forkFromMessageId,
+          bool switchImmediately = true,
+        }) =>
+            controller.forkWorldline(
+          name: name,
+          tag: tag,
+          summary: summary,
+          forkFromMessageId: forkFromMessageId,
+          switchImmediately: switchImmediately,
+        ),
+        onSwitchWorldline: controller.switchWorldline,
+        onDiffWorldlines: controller.diffWorldlines,
+        onMergeNodeToActive: controller.mergeWorldlineNode,
+        onDeleteWorldline: controller.deleteWorldline,
+      );
+    }
+
+    void openGroupTheater() {
+      showGroupTheaterDialog(
+        context: context,
+        primaryCharacter: activeChar,
+        allCharacters: allCharacters,
+        currentConfig: session.groupConfig,
+        accentColor: activeChar.accentColor,
+        onSaveConfig: ({
+          required bool enabled,
+          required List<String> memberCharacterIds,
+          required GroupTurnPolicy turnPolicy,
+          required List<String> mutedCharacterIds,
+        }) =>
+            controller.saveGroupConfig(
+          enabled: enabled,
+          memberCharacterIds: memberCharacterIds,
+          turnPolicy: turnPolicy,
+          mutedCharacterIds: mutedCharacterIds,
+        ),
+      );
+    }
 
     final isTablet = isTabletTavernLayout(context);
 
@@ -438,7 +516,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               color: tokens.primaryText,
                             ),
                             onSelected: (v) {
-                              if (v == 'search') {
+                              if (v == 'group_theater') {
+                                openGroupTheater();
+                              } else if (v == 'worldline_tree') {
+                                openWorldlineTree();
+                              } else if (v == 'context_compiler') {
+                                openContextCompiler();
+                              } else if (v == 'story_state') {
+                                openStoryStateStudio();
+                              } else if (v == 'search') {
                                 setState(() => _showSearchBar = true);
                                 WidgetsBinding.instance
                                     .addPostFrameCallback((_) {
@@ -471,6 +557,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               }
                             },
                             itemBuilder: (_) => [
+                              PopupMenuItem(
+                                value: 'group_theater',
+                                child: Text(
+                                  session.groupConfig.isGroupActive
+                                      ? '🎭 多角色群聊 (${session.groupConfig.members.length}人)'
+                                      : '🎭 多角色群聊剧场',
+                                ),
+                              ),
+                              const PopupMenuItem(
+                                value: 'worldline_tree',
+                                child: Text('🌿 世界线分支树与对比'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'context_compiler',
+                                child: Text('🧩 上下文编译器与预算'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'story_state',
+                                child: Text('📊 剧情状态与关系变量'),
+                              ),
+                              const PopupMenuDivider(height: 8),
                               const PopupMenuItem(
                                   value: 'search', child: Text('🔍 搜剧情关键词')),
                               PopupMenuItem(
@@ -510,6 +617,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ),
               ),
             ),
+
+            if (session.groupConfig.isGroupActive)
+              GroupTheaterSeatStrip(
+                config: session.groupConfig,
+                selectedMentionIds: _selectedGroupMentionIds,
+                accentColor: activeChar.accentColor,
+                isGenerating: session.isGenerating,
+                onToggleMention: (charId) {
+                  setState(() {
+                    if (!_selectedGroupMentionIds.remove(charId)) {
+                      _selectedGroupMentionIds.add(charId);
+                    }
+                  });
+                },
+                onOpenGroupSettings: openGroupTheater,
+                onTriggerDirectorTurn: () {
+                  final mentions = _selectedGroupMentionIds.toList();
+                  setState(_selectedGroupMentionIds.clear);
+                  unawaited(
+                    controller.sendGroupTurn(
+                      mentionedCharacterIds: mentions,
+                    ),
+                  );
+                },
+              ),
 
             if (_showSearchBar)
               ChatInlineSearchBar(
@@ -564,7 +696,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             borderRadius: BorderRadius.circular(999),
                             onTap: session.isLoadingMore
                                 ? null
-                                : controller.loadOlderMessages,
+                                : () => _scrollAnchor
+                                    .preserveOffsetWhileLoadingOlder(
+                                      controller.loadOlderMessages,
+                                    ),
                             child: Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 14,
@@ -643,9 +778,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         allowDynamicAvatar = msg.id == latestAssistantId;
                       }
                     }
-                    return ChatMessageItem(
-                      key: ValueKey(msg.id),
-                      message: msg,
+                    return KeyedSubtree(
+                      key: _scrollAnchor.keyForMessage(msg.id),
+                      child: ChatMessageItem(
+                        key: ValueKey(msg.id),
+                        message: msg,
                       isGenerating: session.isGenerating,
                       characterName: activeChar.name,
                       characterPortrait: activeChar.avatarMediaSource,
@@ -667,7 +804,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           ? () => voiceCtrl.toggleSpeakMessage(
                                 messageId: msg.id,
                                 rawText: msg.content,
-                                character: activeChar,
+                                character: resolveVoiceCharacterFor(msg),
                               )
                           : null,
                       isVoiceLoading: voiceState.isSynthesizingMessage(msg.id),
@@ -687,14 +824,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         prefillUpToMessageId: msg.id,
                         prefillFloor: msgIndex + 1,
                       ),
+                      onForkWorldline: () => openWorldlineTree(
+                        forkMessageId: msg.id,
+                        forkFloor: msgIndex + 1,
+                      ),
+                      onOpenStoryState: openStoryStateStudio,
                       isSearchHighlighted: _searchMatchIds.isNotEmpty &&
                           _activeSearchOrder < _searchMatchIds.length &&
                           _searchMatchIds[_activeSearchOrder] == msg.id,
+                      ),
                     );
                   },
                 ),
               ),
-                  if (_showScrollToBottom)
+                  if (_scrollAnchor.showScrollToBottom)
                     Positioned(
                       right: 16,
                       bottom: 14,
@@ -730,7 +873,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 Text(
                                   session.isGenerating
                                       ? '正在生成，回到底部'
-                                      : '回到底部',
+                                      : _scrollAnchor.unreadWhileAway > 0
+                                          ? '新消息 ${_scrollAnchor.unreadWhileAway} 条 · 回到底部'
+                                          : '回到底部',
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w700,
@@ -813,26 +958,40 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ),
               ),
 
-            // 底部悬浮输入栏（支持按角色草稿持久化与文字/语音双模发送）
+            // 底部悬浮输入栏（支持会话级草稿持久化、发送失败防丢稿与文字/语音双模发送）
             ChatInputBar(
-              draftKey: '${currentUser?.id ?? 'guest'}::${activeChar.id}',
+              draftKey:
+                  '${currentUser?.id ?? 'guest'}::${activeChar.id}${session.remoteChatId != null ? '::${session.remoteChatId}' : ''}',
               characterName: activeChar.name,
               onFetchSuggestions: controller.fetchReplySuggestions,
               isGenerating: session.isGenerating,
               accentColor: activeChar.accentColor,
               blur: prefs.glassBlur,
-              onSend: (text) {
-                controller.sendUserMessage(text);
-                WidgetsBinding.instance
-                    .addPostFrameCallback((_) => _scrollToBottom());
+              onSend: (text) async {
+                final mentions = _selectedGroupMentionIds.toList();
+                final ok = await controller.sendUserMessage(
+                  text,
+                  mentionedCharacterIds: mentions,
+                );
+                if (ok) {
+                  if (_selectedGroupMentionIds.isNotEmpty && mounted) {
+                    setState(_selectedGroupMentionIds.clear);
+                  }
+                  _scrollAnchor.scrollOnSendIfFollowing();
+                }
+                return ok;
               },
               onSendVoice: (sec, path) {
-                controller.sendVoiceMessage(
-                  durationSec: sec,
-                  filePath: path,
+                unawaited(
+                  controller
+                      .sendVoiceMessage(
+                        durationSec: sec,
+                        filePath: path,
+                      )
+                      .then((ok) {
+                    if (ok) _scrollAnchor.scrollOnSendIfFollowing();
+                  }),
                 );
-                WidgetsBinding.instance
-                    .addPostFrameCallback((_) => _scrollToBottom());
               },
               onStop: controller.stopGeneration,
             ),

@@ -146,7 +146,8 @@ class ChatInputBar extends StatefulWidget {
   final bool isGenerating;
   final Color accentColor;
   final double blur;
-  final ValueChanged<String> onSend;
+  /// 支持同步或异步返回发送结果：明确返回 `false` 时不清空输入框与草稿（P0-3 防丢稿）
+  final FutureOr<dynamic> Function(String text) onSend;
   final void Function(int durationSec, String? filePath) onSendVoice;
   final VoidCallback onStop;
   final String? draftKey;
@@ -199,6 +200,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
   bool _draftChanged = false;
   int _recordingEpoch = 0;
   bool _startingRecording = false;
+  bool _isSubmitting = false;
 
   // 原生录音器为单例，旧页面的异步启动和取消必须先于下一次启动完成。
   static Future<void> _recorderIdle = Future.value();
@@ -215,6 +217,21 @@ class _ChatInputBarState extends State<ChatInputBar> {
   void didUpdateWidget(covariant ChatInputBar oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.draftKey != widget.draftKey) {
+      final oldKey = oldWidget.draftKey?.trim() ?? '';
+      final newKey = widget.draftKey?.trim() ?? '';
+      // 当会话加载完成后 draftKey 从 user::char 细化为 user::char::sessionId 时，
+      // 属于同一房间升级，平滑继承当前已输入内容而不是清空输入框。
+      if (oldKey.isNotEmpty && newKey.startsWith('$oldKey::')) {
+        _loadedDraftKey = newKey;
+        if (_controller.text.isNotEmpty) {
+          _draftChanged = true;
+          ChatDraftStore.instance.flushImmediately(newKey, _controller.text);
+          unawaited(ChatDraftStore.instance.remove(oldKey));
+        } else {
+          _loadDraft(newKey, fallbackKey: oldKey);
+        }
+        return;
+      }
       _flushDraft();
       _clearInput();
       _loadDraft(widget.draftKey);
@@ -238,13 +255,16 @@ class _ChatInputBarState extends State<ChatInputBar> {
     _controller.addListener(_onDraftChanged);
   }
 
-  Future<void> _loadDraft(String? key) async {
+  Future<void> _loadDraft(String? key, {String? fallbackKey}) async {
     final revision = ++_draftRevision;
     final normalized = key?.trim();
     _loadedDraftKey = normalized;
     if (normalized == null || normalized.isEmpty) return;
 
-    final draft = await ChatDraftStore.instance.read(normalized);
+    var draft = await ChatDraftStore.instance.read(normalized);
+    if (draft.isEmpty && fallbackKey != null && fallbackKey.trim().isNotEmpty) {
+      draft = await ChatDraftStore.instance.read(fallbackKey.trim());
+    }
     if (!mounted || revision != _draftRevision || _loadedDraftKey != normalized) return;
     if (_controller.text.isNotEmpty && draft.isEmpty) return;
     if (_controller.text == draft) return;
@@ -345,14 +365,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
         _focusNode.requestFocus();
       },
       onSendDirectly: (text) {
-        if (widget.isGenerating) return;
-        widget.onSend(text);
-        _controller.clear();
-        final key = _loadedDraftKey;
-        if (key != null && key.isNotEmpty) {
-          _draftChanged = false;
-          unawaited(ChatDraftStore.instance.remove(key));
-        }
+        if (widget.isGenerating || _isSubmitting) return;
+        unawaited(_submitText(text, clearInputIfMatch: false));
       },
     );
   }
@@ -382,13 +396,53 @@ class _ChatInputBarState extends State<ChatInputBar> {
     if (composing.isValid && !composing.isCollapsed) return;
     final text = _controller.text.trim();
     if (text.isEmpty) return;
-    if (widget.isGenerating) return;
-    widget.onSend(text);
-    _controller.clear();
-    final key = _loadedDraftKey;
-    if (key != null && key.isNotEmpty) {
-      _draftChanged = false;
-      unawaited(ChatDraftStore.instance.remove(key));
+    if (widget.isGenerating || _isSubmitting) return;
+    unawaited(_submitText(text, clearInputIfMatch: true));
+  }
+
+  Future<void> _submitText(
+    String text, {
+    required bool clearInputIfMatch,
+  }) async {
+    if (_isSubmitting || widget.isGenerating) return;
+    final keyAtSubmit = _loadedDraftKey;
+    if (keyAtSubmit != null && keyAtSubmit.isNotEmpty && clearInputIfMatch) {
+      // 发送前立刻落盘兜底，避免中途崩溃或网络断开丢失玩家长段输入
+      ChatDraftStore.instance.flushImmediately(keyAtSubmit, _controller.text);
+    }
+    setState(() => _isSubmitting = true);
+    var accepted = true;
+    try {
+      final result = await widget.onSend(text);
+      if (result == false) {
+        accepted = false;
+      }
+    } catch (_) {
+      accepted = false;
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
+
+    if (!accepted) {
+      // P0-3：发送未成功时绝不清空输入框，保持草稿完整可继续编辑或重试
+      if (keyAtSubmit != null && keyAtSubmit.isNotEmpty) {
+        ChatDraftStore.instance.flushImmediately(
+          keyAtSubmit,
+          _controller.text.isNotEmpty ? _controller.text : text,
+        );
+      }
+      return;
+    }
+
+    if (!mounted) return;
+    if (!clearInputIfMatch || _controller.text.trim() == text) {
+      _controller.clear();
+      if (keyAtSubmit != null && keyAtSubmit.isNotEmpty) {
+        _draftChanged = false;
+        unawaited(ChatDraftStore.instance.remove(keyAtSubmit));
+      }
     }
   }
 
