@@ -522,44 +522,51 @@ class ChatMessageItem extends StatelessWidget {
 
   Widget _buildBubbleLayout(BuildContext context, bool isUser) {
     final tokens = context.tavernTokens;
-    final screenW = MediaQuery.sizeOf(context).width;
-    // 为增大后的头像（48px/44px）与左右留白预留舒适比例，并保证窄屏下 clamp 上下界合法
-    final upper = (screenW * 0.74).clamp(120.0, screenW);
-    final lower = upper < 180.0 ? upper : 180.0;
-    final maxBubbleWidth = (screenW - 96).clamp(lower, upper);
+    final compactLayout = isCompactDesktopLayout(context);
 
-    return Row(
-      mainAxisAlignment:
-          isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (!isUser) ...[
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: TavernUserAvatar(
-              source: _effectiveSpeakerPortrait,
-              portraitType: message.speakerAvatar != null &&
-                      message.speakerAvatar!.isNotEmpty
-                  ? null
-                  : characterPortraitType,
-              portraitMeta: message.speakerAvatar != null &&
-                      message.speakerAvatar!.isNotEmpty
-                  ? null
-                  : characterPortraitMeta,
-              enableDynamicMedia: enableDynamicCharacterAvatar,
-              useDefaultUserAvatarFallback: false,
-              fallbackText: _effectiveSpeakerName,
-              accentColor: _effectiveSpeakerAccent,
-              radius: 24,
-              borderWidth: 2.0,
-            ),
-          ),
-          const SizedBox(width: 10),
-        ],
-        Flexible(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: maxBubbleWidth),
-            child: Column(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final colWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        // 依据当前聊天列实际宽度计算气泡上限（不再盲目乘整屏宽，兼顾三栏/两栏平板横屏与竖屏）
+        final maxBubbleWidth = TavernAdaptiveMetrics.chatBubbleMaxWidth(
+          colWidth,
+          compact: compactLayout,
+        );
+
+        return Row(
+          mainAxisAlignment:
+              isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (!isUser) ...[
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: TavernUserAvatar(
+                  source: _effectiveSpeakerPortrait,
+                  portraitType: message.speakerAvatar != null &&
+                          message.speakerAvatar!.isNotEmpty
+                      ? null
+                      : characterPortraitType,
+                  portraitMeta: message.speakerAvatar != null &&
+                          message.speakerAvatar!.isNotEmpty
+                      ? null
+                      : characterPortraitMeta,
+                  enableDynamicMedia: enableDynamicCharacterAvatar,
+                  useDefaultUserAvatarFallback: false,
+                  fallbackText: _effectiveSpeakerName,
+                  accentColor: _effectiveSpeakerAccent,
+                  radius: 24,
+                  borderWidth: 2.0,
+                ),
+              ),
+              const SizedBox(width: 10),
+            ],
+            Flexible(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxBubbleWidth),
+                child: Column(
               crossAxisAlignment:
                   isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
               children: [
@@ -714,15 +721,17 @@ class ChatMessageItem extends StatelessWidget {
         ],
       ],
     );
+      },
+    );
   }
 
   void _showActionSheet(BuildContext context) {
     HapticFeedback.mediumImpact();
     final tokens = context.tavernTokens;
 
-    showModalBottomSheet<void>(
+    showTavernAdaptiveModal<void>(
       context: context,
-      backgroundColor: Colors.transparent,
+      desktopMaxWidth: 420,
       builder: (sheetCtx) {
         return SafeArea(
           child: Padding(

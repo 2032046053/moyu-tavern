@@ -331,15 +331,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       ),
                       child: LayoutBuilder(
                         builder: (context, constraints) {
+                          final headerBtnW = isTablet ? 40.0 : 34.0;
+                          final headerBtnH = isTablet ? 40.0 : 36.0;
                           final modelPillMaxW = (constraints.maxWidth * 0.28)
                               .clamp(68.0, isTablet ? 168.0 : 118.0);
                           return Row(
                         children: [
                           IconButton(
+                            tooltip: '返回酒馆大厅',
                             visualDensity: VisualDensity.compact,
-                            constraints: const BoxConstraints.tightFor(
-                              width: 36,
-                              height: 36,
+                            constraints: BoxConstraints.tightFor(
+                              width: headerBtnW,
+                              height: headerBtnH,
                             ),
                             padding: EdgeInsets.zero,
                             icon: Icon(
@@ -469,9 +472,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           IconButton(
                             tooltip: '切换沉浸/气泡模式',
                             visualDensity: VisualDensity.compact,
-                            constraints: const BoxConstraints.tightFor(
-                              width: 34,
-                              height: 36,
+                            constraints: BoxConstraints.tightFor(
+                              width: headerBtnW,
+                              height: headerBtnH,
                             ),
                             padding: EdgeInsets.zero,
                             icon: Icon(
@@ -596,9 +599,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             builder: (scaffoldCtx) => IconButton(
                               tooltip: '会话与外观控制',
                               visualDensity: VisualDensity.compact,
-                              constraints: const BoxConstraints.tightFor(
-                                width: 34,
-                                height: 36,
+                              constraints: BoxConstraints.tightFor(
+                                width: headerBtnW,
+                                height: headerBtnH,
                               ),
                               padding: EdgeInsets.zero,
                               icon: Icon(
@@ -624,6 +627,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 selectedMentionIds: _selectedGroupMentionIds,
                 accentColor: activeChar.accentColor,
                 isGenerating: session.isGenerating,
+                compact: TavernAdaptiveMetrics.of(context)
+                    .shouldCollapseSecondaryChrome,
                 onToggleMention: (charId) {
                   setState(() {
                     if (!_selectedGroupMentionIds.remove(charId)) {

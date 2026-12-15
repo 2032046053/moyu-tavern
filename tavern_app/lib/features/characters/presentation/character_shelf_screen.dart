@@ -582,32 +582,49 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
             ),
           )
         else if (isTablet)
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 28),
-            sliver: SliverGrid(
-              key: const Key('tablet_character_grid'),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                mainAxisSpacing: 16,
-                crossAxisSpacing: 16,
-                mainAxisExtent: 288,
-              ),
-              delegate: SliverChildBuilderDelegate(
-                (context, index) {
-                  final character = filtered[index];
-                  return _CharacterPortraitCard(
-                    character: character,
-                    blur: prefs.glassBlur,
-                    height: 288,
-                    onTap: () => context.push('/chat/${character.id}'),
-                    onLongPress: () => _showCharacterActions(character),
-                    onMoreTap: () => _showCharacterActions(character),
-                  );
-                },
-                childCount: filtered.length,
-                addAutomaticKeepAlives: false,
-              ),
-            ),
+          SliverLayoutBuilder(
+            builder: (ctx, sliverConstraints) {
+              final availW =
+                  (sliverConstraints.crossAxisExtent - hPad * 2).clamp(0.0, 2400.0);
+              final cols = TavernAdaptiveMetrics.shelfGridColumns(
+                availW,
+                targetCardWidth: 280.0,
+                minColumns: 2,
+                maxColumns: 3,
+              );
+              final cardHeight = TavernAdaptiveMetrics.shelfCardHeight(
+                availW,
+                columns: cols,
+                spacing: 16.0,
+              );
+              return SliverPadding(
+                padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 28),
+                sliver: SliverGrid(
+                  key: const Key('tablet_character_grid'),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: cols,
+                    mainAxisSpacing: 16,
+                    crossAxisSpacing: 16,
+                    mainAxisExtent: cardHeight,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                    (context, index) {
+                      final character = filtered[index];
+                      return _CharacterPortraitCard(
+                        character: character,
+                        blur: prefs.glassBlur,
+                        height: cardHeight,
+                        onTap: () => context.push('/chat/${character.id}'),
+                        onLongPress: () => _showCharacterActions(character),
+                        onMoreTap: () => _showCharacterActions(character),
+                      );
+                    },
+                    childCount: filtered.length,
+                    addAutomaticKeepAlives: false,
+                  ),
+                ),
+              );
+            },
           )
         else
           SliverPadding(

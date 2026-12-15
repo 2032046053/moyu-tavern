@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../../../core/layout/tavern_adaptive_metrics.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../domain/chat_message.dart';
 import '../../domain/chat_studio_models.dart';
@@ -188,13 +189,12 @@ class _ContextCompilerDialogState extends State<_ContextCompilerDialog> {
   @override
   Widget build(BuildContext context) {
     final t = context.tavernTokens;
-    return Dialog(
+    return TavernAdaptiveDialogShell(
+      preferredMaxWidth: 1020,
+      preferredMaxHeight: 840,
       backgroundColor: t.scaffoldBg,
-      insetPadding: const EdgeInsets.all(18),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 1050, maxHeight: 850),
-        child: Column(
-          children: [
+      child: Column(
+        children: [
             _Header(
               title: '上下文编译器 · Token 预算工作台',
               subtitle: widget.characterName,
@@ -206,7 +206,7 @@ class _ContextCompilerDialogState extends State<_ContextCompilerDialog> {
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                      padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -282,8 +282,7 @@ class _ContextCompilerDialogState extends State<_ContextCompilerDialog> {
                 );
               },
             ),
-          ],
-        ),
+        ],
       ),
     );
   }
@@ -392,11 +391,14 @@ class _BudgetView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            spacing: 10,
+            runSpacing: 4,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text('${ast.usedTokens} / ${ast.targetLimitTokens} tokens',
                   style: const TextStyle(fontWeight: FontWeight.bold)),
-              const Spacer(),
               Text('已排除 ${ast.excludedTokens} · 已截断 ${ast.droppedTokens}',
                   style: TextStyle(color: t.secondaryText, fontSize: 12)),
             ],
@@ -572,14 +574,16 @@ class _BlockCardState extends State<_BlockCard> {
                     ? '${b.preview.substring(0, 260)}…'
                     : b.preview),
               ),
-            Row(
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 TextButton.icon(
                   onPressed: () => setState(() => open = !open),
                   icon: Icon(open ? Icons.visibility_off : Icons.visibility),
                   label: Text(open ? '收起' : '预览'),
                 ),
-                const Spacer(),
                 TextButton(
                   onPressed: widget.onLock,
                   child: Text(widget.locked ? '解锁' : '锁定'),
@@ -622,11 +626,14 @@ class _BottomBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             TextButton(onPressed: onReset, child: const Text('恢复默认全开')),
-            const Spacer(),
             FilledButton.icon(
               onPressed: onSave,
               style: FilledButton.styleFrom(backgroundColor: accent),
@@ -747,17 +754,16 @@ class _StoryStateDialogState extends State<_StoryStateDialog> {
     final t = context.tavernTokens;
     return DefaultTabController(
       length: 2,
-      child: Dialog(
+      child: TavernAdaptiveDialogShell(
+        preferredMaxWidth: 960,
+        preferredMaxHeight: 820,
         backgroundColor: t.scaffoldBg,
-        insetPadding: const EdgeInsets.all(18),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 980, maxHeight: 850),
-          child: loading
-              ? const SizedBox(
-                  height: 300,
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              : Column(
+        child: loading
+            ? const SizedBox(
+                height: 240,
+                child: Center(child: CircularProgressIndicator()),
+              )
+            : Column(
                   children: [
                     _Header(
                       title: '剧情状态档案 · ${widget.characterName}',
@@ -828,7 +834,6 @@ class _StoryStateDialogState extends State<_StoryStateDialog> {
                     ),
                   ],
                 ),
-        ),
       ),
     );
   }
@@ -923,45 +928,50 @@ class _ProfileView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(18),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        GridView.count(
-          crossAxisCount: MediaQuery.sizeOf(context).width > 700 ? 2 : 1,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          childAspectRatio: 4.8,
-          children: [
-            _meter('羁绊好感', affinity, 'affinity'),
-            _meter('信任度', trust, 'trust'),
-            _meter('精力体力', stamina, 'stamina'),
-            Row(children: [
-              const Text('持有资金'),
-              Expanded(
-                child: Slider(
-                  value: gold.clamp(0, 100).toDouble(),
-                  min: 0,
-                  max: 100,
-                  divisions: 100,
-                  activeColor: accent,
-                  onChanged: (v) => onNumber('gold', v.round()),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final contentW = constraints.maxWidth.isFinite
+            ? constraints.maxWidth - 36
+            : MediaQuery.sizeOf(context).width - 72;
+        final twoCols = contentW >= 540;
+        final meterW = twoCols ? (contentW - 16) / 2 : contentW;
+        final fieldW = contentW >= 460 ? 210.0 : contentW;
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(18),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Wrap(
+              spacing: 16,
+              runSpacing: 6,
+              children: [
+                SizedBox(
+                  width: meterW.clamp(160.0, 480.0),
+                  child: _meter('羁绊好感', affinity, 'affinity'),
                 ),
-              ),
-              Text('$gold'),
-            ]),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 14,
-          runSpacing: 8,
-          children: [
-            SizedBox(width: 210, child: _field('当前地点', location, 'location')),
-            SizedBox(width: 210, child: _field('时间段', timeOfDay, 'timeOfDay')),
-            SizedBox(width: 210, child: _field('关系阶段', relationshipStage, 'relationshipStage')),
-            SizedBox(width: 210, child: _field('身体/心境状态', condition, 'condition')),
-          ],
-        ),
+                SizedBox(
+                  width: meterW.clamp(160.0, 480.0),
+                  child: _meter('信任度', trust, 'trust'),
+                ),
+                SizedBox(
+                  width: meterW.clamp(160.0, 480.0),
+                  child: _meter('精力体力', stamina, 'stamina'),
+                ),
+                SizedBox(
+                  width: meterW.clamp(160.0, 480.0),
+                  child: _meter('持有资金', gold, 'gold'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 14,
+              runSpacing: 8,
+              children: [
+                SizedBox(width: fieldW.clamp(160.0, 480.0), child: _field('当前地点', location, 'location')),
+                SizedBox(width: fieldW.clamp(160.0, 480.0), child: _field('时间段', timeOfDay, 'timeOfDay')),
+                SizedBox(width: fieldW.clamp(160.0, 480.0), child: _field('关系阶段', relationshipStage, 'relationshipStage')),
+                SizedBox(width: fieldW.clamp(160.0, 480.0), child: _field('身体/心境状态', condition, 'condition')),
+              ],
+            ),
         _TagSection(
           title: '持有道具',
           values: inventory,
@@ -1018,7 +1028,9 @@ class _ProfileView extends StatelessWidget {
             label: const Text('保存变量变更'),
           ),
         ),
-      ]),
+          ]),
+        );
+      },
     );
   }
 }

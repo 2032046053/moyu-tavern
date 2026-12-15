@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../../../core/layout/tavern_adaptive_metrics.dart';
 import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
@@ -162,26 +163,41 @@ class _ChatInputBarState extends State<ChatInputBar> {
   final TextEditingController _controller = TextEditingController();
   late final FocusNode _focusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
   bool _showQuickSymbols = true;
+  bool _forceQuickSymbolsInCompact = false;
   bool _isVoiceMode = false;
 
-  bool get _isDesktopOrWeb =>
-      kIsWeb ||
-      defaultTargetPlatform == TargetPlatform.windows ||
-      defaultTargetPlatform == TargetPlatform.macOS ||
-      defaultTargetPlatform == TargetPlatform.linux;
+  bool _isTouchPrimaryEnv() {
+    if (!mounted) {
+      return defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android;
+    }
+    return TavernAdaptiveMetrics.of(context).isTouchPrimary;
+  }
 
   KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
-    if (!_isDesktopOrWeb || event is! KeyDownEvent) {
+    if (event is! KeyDownEvent) {
       return KeyEventResult.ignored;
     }
     final isEnter = event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (!isEnter) return KeyEventResult.ignored;
 
-    // Shift+Enter 换行；中文输入法正在组字选词（非空 composing 区间）时不拦截 Enter
     final composing = _controller.value.composing;
-    if (HardwareKeyboard.instance.isShiftPressed ||
-        (composing.isValid && !composing.isCollapsed)) {
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+
+    final isTouchPrimary = _isTouchPrimaryEnv();
+    final isShortcutSend = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+
+    // 触控优先设备（iPad/Android 平板与手机）：普通 Enter 保持自然换行，外接实体键盘按 Ctrl/⌘+Enter 一键发送；
+    // 键鼠桌面端：Enter 直接发送、Shift+Enter 换行。
+    if (isTouchPrimary) {
+      if (!isShortcutSend) {
+        return KeyEventResult.ignored;
+      }
+    } else if (HardwareKeyboard.instance.isShiftPressed) {
       return KeyEventResult.ignored;
     }
 
@@ -532,11 +548,20 @@ class _ChatInputBarState extends State<ChatInputBar> {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final metrics = TavernAdaptiveMetrics.of(context);
+    final isPointerDesktop = !metrics.isTouchPrimary;
+    final compactChrome = metrics.shouldCollapseSecondaryChrome;
+    final actionExtent = metrics.inputActionExtent;
 
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+        padding: EdgeInsets.fromLTRB(
+          12,
+          compactChrome ? 4 : 6,
+          12,
+          compactChrome ? 6 : 10,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -618,11 +643,12 @@ class _ChatInputBarState extends State<ChatInputBar> {
                 ),
               ),
 
-            // 快捷符号栏（仅键盘模式展示）
+            // 快捷符号栏（仅键盘模式且非矮屏软键盘拥挤态自动展示，紧凑态点右侧星杖仍可手动展开）
             if (!_isVoiceMode)
               AnimatedCrossFade(
                 duration: const Duration(milliseconds: 180),
-                crossFadeState: _showQuickSymbols
+                crossFadeState: (_showQuickSymbols &&
+                        (!compactChrome || _forceQuickSymbolsInCompact))
                     ? CrossFadeState.showFirst
                     : CrossFadeState.showSecond,
                 firstChild: Padding(
@@ -672,7 +698,10 @@ class _ChatInputBarState extends State<ChatInputBar> {
                       ),
                       const SizedBox(width: 4),
                       GestureDetector(
-                        onTap: () => setState(() => _showQuickSymbols = false),
+                        onTap: () => setState(() {
+                          _showQuickSymbols = false;
+                          _forceQuickSymbolsInCompact = false;
+                        }),
                         child: Padding(
                           padding: const EdgeInsets.all(4),
                           child: Icon(
@@ -688,45 +717,49 @@ class _ChatInputBarState extends State<ChatInputBar> {
                 secondChild: const SizedBox.shrink(),
               ),
 
-            // 主悬浮胶囊栏（语音按钮、输入框、发送按钮严格水平居中对齐，桌面端 42px 舒适热区）
+            // 主悬浮胶囊栏（语音按钮、输入框、发送按钮严格水平居中对齐，触控平板 44x44 舒适热区）
             GlassSurface(
               blur: widget.blur,
               color: tokens.surfaceElevated,
               borderRadius: BorderRadius.circular(28),
               padding: EdgeInsets.fromLTRB(
                 10,
-                _isDesktopOrWeb ? 7 : 6,
+                compactChrome ? 5 : (isPointerDesktop ? 7 : 6),
                 10,
-                _isDesktopOrWeb ? 7 : 6,
+                compactChrome ? 5 : (isPointerDesktop ? 7 : 6),
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  // 左侧：语音 / 键盘模式切换按钮（桌面端 42x42 / 移动端 38x38 与右侧发送按钮等高居中）
-                  SizedBox(
-                    width: _isDesktopOrWeb ? 42 : 38,
-                    height: _isDesktopOrWeb ? 42 : 38,
-                    child: IconButton(
-                      key: const Key('toggle_voice_input_mode'),
-                      padding: EdgeInsets.zero,
-                      constraints: BoxConstraints.tightFor(
-                        width: _isDesktopOrWeb ? 42 : 38,
-                        height: _isDesktopOrWeb ? 42 : 38,
+                  // 左侧：语音 / 键盘模式切换按钮（触控平板 44x44 / 桌面 42x42 / 手机 40x40 与右侧发送按钮等高居中）
+                  Semantics(
+                    button: true,
+                    label: _isVoiceMode ? '切换键盘输入' : '切换语音发送',
+                    child: SizedBox(
+                      width: actionExtent,
+                      height: actionExtent,
+                      child: IconButton(
+                        key: const Key('toggle_voice_input_mode'),
+                        padding: EdgeInsets.zero,
+                        constraints: BoxConstraints.tightFor(
+                          width: actionExtent,
+                          height: actionExtent,
+                        ),
+                        icon: Icon(
+                          _isVoiceMode
+                              ? Icons.keyboard_alt_outlined
+                              : Icons.mic_none_rounded,
+                          size: 21,
+                          color: _isVoiceMode
+                              ? widget.accentColor
+                              : tokens.primaryText,
+                        ),
+                        tooltip: _isVoiceMode ? '切换键盘输入' : '切换语音发送',
+                        onPressed: () {
+                          FocusScope.of(context).unfocus();
+                          setState(() => _isVoiceMode = !_isVoiceMode);
+                        },
                       ),
-                      icon: Icon(
-                        _isVoiceMode
-                            ? Icons.keyboard_alt_outlined
-                            : Icons.mic_none_rounded,
-                        size: 21,
-                        color: _isVoiceMode
-                            ? widget.accentColor
-                            : tokens.primaryText,
-                      ),
-                      tooltip: _isVoiceMode ? '切换键盘输入' : '切换语音发送',
-                      onPressed: () {
-                        FocusScope.of(context).unfocus();
-                        setState(() => _isVoiceMode = !_isVoiceMode);
-                      },
                     ),
                   ),
 
@@ -814,9 +847,11 @@ class _ChatInputBarState extends State<ChatInputBar> {
                               height: 1.35,
                             ),
                             decoration: InputDecoration(
-                              hintText: _isDesktopOrWeb
+                              hintText: isPointerDesktop
                                   ? '输入动作或对话（Enter 发送，Shift+Enter 换行）…'
-                                  : '输入动作或对话，或点左侧发语音…',
+                                  : (metrics.isTouchTablet
+                                      ? '输入动作或对话，点右侧发送（外接键盘 ${metrics.isApplePlatform ? '⌘' : 'Ctrl'}+Enter 发送）…'
+                                      : '输入动作或对话，或点左侧发语音…'),
                               hintStyle: TextStyle(
                                 color: tokens.secondaryText
                                     .withOpacityCompat(0.72),
@@ -835,53 +870,67 @@ class _ChatInputBarState extends State<ChatInputBar> {
                   const SizedBox(width: 8),
 
                   // 快捷符号展开按钮（键盘模式下）
-                  if (!_isVoiceMode && !_showQuickSymbols) ...[
+                  if (!_isVoiceMode &&
+                      (!_showQuickSymbols ||
+                          (compactChrome && !_forceQuickSymbolsInCompact))) ...[
                     SizedBox(
-                      width: 34,
-                      height: 38,
+                      width: metrics.isTouchTablet ? 40 : 34,
+                      height: actionExtent,
                       child: IconButton(
                         padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 34,
-                          height: 38,
+                        constraints: BoxConstraints.tightFor(
+                          width: metrics.isTouchTablet ? 40 : 34,
+                          height: actionExtent,
                         ),
+                        tooltip: '展开 RP 快捷符号与灵感',
                         icon: Icon(
                           Icons.auto_fix_high_rounded,
                           size: 19,
                           color: tokens.secondaryText,
                         ),
-                        onPressed: () =>
-                            setState(() => _showQuickSymbols = true),
+                        onPressed: () => setState(() {
+                          _showQuickSymbols = true;
+                          _forceQuickSymbolsInCompact = true;
+                        }),
                       ),
                     ),
                     const SizedBox(width: 4),
                   ],
 
-                  // 发送 / 停止按钮（桌面端 42x42 / 移动端 38x38 与左侧语音按钮水平居中对齐）
+                  // 发送 / 停止按钮（触控平板 44x44 / 桌面端 42x42 / 手机 40x40 与左侧语音按钮水平居中对齐）
                   if (!_isVoiceMode || widget.isGenerating)
-                    Tooltip(
-                      message: widget.isGenerating ? '生成中，点击停止' : '发送消息 (Enter)',
-                      child: GestureDetector(
-                        onTap: widget.isGenerating
-                            ? widget.onStop
-                            : _handleSubmit,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 180),
-                          width: _isDesktopOrWeb ? 42 : 38,
-                          height: _isDesktopOrWeb ? 42 : 38,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: widget.isGenerating
-                                ? Colors.redAccent.withOpacityCompat(0.88)
-                                : widget.accentColor,
-                          ),
-                          alignment: Alignment.center,
-                          child: Icon(
-                            widget.isGenerating
-                                ? Icons.stop_rounded
-                                : Icons.arrow_upward_rounded,
-                            color: Colors.white,
-                            size: 20,
+                    Semantics(
+                      button: true,
+                      label: widget.isGenerating ? '停止生成' : '发送消息',
+                      child: Tooltip(
+                        message: widget.isGenerating
+                            ? '生成中，点击停止'
+                            : (isPointerDesktop
+                                ? '发送消息 (Enter)'
+                                : '发送消息'),
+                        child: GestureDetector(
+                          key: const Key('chat_send_or_stop_btn'),
+                          onTap: widget.isGenerating
+                              ? widget.onStop
+                              : _handleSubmit,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            width: actionExtent,
+                            height: actionExtent,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: widget.isGenerating
+                                  ? Colors.redAccent.withOpacityCompat(0.88)
+                                  : widget.accentColor,
+                            ),
+                            alignment: Alignment.center,
+                            child: Icon(
+                              widget.isGenerating
+                                  ? Icons.stop_rounded
+                                  : Icons.arrow_upward_rounded,
+                              color: Colors.white,
+                              size: 20,
+                            ),
                           ),
                         ),
                       ),

@@ -780,352 +780,396 @@ class _DesktopPortraitTheaterWingState
           ),
 
           // 4. 底部 Galgame 角色名牌 + 实时好感度/地点/心境浮岛 + 立绘快捷操作
+          // 平板矮横屏 / 软键盘弹起时（box.maxHeight < 480）自动切换紧凑名牌，绝不与顶部按钮撞车溢出！
           Positioned(
             left: 14,
             right: 14,
-            bottom: 14,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 5,
-                  children: [
-                    if (character.dynamicBadgeLabel != null)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9.5,
-                          vertical: 3.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: character.accentColor.withOpacityCompat(0.90),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          character.dynamicBadgeLabel!,
-                          style: const TextStyle(
-                            fontSize: 11.6,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    if (widget.dualBackdropActive)
-                      Container(
-                        key: const Key('desktop_dual_aspect_badge'),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9.5,
-                          vertical: 3.5,
-                        ),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [
-                              tokens.accent.withOpacityCompat(0.88),
-                              tokens.secondaryAccent.withOpacityCompat(0.85),
+            bottom: box.maxHeight < 360 ? 10 : 14,
+            child: Builder(
+              builder: (_) {
+                final ultraShortWing = box.maxHeight < 280;
+                final compactWing = box.maxHeight < 480;
+                return ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: math.max(48.0, box.maxHeight - 62.0),
+                  ),
+                  child: SingleChildScrollView(
+                    physics: const ClampingScrollPhysics(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (!ultraShortWing)
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 5,
+                            children: [
+                              if (character.dynamicBadgeLabel != null)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9.5,
+                                    vertical: 3.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: character.accentColor
+                                        .withOpacityCompat(0.90),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    character.dynamicBadgeLabel!,
+                                    style: const TextStyle(
+                                      fontSize: 11.6,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              if (widget.dualBackdropActive)
+                                Container(
+                                  key: const Key('desktop_dual_aspect_badge'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9.5,
+                                    vertical: 3.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [
+                                        tokens.accent.withOpacityCompat(0.88),
+                                        tokens.secondaryAccent
+                                            .withOpacityCompat(0.85),
+                                      ],
+                                    ),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: const Text(
+                                    '✦ 16:9 横版背景联动',
+                                    style: TextStyle(
+                                      fontSize: 11.6,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              if (isGenerating)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9.5,
+                                    vertical: 3.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withOpacityCompat(0.55),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: character.accentColor
+                                          .withOpacityCompat(0.65),
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    '✦ 正在回应中…',
+                                    style: TextStyle(
+                                      fontSize: 11.6,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
                             ],
                           ),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: const Text(
-                          '✦ 16:9 横版背景联动',
+                        if (!ultraShortWing) const SizedBox(height: 6),
+                        Text(
+                          character.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 11.6,
+                            fontSize: compactWing ? 20 : 24,
                             fontWeight: FontWeight.w700,
                             color: Colors.white,
+                            letterSpacing: 0.4,
+                            shadows: const [
+                              Shadow(blurRadius: 12, color: Color(0xCC000000)),
+                            ],
                           ),
                         ),
-                      ),
-                    if (isGenerating)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9.5,
-                          vertical: 3.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withOpacityCompat(0.55),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: character.accentColor.withOpacityCompat(0.65),
-                          ),
-                        ),
-                        child: const Text(
-                          '✦ 正在回应中…',
-                          style: TextStyle(
-                            fontSize: 11.6,
-                            color: Colors.white,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  character.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                    letterSpacing: 0.4,
-                    shadows: [
-                      Shadow(blurRadius: 12, color: Color(0xCC000000)),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  character.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.6,
-                    fontWeight: FontWeight.w500,
-                    color: Color.lerp(character.accentColor, Colors.white, 0.52),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                // 实时状态胶囊（好感度 + 地点 + 心境，桌面端清晰舒展排版）
-                Container(
-                  padding: const EdgeInsets.all(11),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withOpacityCompat(0.50),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: Colors.white.withOpacityCompat(0.18),
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.favorite_rounded,
-                            size: 15,
-                            color: character.accentColor,
-                          ),
-                          const SizedBox(width: 5),
+                        if (!ultraShortWing) ...[
+                          const SizedBox(height: 2),
                           Text(
-                            '羁绊好感 $affinity',
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                            character.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: compactWing ? 12.6 : 13.6,
+                              fontWeight: FontWeight.w500,
+                              color: Color.lerp(
+                                character.accentColor,
+                                Colors.white,
+                                0.52,
+                              ),
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(999),
-                              child: Container(
-                                height: 6.5,
-                                color: Colors.white.withOpacityCompat(0.16),
-                                alignment: Alignment.centerLeft,
-                                child: FractionallySizedBox(
-                                  widthFactor: (affinity / 100.0).clamp(0.0, 1.0),
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(
-                                        colors: [
-                                          character.accentColor,
-                                          tokens.secondaryAccent,
-                                        ],
+                        ],
+                        if (!ultraShortWing) ...[
+                          SizedBox(height: compactWing ? 7 : 10),
+                          // 实时状态胶囊（好感度 + 地点 + 心境，紧凑高度下自动收敛为单行好感条）
+                          Container(
+                            padding: EdgeInsets.all(compactWing ? 8 : 11),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacityCompat(0.50),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: Colors.white.withOpacityCompat(0.18),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.favorite_rounded,
+                                      size: 15,
+                                      color: character.accentColor,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      '羁绊好感 $affinity',
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
                                       ),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: character.accentColor
-                                              .withOpacityCompat(0.70),
-                                          blurRadius: 6,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(999),
+                                        child: Container(
+                                          height: 6.5,
+                                          color: Colors.white
+                                              .withOpacityCompat(0.16),
+                                          alignment: Alignment.centerLeft,
+                                          child: FractionallySizedBox(
+                                            widthFactor:
+                                                (affinity / 100.0).clamp(0.0, 1.0),
+                                            child: Container(
+                                              decoration: BoxDecoration(
+                                                gradient: LinearGradient(
+                                                  colors: [
+                                                    character.accentColor,
+                                                    tokens.secondaryAccent,
+                                                  ],
+                                                ),
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: character.accentColor
+                                                        .withOpacityCompat(0.70),
+                                                    blurRadius: 6,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
                                         ),
-                                      ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (!compactWing) ...[
+                                  const SizedBox(height: 7),
+                                  Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 1.5),
+                                        child: Icon(
+                                          Icons.location_on_outlined,
+                                          size: 14,
+                                          color: Colors.white
+                                              .withOpacityCompat(0.82),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Expanded(
+                                        child: Text(
+                                          mood.isNotEmpty
+                                              ? '$location · $mood'
+                                              : location,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12.6,
+                                            height: 1.38,
+                                            color: Colors.white
+                                                .withOpacityCompat(0.90),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                        if (!compactWing) ...[
+                          const SizedBox(height: 9),
+                          // 快捷立绘与背景切换按钮
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white,
+                                    backgroundColor:
+                                        Colors.black.withOpacityCompat(0.42),
+                                    side: BorderSide(
+                                      color: Colors.white.withOpacityCompat(0.24),
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 9.5,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(11),
+                                    ),
+                                  ),
+                                  onPressed: onImportPortrait,
+                                  icon: Icon(
+                                    Icons.auto_awesome_motion_rounded,
+                                    size: 15.5,
+                                    color: character.accentColor,
+                                  ),
+                                  label: const Text(
+                                    '换动态立绘',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.6,
+                                      fontWeight: FontWeight.w600,
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white,
+                                    backgroundColor:
+                                        Colors.black.withOpacityCompat(0.42),
+                                    side: BorderSide(
+                                      color: Colors.white.withOpacityCompat(0.24),
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 9.5,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(11),
+                                    ),
+                                  ),
+                                  onPressed: onCustomBackground,
+                                  icon: Icon(
+                                    Icons.wallpaper_rounded,
+                                    size: 15.5,
+                                    color: character.accentColor,
+                                  ),
+                                  label: const Text(
+                                    '换剧场背景',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.6,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 7),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 1.5),
-                            child: Icon(
-                              Icons.location_on_outlined,
-                              size: 14,
-                              color: Colors.white.withOpacityCompat(0.82),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Expanded(
-                            child: Text(
-                              mood.isNotEmpty ? '$location · $mood' : location,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.6,
-                                height: 1.38,
-                                color: Colors.white.withOpacityCompat(0.90),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton(
+                              key: const Key('desktop_wing_voice_studio_btn'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.white,
+                                backgroundColor: widget.isVoiceSpeaking
+                                    ? character.accentColor
+                                        .withOpacityCompat(0.28)
+                                    : Colors.black.withOpacityCompat(0.46),
+                                side: BorderSide(
+                                  color: widget.isVoiceSpeaking ||
+                                          widget.autoSpeakEnabled
+                                      ? character.accentColor
+                                          .withOpacityCompat(0.75)
+                                      : Colors.white.withOpacityCompat(0.22),
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 11,
+                                  vertical: 9.5,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
+                              ),
+                              onPressed: widget.onOpenVoiceStudio,
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    widget.isVoiceSpeaking
+                                        ? Icons.graphic_eq_rounded
+                                        : Icons.record_voice_over_rounded,
+                                    size: 15.5,
+                                    color: character.accentColor,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      widget.isVoiceSpeaking
+                                          ? '正在演绎 · ${widget.activeVoiceEmotion.isNotEmpty ? widget.activeVoiceEmotion : widget.voiceLabel}'
+                                          : '配音声线 · ${widget.voiceLabel}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12.6,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7.5,
+                                      vertical: 2.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: widget.autoSpeakEnabled
+                                          ? character.accentColor
+                                              .withOpacityCompat(0.86)
+                                          : Colors.white
+                                              .withOpacityCompat(0.16),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      widget.autoSpeakEnabled ? '自动朗读' : '声线设置',
+                                      style: const TextStyle(
+                                        fontSize: 11.4,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
                         ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 9),
-                // 快捷立绘与背景切换按钮
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          backgroundColor: Colors.black.withOpacityCompat(0.42),
-                          side: BorderSide(
-                            color: Colors.white.withOpacityCompat(0.24),
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 9.5,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(11),
-                          ),
-                        ),
-                        onPressed: onImportPortrait,
-                        icon: Icon(
-                          Icons.auto_awesome_motion_rounded,
-                          size: 15.5,
-                          color: character.accentColor,
-                        ),
-                        label: const Text(
-                          '换动态立绘',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.6,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          backgroundColor: Colors.black.withOpacityCompat(0.42),
-                          side: BorderSide(
-                            color: Colors.white.withOpacityCompat(0.24),
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 9.5,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(11),
-                          ),
-                        ),
-                        onPressed: onCustomBackground,
-                        icon: Icon(
-                          Icons.wallpaper_rounded,
-                          size: 15.5,
-                          color: character.accentColor,
-                        ),
-                        label: const Text(
-                          '换剧场背景',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.6,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton(
-                    key: const Key('desktop_wing_voice_studio_btn'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      backgroundColor: widget.isVoiceSpeaking
-                          ? character.accentColor.withOpacityCompat(0.28)
-                          : Colors.black.withOpacityCompat(0.46),
-                      side: BorderSide(
-                        color: widget.isVoiceSpeaking || widget.autoSpeakEnabled
-                            ? character.accentColor.withOpacityCompat(0.75)
-                            : Colors.white.withOpacityCompat(0.22),
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 9.5,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(11),
-                      ),
-                    ),
-                    onPressed: widget.onOpenVoiceStudio,
-                    child: Row(
-                      children: [
-                        Icon(
-                          widget.isVoiceSpeaking
-                              ? Icons.graphic_eq_rounded
-                              : Icons.record_voice_over_rounded,
-                          size: 15.5,
-                          color: character.accentColor,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            widget.isVoiceSpeaking
-                                ? '正在演绎 · ${widget.activeVoiceEmotion.isNotEmpty ? widget.activeVoiceEmotion : widget.voiceLabel}'
-                                : '配音声线 · ${widget.voiceLabel}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12.6,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7.5,
-                            vertical: 2.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: widget.autoSpeakEnabled
-                                ? character.accentColor.withOpacityCompat(0.86)
-                                : Colors.white.withOpacityCompat(0.16),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            widget.autoSpeakEnabled ? '自动朗读' : '声线设置',
-                            style: const TextStyle(
-                              fontSize: 11.4,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
                       ],
                     ),
                   ),
-                ),
-              ],
+                );
+              },
             ),
           ),
         ],

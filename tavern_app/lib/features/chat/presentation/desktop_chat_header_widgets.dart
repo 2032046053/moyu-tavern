@@ -33,6 +33,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     this.onOpenStoryState,
     this.onOpenWorldlineTree,
     this.onOpenGroupTheater,
+    this.compactChrome = false,
   });
 
   final CharacterCardModel character;
@@ -65,18 +66,27 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final VoidCallback? onOpenStoryState;
   final VoidCallback? onOpenWorldlineTree;
   final VoidCallback? onOpenGroupTheater;
+  final bool compactChrome;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final metrics = TavernAdaptiveMetrics.of(context);
+    final isTouchPrimary = metrics.isTouchPrimary;
+    final isTouchTablet = metrics.isTouchTablet;
+    final btnExtent = metrics.headerButtonExtent;
+    final pillHeight = isTouchTablet ? 36.0 : 32.0;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: compactChrome ? 6 : 10,
+      ),
       child: LayoutBuilder(
         builder: (context, headerBox) {
           final barW = headerBox.maxWidth;
-          final compactPills = barW < 640;
-          final ultraCompact = barW < 520;
+          final compactPills = barW < (isTouchTablet ? 700 : 640);
+          final ultraCompact = barW < (isTouchTablet ? 560 : 520);
           final modelMaxW =
               ultraCompact ? 96.0 : (compactPills ? 128.0 : 176.0);
 
@@ -87,50 +97,56 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                 IconButton(
                   tooltip: '返回酒馆大厅',
                   visualDensity: VisualDensity.compact,
-                  constraints:
-                      const BoxConstraints.tightFor(width: 30, height: 30),
+                  constraints: BoxConstraints.tightFor(
+                    width: btnExtent,
+                    height: btnExtent,
+                  ),
                   padding: EdgeInsets.zero,
                   onPressed: onBackHome,
                   icon: Icon(
                     Icons.arrow_back_ios_new_rounded,
-                    size: 16,
+                    size: isTouchTablet ? 18 : 16,
                     color: tokens.primaryText,
                   ),
                 ),
                 const SizedBox(width: 4),
               ],
-              Tooltip(
-                message: showPortraitWing ? '收起左侧立绘舞台' : '展开左侧立绘舞台',
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    onTap: onTogglePortraitWing,
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 160),
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: showPortraitWing
-                            ? character.accentColor.withOpacityCompat(
-                                tokens.isDark ? 0.18 : 0.12,
-                              )
-                            : tokens.surfaceGlass.withOpacityCompat(0.55),
-                        borderRadius: BorderRadius.circular(9),
-                        border: Border.all(
+              Semantics(
+                button: true,
+                label: showPortraitWing ? '收起左侧立绘舞台' : '展开左侧立绘舞台',
+                child: Tooltip(
+                  message: showPortraitWing ? '收起左侧立绘舞台' : '展开左侧立绘舞台',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: onTogglePortraitWing,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        width: btnExtent,
+                        height: btnExtent,
+                        decoration: BoxDecoration(
                           color: showPortraitWing
-                              ? character.accentColor.withOpacityCompat(0.42)
-                              : tokens.glassBorder,
+                              ? character.accentColor.withOpacityCompat(
+                                  tokens.isDark ? 0.18 : 0.12,
+                                )
+                              : tokens.surfaceGlass.withOpacityCompat(0.55),
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: showPortraitWing
+                                ? character.accentColor.withOpacityCompat(0.42)
+                                : tokens.glassBorder,
+                          ),
                         ),
-                      ),
-                      alignment: Alignment.center,
-                      child: CustomPaint(
-                        size: const Size(15, 15),
-                        painter: _HeaderVectorIconPainter(
-                          kind: _HeaderGlyphKind.sidebar,
-                          color: showPortraitWing
-                              ? character.accentColor
-                              : tokens.primaryText,
-                          filled: showPortraitWing,
+                        alignment: Alignment.center,
+                        child: CustomPaint(
+                          size: Size(isTouchTablet ? 17 : 15, isTouchTablet ? 17 : 15),
+                          painter: _HeaderVectorIconPainter(
+                            kind: _HeaderGlyphKind.sidebar,
+                            color: showPortraitWing
+                                ? character.accentColor
+                                : tokens.primaryText,
+                            filled: showPortraitWing,
+                          ),
                         ),
                       ),
                     ),
@@ -151,8 +167,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                       },
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 160),
-                        width: 30,
-                        height: 30,
+                        width: btnExtent,
+                        height: btnExtent,
                         decoration: BoxDecoration(
                           color: isPinned
                               ? const Color(0xFFF59E0B).withValues(alpha: 0.22)
@@ -170,7 +186,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                           isPinned
                               ? Icons.star_rounded
                               : Icons.star_border_rounded,
-                          size: 16,
+                          size: isTouchTablet ? 18 : 16,
                           color: isPinned
                               ? const Color(0xFFF59E0B)
                               : tokens.secondaryText,
@@ -193,8 +209,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                       onTap: onToggleRecentCompanionsStrip,
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 160),
-                        width: 30,
-                        height: 30,
+                        width: btnExtent,
+                        height: btnExtent,
                         decoration: BoxDecoration(
                           color: showRecentCompanionsStrip
                               ? character.accentColor.withOpacityCompat(
@@ -213,7 +229,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                           showRecentCompanionsStrip
                               ? Icons.groups_rounded
                               : Icons.groups_outlined,
-                          size: 16.5,
+                          size: isTouchTablet ? 18 : 16.5,
                           color: showRecentCompanionsStrip
                               ? character.accentColor
                               : tokens.secondaryText,
@@ -241,34 +257,36 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                         height: 1.22,
                       ),
                     ),
-                    const SizedBox(height: 1.5),
-                    Text(
-                      session.isGenerating
-                          ? '正在为你编织下一段剧情…'
-                          : (compactPills
-                              ? character.title
-                              : '${character.title} · Enter 发送 / Shift+Enter 换行'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.6,
-                        height: 1.28,
-                        color: session.isGenerating
-                            ? character.accentColor
-                            : tokens.secondaryText,
+                    if (!compactChrome) ...[
+                      const SizedBox(height: 1.5),
+                      Text(
+                        session.isGenerating
+                            ? '正在为你编织下一段剧情…'
+                            : ((compactPills || isTouchPrimary)
+                                ? character.title
+                                : '${character.title} · Enter 发送 / Shift+Enter 换行'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.6,
+                          height: 1.28,
+                          color: session.isGenerating
+                              ? character.accentColor
+                              : tokens.secondaryText,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
               const SizedBox(width: 6),
-              // 模型切换胶囊（与右侧 4 枚微光胶囊严格 30px 等高齐平，平板横屏下自动限宽）
+              // 模型切换胶囊（与右侧 4 枚微光胶囊严格等高齐平，平板横屏自动限宽与放大触控高度）
               MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
                   onTap: onSwitchModel,
                   child: Container(
-                    height: 32,
+                    height: pillHeight,
                     constraints: BoxConstraints(maxWidth: modelMaxW),
                     padding: EdgeInsets.symmetric(
                       horizontal: ultraCompact ? 8 : 11,
@@ -585,8 +603,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                   ];
                 },
                 child: Container(
-                  width: 30,
-                  height: 30,
+                  width: btnExtent,
+                  height: btnExtent,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: tokens.surfaceElevated.withOpacityCompat(0.65),
@@ -597,7 +615,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                   ),
                   child: Icon(
                     Icons.auto_awesome_mosaic_rounded,
-                    size: 16,
+                    size: isTouchTablet ? 18 : 16,
                     color: character.accentColor,
                   ),
                 ),
@@ -608,15 +626,17 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                     ? '当前：沉浸小说模式（点击切气泡）'
                     : '当前：现代气泡模式（点击切沉浸小说）',
                 visualDensity: VisualDensity.compact,
-                constraints:
-                    const BoxConstraints.tightFor(width: 30, height: 30),
+                constraints: BoxConstraints.tightFor(
+                  width: btnExtent,
+                  height: btnExtent,
+                ),
                 padding: EdgeInsets.zero,
                 onPressed: onToggleReadingMode,
                 icon: Icon(
                   prefs.readingMode == ReadingMode.immersive
                       ? Icons.auto_stories_rounded
                       : Icons.chat_bubble_outline_rounded,
-                  size: 18,
+                  size: isTouchTablet ? 19.5 : 18,
                   color: tokens.primaryText,
                 ),
               ),
@@ -625,13 +645,15 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                 key: const Key('desktop_chat_inspector_btn'),
                 tooltip: showInspector ? '收起右侧控制台' : '展开右侧会话与世界书控制台',
                 visualDensity: VisualDensity.compact,
-                constraints:
-                    const BoxConstraints.tightFor(width: 30, height: 30),
+                constraints: BoxConstraints.tightFor(
+                  width: btnExtent,
+                  height: btnExtent,
+                ),
                 padding: EdgeInsets.zero,
                 onPressed: onToggleInspector,
                 icon: Icon(
                   Icons.tune_rounded,
-                  size: 18.5,
+                  size: isTouchTablet ? 20 : 18.5,
                   color:
                       showInspector ? character.accentColor : tokens.primaryText,
                 ),
@@ -677,6 +699,8 @@ class _HeaderActionPillState extends State<_HeaderActionPill> {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final isTouchTablet = TavernAdaptiveMetrics.of(context).isTouchTablet;
+    final pillH = isTouchTablet ? 36.0 : 32.0;
     final highlight = widget.active || _hovered;
     final iconColor = highlight ? widget.accentColor : tokens.primaryText;
 
@@ -690,8 +714,8 @@ class _HeaderActionPillState extends State<_HeaderActionPill> {
           onTap: widget.onTap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
-            height: 32,
-            width: widget.compactIconOnly ? 32 : null,
+            height: pillH,
+            constraints: BoxConstraints(minWidth: pillH),
             padding: EdgeInsets.symmetric(
               horizontal: widget.compactIconOnly ? 0 : 10.5,
             ),

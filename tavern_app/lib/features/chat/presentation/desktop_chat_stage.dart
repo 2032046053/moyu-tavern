@@ -499,9 +499,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       );
     }
     final latestStatus = _findLatestStatus(messages);
-    final size = MediaQuery.sizeOf(context);
+    final metrics = TavernAdaptiveMetrics.of(context);
+    final size = metrics.viewportSize;
     final screenW = size.width;
     final isCompactDesktop = isCompactDesktopLayout(context);
+    final compactChrome = metrics.shouldCollapseSecondaryChrome;
     // 960~1179px（及 Windows 窄窗 760~1179px）下右侧控制面板走悬浮侧滑抽屉，避免左中右三栏硬挤把中枢压扁
     final useDrawerInspector = isCompactDesktop;
     if (_autoInspectorVisible == null) {
@@ -515,7 +517,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
         ? false
         : (_manualInspectorOpen ?? _autoInspectorVisible!);
 
-    final stagePad = isCompactDesktop ? 10.0 : 14.0;
+    final stagePad = compactChrome ? 6.0 : (isCompactDesktop ? 10.0 : 14.0);
     const double minCentralWidth = 560.0;
     final double inspectorWidth = showInspector ? 330.0 : 0.0;
     final double availableForWingAndCenter =
@@ -905,6 +907,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         character: activeChar,
                                         session: session,
                                         prefs: prefs,
+                                        compactChrome: compactChrome,
                                         showPortraitWing:
                                             effectiveShowPortraitWing,
                                         showInspector: showInspector,
@@ -1054,7 +1057,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         },
                                       ),
 
-                              // 桌面端「最近活跃旅伴」速切胶囊条（默认平时隐藏，点击顶栏旅伴速切键后常驻展开）
+                              // 桌面端「最近活跃旅伴」速切胶囊条（默认平时隐藏；矮横屏或软键盘弹起时自动临时收起，键盘收起后无缝恢复）
                               if (allCharacters.length > 1)
                                 AnimatedSize(
                                   duration: desktopResizingNotifier.value
@@ -1062,7 +1065,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                       : const Duration(milliseconds: 180),
                                   curve: Curves.easeOutCubic,
                                   alignment: Alignment.topCenter,
-                                  child: _showRecentCompanionsStrip
+                                  child: (_showRecentCompanionsStrip &&
+                                          !compactChrome)
                                       ? _DesktopRecentCompanionsStrip(
                                           activeCharacterId: activeChar.id,
                                           allCharacters: allCharacters,
@@ -1089,13 +1093,14 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                       : const SizedBox.shrink(),
                                 ),
 
-                              // 多角色群聊席位与导演轮流发言控制条（开启群聊时自动浮现，支持 @点名与一键让 TA 接话）
+                              // 多角色群聊席位与导演轮流发言控制条（开启群聊时自动浮现，矮屏/弹软键盘时自动紧凑显示）
                               if (session.groupConfig.isGroupActive)
                                 GroupTheaterSeatStrip(
                                   config: session.groupConfig,
                                   selectedMentionIds: _selectedGroupMentionIds,
                                   accentColor: activeChar.accentColor,
                                   isGenerating: session.isGenerating,
+                                  compact: compactChrome,
                                   onToggleMention: (charId) {
                                     setState(() {
                                       if (!_selectedGroupMentionIds

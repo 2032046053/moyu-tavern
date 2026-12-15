@@ -10,6 +10,9 @@ import '../theme/tavern_theme.dart';
 import '../../shared/widgets/desktop_studio_fx.dart';
 import '../../shared/widgets/tavern_portrait_image.dart';
 import '../../shared/widgets/theme_ambient_effects.dart';
+import 'tavern_adaptive_metrics.dart';
+
+export 'tavern_adaptive_metrics.dart';
 
 /// 墨屿酒馆三档自适应布局断点（手机 / 平板竖屏与分屏 / 平板横屏与桌面剧场）
 /// - 宽度 < 600（phone）：手机端全宽单列布局与贴底弹窗
@@ -223,23 +226,23 @@ Future<T?> showTavernAdaptiveModal<T>({
     context: context,
     barrierColor: Colors.black.withOpacityCompat(0.46),
     builder: (dialogCtx) {
-      final sz = MediaQuery.sizeOf(dialogCtx);
+      final metrics = TavernAdaptiveMetrics.of(dialogCtx);
+      final sz = metrics.viewportSize;
       final isTablet = sz.width < kDesktopTavernBreakpoint;
-      final resolvedMaxW = isTablet
-          ? math.min(desktopMaxWidth, sz.width - 48)
-          : desktopMaxWidth;
+      final insetPadding = metrics.modalInsetPadding();
+      final modalBox = metrics.modalConstraints(
+        preferredMaxWidth: desktopMaxWidth,
+        preferredMaxHeight:
+            math.max(220.0, metrics.availableHeight * desktopMaxHeightFactor),
+        horizontalMargin: isTablet ? 44.0 : insetPadding.horizontal,
+        verticalMargin: insetPadding.vertical,
+      );
       return Dialog(
         backgroundColor: Colors.transparent,
         elevation: 0,
-        insetPadding: EdgeInsets.symmetric(
-          horizontal: isTablet ? 22 : 28,
-          vertical: isTablet ? 20 : 24,
-        ),
+        insetPadding: insetPadding,
         child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: resolvedMaxW,
-            maxHeight: sz.height * desktopMaxHeightFactor,
-          ),
+          constraints: modalBox,
           child: builder(dialogCtx),
         ),
       );
