@@ -83,6 +83,7 @@ def run_lightweight_migrations() -> None:
                 "default_persona_id": "VARCHAR(48) NOT NULL DEFAULT ''",
                 "custom_tts_config_json": "TEXT NOT NULL DEFAULT '{}'",
                 "saved_llm_models_json": "TEXT NOT NULL DEFAULT '[]'",
+                "companion_llm_json": "TEXT NOT NULL DEFAULT '{}'",
                 "active_saved_llm_id": "VARCHAR(48) NOT NULL DEFAULT ''",
                 "desktop_prefs_json": "TEXT NOT NULL DEFAULT '{}'",
                 "token_version": "INTEGER NOT NULL DEFAULT 0",
@@ -203,6 +204,29 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE chat_sessions ADD COLUMN preset_id VARCHAR(48) NOT NULL DEFAULT ''")
                 )
+
+        if "companion_messages" in tables and not any(
+            idx["name"] == "uq_companion_friend_seq"
+            for idx in inspector.get_indexes("companion_messages")
+        ):
+            # 仅修复已有重复序号的好友。按消息落库时间重排，保留全部消息及原始 ID。
+            conn.execute(text("""
+                WITH affected AS (
+                    SELECT friend_id FROM companion_messages
+                    GROUP BY friend_id, seq HAVING COUNT(*) > 1
+                ), numbered AS (
+                    SELECT id, ROW_NUMBER() OVER (
+                        PARTITION BY friend_id ORDER BY created_at, seq, id
+                    ) AS new_seq
+                    FROM companion_messages WHERE friend_id IN (SELECT friend_id FROM affected)
+                )
+                UPDATE companion_messages SET seq = numbered.new_seq
+                FROM numbered WHERE companion_messages.id = numbered.id
+            """))
+            conn.execute(text("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_companion_friend_seq
+                ON companion_messages (friend_id, seq)
+            """))
 
         # 幂等补齐高频查询组合索引（防止随数据量增长退化为全表扫描）
         composite_indexes = [

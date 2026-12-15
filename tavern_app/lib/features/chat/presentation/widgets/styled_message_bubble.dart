@@ -93,6 +93,7 @@ class TavernStyledBubbleContainer extends StatelessWidget {
     required bool isUser,
     required Color accentColor,
     required TavernThemeTokens tokens,
+    bool companionMode = false,
   }) {
     final baseColor = resolveBaseColor(
       style: style,
@@ -103,6 +104,37 @@ class TavernStyledBubbleContainer extends StatelessWidget {
     final lum = baseColor.computeLuminance();
     final isLight = lum > 0.56;
     final isTransparentFloat = style.opacity <= 0.24;
+
+    if (companionMode) {
+      // 伴侣立绘直接位于气泡下方，半透时增加与字色相反的柔边。
+      final end = resolveGradientEndColor(
+        style: style,
+        isUser: isUser,
+        accentColor: accentColor,
+        tokens: tokens,
+      );
+      final middle = Color.lerp(baseColor, end ?? baseColor, 0.5)!;
+      final light = middle.computeLuminance() > 0.20;
+      final text = style.textColorValue != null
+          ? Color(style.textColorValue!)
+          : (light && !isTransparentFloat
+              ? const Color(0xFF141722)
+              : Colors.white);
+      final darkText = text.computeLuminance() < 0.20;
+      return ResolvedBubbleTextLook(
+        textColorOverride: text,
+        textShadows: style.opacity >= 0.8 && darkText == light
+            ? null
+            : darkText
+                ? const [
+                    Shadow(color: Colors.white, blurRadius: 3),
+                    Shadow(color: Colors.white70, blurRadius: 7),
+                  ]
+                : _floatTextShadows,
+        isLightBubble: light,
+        isTransparentFloat: isTransparentFloat,
+      );
+    }
 
     if (style.textColorValue != null) {
       return ResolvedBubbleTextLook(

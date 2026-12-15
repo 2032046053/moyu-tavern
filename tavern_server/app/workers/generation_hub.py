@@ -252,6 +252,7 @@ class GenerationHub:
                         "content": task_state.display_text,
                         "statusData": task_state.status_data,
                         "billing": task_state.billing,
+                        "aborted": task_state.aborted,
                     },
                 )
                 return
@@ -320,7 +321,6 @@ class GenerationHub:
                     custom_llm_model=user.custom_llm_model or "",
                 )
                 if model_snapshot is not None and model_snapshot.has_api_key:
-                    check_user_daily_spend_limit(init_db, user)
                     held = reserve(
                         init_db, user_id, task_state.task_id, model_snapshot, prompt_messages,
                         int((sampling or {}).get("max_tokens") or 2048),
@@ -547,7 +547,7 @@ class GenerationHub:
             await self._broadcast(
                 task_state,
                 "done",
-                {"content": task_state.display_text, "statusData": None},
+                {"content": task_state.display_text, "statusData": None, "aborted": True},
             )
         except Exception as exc:
             err_msg = f"生成异常：{exc}"
@@ -631,7 +631,7 @@ class GenerationHub:
         usage_out: Dict[str, Any],
         commit: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        """独立摘要调用默认提交，生成任务由外层回复事务统一提交。"""
+        """生成与摘要任务使用外层事务统一提交，独立调用默认立即提交。"""
         if isinstance(official_model, OfficialModel):
             official_model = OfficialModelSnapshot.from_model(official_model)
         if usage_out.get("is_demo") or not official_model.has_api_key:
@@ -682,6 +682,9 @@ class GenerationHub:
         db.refresh(user)
         available = max(0.0, round(float(user.wallet_balance or 0.0), 6))
         charged = min(available, cost)
+        # 钱包行已锁定，按实际用量复核，避免多个请求同时通过预检后超额。
+        if charged > 0:
+            check_user_daily_spend_limit(db, user, charge=charged)
         user.wallet_balance = round(available - charged, 6)
         tx = WalletTransaction(
             id=tx_id,

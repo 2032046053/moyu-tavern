@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
@@ -24,9 +24,7 @@ from ..engine.macro_and_status import (
 from ..engine.model_context import estimate_messages_tokens
 from ..engine.preset_engine import normalize_prompts
 from ..engine.story_studio import (
-    STORY_STATE_PROTOCOL_PROMPT,
     apply_story_state_patch,
-    build_group_director_prompt,
     build_worldline_tree,
     compile_prompt_ast,
     diff_worldline_messages,
@@ -42,6 +40,7 @@ from ..models.entities import (
     ArchivedMemoryBlock,
     Character,
     ChatMessageEntity,
+    ChatRequestReceipt,
     ChatSession,
     User,
 )
@@ -49,11 +48,10 @@ from ..services.wallet_holds import recover_expired
 from ..workers.generation_hub import generation_hub
 from .chat_routes import (
     _archive,
-    _bounded_messages,
+    _build_turn_prompt,
+    _resolve_group_members,
     _claim_request,
     _collect_candidate_lore_entries,
-    _latest_affinity,
-    _macro_times,
     _player_identity,
     _prompt_input_limit,
     _replay_request,
@@ -76,6 +74,15 @@ def _get_owned_session(db: Session, user: User, chat_id: str) -> tuple[ChatSessi
     if not character:
         raise HTTPException(status_code=404, detail="角色不存在")
     return session, character
+
+
+def _lock_worldline_session(db: Session, user: User, chat_id: str) -> ChatSession:
+    # 先锁定会话再读取快照，防止两个设备同时切线时覆盖彼此的记忆。
+    db.execute(update(ChatSession).where(
+        ChatSession.id == chat_id, ChatSession.user_id == user.id,
+    ).values(memory_version=ChatSession.memory_version))
+    session, _ = _get_owned_session(db, user, chat_id)
+    return session
 
 
 def _load_session_messages(db: Session, chat_id: str) -> List[ChatMessageEntity]:
@@ -113,37 +120,22 @@ def _snapshot_rows(rows: List[ChatMessageEntity]) -> List[Dict[str, Any]]:
     return items
 
 
+def _snapshot_memory(session: ChatSession) -> Dict[str, Any]:
+    return {
+        "storyStateJson": session.story_state_json,
+        "memoryNote": session.memory_note,
+        "mergedSummary": session.merged_summary,
+        "mergedDigest": session.merged_digest,
+        "mergedCount": session.merged_count,
+    }
+
+
 def _ensure_worldline_store(session: ChatSession, rows: List[ChatMessageEntity]) -> Dict[str, Any]:
-    store = normalize_worldlines_store(getattr(session, "worldlines_json", "{}"))
-    active_id = store["activeWorldlineId"]
-    wls = store["worldlines"]
-    # 同步最新主线快照，确保比较或切换时零数据陈旧
-    snap = _snapshot_rows(rows)
-    found_active = False
-    for wl in wls:
-        if wl.get("id") == active_id:
-            wl["snapshotMessages"] = snap
-            wl["messageCount"] = len(snap)
-            found_active = True
-            break
-    if not found_active:
-        wls.insert(
-            0,
-            {
-                "id": "main",
-                "name": "当前主线",
-                "tag": "主线",
-                "summary": "初始剧情时间线",
-                "parentWorldlineId": None,
-                "forkFromMessageId": None,
-                "forkFromSeq": 0,
-                "colorHex": "#FB7299",
-                "createdAt": datetime.now(timezone.utc).isoformat(),
-                "messageCount": len(snap),
-                "snapshotMessages": snap,
-            },
-        )
-        store["activeWorldlineId"] = "main"
+    store = normalize_worldlines_store(session.worldlines_json)
+    active = next(w for w in store["worldlines"] if w["id"] == store["activeWorldlineId"])
+    active["snapshotMessages"] = _snapshot_rows(rows)
+    active["messageCount"] = len(rows)
+    active["snapshotMemory"] = _snapshot_memory(session)
     return store
 
 
@@ -171,7 +163,7 @@ def _build_compiler_blocks(
     player_name, player_description, _persona_depth = _player_identity(
         db, current_user, session
     )
-    opts, archived_count, summary = _archive(db, session, history_pairs, False)
+    opts, archived_count, summary = _archive(db, session, history_pairs, False, config=compiler_config)
     active_hist = history_pairs[archived_count:]
 
     recent_text = "\n".join(m.get("content", "") for m in active_hist[-8:])
@@ -374,55 +366,6 @@ def _build_compiler_blocks(
         blocks.insert(insert_pos, note_block)
 
     return blocks
-
-
-def apply_session_studio_prompt_overlays(
-    *,
-    prompt_messages: List[Dict[str, str]],
-    session: ChatSession,
-    character: Character,
-    director_extra_prompt: str = "",
-) -> List[Dict[str, str]]:
-    """将本会话已生效的「结构化剧情状态」「导演补充指令」「上下文排除规则」与「群聊导演指令」
-    真实应用到即将发送给上游大模型的 prompt_messages 中，确保工坊设置真正影响生成质量！
-    """
-    messages = [dict(m) for m in prompt_messages]
-    cfg = normalize_compiler_config(getattr(session, "context_compiler_config_json", "{}"))
-    excluded = set(cfg.get("excludedBlockIds") or [])
-
-    # 1. 结构化剧情状态与自动更新协议
-    if "story_state" not in excluded:
-        st = normalize_story_state(
-            getattr(session, "story_state_json", "{}"),
-            initial_location=character.initial_location,
-            initial_affinity=character.initial_affinity,
-        )
-        state_block = format_story_state_for_prompt(st)
-        if state_block:
-            extra_parts = [state_block]
-            if st.get("autoExtract", True):
-                extra_parts.append(STORY_STATE_PROTOCOL_PROMPT)
-            combined = "\n\n".join(extra_parts)
-            if messages and messages[0].get("role") == "system":
-                messages[0]["content"] = messages[0]["content"] + "\n\n" + combined
-            else:
-                messages.insert(0, {"role": "system", "content": combined})
-
-    # 2. 导演补充指令（Author's Note）按深度插入
-    author_note = str(cfg.get("authorNote") or "").strip()
-    if author_note and "author_note" not in excluded:
-        depth = max(0, min(12, int(cfg.get("authorNoteDepth", 2) or 0)))
-        insert_at = max(1, len(messages) - depth) if messages else 0
-        messages.insert(
-            insert_at,
-            {"role": "system", "content": f"【本轮导演补充指令】\n{author_note}"},
-        )
-
-    # 3. 群聊导演约束（发言角色锁定）
-    if director_extra_prompt.strip():
-        messages.append({"role": "system", "content": director_extra_prompt.strip()})
-
-    return messages
 
 
 # ==============================================================================
@@ -637,13 +580,24 @@ class MergeWorldlineNodeRequest(BaseModel):
 def _replace_session_messages_from_snapshot(
     db: Session,
     session: ChatSession,
-    snapshot_items: List[Dict[str, Any]],
+    node: Dict[str, Any],
 ) -> List[ChatMessageEntity]:
+    snapshot_items = node.get("snapshotMessages") or []
+    # 旧版本只保存了消息。缺少快照时从角色初始状态开始，避免带入离开前的剧情。
+    memory = node.get("snapshotMemory") or {}
+    session.story_state_json = memory.get("storyStateJson") or "{}"
+    session.memory_note = memory.get("memoryNote") or ""
+    session.merged_summary = memory.get("mergedSummary") or ""
+    session.merged_digest = memory.get("mergedDigest") or ""
+    session.merged_count = int(memory.get("mergedCount") or 0)
+    # 版本在整个会话内单调递增，防止旧页签或后台摘要覆盖新世界线。
+    session.memory_version += 1
+    generation_hub.forget_payload(session.id)
+    db.execute(update(ChatRequestReceipt).where(
+        ChatRequestReceipt.chat_id == session.id
+    ).values(response_json=""))
     db.execute(delete(ChatMessageEntity).where(ChatMessageEntity.chat_id == session.id))
     db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == session.id))
-    session.merged_summary = ""
-    session.merged_digest = ""
-    session.merged_count = 0
 
     rebuilt: List[ChatMessageEntity] = []
     for idx, item in enumerate(snapshot_items, start=1):
@@ -698,7 +652,7 @@ def fork_chat_worldline(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    session, _character = _get_owned_session(db, current_user, chat_id)
+    session = _lock_worldline_session(db, current_user, chat_id)
     rows = _load_session_messages(db, chat_id)
     store = _ensure_worldline_store(session, rows)
     parent_id = store["activeWorldlineId"]
@@ -729,13 +683,15 @@ def fork_chat_worldline(
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "messageCount": len(fork_snap),
         "snapshotMessages": fork_snap,
+        # 从历史楼层分叉时没有该时刻的完整记忆，不能带入后续剧情。
+        "snapshotMemory": _snapshot_memory(session) if fork_seq == len(rows) else {},
     }
     store["worldlines"].append(new_node)
 
     rebuilt_msgs: Optional[List[ChatMessageEntity]] = None
     if req.switchImmediately:
         store["activeWorldlineId"] = new_id
-        rebuilt_msgs = _replace_session_messages_from_snapshot(db, session, fork_snap)
+        rebuilt_msgs = _replace_session_messages_from_snapshot(db, session, new_node)
 
     session.worldlines_json = json.dumps(store, ensure_ascii=False)
     session.updated_at = datetime.now(timezone.utc)
@@ -762,7 +718,7 @@ def switch_chat_worldline(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    session, _character = _get_owned_session(db, current_user, chat_id)
+    session = _lock_worldline_session(db, current_user, chat_id)
     rows = _load_session_messages(db, chat_id)
     store = _ensure_worldline_store(session, rows)
     target = next((w for w in store["worldlines"] if w.get("id") == worldline_id), None)
@@ -778,9 +734,7 @@ def switch_chat_worldline(
             "messages": [_serialize_message(m) for m in rows],
         }
 
-    rebuilt = _replace_session_messages_from_snapshot(
-        db, session, list(target.get("snapshotMessages") or [])
-    )
+    rebuilt = _replace_session_messages_from_snapshot(db, session, target)
     store["activeWorldlineId"] = worldline_id
     session.worldlines_json = json.dumps(store, ensure_ascii=False)
     session.updated_at = datetime.now(timezone.utc)
@@ -844,7 +798,7 @@ def merge_worldline_node_into_active(
     db: Session = Depends(get_db),
 ):
     """将另一条世界线指定楼层的内容无损带回当前活跃世界线（作为新候选分支或追加楼层）。"""
-    session, _character = _get_owned_session(db, current_user, chat_id)
+    session = _lock_worldline_session(db, current_user, chat_id)
     rows = _load_session_messages(db, chat_id)
     store = _ensure_worldline_store(session, rows)
     source = next(
@@ -889,6 +843,7 @@ def merge_worldline_node_into_active(
     session.merged_summary = ""
     session.merged_digest = ""
     session.merged_count = 0
+    session.memory_version += 1
     db.flush()
 
     refreshed = _load_session_messages(db, chat_id)
@@ -913,7 +868,7 @@ def delete_chat_worldline(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    session, _character = _get_owned_session(db, current_user, chat_id)
+    session = _lock_worldline_session(db, current_user, chat_id)
     rows = _load_session_messages(db, chat_id)
     store = _ensure_worldline_store(session, rows)
     if worldline_id == "main" or worldline_id == store["activeWorldlineId"]:
@@ -953,55 +908,6 @@ class GroupTurnRequest(BaseModel):
     mentionedCharacterIds: List[str] = Field(default_factory=list)
     directorInstruction: str = ""
     voiceDurationSec: Optional[int] = None
-
-
-def _resolve_group_members(
-    db: Session,
-    current_user: User,
-    primary_char: Character,
-    member_ids: List[str],
-    muted_ids: List[str],
-) -> tuple[List[Character], List[Dict[str, Any]]]:
-    allowed_chars = db.scalars(
-        select(Character).where(
-            Character.id.in_(member_ids),
-            or_(Character.is_official.is_(True), Character.owner_id == current_user.id),
-        )
-    ).all()
-    by_id = {c.id: c for c in allowed_chars}
-    by_id[primary_char.id] = primary_char
-
-    ordered_chars: List[Character] = []
-    seen = set()
-    for cid in [primary_char.id, *member_ids]:
-        if cid in by_id and cid not in seen:
-            seen.add(cid)
-            ordered_chars.append(by_id[cid])
-            if len(ordered_chars) >= 6:
-                break
-
-    muted_set = set(muted_ids)
-    serialized: List[Dict[str, Any]] = []
-    for c in ordered_chars:
-        try:
-            tags = json.loads(c.tags_json or "[]")
-            if not isinstance(tags, list):
-                tags = []
-        except Exception:
-            tags = []
-        serialized.append(
-            {
-                "id": c.id,
-                "name": c.name,
-                "title": c.title,
-                "portraitUrl": c.portrait_url or "",
-                "accentHex": c.accent_hex or "#FB7299",
-                "tags": tags,
-                "isPrimary": c.id == primary_char.id,
-                "isMuted": c.id in muted_set,
-            }
-        )
-    return ordered_chars, serialized
 
 
 @router.get("/chats/{chat_id}/group")
@@ -1127,6 +1033,10 @@ async def trigger_group_chat_turn(
         mentioned_character_ids=req.mentionedCharacterIds or None,
         recent_speaker_ids=recent_speaker_ids,
     )
+    if not clean_content and req.mentionedCharacterIds and not any(
+        speaker["id"] in req.mentionedCharacterIds for speaker in selected_speakers
+    ):
+        raise HTTPException(status_code=409, detail="指定发言角色已退出或已被静音")
     speaker_meta = selected_speakers[0]
     speaker_char = chars_by_id.get(speaker_meta["id"], primary_char)
     remaining_ids = [s["id"] for s in selected_speakers[1:]]
@@ -1160,6 +1070,7 @@ async def trigger_group_chat_turn(
 
     ai_meta = {
         "speakerCharacterId": speaker_char.id,
+        "directorInstruction": req.directorInstruction.strip(),
         "speakerName": speaker_char.name,
         "speakerAvatar": speaker_char.portrait_url or "",
         "speakerAccentHex": speaker_char.accent_hex or "#FB7299",
@@ -1188,65 +1099,15 @@ async def trigger_group_chat_turn(
         .order_by(ChatMessageEntity.seq.asc())
     ).all()
 
-    history_pairs: List[Dict[str, str]] = []
-    for m in all_msgs:
-        ser = _serialize_message(m)
-        branches = ser["branches"]
-        active_text = branches[ser["activeBranchIndex"]]
-        if m.role == "assistant" and ser.get("speakerName"):
-            active_text = f"【{ser['speakerName']}】\n{active_text}"
-        history_pairs.append({"role": m.role, "content": active_text})
-
-    candidate_lore = _collect_candidate_lore_entries(
-        db=db, session=session, character=speaker_char
+    turn = _build_turn_prompt(
+        db, current_user, session, speaker_char, all_msgs, budget,
+        group={
+            "speaker": speaker_meta, "all_members": members_payload,
+            "muted_ids": cfg["mutedCharacterIds"], "director_instruction": req.directorInstruction.strip(),
+        },
     )
-    current_aff = _latest_affinity(all_msgs, speaker_char.initial_affinity)
-    _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
-    player_name, player_description, persona_depth = _player_identity(
-        db, current_user, session
-    )
-    opts, archived_count, summary = _archive(db, session, history_pairs, False)
-    lore_hits: List[Dict[str, Any]] = []
-    prompt_messages = _bounded_messages(
-        budget,
-        preset_dict,
-        **_macro_times(all_msgs),
-        char_name=speaker_char.name,
-        char_title=speaker_char.title,
-        system_persona=speaker_char.system_persona,
-        persona_depth=persona_depth,
-        user_name=player_name,
-        user_persona=player_description,
-        enable_status_bar=speaker_char.enable_status_bar,
-        initial_location=speaker_char.initial_location,
-        current_affinity=current_aff,
-        candidate_lore_entries=candidate_lore,
-        history=history_pairs[archived_count:],
-        archived_history=history_pairs[:archived_count],
-        keep_status=opts.keepStatus,
-        regex_rules=opts.regexRules,
-        memory_note=session.memory_note,
-        archived_summary=summary,
-        raw_card_json=speaker_char.raw_card_json,
-        max_context_chars=budget["maxContextChars"],
-        lore_hits_out=lore_hits,
-    )
-
-    director_prompt = build_group_director_prompt(
-        speaker=speaker_meta,
-        all_members=members_payload,
-        muted_ids=cfg["mutedCharacterIds"],
-        user_name=player_name,
-        director_instruction=req.directorInstruction.strip(),
-    )
-    prompt_messages = apply_session_studio_prompt_overlays(
-        prompt_messages=prompt_messages,
-        session=session,
-        character=speaker_char,
-        director_extra_prompt=director_prompt,
-    )
-    _set_message_worldbook_hits(ai_msg, lore_hits)
-    used_tokens = estimate_messages_tokens(prompt_messages)
+    _set_message_worldbook_hits(ai_msg, turn.lore_hits)
+    used_tokens = estimate_messages_tokens(turn.messages)
 
     task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex
     response = {
@@ -1267,19 +1128,19 @@ async def trigger_group_chat_turn(
         chat_id=chat_id,
         message_id=ai_msg.id,
         branch_index=0,
-        prompt_messages=prompt_messages,
+        prompt_messages=turn.messages,
         temperature=session.temperature,
-        sampling=preset_dict.get("sampling"),
+        sampling=turn.sampling,
         user_id=current_user.id,
         char_name=speaker_char.name,
         default_location=speaker_char.initial_location,
         enable_status_bar=speaker_char.enable_status_bar,
-        fallback_affinity=current_aff,
+        fallback_affinity=turn.affinity,
         official_model_id=official_model.id if official_model is not None else None,
         extra_regex_scripts=extract_card_regex_scripts(speaker_char.raw_card_json),
-        user_name=player_name,
+        user_name=turn.player_name,
     )
 
-    if opts.autoSummarize and archived_count > session.merged_count:
+    if turn.needs_summary:
         _schedule_summary(chat_id, current_user.id)
     return response

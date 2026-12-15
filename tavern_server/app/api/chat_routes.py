@@ -1,6 +1,7 @@
 import json
 import uuid
 import hashlib
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import asyncio
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from ..core.config import get_settings
@@ -29,6 +30,7 @@ from ..engine.model_context import (
 )
 from ..engine.preset_engine import get_default_preset_dict, normalize_prompts, normalize_sampling
 from ..engine.prompt_builder import build_tavern_messages
+from ..engine.story_studio import build_group_director_prompt, normalize_group_config, normalize_compiler_config
 from ..models.entities import (
     ArchivedMemoryBlock,
     ChatCheckpoint,
@@ -44,11 +46,12 @@ from ..models.entities import (
     UserWorldbookDownload,
     WorldbookPackage,
 )
+from ..services.admin_ops import check_user_daily_spend_limit
 from ..services.rolling_memory import rolling_memory
 from ..services.wallet_holds import reserve, release_hold, recover_expired
 from ..services import chatgpt_plan, gemini_plan
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion, transcribe_voice_bytes
-from ..workers.generation_hub import generation_hub
+from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -201,7 +204,22 @@ def _macro_times(rows):
     return {"macro_anchor": anchor, "idle_seconds": (datetime.now(timezone.utc) - stamp).total_seconds()}
 
 
-def _archive(db, session, history, commit):
+def _hide_excluded_history(history, config):
+    # 维持原楼层编号和分块边界，避免被排除的楼层经摘要或语义召回再次进入提示词。
+    excluded = set(config["excludedBlockIds"])
+    if not any(key.startswith("history_") for key in excluded):
+        return history
+    return [
+        {"role": item["role"], "content": ""}
+        if index < len(history) and f"history_{index}" in excluded else item
+        for index, item in enumerate(history, start=1)
+    ]
+
+
+def _archive(db, session, history, commit, *, config=None):
+    if config is None:
+        config = normalize_compiler_config(session.context_compiler_config_json)
+    history = _hide_excluded_history(history, config)
     opts = _options(session)
     size = max(0, (len(history) - opts.activeWindow) // opts.chunkSize) * opts.chunkSize
     summary = rolling_memory(db, session.id, history, commit=commit, window=opts.activeWindow, chunk=opts.chunkSize)
@@ -284,49 +302,137 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
     }
 
 
-def _apply_studio_overlays_to_prompt(
-    prompt_messages: List[Dict[str, str]],
-    session: ChatSession,
-    character: Character,
-) -> List[Dict[str, str]]:
-    """将本会话的「结构化剧情状态档案」与「导演补充指令 (Author's Note)」注入常规生成链路。"""
-    from ..engine.story_studio import (
-        STORY_STATE_PROTOCOL_PROMPT,
-        format_story_state_for_prompt,
-        normalize_compiler_config,
-        normalize_story_state,
+def _resolve_group_members(
+    db: Session,
+    current_user: User,
+    primary_char: Character,
+    member_ids: List[str],
+    muted_ids: List[str],
+) -> tuple[List[Character], List[Dict[str, Any]]]:
+    allowed_chars = db.scalars(
+        select(Character).where(
+            Character.id.in_(member_ids),
+            or_(Character.is_official.is_(True), Character.owner_id == current_user.id),
+        )
+    ).all()
+    by_id = {c.id: c for c in allowed_chars}
+    by_id[primary_char.id] = primary_char
+
+    ordered_chars: List[Character] = []
+    seen = set()
+    for cid in [primary_char.id, *member_ids]:
+        if cid in by_id and cid not in seen:
+            seen.add(cid)
+            ordered_chars.append(by_id[cid])
+            if len(ordered_chars) >= 6:
+                break
+
+    muted_set = set(muted_ids)
+    serialized: List[Dict[str, Any]] = []
+    for c in ordered_chars:
+        try:
+            tags = json.loads(c.tags_json or "[]")
+            if not isinstance(tags, list):
+                tags = []
+        except Exception:
+            tags = []
+        serialized.append(
+            {
+                "id": c.id,
+                "name": c.name,
+                "title": c.title,
+                "portraitUrl": c.portrait_url or "",
+                "accentHex": c.accent_hex or "#FB7299",
+                "tags": tags,
+                "isPrimary": c.id == primary_char.id,
+                "isMuted": c.id in muted_set,
+            }
+        )
+    return ordered_chars, serialized
+
+
+def _reply_speaker(db, user, session, primary, message):
+    """从原消息还原发言人和当轮指令，并按当前权限核对群成员。"""
+    try:
+        meta = json.loads(message.meta_json or "{}")
+    except ValueError:
+        meta = {}
+    speaker_id = meta.get("speakerCharacterId") if isinstance(meta, dict) else None
+    if not speaker_id:
+        return primary, None
+    cfg = normalize_group_config(session.group_config_json, primary.id)
+    chars, members = _resolve_group_members(
+        db, user, primary, cfg["memberCharacterIds"], cfg["mutedCharacterIds"],
     )
+    speaker = next((c for c in chars if c.id == speaker_id), None)
+    if speaker is None:
+        raise HTTPException(status_code=409, detail="原发言角色已退出群聊或不可用")
+    return speaker, {
+        "speaker": next(m for m in members if m["id"] == speaker_id),
+        "all_members": members,
+        "muted_ids": cfg["mutedCharacterIds"],
+        "director_instruction": str(meta.get("directorInstruction") or ""),
+    }
 
-    messages = [dict(m) for m in prompt_messages]
-    cfg = normalize_compiler_config(getattr(session, "context_compiler_config_json", "{}"))
-    excluded = set(cfg.get("excludedBlockIds") or [])
 
-    if "story_state" not in excluded:
-        st = normalize_story_state(
-            getattr(session, "story_state_json", "{}"),
-            initial_location=character.initial_location,
-            initial_affinity=character.initial_affinity,
-        )
-        state_block = format_story_state_for_prompt(st)
-        if state_block:
-            extra_parts = [state_block]
-            if st.get("autoExtract", True):
-                extra_parts.append(STORY_STATE_PROTOCOL_PROMPT)
-            combined = "\n\n".join(extra_parts)
-            if messages and messages[0].get("role") == "system":
-                messages[0]["content"] = messages[0]["content"] + "\n\n" + combined
-            else:
-                messages.insert(0, {"role": "system", "content": combined})
+@dataclass
+class _TurnPrompt:
+    messages: List[Dict[str, str]]
+    lore_hits: List[Dict[str, Any]]
+    player_name: str
+    affinity: int
+    sampling: Dict[str, Any]
+    needs_summary: bool
 
-    author_note = str(cfg.get("authorNote") or "").strip()
-    if author_note and "author_note" not in excluded:
-        depth = max(0, min(12, int(cfg.get("authorNoteDepth", 2) or 0)))
-        insert_at = max(1, len(messages) - depth) if messages else 0
-        messages.insert(
-            insert_at,
-            {"role": "system", "content": f"【本轮导演补充指令】\n{author_note}"},
-        )
-    return messages
+
+def _build_turn_prompt(db, user, session, character, rows, budget, *, group=None) -> _TurnPrompt:
+    history = []
+    for row in rows:
+        item = _serialize_message(row)
+        text = item["branches"][item["activeBranchIndex"]]
+        if group and row.role == "assistant" and item["speakerName"]:
+            text = f"【{item['speakerName']}】\n{text}"
+        history.append({"role": row.role, "content": text})
+
+    lore = _collect_candidate_lore_entries(db=db, session=session, character=character)
+    affinity = _latest_affinity(rows, character.initial_affinity)
+    _, _, preset = _resolve_session_preset(db, user, session)
+    player, description, depth = _player_identity(db, user, session)
+    config = normalize_compiler_config(session.context_compiler_config_json)
+    opts, count, summary = _archive(db, session, history, False, config=config)
+    lore_hits = []
+    messages = _bounded_messages(
+        budget, preset,
+        **_macro_times(rows),
+        char_name=character.name,
+        char_title=character.title,
+        system_persona=character.system_persona,
+        persona_depth=depth,
+        user_name=player,
+        user_persona=description,
+        enable_status_bar=character.enable_status_bar,
+        initial_location=character.initial_location,
+        current_affinity=affinity,
+        candidate_lore_entries=lore,
+        history=history[count:],
+        archived_history=history[:count],
+        keep_status=opts.keepStatus,
+        regex_rules=opts.regexRules,
+        memory_note=session.memory_note,
+        archived_summary=summary,
+        raw_card_json=character.raw_card_json,
+        max_context_chars=budget["maxContextChars"],
+        lore_hits_out=lore_hits,
+        compiler_config=config,
+        story_state=session.story_state_json,
+        director_prompt=build_group_director_prompt(user_name=player, **group) if group else "",
+    )
+    return _TurnPrompt(
+        messages=messages, lore_hits=lore_hits, player_name=player, affinity=affinity,
+        sampling=preset.get("sampling"),
+        needs_summary=opts.autoSummarize and count > session.merged_count
+        and "memory_summary" not in config["excludedBlockIds"],
+    )
 
 
 def _build_opening_branches(
@@ -775,35 +881,21 @@ async def draft_memory(chat_id: str, current_user: User = Depends(get_current_us
     return {"note": draft[:4000], "version": version, "billing": billing}
 
 
-async def _generate_summary(db, current_user, model, messages):
+async def _generate_summary(db, current_user, model, messages, *, save_draft=None):
     usage = {}
     request_id = uuid.uuid4().hex
     held = False
     user_id = current_user.id
-    model_id = model.id if model is not None else None
     user_snapshot = SimpleNamespace(
         id=user_id,
         custom_llm_base_url=getattr(current_user, "custom_llm_base_url", "") or "",
         custom_llm_api_key=getattr(current_user, "custom_llm_api_key", "") or "",
         custom_llm_model=getattr(current_user, "custom_llm_model", "") or "",
     )
-    model_snapshot = (
-        SimpleNamespace(
-            id=model.id,
-            display_name=getattr(model, "display_name", "") or "",
-            model_name=getattr(model, "model_name", "") or "",
-            base_url=getattr(model, "base_url", "") or "",
-            api_key=getattr(model, "api_key", "") or "",
-            input_price_per_m=getattr(model, "input_price_per_m", 0.0),
-            cached_input_price_per_m=getattr(model, "cached_input_price_per_m", 0.0),
-            output_price_per_m=getattr(model, "output_price_per_m", 0.0),
-        )
-        if model is not None
-        else None
-    )
-    if model is not None:
+    model_snapshot = OfficialModelSnapshot.from_model(model) if model is not None else None
+    if model_snapshot is not None:
         try:
-            held = reserve(db, user_id, request_id, model, messages, 512)
+            held = reserve(db, user_id, request_id, model_snapshot, messages, 512)
         except ValueError as exc:
             raise HTTPException(status_code=402, detail=str(exc)) from exc
     # 上游网络流式等待期间立即归还数据库连接，避免高并发摘要生成拖垮连接池
@@ -818,14 +910,23 @@ async def _generate_summary(db, current_user, model, messages):
         draft, _ = extract_clean_reply_and_status(raw)
         if not draft.strip():
             raise HTTPException(status_code=502, detail="模型未返回可用摘要")
+        if save_draft is not None:
+            save_draft(draft.strip())
         billing = None
-        if model_id is not None:
+        if model_snapshot is not None:
             fresh_user = db.get(User, user_id)
-            fresh_model = db.get(OfficialModel, model_id)
-            if fresh_user is not None and fresh_model is not None:
-                billing = generation_hub.charge_official_usage(request_id=request_id, held=held, db=db,
-                          user=fresh_user, official_model=fresh_model, prompt_messages=messages,
-                          raw_completion=raw, usage_out=usage)
+            if fresh_user is None:
+                raise HTTPException(status_code=404, detail="用户已不存在")
+            try:
+                billing = generation_hub.charge_official_usage(
+                    request_id=request_id, held=held, db=db, user=fresh_user,
+                    official_model=model_snapshot, prompt_messages=messages,
+                    raw_completion=raw, usage_out=usage, commit=False,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=402, detail=str(exc)) from exc
+        db.commit()
+        held = False
     finally:
         if held:
             db.rollback()
@@ -845,6 +946,9 @@ async def _merge_archived(chat_id, user_id):
             session = db.get(ChatSession, chat_id)
             if not session or session.user_id != user_id or not _options(session).autoSummarize:
                 return
+            config = normalize_compiler_config(session.context_compiler_config_json)
+            if "memory_summary" in config["excludedBlockIds"]:
+                return
             user = db.get(User, user_id)
             model = _resolve_active_official_model(db, user)
             if not chatgpt_plan.for_user(user) and not gemini_plan.for_user(user) and not (model.api_key if model else resolve_llm_credentials(user)[1]).strip():
@@ -853,6 +957,7 @@ async def _merge_archived(chat_id, user_id):
                               .order_by(ChatMessageEntity.seq.asc())).all()
             items = [_serialize_message(row) for row in rows]
             source = [{"role": x["role"], "content": x["branches"][x["activeBranchIndex"]]} for x in items]
+            source = _hide_excluded_history(source, config)
             opts = _options(session)
             old_count, version = session.merged_count, session.memory_version
             start = old_count if old_count and session.merged_digest == _digest(source[:old_count]) else 0
@@ -861,16 +966,24 @@ async def _merge_archived(chat_id, user_id):
                 return
             digest = _digest(source[:end])
             prior = session.merged_summary if start else ""
-            content = "\n".join(m["role"] + ": " + m["content"] for m in source[start:end])
+            content = "\n".join(m["role"] + ": " + m["content"] for m in source[start:end] if m["content"])
             prompts = [{"role":"system","content":"合并已有摘要和新增剧情，保留人物、道具、关系、约定及伏笔。限400个中文字，不续写。"},
                        {"role":"user","content":"已有摘要：\n" + prior + "\n新增剧情：\n" + content}]
             if estimate_messages_tokens(prompts) + 512 > _resolve_context_budget(db, user, session)["contextLimitTokens"]:
                 return
-            draft, _ = await _generate_summary(db, user, model, prompts)
-            db.execute(update(ChatSession).where(ChatSession.id == chat_id,
-                       ChatSession.memory_version == version, ChatSession.merged_count == old_count)
-                       .values(merged_count=end, merged_digest=digest, merged_summary=draft[:400]))
-            db.commit()
+
+            def save_draft(draft):
+                updated = db.execute(
+                    update(ChatSession).where(
+                        ChatSession.id == chat_id,
+                        ChatSession.memory_version == version,
+                        ChatSession.merged_count == old_count,
+                    ).values(merged_count=end, merged_digest=digest, merged_summary=draft[:400])
+                )
+                if not updated.rowcount:
+                    raise ValueError("会话或世界线已更新，取消本次自动摘要结算")
+
+            await _generate_summary(db, user, model, prompts, save_draft=save_draft)
     except Exception as exc:
         logging.getLogger(__name__).warning("自动剧情摘要未更新：%s", type(exc).__name__)
 
@@ -899,6 +1012,73 @@ def save_memory_note(chat_id: str, req: MemoryNoteRequest,
     return {"note": req.note.strip(), "version": req.expectedVersion + 1}
 
 
+def _get_or_create_session(db: Session, current_user: User, character: Character) -> ChatSession:
+    session = db.scalar(
+        select(ChatSession).where(
+            ChatSession.user_id == current_user.id,
+            ChatSession.character_id == character.id,
+        )
+    )
+    if not session:
+        session = ChatSession(
+            user_id=current_user.id,
+            character_id=character.id,
+            temperature=0.85,
+        )
+        db.add(session)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            existing = db.scalar(select(ChatSession).where(
+                ChatSession.user_id == current_user.id, ChatSession.character_id == character.id,
+            ))
+            if existing is None:
+                raise
+            return existing
+    elif "【好友日常私聊同步】" in (session.memory_note or "") and session.worldlines_json in ("", "{}"):
+        # 旧版伴侣同步可能创建只有记忆、没有开场白的会话。
+        first_message = select(ChatMessageEntity.id).where(ChatMessageEntity.chat_id == session.id).limit(1)
+        if db.scalar(first_message):
+            return session
+        db.execute(update(ChatSession).where(ChatSession.id == session.id)
+                   .values(memory_version=ChatSession.memory_version))
+        if db.scalar(first_message):
+            return session
+    else:
+        return session
+
+    opening_name, opening_persona, _ = _player_identity(db, current_user, session)
+    opening_branches = _build_opening_branches(
+        character, opening_name, opening_persona
+    )
+    init_status = (
+        json.dumps(
+            {
+                "timeText": "23:10 · 初遇",
+                "location": character.initial_location,
+                "mood": "平静 · 略带好奇",
+                "affinity": character.initial_affinity,
+                "innerThought": f"“今晚迎来了「{opening_name}」这样有意思的访客。”",
+            },
+            ensure_ascii=False,
+        )
+        if character.enable_status_bar
+        else ""
+    )
+    opening_msg = ChatMessageEntity(
+        chat_id=session.id,
+        seq=1,
+        role="assistant",
+        branches_json=json.dumps(opening_branches, ensure_ascii=False),
+        active_branch_index=0,
+        status="done",
+        status_data_json=init_status,
+    )
+    db.add(opening_msg)
+    return session
+
+
 @router.get("/chats/by-character/{character_id}")
 def get_or_create_chat_session(
     character_id: str,
@@ -911,51 +1091,9 @@ def get_or_create_chat_session(
     if not character or (not character.is_official and character.owner_id != current_user.id):
         raise HTTPException(status_code=404, detail="角色不存在")
 
-    session = db.scalar(
-        select(ChatSession).where(
-            ChatSession.user_id == current_user.id,
-            ChatSession.character_id == character_id,
-        )
-    )
-    if not session:
-        session = ChatSession(
-            user_id=current_user.id,
-            character_id=character_id,
-            temperature=0.85,
-        )
-        db.add(session)
-        db.flush()
-
-        opening_name, opening_persona, _ = _player_identity(db, current_user, session)
-        opening_branches = _build_opening_branches(
-            character, opening_name, opening_persona
-        )
-        init_status = (
-            json.dumps(
-                {
-                    "timeText": "23:10 · 初遇",
-                    "location": character.initial_location,
-                    "mood": "平静 · 略带好奇",
-                    "affinity": character.initial_affinity,
-                    "innerThought": f"“今晚迎来了「{opening_name}」这样有意思的访客。”",
-                },
-                ensure_ascii=False,
-            )
-            if character.enable_status_bar
-            else ""
-        )
-        opening_msg = ChatMessageEntity(
-            chat_id=session.id,
-            seq=1,
-            role="assistant",
-            branches_json=json.dumps(opening_branches, ensure_ascii=False),
-            active_branch_index=0,
-            status="done",
-            status_data_json=init_status,
-        )
-        db.add(opening_msg)
+    session = _get_or_create_session(db, current_user, character)
+    if db.new:
         db.commit()
-        db.refresh(session)
 
     opts = _options(session)
     total_messages = int(
@@ -1030,7 +1168,8 @@ def get_or_create_chat_session(
     zone_usage = {}
     if use_tail_slice:
         archived_count = 0
-        summary = session.merged_summary or ""
+        excluded = normalize_compiler_config(session.context_compiler_config_json)["excludedBlockIds"]
+        summary = "" if any(key.startswith("history_") for key in excluded) else session.merged_summary
         active_hist = history_pairs[-opts.activeWindow:]
         archived_hist = []
     else:
@@ -1040,6 +1179,9 @@ def get_or_create_chat_session(
 
     preview_prompt = _bounded_messages(budget, preset_dict, zone_usage=zone_usage, preview_only=True,
         **_macro_times(msgs),
+        compiler_config=session.context_compiler_config_json,
+        story_state=session.story_state_json,
+        history_offset=total_messages - len(active_hist) if use_tail_slice else 0,
         char_name=character.name,
         char_title=character.title,
         system_persona=character.system_persona,
@@ -1241,49 +1383,9 @@ async def send_chat_message(
         .order_by(ChatMessageEntity.seq.asc())
     ).all()
 
-    history_pairs: List[Dict[str, str]] = []
-    for m in all_msgs:
-        ser = _serialize_message(m)
-        branches = ser["branches"]
-        active_text = branches[ser["activeBranchIndex"]]
-        history_pairs.append({"role": m.role, "content": active_text})
-
-    candidate_lore = _collect_candidate_lore_entries(
-        db=db,
-        session=session,
-        character=character,
-    )
-    current_aff = _latest_affinity(all_msgs, character.initial_affinity)
-    budget = _resolve_context_budget(db, current_user, session)
-
-    _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
-    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
-    opts, archived_count, summary = _archive(db, session, history_pairs, False)
-    lore_hits: List[Dict[str, Any]] = []
-    prompt_messages = _bounded_messages(budget, preset_dict,
-        **_macro_times(all_msgs),
-        char_name=character.name,
-        char_title=character.title,
-        system_persona=character.system_persona,
-        persona_depth=persona_depth,
-        user_name=player_name,
-        user_persona=player_description,
-        enable_status_bar=character.enable_status_bar,
-        initial_location=character.initial_location,
-        current_affinity=current_aff,
-        candidate_lore_entries=candidate_lore,
-        history=history_pairs[archived_count:],
-        archived_history=history_pairs[:archived_count],
-        keep_status=opts.keepStatus, regex_rules=opts.regexRules,
-        memory_note=session.memory_note,
-        archived_summary=summary,
-        raw_card_json=character.raw_card_json,
-        max_context_chars=budget["maxContextChars"],
-        lore_hits_out=lore_hits,
-    )
-    prompt_messages = _apply_studio_overlays_to_prompt(prompt_messages, session, character)
-    _set_message_worldbook_hits(ai_msg, lore_hits)
-    used_tokens = estimate_messages_tokens(prompt_messages)
+    turn = _build_turn_prompt(db, current_user, session, character, all_msgs, budget)
+    _set_message_worldbook_hits(ai_msg, turn.lore_hits)
+    used_tokens = estimate_messages_tokens(turn.messages)
 
     task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex
     response = {
@@ -1300,20 +1402,20 @@ async def send_chat_message(
         task_id=task_id, chat_id=chat_id,
         message_id=ai_msg.id,
         branch_index=0,
-        prompt_messages=prompt_messages,
+        prompt_messages=turn.messages,
         temperature=session.temperature,
-        sampling=preset_dict.get("sampling"),
+        sampling=turn.sampling,
         user_id=current_user.id,
         char_name=character.name,
         default_location=character.initial_location,
         enable_status_bar=character.enable_status_bar,
-        fallback_affinity=current_aff,
+        fallback_affinity=turn.affinity,
         official_model_id=official_model.id if official_model is not None else None,
         extra_regex_scripts=extract_card_regex_scripts(character.raw_card_json),
-        user_name=player_name,
+        user_name=turn.player_name,
     )
 
-    if opts.autoSummarize and archived_count > session.merged_count:
+    if turn.needs_summary:
         _schedule_summary(chat_id, current_user.id)
     return response
 
@@ -1352,47 +1454,9 @@ async def regenerate_last_reply(
     new_branch_idx = len(new_branches) - 1
 
     prior_msgs = all_msgs[:-1]
-    history_pairs = []
-    for m in prior_msgs:
-        ser = _serialize_message(m)
-        history_pairs.append(
-            {"role": m.role, "content": ser["branches"][ser["activeBranchIndex"]]}
-        )
-
-    candidate_lore = _collect_candidate_lore_entries(
-        db=db,
-        session=session,
-        character=character,
-    )
-    current_aff = _latest_affinity(prior_msgs, character.initial_affinity)
     budget = _resolve_context_budget(db, current_user, session)
-
-    _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
-    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
-    opts, archived_count, summary = _archive(db, session, history_pairs, False)
-    lore_hits_regen: List[Dict[str, Any]] = []
-    prompt_messages = _bounded_messages(budget, preset_dict,
-        **_macro_times(prior_msgs),
-        char_name=character.name,
-        char_title=character.title,
-        system_persona=character.system_persona,
-        persona_depth=persona_depth,
-        user_name=player_name,
-        user_persona=player_description,
-        enable_status_bar=character.enable_status_bar,
-        initial_location=character.initial_location,
-        current_affinity=current_aff,
-        candidate_lore_entries=candidate_lore,
-        history=history_pairs[archived_count:],
-        archived_history=history_pairs[:archived_count],
-        keep_status=opts.keepStatus, regex_rules=opts.regexRules,
-        memory_note=session.memory_note,
-        archived_summary=summary,
-        raw_card_json=character.raw_card_json,
-        max_context_chars=budget["maxContextChars"],
-        lore_hits_out=lore_hits_regen,
-    )
-
+    character, group = _reply_speaker(db, current_user, session, character, target_msg)
+    turn = _build_turn_prompt(db, current_user, session, character, prior_msgs, budget, group=group)
     official_model = budget["officialModel"]
     if official_model is not None:
         recover_expired(db, current_user.id)
@@ -1412,7 +1476,7 @@ async def regenerate_last_reply(
     target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
     target_msg.active_branch_index = new_branch_idx
     target_msg.status = "generating"
-    _set_message_worldbook_hits(target_msg, lore_hits_regen)
+    _set_message_worldbook_hits(target_msg, turn.lore_hits)
     db.flush()
 
     task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex
@@ -1427,17 +1491,17 @@ async def regenerate_last_reply(
         task_id=task_id, chat_id=chat_id,
         message_id=target_msg.id,
         branch_index=new_branch_idx,
-        prompt_messages=prompt_messages,
+        prompt_messages=turn.messages,
         temperature=session.temperature,
-        sampling=preset_dict.get("sampling"),
+        sampling=turn.sampling,
         user_id=current_user.id,
         char_name=character.name,
         default_location=character.initial_location,
         enable_status_bar=character.enable_status_bar,
-        fallback_affinity=current_aff,
+        fallback_affinity=turn.affinity,
         official_model_id=official_model.id if official_model is not None else None,
         extra_regex_scripts=extract_card_regex_scripts(character.raw_card_json),
-        user_name=player_name,
+        user_name=turn.player_name,
     )
 
     return response
@@ -1557,60 +1621,20 @@ async def prepare_local_chat_message(
         .order_by(ChatMessageEntity.seq.asc())
     ).all()
 
-    history_pairs: List[Dict[str, str]] = []
-    for m in all_msgs:
-        ser = _serialize_message(m)
-        branches = ser["branches"]
-        history_pairs.append({"role": m.role, "content": branches[ser["activeBranchIndex"]]})
-
-    candidate_lore = _collect_candidate_lore_entries(
-        db=db,
-        session=session,
-        character=character,
-    )
-    current_aff = _latest_affinity(all_msgs, character.initial_affinity)
     budget = _resolve_local_subscription_budget(
         session,
         local_model=req.localModel,
         local_context_limit=req.localContextLimit,
     )
-    _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
-    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
-    opts, archived_count, summary = _archive(db, session, history_pairs, False)
-    local_lore_hits: List[Dict[str, Any]] = []
-    prompt_messages = _bounded_messages(
-        budget,
-        preset_dict,
-        **_macro_times(all_msgs),
-        char_name=character.name,
-        char_title=character.title,
-        system_persona=character.system_persona,
-        persona_depth=persona_depth,
-        user_name=player_name,
-        user_persona=player_description,
-        enable_status_bar=character.enable_status_bar,
-        initial_location=character.initial_location,
-        current_affinity=current_aff,
-        candidate_lore_entries=candidate_lore,
-        history=history_pairs[archived_count:],
-        archived_history=history_pairs[:archived_count],
-        keep_status=opts.keepStatus,
-        regex_rules=opts.regexRules,
-        memory_note=session.memory_note,
-        archived_summary=summary,
-        raw_card_json=character.raw_card_json,
-        max_context_chars=budget["maxContextChars"],
-        lore_hits_out=local_lore_hits,
-    )
-    prompt_messages = _apply_studio_overlays_to_prompt(prompt_messages, session, character)
-    _set_message_worldbook_hits(ai_msg, local_lore_hits)
-    used_tokens = estimate_messages_tokens(prompt_messages)
+    turn = _build_turn_prompt(db, current_user, session, character, all_msgs, budget)
+    _set_message_worldbook_hits(ai_msg, turn.lore_hits)
+    used_tokens = estimate_messages_tokens(turn.messages)
 
     return _commit_local_prepare(db, receipt, {
         "userMessage": _serialize_message(user_msg),
         "assistantMessage": _serialize_message(ai_msg),
         "branchIndex": 0,
-        "promptMessages": prompt_messages,
+        "promptMessages": turn.messages,
         "contextTokensUsed": used_tokens,
         "contextLimitTokens": budget["contextLimitTokens"],
     })
@@ -1650,63 +1674,24 @@ async def prepare_local_regenerate(
     new_branch_idx = len(new_branches) - 1
 
     prior_msgs = all_msgs[:-1]
-    history_pairs = []
-    for m in prior_msgs:
-        ser = _serialize_message(m)
-        history_pairs.append(
-            {"role": m.role, "content": ser["branches"][ser["activeBranchIndex"]]}
-        )
-
-    candidate_lore = _collect_candidate_lore_entries(
-        db=db,
-        session=session,
-        character=character,
-    )
-    current_aff = _latest_affinity(prior_msgs, character.initial_affinity)
     budget = _resolve_local_subscription_budget(
         session,
         local_model=req.localModel,
         local_context_limit=req.localContextLimit,
     )
-    _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
-    player_name, player_description, persona_depth = _player_identity(db, current_user, session)
-    opts, archived_count, summary = _archive(db, session, history_pairs, False)
-    local_regen_hits: List[Dict[str, Any]] = []
-    prompt_messages = _bounded_messages(
-        budget,
-        preset_dict,
-        **_macro_times(prior_msgs),
-        char_name=character.name,
-        char_title=character.title,
-        system_persona=character.system_persona,
-        persona_depth=persona_depth,
-        user_name=player_name,
-        user_persona=player_description,
-        enable_status_bar=character.enable_status_bar,
-        initial_location=character.initial_location,
-        current_affinity=current_aff,
-        candidate_lore_entries=candidate_lore,
-        history=history_pairs[archived_count:],
-        archived_history=history_pairs[:archived_count],
-        keep_status=opts.keepStatus,
-        regex_rules=opts.regexRules,
-        memory_note=session.memory_note,
-        archived_summary=summary,
-        raw_card_json=character.raw_card_json,
-        max_context_chars=budget["maxContextChars"],
-        lore_hits_out=local_regen_hits,
-    )
-    used_tokens = estimate_messages_tokens(prompt_messages)
+    character, group = _reply_speaker(db, current_user, session, character, target_msg)
+    turn = _build_turn_prompt(db, current_user, session, character, prior_msgs, budget, group=group)
+    used_tokens = estimate_messages_tokens(turn.messages)
 
     target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
     # 客户端在新分支上展示流式内容，数据库保留原选中分支，直到新回复提交。
     target_msg.status = "generating"
-    _set_message_worldbook_hits(target_msg, local_regen_hits)
+    _set_message_worldbook_hits(target_msg, turn.lore_hits)
 
     return _commit_local_prepare(db, receipt, {
         "assistantMessage": {**_serialize_message(target_msg), "activeBranchIndex": new_branch_idx},
         "branchIndex": new_branch_idx,
-        "promptMessages": prompt_messages,
+        "promptMessages": turn.messages,
         "contextTokensUsed": used_tokens,
         "contextLimitTokens": budget["contextLimitTokens"],
     })
@@ -1730,6 +1715,7 @@ def commit_local_chat_reply(
     msg = db.get(ChatMessageEntity, message_id)
     if not msg or msg.chat_id != chat_id or msg.role != "assistant":
         raise HTTPException(status_code=404, detail="回复消息不存在")
+    character, _ = _reply_speaker(db, current_user, session, character, msg)
 
     prior_msgs = db.scalars(
         select(ChatMessageEntity)
@@ -2437,6 +2423,10 @@ async def generate_reply_suggestions(
     )
     # 若既没有可用官方模型（或余额为 0 且需付费）又没有个人配置，直接秒返本地灵感
     if official_model is not None:
+        try:
+            check_user_daily_spend_limit(db, current_user)
+        except ValueError:
+            return {"source": "fallback", "suggestions": fallback}
         has_price = (
             float(official_model.input_price_per_m or 0) > 0
             or float(official_model.output_price_per_m or 0) > 0

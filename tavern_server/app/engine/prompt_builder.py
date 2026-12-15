@@ -4,6 +4,10 @@ from .model_context import enforce_prompt_budget, estimate_messages_tokens
 from .history_memory import build_history_memory
 from .lorebook_engine import resolve_lorebook_zones, summarize_lorebook_hits
 from .macro_and_status import apply_regex_scripts, clean_prompt_history, expand_macros, split_card_prompt_scripts
+from .story_studio import (
+    STORY_STATE_PROTOCOL_PROMPT, format_story_state_for_prompt,
+    normalize_compiler_config, normalize_story_state,
+)
 from .preset_engine import get_default_preset_dict, normalize_prompts
 
 # 分块截断步长（每次超限时按固定 8 条消息 = 4 轮对话整块丢弃，避免逐条挤出导致前缀平移击穿 KV Cache）
@@ -164,6 +168,10 @@ def build_tavern_messages(
     keep_status=4,
     regex_rules=(),
     archived_history=None,
+    compiler_config=None,
+    story_state=None,
+    director_prompt: str = "",
+    history_offset: int = 0,
     macro_anchor=None,
     idle_seconds=None,
     input_limit: Optional[int] = None,
@@ -181,6 +189,25 @@ def build_tavern_messages(
     3. 按 injection_depth 将动态世界书、动态状态与后置强指令（JB/CoT）精准 splice 注入到历史消息末尾倒数第 N 层。
     4. 追加 chat_history 之后的相对条目。
     """
+    config = normalize_compiler_config(compiler_config)
+    excluded = set(config["excludedBlockIds"])
+    if "user_persona" in excluded:
+        user_persona = ""
+    offset = history_offset + len(archived_history or [])
+    if "memory_summary" in excluded:
+        memory_note = ""
+        archived_summary = ""
+        archived_history = []
+    if excluded:
+        archived_history = [
+            item for i, item in enumerate(archived_history or [], start=1)
+            if f"history_{history_offset + i}" not in excluded
+        ]
+        # 在世界书扫描及历史摘录之前排除楼层，保留最新一条。
+        history = [
+            item for i, item in enumerate(history, start=1)
+            if i == len(history) or f"history_{offset + i}" not in excluded
+        ]
     active_preset = preset if isinstance(preset, dict) else get_default_preset_dict()
     prompts = normalize_prompts(active_preset.get("prompts"))
 
@@ -203,8 +230,8 @@ def build_tavern_messages(
         all_entries=candidate_lore_entries,
         recent_messages_text=recent_text, history=history,
     )
-    static_entries = zones["static"]
-    dynamic_entries = zones["dynamic"]
+    static_entries = [] if "worldbook_constant" in excluded else zones["static"]
+    dynamic_entries = [] if "worldbook_dynamic" in excluded else zones["dynamic"]
     if lore_hits_out is not None:
         lore_hits_out.clear()
         lore_hits_out.extend(
@@ -254,7 +281,7 @@ def build_tavern_messages(
                 dynamic_entries=dynamic_entries,
             )
         else:
-            source = str(entry.get("content") or "").strip()
+            source = "" if "preset_system" in excluded else str(entry.get("content") or "").strip()
             if ident == "post_history_instructions" and card_post:
                 source = card_post.replace("{{original}}", source)
             text = expand_macros(
@@ -314,7 +341,7 @@ def build_tavern_messages(
     history_budget = max(2000, max_context_chars - fixed_overhead)
     selected_history = _chunked_evict_history(clean_history, history_budget)
 
-    if len(selected_history) < len(clean_history):
+    if "memory_summary" not in excluded and len(selected_history) < len(clean_history):
         # 只有实际超出窗口时才为历史摘录预留空间，短对话维持原有编排。
         reserve = min(1000, history_budget // 5)
         candidate_history = _chunked_evict_history(clean_history, history_budget - reserve)
@@ -351,6 +378,25 @@ def build_tavern_messages(
                 "content": f"你正在扮演角色「{char_name}」，与「{user_name}」进行沉浸式角色扮演。",
             }
         ]
+    # 工坊注入和群聊指令也要参与最终预算，预览、发送与重新生成走同一套规则。
+    if story_state is not None and "story_state" not in excluded:
+        state = normalize_story_state(
+            story_state, initial_location=initial_location, initial_affinity=current_affinity,
+        )
+        block = format_story_state_for_prompt(state)
+        if block:
+            if state.get("autoExtract", True):
+                block += "\n\n" + STORY_STATE_PROTOCOL_PROMPT
+            if messages[0]["role"] == "system":
+                messages[0]["content"] += "\n\n" + block
+            else:
+                messages.insert(0, {"role": "system", "content": block})
+    if config["authorNote"] and "author_note" not in excluded:
+        messages.insert(max(1, len(messages) - config["authorNoteDepth"]), {
+            "role": "system", "content": "【本轮导演补充指令】\n" + config["authorNote"],
+        })
+    if director_prompt:
+        messages.append({"role": "system", "content": director_prompt})
     history_ids = {id(m) for m in selected_history}
     prefix_ids = {id(m) for m in prefix_messages}
     if input_limit is not None:

@@ -315,13 +315,13 @@ class _ChatInputBarState extends State<ChatInputBar> {
   Future<void> _quickReplies() async {
     final key = _loadedDraftKey;
     final epoch = ChatDraftStore.instance._epoch;
-    bool isCurrent() => mounted && key == _loadedDraftKey &&
+    bool isCurrentDraft() => key == _loadedDraftKey &&
         epoch == ChatDraftStore.instance._epoch;
     final api = TavernApiClient.instance;
     const path = '/api/quick-replies';
     try {
       final data = await api.getJson(path);
-      if (!isCurrent()) return;
+      if (!mounted || !isCurrentDraft()) return;
       final draft = _controller.text.trim();
       final action = await showDialog<({String kind, String value})>(
         context: context,
@@ -345,7 +345,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
           ],
         ),
       );
-      if (action == null || !isCurrent()) return;
+      if (!mounted || action == null || !isCurrentDraft()) return;
       if (action.kind == 'save') {
         await api.postJson(path, {'content': action.value});
       } else if (action.kind == 'delete') {
@@ -361,7 +361,9 @@ class _ChatInputBarState extends State<ChatInputBar> {
         _focusNode.requestFocus();
       }
     } catch (error) {
-      if (isCurrent()) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+      if (mounted && isCurrentDraft()) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+      }
     }
   }
 

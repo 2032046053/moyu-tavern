@@ -31,7 +31,7 @@ from app.core.database import (  # noqa: E402
     run_lightweight_migrations,
 )
 from app.main import app  # noqa: E402
-from app.models.entities import ChatMessageEntity, ChatSession  # noqa: E402
+from app.models.entities import Character, ChatMessageEntity, ChatSession  # noqa: E402
 from app.services.seed_data import seed_defaults_if_empty  # noqa: E402
 from app.workers import generation_hub as gen_hub_module  # noqa: E402
 
@@ -43,6 +43,10 @@ def _init_perf_db():
     db = SessionLocal()
     try:
         seed_defaults_if_empty(db)
+        # 前序用例可能只创建了私有角色，性能测试账号仍需要可见的公共角色。
+        if not db.query(Character).filter_by(is_official=True).first():
+            db.add(Character(name="性能测试角色", is_official=True, opening_message="你好"))
+            db.commit()
     finally:
         db.close()
     yield

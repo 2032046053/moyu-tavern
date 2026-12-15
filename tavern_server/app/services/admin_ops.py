@@ -368,11 +368,13 @@ def get_user_today_spend(db: Session, user_id: str) -> float:
     return round(abs(spent), 6)
 
 
-def check_user_daily_spend_limit(db: Session, user: User) -> None:
+def check_user_daily_spend_limit(db: Session, user: User, *, charge: float = 0.0) -> None:
     limit = float(getattr(user, "daily_spend_limit", 0.0) or 0.0)
     if limit <= 0:
         return
     spent = get_user_today_spend(db, user.id)
+    if spent < limit and round(spent + charge, 6) > limit:
+        raise ValueError(f"本次消费将超过每日上限 ¥{limit:.2f}，请减少回复长度或切换模型")
     if spent >= limit:
         raise ValueError(
             f"今日官方模型消费已达管理员设定的每日上限 ¥{limit:.2f}（今日已消耗 ¥{spent:.2f}），如需调额请联系站长或切换自有/本机模型"

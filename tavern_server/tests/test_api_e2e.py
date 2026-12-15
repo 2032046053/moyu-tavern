@@ -1816,10 +1816,10 @@ async def test_automatic_incremental_summary(monkeypatch, with_plan):
                                      branches_json=json.dumps([f"剧情{n}"]),active_branch_index=0,status="done"))
         db.commit()
     calls = []
-    async def fake_summary(db, user, model, prompts):
+    async def fake_summary(prompts, **kwargs):
         calls.append(prompts[1]["content"])
-        return f"第{len(calls)}次摘要", None
-    monkeypatch.setattr(chat_routes, "_generate_summary", fake_summary)
+        yield f"第{len(calls)}次摘要"
+    monkeypatch.setattr(chat_routes, "stream_llm_completion", fake_summary)
     if with_plan:
         from app.services import chatgpt_plan
         monkeypatch.setattr(chatgpt_plan, "_connection", chatgpt_plan.LocalPlan(uid, "test", "dummy"))

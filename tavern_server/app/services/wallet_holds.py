@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import Numeric, cast, delete, func, update
 
+from .admin_ops import check_user_daily_spend_limit
 from ..engine.model_context import estimate_messages_tokens
 from ..models.entities import User, WalletHold, WalletTransaction
 
@@ -59,6 +60,10 @@ def reserve(db, user_id, request_id, model, messages, max_output):
     if amount <= 0:
         return False
     recover_expired(db, user_id)
+    user = db.get(User, user_id)
+    if user is None:
+        raise ValueError("用户已不存在")
+    check_user_daily_spend_limit(db, user)
     if not apply_wallet_delta(db, user_id, -amount):
         db.rollback()
         raise ValueError("余额不足以预留本次请求，请减少最大回复长度或充值")

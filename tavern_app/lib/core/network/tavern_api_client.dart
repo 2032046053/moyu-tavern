@@ -177,8 +177,10 @@ class TavernApiClient {
   }
 
   Future<Map<String, dynamic>> postChatRequest(
-    String path, Map<String, dynamic> payload,
-  ) async {
+    String path,
+    Map<String, dynamic> payload, {
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
     final epoch = _sessionEpoch;
     final random = Random.secure();
     final key = base64UrlEncode(List.generate(16, (_) => random.nextInt(256)));
@@ -188,7 +190,7 @@ class TavernApiClient {
       _checkSession(epoch);
       final response = await _client
           .post(_uri(path), headers: headers, body: body)
-          .timeout(const Duration(seconds: 25));
+          .timeout(timeout);
       return _decodeResponse(response, epoch);
     }
     try {

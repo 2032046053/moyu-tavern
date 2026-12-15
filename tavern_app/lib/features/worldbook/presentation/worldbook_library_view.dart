@@ -448,10 +448,12 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
           ],
         ),
       );
-      if (confirmed != true || !hostCtx.mounted) return;
+      if (confirmed != true || !mounted || !context.mounted || !hostCtx.mounted) {
+        return;
+      }
+      final messenger = ScaffoldMessenger.of(context);
       setDownloading(true);
       try {
-        final messenger = ScaffoldMessenger.of(context);
         final res = await ref
             .read(worldbookLibraryProvider.notifier)
             .downloadToAccount(
@@ -461,6 +463,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
         if (hostCtx.mounted) {
           Navigator.pop(hostCtx);
         }
+        if (!messenger.mounted) return;
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(
@@ -473,9 +476,9 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
           ),
         );
       } catch (e) {
-        setDownloading(false);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
+        if (hostCtx.mounted) setDownloading(false);
+        if (messenger.mounted) {
+          messenger.showSnackBar(
             SnackBar(content: Text('下载失败：$e')),
           );
         }

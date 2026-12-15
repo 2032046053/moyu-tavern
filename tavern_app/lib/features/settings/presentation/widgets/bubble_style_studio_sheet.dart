@@ -5,18 +5,22 @@ import '../../../../core/layout/tavern_responsive.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../chat/presentation/widgets/styled_message_bubble.dart';
+import '../../../companion/presentation/companion_model_tile.dart';
+import '../../../companion/presentation/companion_preferences.dart';
 
 /// 打开「消息气泡与纯透背景定制工坊」自适应弹窗
 Future<void> showChatBubbleStyleStudio(
   BuildContext context, {
   Color? accentColor,
   String? previewPortraitSource,
+  bool companionMode = false,
 }) {
   return showTavernAdaptiveModal<void>(
     context: context,
     desktopMaxWidth: 620,
     desktopMaxHeightFactor: 0.90,
     builder: (modalCtx) => _ChatBubbleStyleStudioModal(
+      companionMode: companionMode,
       accentColor: accentColor,
       previewPortraitSource: previewPortraitSource,
     ),
@@ -179,7 +183,10 @@ class ChatBubbleStyleQuickCard extends ConsumerWidget {
 }
 
 class _BubbleStageLivePreview extends ConsumerWidget {
+  final UiPreferences? companionPrefs;
+
   const _BubbleStageLivePreview({
+    this.companionPrefs,
     required this.accentColor,
     this.previewPortraitSource,
     this.compact = false,
@@ -192,18 +199,20 @@ class _BubbleStageLivePreview extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = context.tavernTokens;
-    final prefs = ref.watch(uiPreferencesProvider);
+    final prefs = companionPrefs ?? ref.watch<UiPreferences>(uiPreferencesProvider);
     final stageOpacity = prefs.chatStageOpacity.clamp(0.0, 1.0);
     final dim = prefs.backdropDim.clamp(0.0, 0.85);
     final aiStyle = prefs.bubbleStyle.aiBubble;
     final userStyle = prefs.bubbleStyle.userBubble;
     final aiLook = TavernStyledBubbleContainer.resolveTextLook(
+      companionMode: companionPrefs != null,
       style: aiStyle,
       isUser: false,
       accentColor: accentColor,
       tokens: tokens,
     );
     final userLook = TavernStyledBubbleContainer.resolveTextLook(
+      companionMode: companionPrefs != null,
       style: userStyle,
       isUser: true,
       accentColor: accentColor,
@@ -302,7 +311,10 @@ class _BubbleStageLivePreview extends ConsumerWidget {
 }
 
 class _ChatBubbleStyleStudioModal extends ConsumerStatefulWidget {
+  final bool companionMode;
+
   const _ChatBubbleStyleStudioModal({
+    required this.companionMode,
     this.accentColor,
     this.previewPortraitSource,
   });
@@ -322,18 +334,37 @@ class _ChatBubbleStyleStudioModalState
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    final prefs = ref.watch(uiPreferencesProvider);
-    final prefsNotifier = ref.read(uiPreferencesProvider.notifier);
+    final companion = widget.companionMode
+        ? ref.watch(companionPreferencesProvider).asData?.value
+        : null;
+    if (widget.companionMode && companion == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final prefs = companion ?? ref.watch<UiPreferences>(uiPreferencesProvider);
+    final companionCtrl = widget.companionMode
+        ? ref.read(companionPreferencesProvider.notifier)
+        : null;
+    final prefsNotifier = widget.companionMode
+        ? null
+        : ref.read(uiPreferencesProvider.notifier);
     final accent = widget.accentColor ?? tokens.accent;
     final sideStyle = _editingUserSide
         ? prefs.bubbleStyle.userBubble
         : prefs.bubbleStyle.aiBubble;
 
     void updateSide(ChatBubbleSideStyle next) {
-      if (_editingUserSide) {
-        prefsNotifier.setUserBubbleStyle(next);
+      if (companionCtrl != null) {
+        companionCtrl.save(prefs.copyWith(
+          bubbleStyle: prefs.bubbleStyle.copyWith(
+            presetId: 'custom',
+            userBubble: _editingUserSide ? next : null,
+            aiBubble: _editingUserSide ? null : next,
+          ),
+        ));
+      } else if (_editingUserSide) {
+        prefsNotifier!.setUserBubbleStyle(next);
       } else {
-        prefsNotifier.setAiBubbleStyle(next);
+        prefsNotifier!.setAiBubbleStyle(next);
       }
     }
 
@@ -375,7 +406,9 @@ class _ChatBubbleStyleStudioModalState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '消息气泡与纯透背景工坊',
+                          widget.companionMode
+                              ? '伴侣好友设置'
+                              : '消息气泡与纯透背景工坊',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -385,7 +418,9 @@ class _ChatBubbleStyleStudioModalState
                           ),
                         ),
                         Text(
-                          '自己气泡与角色气泡完全独立定制 · 背景可调至 0% 透明直看立绘',
+                          widget.companionMode
+                              ? '适用于所有伴侣好友'
+                              : '自己气泡与角色气泡完全独立定制 · 背景可调至 0% 透明直看立绘',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -404,9 +439,18 @@ class _ChatBubbleStyleStudioModalState
                     ),
                     onPressed: () {
                       HapticFeedback.selectionClick();
-                      prefsNotifier.resetBubbleAndStageStyle();
+                      if (companionCtrl != null) {
+                        companionCtrl.save(CompanionPreferences.defaults.copyWith(
+                          cinematicRevealGeneration: prefs.cinematicRevealGeneration,
+                        ));
+                      } else {
+                        prefsNotifier!.resetBubbleAndStageStyle();
+                      }
                     },
-                    child: const Text('重置', style: TextStyle(fontSize: 12.2)),
+                    child: Text(
+                      widget.companionMode ? '重置外观' : '重置',
+                      style: const TextStyle(fontSize: 12.2),
+                    ),
                   ),
                   IconButton(
                     onPressed: () => Navigator.pop(context),
@@ -422,8 +466,10 @@ class _ChatBubbleStyleStudioModalState
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(18),
                 child: SizedBox(
-                  height: 142,
+                  height: widget.companionMode ? 108 : 142,
                   child: _BubbleStageLivePreview(
+                    compact: widget.companionMode,
+                    companionPrefs: companion,
                     accentColor: accent,
                     previewPortraitSource: widget.previewPortraitSource,
                   ),
@@ -439,6 +485,29 @@ class _ChatBubbleStyleStudioModalState
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (companionCtrl != null) ...[
+                      Material(
+                        type: MaterialType.transparency,
+                        child: Column(
+                          children: [
+                            const CompanionModelTile(),
+                            SwitchListTile.adaptive(
+                              key: const Key('companion_reveal_switch'),
+                              contentPadding: EdgeInsets.zero,
+                              title: Text('静谧赏画·成文浮现',
+                                  style: TextStyle(fontSize: 14, color: tokens.primaryText)),
+                              subtitle: Text('回复时隐去聊天，生成后逐条浮现',
+                                  style: TextStyle(fontSize: 12, color: tokens.secondaryText)),
+                              value: prefs.cinematicRevealGeneration,
+                              onChanged: (v) => companionCtrl.save(
+                                prefs.copyWith(cinematicRevealGeneration: v),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 16),
+                    ],
                     // 1. 一键纯透背景 + 6 套高定风格预设
                     Wrap(
                       spacing: 8,
@@ -482,7 +551,11 @@ class _ChatBubbleStyleStudioModalState
                           visualDensity: VisualDensity.compact,
                           onPressed: () {
                             HapticFeedback.selectionClick();
-                            prefsNotifier.applyPureTransparentStageMode();
+                            if (companionCtrl != null) {
+                              companionCtrl.save(prefs.copyWith(backdropDim: 0));
+                            } else {
+                              prefsNotifier!.applyPureTransparentStageMode();
+                            }
                           },
                         ),
                       ],
@@ -513,10 +586,14 @@ class _ChatBubbleStyleStudioModalState
                               key: Key('bubble_preset_${preset.id}'),
                               onTap: () {
                                 HapticFeedback.selectionClick();
-                                prefsNotifier.applyBubblePreset(
-                                  preset,
-                                  applyBackdropHints: true,
-                                );
+                                if (companionCtrl != null) {
+                                  companionCtrl.applyPreset(preset);
+                                } else {
+                                  prefsNotifier!.applyBubblePreset(
+                                    preset,
+                                    applyBackdropHints: true,
+                                  );
+                                }
                               },
                               child: SizedBox(
                                 width: 126,
@@ -575,27 +652,29 @@ class _ChatBubbleStyleStudioModalState
                     const Divider(height: 22),
 
                     // 2. 聊天背景与舞台透明度控制（可直拉 0% 全透明无模糊）
-                    Text(
-                      '聊天背景与舞台通透度（拉到 0% 完整直看高清立绘）',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: tokens.primaryText,
+                    if (prefsNotifier != null) ...[
+                      Text(
+                        '聊天背景与舞台通透度（拉到 0% 完整直看高清立绘）',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 6),
-                    _StudioSlider(
-                      key: const Key('studio_chat_stage_opacity_slider'),
-                      label: '聊天主舞台底纱浓度',
-                      valueText: prefs.chatStageOpacity <= 0.02
-                          ? '0% · 全透明零模糊'
-                          : '${(prefs.chatStageOpacity * 100).round()}%',
-                      value: prefs.chatStageOpacity.clamp(0.0, 1.0),
-                      min: 0.0,
-                      max: 1.0,
-                      accent: accent,
-                      onChanged: prefsNotifier.setChatStageOpacity,
-                    ),
+                      const SizedBox(height: 6),
+                      _StudioSlider(
+                        key: const Key('studio_chat_stage_opacity_slider'),
+                        label: '聊天主舞台底纱浓度',
+                        valueText: prefs.chatStageOpacity <= 0.02
+                            ? '0% · 全透明零模糊'
+                            : '${(prefs.chatStageOpacity * 100).round()}%',
+                        value: prefs.chatStageOpacity.clamp(0.0, 1.0),
+                        min: 0.0,
+                        max: 1.0,
+                        accent: accent,
+                        onChanged: prefsNotifier.setChatStageOpacity,
+                      ),
+                    ],
                     _StudioSlider(
                       key: const Key('studio_backdrop_dim_slider'),
                       label: '背景立绘压暗遮罩',
@@ -606,7 +685,9 @@ class _ChatBubbleStyleStudioModalState
                       min: 0.0,
                       max: 0.85,
                       accent: accent,
-                      onChanged: prefsNotifier.setBackdropDim,
+                      onChanged: companionCtrl != null
+                          ? (v) => companionCtrl.save(prefs.copyWith(backdropDim: v))
+                          : prefsNotifier!.setBackdropDim,
                     ),
 
                     const Divider(height: 22),
@@ -657,6 +738,14 @@ class _ChatBubbleStyleStudioModalState
                     ),
                     const SizedBox(height: 12),
 
+                    if (widget.companionMode) ...[
+                      _CompanionTextColors(
+                        isUser: _editingUserSide,
+                        style: sideStyle,
+                        onChanged: updateSide,
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     // 精选配色色板
                     Text(
                       _editingUserSide ? '我的气泡配色' : '角色气泡配色',
@@ -851,6 +940,70 @@ class _ChatBubbleStyleStudioModalState
           ],
         ),
       ),
+    );
+  }
+}
+
+class _CompanionTextColors extends StatelessWidget {
+  const _CompanionTextColors({
+    required this.isUser,
+    required this.style,
+    required this.onChanged,
+  });
+
+  final bool isUser;
+  final ChatBubbleSideStyle style;
+  final ValueChanged<ChatBubbleSideStyle> onChanged;
+
+  static const colors = <String, int?>{
+    '自动': null,
+    '纯白': 0xFFFFFFFF,
+    '墨黑': 0xFF141722,
+    '深蓝': 0xFF153367,
+    '莓红': 0xFF8B204B,
+    '松绿': 0xFF105544,
+    '浅粉': 0xFFFFD2E5,
+    '淡金': 0xFFFFE6A3,
+    '冰蓝': 0xFFBAEAFF,
+    '薄荷': 0xFFACF5DE,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(isUser ? '我的字体颜色' : '角色字体颜色',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700,
+                color: tokens.primaryText)),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            for (final entry in colors.entries)
+              ChoiceChip(
+                label: Text(entry.key),
+                visualDensity: VisualDensity.compact,
+                avatar: entry.value == null ? null : Container(
+                  width: 16,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Color(entry.value!),
+                    border: Border.all(color: tokens.secondaryText),
+                  ),
+                ),
+                selected: style.textColorValue == entry.value,
+                onSelected: (_) => onChanged(style.copyWith(
+                  textColorValue: entry.value,
+                  clearTextColor: entry.value == null,
+                )),
+              ),
+          ],
+        ),
+      ],
     );
   }
 }

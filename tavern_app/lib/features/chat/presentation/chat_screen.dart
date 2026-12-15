@@ -547,7 +547,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 await ref
                                     .read(companionDirectoryProvider.notifier)
                                     .addFriend(activeChar);
-                                if (!mounted) return;
+                                if (!context.mounted) return;
                                 context.push('/companion/${activeChar.id}');
                               } else if (v == 'group_theater') {
                                 openGroupTheater();

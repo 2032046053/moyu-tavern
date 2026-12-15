@@ -149,20 +149,27 @@ async def test_user_detail_kick_risk_policy_and_discount():
             db.refresh(m)
 
             u = db.get(User, user_id)
-            receipt = GenerationHub.charge_official_usage(
-                db=db,
-                request_id=f"req_{uuid.uuid4().hex[:8]}",
-                user=u,
-                official_model=m,
-                prompt_messages=[{"role": "user", "content": "hi"}],
-                raw_completion="hello",
-                usage_out={"prompt_tokens": 50_000, "completion_tokens": 10_000, "cached_tokens": 0},
-            )
-            # 原价 = 0.05*100 + 0.01*200 = 7.0 元；8 折后 = 5.6 元
-            assert receipt is not None
-            assert abs(receipt["cost"] - 5.6) < 0.001
+            def settle(prompt_tokens):
+                return GenerationHub.charge_official_usage(
+                    db=db,
+                    request_id=f"req_{uuid.uuid4().hex[:8]}",
+                    user=u,
+                    official_model=m,
+                    prompt_messages=[{"role": "user", "content": "hi"}],
+                    raw_completion="hello",
+                    usage_out={"prompt_tokens": prompt_tokens, "completion_tokens": 10_000},
+                )
 
-            # 今日已消耗 5.6 >= 上限 5.0，应触发限流校验
+            # 折后 5.6 元超过 5 元上限，整笔拒绝。
+            with pytest.raises(ValueError, match="每日上限"):
+                settle(50_000)
+            db.rollback()
+            assert u.wallet_balance == 50.0
+            assert not db.query(WalletTransaction).filter_by(user_id=user_id, tx_type="usage").count()
+
+            # 原价 6.25 元，八折后正好到达 5 元上限。
+            receipt = settle(42_500)
+            assert receipt["cost"] == 5.0 and u.wallet_balance == 45.0
             with pytest.raises(ValueError, match="每日上限"):
                 check_user_daily_spend_limit(db, u)
 
@@ -173,7 +180,7 @@ async def test_user_detail_kick_risk_policy_and_discount():
         )
         assert det.status_code == 200
         data = det.json()
-        assert data["metrics"]["todaySpend"] >= 5.5
+        assert data["metrics"]["todaySpend"] == 5.0
         assert len(data["recentTransactions"]) >= 1
 
         # 4. 强制全端踢下线：旧 JWT 应立刻 401

@@ -662,7 +662,7 @@ class _DesktopCharacterPosterCardState
           ),
         ],
       );
-      if (!mounted || selected == null) return;
+      if (!context.mounted || selected == null) return;
       switch (selected) {
         case 'chat':
           widget.onTap();
@@ -680,14 +680,14 @@ class _DesktopCharacterPosterCardState
           try {
             final saved =
                 await CharacterCardPngExporter.exportCharacterCardPng(c);
-            if (!mounted) return;
+            if (!context.mounted) return;
             if (saved != null) {
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(content: Text('已导出标准 PNG 角色卡：$saved')),
               );
             }
           } catch (e) {
-            if (!mounted) return;
+            if (!context.mounted) return;
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text('导出角色卡失败：$e')),
             );
@@ -695,7 +695,7 @@ class _DesktopCharacterPosterCardState
           break;
         case 'copy_open':
           await Clipboard.setData(ClipboardData(text: c.openingMessage));
-          if (!mounted) return;
+          if (!context.mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('已复制「${c.name}」的开场白')),
           );

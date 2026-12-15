@@ -461,7 +461,7 @@ def build_worldline_tree(
             len(messages) if isinstance(messages, list) else int(node.get("messageCount", 0) or 0)
         )
         result.append({
-            **{k: copy.deepcopy(v) for k, v in node.items() if k != "snapshotMessages"},
+            **{k: copy.deepcopy(v) for k, v in node.items() if k not in {"snapshotMessages", "snapshotMemory"}},
             "depth": depth,
             "childrenIds": children.get(ident, []),
             "isActive": ident == active_id,

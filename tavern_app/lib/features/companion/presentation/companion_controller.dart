@@ -511,7 +511,7 @@ class CompanionChatController
 
     if (api.hasToken) {
       try {
-        final data = await api.postJson(
+        final data = await api.postChatRequest(
           '/api/companions/$arg/send',
           {
             'msgType': msgType,
@@ -575,6 +575,9 @@ class CompanionChatController
         if (_disposed) return false;
         state = state.copyWith(
           isSending: false,
+          messages: optimisticUser == null
+              ? state.messages
+              : state.messages.where((m) => m.id != optimisticUser.id).toList(),
           error: '$e',
         );
         return false;
@@ -793,7 +796,11 @@ class CompanionChatController
     final api = TavernApiClient.instance;
     if (api.hasToken) {
       try {
-        final data = await api.postJson('/api/companions/$arg/phone/refresh', {});
+        final data = await api.postChatRequest(
+          '/api/companions/$arg/phone/refresh',
+          {},
+          timeout: const Duration(seconds: 120),
+        );
         if (!_disposed && data['phone'] is Map) {
           state = state.copyWith(
             phone: CompanionPhoneSnapshot.fromJson(
@@ -803,7 +810,12 @@ class CompanionChatController
           );
           return;
         }
-      } catch (_) {}
+      } catch (e) {
+        if (!_disposed) {
+          state = state.copyWith(isRefreshingPhone: false, error: '$e');
+        }
+        return;
+      }
     }
     if (!_disposed) {
       state = state.copyWith(

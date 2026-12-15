@@ -253,7 +253,7 @@ class ChatSessionState {
       oldestSeq: oldestSeq ?? this.oldestSeq,
       totalMessages: totalMessages ?? this.totalMessages,
       groupConfig: groupConfig ?? this.groupConfig,
-      activeSpeakerCharacterId: clearActiveSpeaker
+      activeSpeakerCharacterId: clearActiveSpeaker || clearActiveTask
           ? null
           : (activeSpeakerCharacterId ?? this.activeSpeakerCharacterId),
       activeWorldlineName: activeWorldlineName ?? this.activeWorldlineName,
@@ -439,10 +439,6 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   final Map<String, Future<void>> _messageMutationQueues =
       <String, Future<void>>{};
   final Map<String, int> _messageMutationVersions = <String, int>{};
-
-  // 多角色群聊串行接力发言队列（避免多角色并发扣费竞争，可被 Esc/停止生成立即清空）
-  final List<String> _pendingGroupSpeakerIds = <String>[];
-  String _pendingGroupDirectorInstruction = '';
 
   Future<void> _enqueueMessageMutation(
     String messageId,
@@ -1218,6 +1214,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     required String taskId,
     required String messageId,
     required int branchIndex,
+    VoidCallback? onCompleted,
   }) {
     _streamSub?.cancel();
     _cancelPendingStreamFlush();
@@ -1313,18 +1310,10 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           if (receipt?.balanceAfter != null) {
             onBalanceChanged?.call();
           }
-          // 若多角色群聊队列仍有下一位待发言角色，串行自动接力（防并发扣费竞争）
-          if (_pendingGroupSpeakerIds.isNotEmpty && mounted) {
-            final nextSpeakerId = _pendingGroupSpeakerIds.removeAt(0);
-            final dirInstr = _pendingGroupDirectorInstruction;
-            Future.microtask(() {
-              if (!mounted || state.isGenerating) return;
-              unawaited(
-                sendGroupTurn(
-                  mentionedCharacterIds: <String>[nextSpeakerId],
-                  directorInstruction: dirInstr,
-                ),
-              );
+          // 只有本次订阅正常结束才允许接力，断流、报错或停止都会丢弃剩余发言。
+          if (onCompleted != null && frame.data['aborted'] != true) {
+            scheduleMicrotask(() {
+              if (_current(token) && !state.isGenerating) onCompleted();
             });
           }
         } else if (frame.event == 'error') {
@@ -1464,10 +1453,9 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   }
 
   void stopGeneration() {
-    _pendingGroupSpeakerIds.clear();
-    _pendingGroupDirectorInstruction = '';
-    if (!mounted || !state.isGenerating) return;
+    if (!mounted) return;
     final epoch = ++_generationEpoch;
+    if (!state.isGenerating) return;
     _streamSub?.cancel();
     _streamSub = null;
     final wasLocal = _isLocalStreaming;
@@ -2198,6 +2186,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     if (TavernApiClient.instance.hasToken &&
         chatId != null &&
         chatId.isNotEmpty) {
+      if (switchImmediately) stopGeneration();
       final res = await TavernApiClient.instance.postJson(
         '/api/chats/$chatId/worldlines/fork',
         <String, dynamic>{
@@ -2234,7 +2223,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   }
 
   Future<void> switchWorldline(String worldlineId) async {
-    if (state.isGenerating) stopGeneration();
+    stopGeneration();
     final chatId = state.remoteChatId;
     if (!TavernApiClient.instance.hasToken ||
         chatId == null ||
@@ -2397,6 +2386,20 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     List<String> mentionedCharacterIds = const <String>[],
     String directorInstruction = '',
     int? voiceDurationSec,
+  }) =>
+      _sendGroupTurn(
+        content: content,
+        mentionedCharacterIds: mentionedCharacterIds,
+        directorInstruction: directorInstruction,
+        voiceDurationSec: voiceDurationSec,
+      );
+
+  Future<bool> _sendGroupTurn({
+    String content = '',
+    required List<String> mentionedCharacterIds,
+    required String directorInstruction,
+    int? voiceDurationSec,
+    List<String>? continuingQueue,
   }) async {
     if (!mounted || state.isGenerating) return false;
     final chatId = state.remoteChatId;
@@ -2445,18 +2448,12 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       );
       nextMessages.add(assistant.copyWith(isStreaming: true));
 
-      final remaining = (res['remainingSpeakerIds'] as List?)
-              ?.map((e) => e.toString())
-              .where((e) => e.isNotEmpty)
+      final remaining = continuingQueue ??
+          (res['remainingSpeakerIds'] as List?)
+              ?.whereType<String>()
+              .where((id) => id.isNotEmpty)
               .toList() ??
           const <String>[];
-      if (remaining.isNotEmpty) {
-        _pendingGroupSpeakerIds
-          ..clear()
-          ..addAll(remaining);
-        _pendingGroupDirectorInstruction = directorInstruction.trim();
-      }
-
       final speakerMap = res['speaker'];
       final activeSpeakerId = speakerMap is Map
           ? speakerMap['id']?.toString()
@@ -2473,12 +2470,20 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         taskId: taskId,
         messageId: assistant.id,
         branchIndex: assistant.activeBranchIndex,
+        onCompleted: remaining.isEmpty
+            ? null
+            : () {
+                unawaited(_sendGroupTurn(
+                  mentionedCharacterIds: [remaining.first],
+                  directorInstruction: directorInstruction,
+                  continuingQueue: remaining.sublist(1),
+                ));
+              },
       );
       return true;
     } catch (_) {
       if (!_current(epoch)) return false;
       _abortTask(taskId);
-      _pendingGroupSpeakerIds.clear();
       state = state.copyWith(
         isGenerating: false,
         clearActiveTask: true,
@@ -2486,7 +2491,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         retry: (
           label: '重试群聊发言',
           run: () async {
-            await sendGroupTurn(
+            await _sendGroupTurn(
+              continuingQueue: continuingQueue,
               content: content,
               mentionedCharacterIds: mentionedCharacterIds,
               directorInstruction: directorInstruction,

@@ -2,15 +2,18 @@ import asyncio
 import json
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..core.config import get_global_llm_models_list, get_settings
 from ..core.database import get_db
 from ..core.security import get_current_user
 from ..engine.macro_and_status import extract_clean_reply_and_status
@@ -21,14 +24,20 @@ from ..models.entities import (
     ChatSession,
     CompanionFriend,
     CompanionMessage,
+    CompanionRequestReceipt,
     OfficialModel,
     User,
 )
 from ..services import chatgpt_plan, gemini_plan
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion
-from ..services.wallet_holds import recover_expired, release_hold, reserve
-from ..workers.generation_hub import generation_hub
-from .chat_routes import _resolve_active_official_model, _serialize_message
+from ..services.wallet_holds import release_hold, reserve
+from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
+from .auth_routes import _clean_base_url, _load_saved_llm_models
+from .wallet_routes import serialize_public_official_model
+from .chat_routes import (
+    _get_or_create_session, _request_fingerprint,
+    _resolve_active_official_model, _serialize_message,
+)
 
 router = APIRouter(prefix="/api", tags=["companion"])
 
@@ -66,6 +75,13 @@ class SendCompanionMessageRequest(BaseModel):
     msgType: str = "text"
     content: str = ""
     payload: Dict[str, Any] = Field(default_factory=dict)
+
+
+class CompanionModelConfig(BaseModel):
+    channel: Literal["follow", "saved", "global", "official", "custom"] = "follow"
+    modelId: str = Field(default="", max_length=256)
+    baseUrl: str = Field(default="", max_length=512)
+    apiKey: str = Field(default="", max_length=2048, repr=False)
 
 
 class MemoryRequest(BaseModel):
@@ -205,7 +221,7 @@ def _collect_shared_tavern_memory(
             raw_content = branches[idx] if 0 <= idx < len(branches) else ""
             cleaned = _clean_text(raw_content, 160)
             if cleaned:
-                speaker = "你" if row.role == "user" else character.name
+                speaker = "你" if row.role == "user" else (item.get("speakerName") or character.name)
                 highlights.append(f"{speaker}：{cleaned}")
         highlights = highlights[-6:]
 
@@ -277,7 +293,6 @@ def _default_phone_snapshot(character: Character, memory: Dict[str, Any]) -> Dic
 
 
 def _fallback_reply(
-    character: Character,
     msg_type: str,
     content: str,
     payload: Dict[str, Any],
@@ -330,9 +345,7 @@ def _fallback_reply(
     return f"在呢在呢～|||{remember_hint or '随时找我聊天我都秒回！'}"
 
 
-def _parse_companion_bubbles(
-    raw_text: str, *, character_name: str
-) -> Dict[str, Any]:
+def _parse_companion_bubbles(raw_text: str) -> Dict[str, Any]:
     clean, _ = extract_clean_reply_and_status(raw_text or "")
     status = None
     mood = None
@@ -374,14 +387,6 @@ def _parse_companion_bubbles(
         if len(bubbles) >= 5:
             break
 
-    if not bubbles:
-        bubbles.append(
-            {
-                "msgType": "text",
-                "content": f"{character_name} 轻轻回了一个微笑。",
-                "payload": {"voiceSec": 2},
-            }
-        )
     return {"bubbles": bubbles[:5], "status": status, "mood": mood}
 
 
@@ -407,103 +412,219 @@ def _describe_user_event_for_prompt(
     return content or "在干嘛呀？"
 
 
+def _companion_config(user: User) -> CompanionModelConfig:
+    try:
+        return CompanionModelConfig.model_validate_json(user.companion_llm_json or "{}")
+    except ValueError:
+        raise HTTPException(409, "请重新设置伴侣模型接入") from None
+
+
+def _companion_target(db: Session, user: User, config: CompanionModelConfig):
+    """只创建本次请求的模型快照，不切换酒馆账号的当前渠道。"""
+    snapshot = SimpleNamespace(id=user.id, custom_llm_base_url="", custom_llm_api_key="", custom_llm_model="")
+    if chatgpt_plan.for_user(user) or gemini_plan.for_user(user):
+        return None, snapshot
+    if config.channel == "follow":
+        snapshot.custom_llm_base_url = user.custom_llm_base_url
+        snapshot.custom_llm_api_key = user.custom_llm_api_key
+        snapshot.custom_llm_model = user.custom_llm_model
+        return _resolve_active_official_model(db, user), snapshot
+
+    unavailable = HTTPException(409, "伴侣模型已停用或配置不完整，请在伴侣设置中重新选择")
+    if config.channel == "official":
+        model = db.get(OfficialModel, config.modelId)
+        if not model or not model.is_enabled or not (model.api_key or "").strip():
+            raise unavailable
+        return model, snapshot
+    if config.channel == "global":
+        settings = get_settings()
+        if config.modelId not in get_global_llm_models_list(settings) or not settings.llm_api_key.strip():
+            raise unavailable
+        snapshot.custom_llm_base_url = settings.llm_base_url
+        snapshot.custom_llm_api_key = settings.llm_api_key
+        snapshot.custom_llm_model = config.modelId
+    elif config.channel == "saved":
+        item = next((m for m in _load_saved_llm_models(user)
+                     if m["id"] == config.modelId and m["enabled"] and m["apiKey"]), None)
+        if item is None:
+            raise unavailable
+        snapshot.custom_llm_base_url = item["baseUrl"]
+        snapshot.custom_llm_api_key = item["apiKey"]
+        snapshot.custom_llm_model = item["model"]
+    else:
+        if not config.baseUrl or not config.apiKey or not config.modelId:
+            raise unavailable
+        snapshot.custom_llm_base_url = config.baseUrl
+        snapshot.custom_llm_api_key = config.apiKey
+        snapshot.custom_llm_model = config.modelId
+    return None, snapshot
+
+
+@router.get("/companion-model")
+def get_companion_model(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    try:
+        config = _companion_config(user)
+    except HTTPException:
+        # 损坏的配置仍允许从设置页重新选择，发送时则拒绝自动改用其他渠道。
+        config = None
+    settings = get_settings()
+    official = db.scalars(select(OfficialModel).where(OfficialModel.is_enabled.is_(True))
+                          .order_by(OfficialModel.sort_order.asc(), OfficialModel.created_at.desc()))
+    return {
+        "channel": config.channel if config else "unavailable",
+        "modelId": config.modelId if config else "",
+        "baseUrl": config.baseUrl if config else "",
+        "saved": [{"id": m["id"], "label": m["label"], "model": m["model"], "baseUrl": m["baseUrl"]}
+                  for m in _load_saved_llm_models(user) if m["enabled"] and m["apiKey"]],
+        "global": get_global_llm_models_list(settings) if settings.llm_api_key.strip() else [],
+        "official": [serialize_public_official_model(m) for m in official if (m.api_key or "").strip()],
+        "balance": user.wallet_balance,
+    }
+
+
+@router.put("/companion-model")
+def set_companion_model(body: CompanionModelConfig, db: Session = Depends(get_db),
+                        user: User = Depends(get_current_user)):
+    if chatgpt_plan.for_user(user) or gemini_plan.for_user(user):
+        raise HTTPException(409, "本地订阅模式使用当前订阅模型")
+    config = CompanionModelConfig(channel=body.channel)
+    if body.channel != "follow":
+        config.modelId = body.modelId.strip()
+        if not config.modelId:
+            raise HTTPException(400, "请选择或填写模型名称")
+    if body.channel == "custom":
+        config.baseUrl = _clean_base_url(body.baseUrl)
+        config.apiKey = body.apiKey.strip()
+        try:
+            url = urlsplit(config.baseUrl)
+            if (url.scheme not in ("https", "http") or not url.hostname or url.username is not None
+                    or url.query or url.fragment):
+                raise ValueError
+        except ValueError:
+            raise HTTPException(400, "请填写有效的模型接口地址") from None
+        if not config.apiKey:
+            raise HTTPException(400, "请填写伴侣专用的 API Key")
+    _companion_target(db, user, config)
+    user.companion_llm_json = config.model_dump_json(exclude_defaults=True)
+    db.commit()
+    return {"channel": config.channel, "modelId": config.modelId, "baseUrl": config.baseUrl}
+
+
 async def _call_user_llm(
     db: Session,
     current_user: User,
     messages: List[Dict[str, str]],
     *,
-    temperature: float = 0.88,
-    max_tokens: int = 480,
-) -> tuple[Optional[str], Optional[Dict[str, Any]]]:
-    """统一复用用户的自定义模型 / 官方计费模型 / 本地计划，安全预扣结算并在网络等待期间释放 DB 连接。"""
-    official_model = _resolve_active_official_model(db, current_user)
-    _, custom_key, _ = resolve_llm_credentials(current_user)
-    has_key = bool(
-        chatgpt_plan.for_user(current_user)
-        or gemini_plan.for_user(current_user)
-        or (getattr(official_model, "api_key", "") if official_model else custom_key).strip()
-    )
-    if not has_key:
-        return None, None
-
-    user_id = current_user.id
-    model_id = official_model.id if official_model is not None else None
+    friend_id: str,
+    request_key: Optional[str],
+    fingerprint: str,
+    save_result: Callable[[CompanionFriend, str], Dict[str, Any]],
+    temperature: float,
+    max_tokens: int,
+) -> Dict[str, Any]:
+    """网络等待期间释放连接，返回后在同一事务保存结果、结算和记录回执。"""
     request_id = uuid.uuid4().hex
+    user_id = current_user.id
+    if request_key:
+        # 异常退出可能留下未完成占位，超过预留有效期后允许同键重试。
+        db.execute(delete(CompanionRequestReceipt).where(
+            CompanionRequestReceipt.friend_id == friend_id,
+            CompanionRequestReceipt.request_key == request_key,
+            CompanionRequestReceipt.response_json == "",
+            CompanionRequestReceipt.created_at < _now() - timedelta(minutes=10),
+        ))
+        db.add(CompanionRequestReceipt(
+            friend_id=friend_id, request_key=request_key,
+            fingerprint=fingerprint, request_id=request_id,
+        ))
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            receipt = db.get(CompanionRequestReceipt, (friend_id, request_key))
+            if not receipt or receipt.fingerprint != fingerprint:
+                raise HTTPException(status_code=409, detail="请求标识已用于其他操作或参数")
+            if not receipt.response_json:
+                raise HTTPException(status_code=409, detail="请求正在处理中，请稍后刷新")
+            return json.loads(receipt.response_json)
+
     held = False
     usage: Dict[str, Any] = {}
-
-    if official_model is not None:
-        recover_expired(db, user_id)
-        if (
-            float(official_model.input_price_per_m or 0) > 0
-            or float(official_model.output_price_per_m or 0) > 0
-        ) and float(current_user.wallet_balance or 0) <= 0:
-            return None, {"status": 402, "detail": "钱包余额不足"}
-        try:
-            held = reserve(db, user_id, request_id, official_model, messages, max_tokens)
-        except ValueError:
-            return None, {"status": 402, "detail": "钱包余额不足"}
-
-    user_snapshot = SimpleNamespace(
-        id=user_id,
-        custom_llm_base_url=getattr(current_user, "custom_llm_base_url", "") or "",
-        custom_llm_api_key=getattr(current_user, "custom_llm_api_key", "") or "",
-        custom_llm_model=getattr(current_user, "custom_llm_model", "") or "",
-    )
-    model_snapshot = (
-        SimpleNamespace(
-            id=official_model.id,
-            display_name=getattr(official_model, "display_name", "") or "",
-            model_name=getattr(official_model, "model_name", "") or "",
-            base_url=getattr(official_model, "base_url", "") or "",
-            api_key=getattr(official_model, "api_key", "") or "",
-            input_price_per_m=getattr(official_model, "input_price_per_m", 0.0),
-            cached_input_price_per_m=getattr(official_model, "cached_input_price_per_m", 0.0),
-            output_price_per_m=getattr(official_model, "output_price_per_m", 0.0),
-        )
-        if official_model is not None
-        else None
-    )
-
-    # 释放数据库连接避免等待上游流期间占满连接池
-    db.close()
     raw = ""
-    billing = None
     try:
-        async with asyncio.timeout(90):
-            chunks: List[str] = []
-            async for part in stream_llm_completion(
-                messages,
-                temperature=temperature,
-                sampling={"max_tokens": max_tokens},
-                user=user_snapshot,
-                official_model=model_snapshot,
-                usage_out=usage,
-            ):
-                chunks.append(str(part))
-            raw = "".join(chunks).strip()
-        if raw and model_id is not None:
-            fresh_user = db.get(User, user_id)
-            fresh_model = db.get(OfficialModel, model_id)
-            if fresh_user is not None and fresh_model is not None:
+        # 先处理已完成的重试，再读取当前配置，切换模型后重试也只结算一次。
+        config = _companion_config(current_user)
+        official_model, user_snapshot = _companion_target(db, current_user, config)
+        model = OfficialModelSnapshot.from_model(official_model) if official_model else None
+        has_key = bool(
+            chatgpt_plan.for_user(current_user) or gemini_plan.for_user(current_user)
+            or (model.api_key if model else resolve_llm_credentials(user_snapshot)[1]).strip()
+        )
+        if has_key and model:
+            try:
+                held = reserve(db, user_id, request_id, model, messages, max_tokens)
+            except ValueError as exc:
+                raise HTTPException(status_code=402, detail=str(exc)) from exc
+        db.close()
+        if has_key:
+            try:
+                async with asyncio.timeout(90):
+                    chunks = [
+                        str(part) async for part in stream_llm_completion(
+                            messages, temperature=temperature, sampling={"max_tokens": max_tokens},
+                            user=user_snapshot, official_model=model, usage_out=usage,
+                        )
+                    ]
+                    raw = "".join(chunks).strip()
+            except Exception:
+                raw = ""
+            # 独立接入失败时提示用户检查配置，避免将演示回复误认为模型输出。
+            if not raw and config.channel != "follow":
+                raise HTTPException(502, "伴侣模型未返回内容，请检查模型接入或稍后重试")
+
+        # SQLite 和 PostgreSQL 均先取得写锁，再分配同一好友的连续序号。
+        db.execute(update(CompanionFriend).where(CompanionFriend.id == friend_id)
+                   .values(intimacy_score=CompanionFriend.intimacy_score))
+        friend = db.get(CompanionFriend, friend_id)
+        if friend is None:
+            raise HTTPException(status_code=404, detail="好友记录不存在")
+        result = save_result(friend, raw)
+        db.flush()
+        billing = None
+        if model and raw and not result["fallbackUsed"]:
+            user = db.get(User, user_id)
+            if user is None:
+                raise HTTPException(status_code=404, detail="用户已不存在")
+            try:
                 billing = generation_hub.charge_official_usage(
-                    request_id=request_id,
-                    held=held,
-                    db=db,
-                    user=fresh_user,
-                    official_model=fresh_model,
-                    prompt_messages=messages,
-                    raw_completion=raw,
-                    usage_out=usage,
+                    request_id=request_id, held=held, db=db, user=user, official_model=model,
+                    prompt_messages=messages, raw_completion=raw, usage_out=usage, commit=False,
                 )
-    except Exception:
-        raw = ""
-    finally:
-        if held:
-            db.rollback()
+            except ValueError as exc:
+                raise HTTPException(status_code=402, detail=str(exc)) from exc
+        elif held:
             release_hold(db, user_id, request_id)
-            db.commit()
-    return (raw or None), billing
+        result["billing"] = billing
+        if request_key:
+            receipt = db.get(CompanionRequestReceipt, (friend_id, request_key))
+            if not receipt or receipt.request_id != request_id:
+                raise HTTPException(status_code=409, detail="聊天记录已清空，请刷新")
+            receipt.response_json = json.dumps(result, ensure_ascii=False)
+        db.commit()
+        return result
+    except (Exception, asyncio.CancelledError):
+        db.rollback()
+        if held:
+            release_hold(db, user_id, request_id)
+        if request_key:
+            db.execute(delete(CompanionRequestReceipt).where(
+                CompanionRequestReceipt.friend_id == friend_id,
+                CompanionRequestReceipt.request_key == request_key,
+                CompanionRequestReceipt.request_id == request_id,
+                CompanionRequestReceipt.response_json == "",
+            ))
+        db.commit()
+        raise
 
 
 def _ensure_friend(
@@ -531,7 +652,14 @@ def _ensure_friend(
         last_message_at=now,
     )
     db.add(friend)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        existing = _friend_query(db, user, character.id)
+        if existing is None:
+            raise
+        return existing
     greeting = (
         f"刚从酒馆那边回来～咱们之前的事我都还记着呢，平时想闲聊随时给我发消息！"
         if memory["hasTavernSession"]
@@ -647,6 +775,7 @@ def delete_companion(
 ):
     friend = _friend_query(db, user, character_id)
     if friend:
+        db.execute(delete(CompanionRequestReceipt).where(CompanionRequestReceipt.friend_id == friend.id))
         db.execute(delete(CompanionMessage).where(CompanionMessage.friend_id == friend.id))
         db.delete(friend)
         db.commit()
@@ -719,6 +848,7 @@ def companion_chat(
 async def send_companion(
     character_id: str,
     body: SendCompanionMessageRequest,
+    request_key: Optional[str] = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -726,30 +856,6 @@ async def send_companion(
     friend = _ensure_friend(db, user, character)
     if body.msgType not in _VISIBLE_TYPES | {"poke"}:
         raise HTTPException(status_code=400, detail="不支持的消息类型")
-
-    last_seq = (
-        db.scalar(
-            select(func.max(CompanionMessage.seq)).where(
-                CompanionMessage.friend_id == friend.id
-            )
-        )
-        or 0
-    )
-    user_message: Optional[CompanionMessage] = None
-    if body.msgType in _VISIBLE_TYPES:
-        user_message = CompanionMessage(
-            id=f"cmsg_{uuid.uuid4().hex[:16]}",
-            friend_id=friend.id,
-            seq=last_seq + 1,
-            role="user",
-            msg_type=body.msgType,
-            content=body.content,
-            payload_json=json.dumps(body.payload, ensure_ascii=False),
-            is_read=True,
-            created_at=_now(),
-        )
-        db.add(user_message)
-        db.flush()
 
     rows = db.scalars(
         select(CompanionMessage)
@@ -759,8 +865,6 @@ async def send_companion(
     ).all()
     context: List[Dict[str, str]] = []
     for x in reversed(rows):
-        if user_message and x.id == user_message.id:
-            continue
         txt = x.content or ""
         if x.msg_type == "location":
             pl = _json_load(x.payload_json, {})
@@ -775,9 +879,6 @@ async def send_companion(
 
     memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
     friend_id = friend.id
-    user_msg_dict = _message_dict(user_message) if user_message else None
-    seq_cursor = last_seq + (1 if user_message else 0)
-    db.commit()
 
     system_prompt = (
         f"你现在正在手机微信/伴侣私聊里和对方日常聊天，你就是角色「{character.name}」（{character.title}）。\n"
@@ -794,66 +895,89 @@ async def send_companion(
         {"role": "user", "content": user_prompt}
     ]
 
-    raw_text, billing = await _call_user_llm(
-        db, user, llm_messages, temperature=0.88, max_tokens=480
-    )
-    fallback_used = raw_text is None
-    if fallback_used:
-        raw_text = _fallback_reply(character, body.msgType, body.content, body.payload, memory)
+    def save_reply(friend: CompanionFriend, raw: str) -> Dict[str, Any]:
+        fresh_char = db.get(Character, character_id)
+        if fresh_char is None:
+            raise HTTPException(status_code=404, detail="角色不存在")
+        parsed = _parse_companion_bubbles(raw)
+        fallback_used = not parsed["bubbles"]
+        if fallback_used:
+            parsed = _parse_companion_bubbles(
+                _fallback_reply(body.msgType, body.content, body.payload, memory)
+            )
 
-    parsed = _parse_companion_bubbles(raw_text or "", character_name=character.name)
-
-    # 重新加载当前会话内对象（因为等待 LLM 时归还了 DB 连接）
-    fresh_friend = db.get(CompanionFriend, friend_id)
-    fresh_char = db.get(Character, character_id)
-    if fresh_friend is None or fresh_char is None:
-        raise HTTPException(status_code=404, detail="好友记录不存在")
-
-    assistant_messages: List[CompanionMessage] = []
-    for bubble in parsed["bubbles"]:
-        seq_cursor += 1
-        item = CompanionMessage(
-            id=f"cmsg_{uuid.uuid4().hex[:16]}",
-            friend_id=fresh_friend.id,
-            seq=seq_cursor,
-            role="assistant",
-            msg_type=bubble["msgType"],
-            content=bubble["content"],
-            payload_json=json.dumps(bubble["payload"], ensure_ascii=False),
-            is_read=True,
-            created_at=_now(),
+        seq_cursor = (
+            db.scalar(
+                select(func.max(CompanionMessage.seq)).where(
+                    CompanionMessage.friend_id == friend.id
+                )
+            )
+            or 0
         )
-        db.add(item)
-        assistant_messages.append(item)
+        user_message: Optional[CompanionMessage] = None
+        if body.msgType in _VISIBLE_TYPES:
+            user_message = CompanionMessage(
+                id=f"cmsg_{uuid.uuid4().hex[:16]}",
+                friend_id=friend.id,
+                seq=seq_cursor + 1,
+                role="user",
+                msg_type=body.msgType,
+                content=body.content,
+                payload_json=json.dumps(body.payload, ensure_ascii=False),
+                is_read=True,
+                created_at=_now(),
+            )
+            db.add(user_message)
+            seq_cursor += 1
 
-    fresh_friend.intimacy_score = min(
-        100, int(fresh_friend.intimacy_score or 60) + (3 if body.msgType == "gift" else 1)
+        assistant_messages: List[CompanionMessage] = []
+        for bubble in parsed["bubbles"]:
+            seq_cursor += 1
+            item = CompanionMessage(
+                id=f"cmsg_{uuid.uuid4().hex[:16]}",
+                friend_id=friend.id,
+                seq=seq_cursor,
+                role="assistant",
+                msg_type=bubble["msgType"],
+                content=bubble["content"],
+                payload_json=json.dumps(bubble["payload"], ensure_ascii=False),
+                is_read=True,
+                created_at=_now(),
+            )
+            db.add(item)
+            assistant_messages.append(item)
+
+        friend.intimacy_score = min(
+            100, int(friend.intimacy_score or 60) + (3 if body.msgType == "gift" else 1)
+        )
+        last_preview = ""
+        for m in reversed(assistant_messages):
+            if m.msg_type == "text" and m.content.strip():
+                last_preview = m.content.strip()[:120]
+                break
+        if not last_preview:
+            last_preview = "[表情]" if assistant_messages else "刚刚发来一条消息"
+        friend.last_message_preview = last_preview
+        friend.last_message_at = _now()
+        if parsed["status"]:
+            friend.status_text = parsed["status"]
+        if parsed["mood"]:
+            friend.mood_emoji = parsed["mood"]
+        return {
+            "companion": _serialize_friend(
+                friend, fresh_char, has_tavern_memory=memory["hasTavernSession"]
+            ),
+            "userMessage": _message_dict(user_message) if user_message else None,
+            "assistantMessages": [_message_dict(x) for x in assistant_messages],
+            "fallbackUsed": fallback_used,
+        }
+
+    result = await _call_user_llm(
+        db, user, llm_messages, friend_id=friend_id, request_key=request_key,
+        fingerprint=_request_fingerprint("send", body.model_dump()),
+        save_result=save_reply, temperature=0.88, max_tokens=480,
     )
-    last_preview = ""
-    for m in reversed(assistant_messages):
-        if m.msg_type == "text" and m.content.strip():
-            last_preview = m.content.strip()[:120]
-            break
-    if not last_preview:
-        last_preview = "[表情]" if assistant_messages else "刚刚发来一条消息"
-    fresh_friend.last_message_preview = last_preview
-    fresh_friend.last_message_at = _now()
-    if parsed["status"]:
-        fresh_friend.status_text = parsed["status"]
-    if parsed["mood"]:
-        fresh_friend.mood_emoji = parsed["mood"]
-    db.commit()
-
-    return {
-        "companion": _serialize_friend(
-            fresh_friend, fresh_char, has_tavern_memory=memory["hasTavernSession"]
-        ),
-        "userMessage": user_msg_dict,
-        "assistantMessages": [_message_dict(x) for x in assistant_messages],
-        "sharedMemory": memory,
-        "fallbackUsed": fallback_used,
-        "billing": billing,
-    }
+    return {**result, "sharedMemory": memory}
 
 
 @router.get("/companions/{character_id}/memory")
@@ -892,23 +1016,7 @@ def sync_memory(
     """将好友日常重要记忆与最近私聊亮点同步写入酒馆剧情记忆（ChatSession.memory_note），实现双向记忆互通。"""
     character = _get_accessible_character(db, user, character_id)
     friend = _ensure_friend(db, user, character)
-    session = db.scalar(
-        select(ChatSession).where(
-            ChatSession.user_id == user.id,
-            ChatSession.character_id == character.id,
-        )
-    )
-    if not session:
-        session = ChatSession(
-            id=f"chat_{uuid.uuid4().hex[:16]}",
-            user_id=user.id,
-            character_id=character.id,
-            memory_note="",
-            merged_summary="",
-            story_state_json=json.dumps(normalize_story_state(None), ensure_ascii=False),
-            memory_version=1,
-        )
-        db.add(session)
+    session = _get_or_create_session(db, user, character)
 
     recent = db.scalars(
         select(CompanionMessage)
@@ -934,13 +1042,19 @@ def sync_memory(
         if snippets:
             parts.append("【好友日常私聊同步】" + "；".join(snippets[-4:]))
 
-    if parts:
-        addition = "\n".join(parts)
-        existing = (session.memory_note or "").strip()
-        if addition not in existing:
-            merged = f"{existing}\n{addition}".strip() if existing else addition
-            session.memory_note = merged[:4000]
-            session.memory_version = int(session.memory_version or 0) + 1
+    if not parts:
+        raise HTTPException(status_code=409, detail="暂无可同步的日常记忆")
+    addition = "\n".join(parts)
+    existing = (session.memory_note or "").strip()
+    if addition not in existing:
+        merged = f"{existing}\n{addition}".strip() if existing else addition
+        if len(merged) > 4000:
+            raise HTTPException(status_code=409, detail="酒馆剧情记忆将超过 4000 字，请先精简记忆再同步")
+        changed = db.execute(update(ChatSession).where(
+            ChatSession.id == session.id, ChatSession.memory_version == session.memory_version,
+        ).values(memory_note=merged, memory_version=ChatSession.memory_version + 1))
+        if changed.rowcount != 1:
+            raise HTTPException(status_code=409, detail="剧情记忆已更新，请刷新后重试")
     db.commit()
     memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
     return {"sharedMemory": memory, "synced": True}
@@ -964,6 +1078,7 @@ def get_phone(
 @router.post("/companions/{character_id}/phone/refresh")
 async def refresh_phone(
     character_id: str,
+    request_key: Optional[str] = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -984,32 +1099,37 @@ async def refresh_phone(
         },
         {"role": "user", "content": memory["promptBlock"]},
     ]
-    raw_json, _ = await _call_user_llm(db, user, prompt, temperature=0.9, max_tokens=260)
-    if raw_json:
-        m = re.search(r"\{.*\}", raw_json, flags=re.S)
-        if m:
-            parsed = _json_load(m.group(0), None)
-            if isinstance(parsed, dict):
-                phone = {
-                    "currentActivity": str(parsed.get("currentActivity") or phone["currentActivity"])[:80],
-                    "battery": max(5, min(100, int(parsed.get("battery") or 78))),
-                    "listeningSong": str(parsed.get("listeningSong") or phone["listeningSong"])[:60],
-                    "memoNotes": [
-                        str(x).strip()[:80]
-                        for x in (parsed.get("memoNotes") or phone["memoNotes"])
-                        if str(x).strip()
-                    ][:4]
-                    or phone["memoNotes"],
-                    "secretThought": str(parsed.get("secretThought") or phone["secretThought"])[:160],
-                    "updatedAt": _iso(_now()),
-                }
+    def save_phone(friend: CompanionFriend, raw: str) -> Dict[str, Any]:
+        match = re.search(r"\{.*\}", raw, flags=re.S)
+        parsed = _json_load(match.group(0), None) if match else None
+        fields = {}
+        if isinstance(parsed, dict):
+            for key, limit in (("currentActivity", 80), ("listeningSong", 60), ("secretThought", 160)):
+                value = parsed.get(key)
+                if isinstance(value, str) and value.strip():
+                    fields[key] = value.strip()[:limit]
+            battery = str(parsed.get("battery", "")).strip()
+            if re.fullmatch(r"[0-9]{1,3}%?", battery):
+                fields["battery"] = max(5, min(100, int(battery.rstrip("%"))))
+            notes = parsed.get("memoNotes")
+            if isinstance(notes, list):
+                valid = [x.strip()[:80] for x in notes if isinstance(x, str) and x.strip()]
+                if valid:
+                    fields["memoNotes"] = valid[:4]
+        if not fields:
+            previous = _json_load(friend.phone_snapshot_json, None)
+            return {"phone": previous or phone, "fallbackUsed": True}
+        snapshot = {**phone, **fields, "updatedAt": _iso(_now())}
+        friend.phone_snapshot_json = json.dumps(snapshot, ensure_ascii=False)
+        friend.status_text = snapshot["currentActivity"]
+        return {"phone": snapshot, "fallbackUsed": False}
 
-    fresh_friend = db.get(CompanionFriend, friend_id)
-    if fresh_friend is not None:
-        fresh_friend.phone_snapshot_json = json.dumps(phone, ensure_ascii=False)
-        fresh_friend.status_text = phone["currentActivity"]
-        db.commit()
-    return {"phone": phone, "sharedMemory": memory}
+    result = await _call_user_llm(
+        db, user, prompt, friend_id=friend_id, request_key=request_key,
+        fingerprint=_request_fingerprint("phone", {}), save_result=save_phone,
+        temperature=0.9, max_tokens=260,
+    )
+    return {**result, "sharedMemory": memory}
 
 
 @router.delete("/companions/{character_id}/messages")
@@ -1020,6 +1140,7 @@ def clear_messages(
 ):
     friend = _friend_query(db, user, character_id)
     if friend:
+        db.execute(delete(CompanionRequestReceipt).where(CompanionRequestReceipt.friend_id == friend.id))
         db.execute(delete(CompanionMessage).where(CompanionMessage.friend_id == friend.id))
         friend.last_message_preview = ""
         db.commit()

@@ -1079,7 +1079,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                     .notifier,
                                               )
                                               .addFriend(activeChar);
-                                          if (!mounted) return;
+                                          if (!context.mounted) return;
                                           context.push(
                                             '/companion/${activeChar.id}',
                                           );
@@ -1099,7 +1099,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                     .exportCharacterCardPng(
                                               activeChar,
                                             );
-                                            if (mounted && saved != null) {
+                                            if (context.mounted && saved != null) {
                                               ScaffoldMessenger.of(context)
                                                   .showSnackBar(
                                                 SnackBar(
@@ -1110,7 +1110,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                               );
                                             }
                                           } catch (e) {
-                                            if (mounted) {
+                                            if (context.mounted) {
                                               ScaffoldMessenger.of(context)
                                                   .showSnackBar(
                                                 SnackBar(

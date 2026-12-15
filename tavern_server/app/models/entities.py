@@ -35,6 +35,7 @@ class User(Base):
     custom_llm_model: Mapped[str] = mapped_column(String(120), default="")
     custom_llm_models_json: Mapped[str] = mapped_column(Text, default="[]")
     saved_llm_models_json: Mapped[str] = mapped_column(Text, default="[]")
+    companion_llm_json: Mapped[str] = mapped_column(Text, default="{}")
     active_saved_llm_id: Mapped[str] = mapped_column(String(48), default="")
     custom_tts_config_json: Mapped[str] = mapped_column(Text, default="{}")
     hidden_character_ids_json: Mapped[str] = mapped_column(Text, default="[]")
@@ -379,6 +380,19 @@ class CompanionFriend(Base):
     last_message_preview: Mapped[str] = mapped_column(String(240), default="")
     last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class CompanionRequestReceipt(Base):
+    """同一好友的发送和刷新请求共用幂等凭据。"""
+
+    __tablename__ = "companion_request_receipts"
+
+    friend_id: Mapped[str] = mapped_column(ForeignKey("companion_friends.id", ondelete="CASCADE"), primary_key=True)
+    request_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    request_id: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    response_json: Mapped[str] = mapped_column(Text, default="")
 
 
 class CompanionMessage(Base):

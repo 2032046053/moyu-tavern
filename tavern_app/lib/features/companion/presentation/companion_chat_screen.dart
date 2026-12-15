@@ -14,6 +14,7 @@ import '../../chat/presentation/widgets/styled_message_bubble.dart';
 import '../../settings/presentation/widgets/bubble_style_studio_sheet.dart';
 import '../domain/companion_models.dart';
 import 'companion_controller.dart';
+import 'companion_preferences.dart';
 
 /// 角色好友 / 伴侣日常私聊界面（微信风短气泡 + 全屏立绘背景 + 静谧生成赏立绘 + 共享酒馆剧情记忆）
 class CompanionChatScreen extends ConsumerStatefulWidget {
@@ -84,7 +85,12 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
     final ok = await ref
         .read(companionChatProvider(widget.characterId).notifier)
         .sendMessage(msgType: 'text', content: text);
-    if (ok && mounted) _scrollToBottom();
+    if (!mounted) return;
+    if (ok) {
+      _scrollToBottom();
+    } else if (overrideText == null && _inputCtrl.text.isEmpty) {
+      _inputCtrl.text = text;
+    }
   }
 
   void _scrollToBottom() {
@@ -562,8 +568,19 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                         final ctrl = ref.read(
                           companionChatProvider(widget.characterId).notifier,
                         );
-                        await ctrl.saveCompanionMemory(noteCtrl.text);
-                        final synced = await ctrl.syncMemoryToTavern();
+                        final bool synced;
+                        try {
+                          await ctrl.saveCompanionMemory(noteCtrl.text);
+                          synced = await ctrl.syncMemoryToTavern();
+                        } catch (e) {
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('同步失败，$e')),
+                            );
+                          }
+                          return;
+                        }
                         if (ctx.mounted) Navigator.pop(ctx);
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
@@ -971,7 +988,9 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    final prefs = ref.watch(uiPreferencesProvider);
+    final preset = ref.watch(uiPreferencesProvider.select((p) => p.preset));
+    final prefs = ref.watch(companionPreferencesProvider).asData?.value ??
+        CompanionPreferences.defaults;
     final allChars = ref.watch(characterListProvider);
     final activeChar = allChars.firstWhere(
       (c) => c.id == widget.characterId,
@@ -990,7 +1009,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
         activeChar.portraitAssetOrUrl ??
         TavernPortraitImage.seraphinaPortrait;
     final wideBackdropSource = activeChar.desktopWideBackdropSource ??
-        prefs.preset.wallpaperAssetFor(isWide: true);
+        preset.wallpaperAssetFor(isWide: true);
 
     final phoneStage = ClipRRect(
       borderRadius: BorderRadius.circular(isWide ? 28 : 0),
@@ -1161,9 +1180,10 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                           color: Colors.white,
                         ),
                         onSelected: (v) async {
-                          if (v == 'bubble_style') {
+                          if (v == 'companion_settings') {
                             await showChatBubbleStyleStudio(
                               context,
+                              companionMode: true,
                               accentColor: activeChar.accentColor,
                               previewPortraitSource: portraitSource,
                             );
@@ -1191,8 +1211,8 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                         },
                         itemBuilder: (_) => const [
                           PopupMenuItem(
-                            value: 'bubble_style',
-                            child: Text('🎨 自定义气泡样式与透明背景'),
+                            value: 'companion_settings',
+                            child: Text('伴侣设置 · 模型与聊天外观'),
                           ),
                           PopupMenuItem(
                             value: 'tavern',
@@ -1281,7 +1301,9 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                       final revealOrder = chatState
                                           .newlyRevealedIds
                                           .indexOf(msg.id);
-                                      final shouldAnimate = revealOrder >= 0;
+                                      final shouldAnimate =
+                                          prefs.cinematicRevealGeneration &&
+                                              revealOrder >= 0;
                                       return CinematicMessageReveal(
                                         key: ValueKey(
                                           'cmp_msg_${msg.id}_${shouldAnimate ? chatState.revealBatchNonce : 0}',
@@ -1710,15 +1732,12 @@ class _CompanionMessageBubble extends StatelessWidget {
             maxWidth: maxW,
           );
         } else {
-          // 支持全局自定义气泡样式（默认采用奶油半透伴侣风，一旦玩家自定义气泡即全端无缝同步）
           final tokens = context.tavernTokens;
-          final effectiveSideStyle = bubbleStyle.isDefault
-              ? (isUser
-                  ? ChatBubbleStylePreset.creamCompanion.userBubble
-                  : ChatBubbleStylePreset.creamCompanion.aiBubble)
-              : (isUser ? bubbleStyle.userBubble : bubbleStyle.aiBubble);
+          final effectiveSideStyle =
+              isUser ? bubbleStyle.userBubble : bubbleStyle.aiBubble;
           final look = TavernStyledBubbleContainer.resolveTextLook(
             style: effectiveSideStyle,
+            companionMode: true,
             isUser: isUser,
             accentColor: accentColor,
             tokens: tokens,
@@ -1737,7 +1756,7 @@ class _CompanionMessageBubble extends StatelessWidget {
                   height: 1.42,
                   fontWeight: FontWeight.w500,
                   color: look.textColorOverride ??
-                      (isUser ? Colors.white : const Color(0xFF1F2329)),
+                      (isUser ? Colors.white : tokens.primaryText),
                   shadows: look.textShadows,
                 ),
               ),
