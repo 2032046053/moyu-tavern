@@ -20,6 +20,7 @@ import '../../../settings/presentation/custom_background_sheet.dart';
 import '../../../settings/presentation/font_picker_sheet.dart';
 import '../../../settings/presentation/model_switcher_sheet.dart';
 import '../../../settings/presentation/rp_typography_studio.dart';
+import '../../../settings/presentation/widgets/bubble_style_studio_sheet.dart';
 import '../../../worldbook/domain/worldbook_package.dart';
 import '../../../worldbook/presentation/worldbook_controller.dart';
 import '../../domain/chat_message.dart';
@@ -913,6 +914,14 @@ class SessionControlDrawer extends ConsumerWidget {
               // 2.9 正文 / 人物对话 / 内心旁白 三元完全独立排版与配色入口
               RpTypographyQuickCard(accentColor: character.accentColor),
 
+              const SizedBox(height: 12),
+
+              // 2.95 自己/角色消息气泡与 0% 透明立绘背景定制工坊
+              ChatBubbleStyleQuickCard(
+                accentColor: character.accentColor,
+                previewPortraitSource: character.verticalPortraitSource,
+              ),
+
               const SizedBox(height: 14),
 
               // 3. 细节微调滑块
@@ -928,10 +937,23 @@ class SessionControlDrawer extends ConsumerWidget {
               if (tokens.usePortraitBackdrop ||
                   prefs.resolveChatBackground(character.id) != null) ...[
                 _SliderRow(
-                  label: '背景遮罩浓度',
-                  valueText: '${(prefs.backdropDim * 100).round()}%',
-                  value: prefs.backdropDim,
-                  min: 0.15,
+                  label: '聊天舞台底纱（0%直看立绘）',
+                  valueText: prefs.chatStageOpacity <= 0.02
+                      ? '0% 纯透'
+                      : '${(prefs.chatStageOpacity * 100).round()}%',
+                  value: prefs.chatStageOpacity.clamp(0.0, 1.0),
+                  min: 0.0,
+                  max: 1.0,
+                  accentColor: character.accentColor,
+                  onChanged: prefsNotifier.setChatStageOpacity,
+                ),
+                _SliderRow(
+                  label: '背景遮罩浓度（可拉至0%）',
+                  valueText: prefs.backdropDim <= 0.01
+                      ? '0% 原画'
+                      : '${(prefs.backdropDim * 100).round()}%',
+                  value: prefs.backdropDim.clamp(0.0, 0.85),
+                  min: 0.0,
                   max: 0.85,
                   accentColor: character.accentColor,
                   onChanged: prefsNotifier.setBackdropDim,
@@ -939,8 +961,8 @@ class SessionControlDrawer extends ConsumerWidget {
                 _SliderRow(
                   label: '毛玻璃模糊度',
                   valueText: prefs.glassBlur.toStringAsFixed(0),
-                  value: prefs.glassBlur,
-                  min: 4.0,
+                  value: prefs.glassBlur.clamp(0.0, 28.0),
+                  min: 0.0,
                   max: 28.0,
                   accentColor: character.accentColor,
                   onChanged: prefsNotifier.setGlassBlur,
@@ -997,6 +1019,28 @@ class SessionControlDrawer extends ConsumerWidget {
                   ),
                   value: prefs.portraitBreathing,
                   onChanged: prefsNotifier.setPortraitBreathing,
+                ),
+                SwitchListTile.adaptive(
+                  key: const Key('drawer_cinematic_reveal_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text(
+                    '静谧赏画·成文浮现',
+                    style: TextStyle(
+                      fontSize: 13.2,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '生成时隐去文字赏立绘，生成完毕优雅浮现',
+                    style: TextStyle(
+                      fontSize: 11.4,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                  value: prefs.cinematicRevealGeneration,
+                  onChanged: prefsNotifier.setCinematicRevealGeneration,
                 ),
               ],
 
@@ -1592,10 +1636,15 @@ class _SliderRow extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              label,
-              style: TextStyle(fontSize: 13.6, color: tokens.primaryText),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13.6, color: tokens.primaryText),
+              ),
             ),
+            const SizedBox(width: 8),
             Text(
               valueText,
               style: TextStyle(

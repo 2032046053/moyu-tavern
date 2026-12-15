@@ -351,18 +351,19 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
       );
     }
 
-    // 清透琉璃态下大幅削减全屏暗色遮罩，彻底释放 16:9 横版大立绘的通透色彩与细节
+    // 清透琉璃态或 0% 纯透明模式下彻底撤除雾面暗色遮罩，完整释放 16:9 横版大立绘与高清壁纸锐度
+    final pureClear = dimOpacity <= 0.01;
     final overlayBase = tokens.isDark ? Colors.black : tokens.scaffoldBg;
-    final alphaTop = crystalMode
-        ? (dimOpacity * 0.42).clamp(0.03, 0.46)
-        : (tokens.isDark
-            ? (dimOpacity + 0.06).clamp(0.22, 0.80)
-            : (dimOpacity + 0.12).clamp(0.28, 0.84));
-    final alphaBottom = crystalMode
-        ? (dimOpacity * 0.72).clamp(0.06, 0.58)
-        : (tokens.isDark
-            ? (dimOpacity + 0.10).clamp(0.28, 0.86)
-            : (dimOpacity + 0.16).clamp(0.34, 0.88));
+    final alphaTop = pureClear
+        ? 0.0
+        : (crystalMode
+            ? (dimOpacity * 0.42).clamp(0.0, 0.46)
+            : (dimOpacity * (tokens.isDark ? 0.92 : 0.98)).clamp(0.0, 0.82));
+    final alphaBottom = pureClear
+        ? 0.0
+        : (crystalMode
+            ? (dimOpacity * 0.72).clamp(0.0, 0.58)
+            : (dimOpacity * (tokens.isDark ? 1.08 : 1.12)).clamp(0.0, 0.88));
 
     return Stack(
       fit: StackFit.expand,
@@ -390,20 +391,21 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
           isDark: tokens.isDark,
           effectLevel: effectLevel,
         ),
-        IgnorePointer(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  overlayBase.withOpacityCompat(alphaTop),
-                  overlayBase.withOpacityCompat(alphaBottom),
-                ],
+        if (!pureClear)
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    overlayBase.withOpacityCompat(alphaTop),
+                    overlayBase.withOpacityCompat(alphaBottom),
+                  ],
+                ),
               ),
             ),
           ),
-        ),
         if (preset.ambientEffect != ThemeAmbientEffectType.none &&
             effectLevel != AmbientEffectLevel.minimal)
           ThemeAmbientOverlay(

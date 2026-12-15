@@ -33,6 +33,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     this.onOpenStoryState,
     this.onOpenWorldlineTree,
     this.onOpenGroupTheater,
+    this.onOpenCompanionChat,
     this.compactChrome = false,
   });
 
@@ -66,6 +67,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final VoidCallback? onOpenStoryState;
   final VoidCallback? onOpenWorldlineTree;
   final VoidCallback? onOpenGroupTheater;
+  final VoidCallback? onOpenCompanionChat;
   final bool compactChrome;
 
   @override
@@ -422,6 +424,9 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                 ),
                 onSelected: (v) {
                   switch (v) {
+                    case 'companion_chat':
+                      onOpenCompanionChat?.call();
+                      break;
                     case 'context_compiler':
                       onOpenContextCompiler?.call();
                       break;
@@ -522,6 +527,14 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                   }
 
                   return <PopupMenuEntry<String>>[
+                    if (onOpenCompanionChat != null)
+                      buildToolItem(
+                        value: 'companion_chat',
+                        icon: Icons.favorite_rounded,
+                        label: '切换日常好友私聊（记忆互通）',
+                        badge: '日常',
+                        tint: const Color(0xFFFB7299),
+                      ),
                     if (onOpenGroupTheater != null)
                       buildToolItem(
                         value: 'group_theater',

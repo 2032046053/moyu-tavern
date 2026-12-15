@@ -43,6 +43,8 @@ class RichRpText extends StatelessWidget {
     this.proseStyle,
     this.dialogueStyle,
     this.thoughtStyle,
+    this.bubbleTextColorOverride,
+    this.bubbleTextShadows,
   });
 
   final String text;
@@ -54,6 +56,8 @@ class RichRpText extends StatelessWidget {
   final RpTextStyleConfig? proseStyle;
   final RpTextStyleConfig? dialogueStyle;
   final RpTextStyleConfig? thoughtStyle;
+  final Color? bubbleTextColorOverride;
+  final List<Shadow>? bubbleTextShadows;
 
   /// 按优先级严格匹配：
   /// 1. 人物对话引号：`「...」` / `『...』` / `“...”`
@@ -578,27 +582,51 @@ class RichRpText extends StatelessWidget {
         final tokens = context.tavernTokens;
         final cfg = _resolveConfigs(context);
 
-        final resolvedProseStyle = cfg.prose.resolveTextStyle(
-          role: RpTextRole.prose,
-          tokens: tokens,
-          globalFontPreset: cfg.globalFont,
-          lineHeight: lineHeight,
-          isUserMessage: isUserMessage,
-          fontSizeOverride: proseStyle == null ? fontSize : null,
+        TextStyle applyBubbleLook(TextStyle base, {required bool isDialogue}) {
+          if (bubbleTextColorOverride == null && bubbleTextShadows == null) {
+            return base;
+          }
+          // 仅在需要护航（用户自定义了浅/深底色或纯透浮字）且对话未手设专属颜色时覆盖，避免同色隐形
+          final shouldOverrideColor = bubbleTextColorOverride != null &&
+              (isUserMessage ||
+                  !isDialogue ||
+                  cfg.dialogue.colorValue == null);
+          return base.copyWith(
+            color: shouldOverrideColor ? bubbleTextColorOverride : base.color,
+            shadows: bubbleTextShadows ?? base.shadows,
+          );
+        }
+
+        final resolvedProseStyle = applyBubbleLook(
+          cfg.prose.resolveTextStyle(
+            role: RpTextRole.prose,
+            tokens: tokens,
+            globalFontPreset: cfg.globalFont,
+            lineHeight: lineHeight,
+            isUserMessage: isUserMessage,
+            fontSizeOverride: proseStyle == null ? fontSize : null,
+          ),
+          isDialogue: false,
         );
-        final resolvedDialogueStyle = cfg.dialogue.resolveTextStyle(
-          role: RpTextRole.dialogue,
-          tokens: tokens,
-          globalFontPreset: cfg.globalFont,
-          lineHeight: lineHeight,
-          isUserMessage: isUserMessage,
+        final resolvedDialogueStyle = applyBubbleLook(
+          cfg.dialogue.resolveTextStyle(
+            role: RpTextRole.dialogue,
+            tokens: tokens,
+            globalFontPreset: cfg.globalFont,
+            lineHeight: lineHeight,
+            isUserMessage: isUserMessage,
+          ),
+          isDialogue: true,
         );
-        final resolvedThoughtStyle = cfg.thought.resolveTextStyle(
-          role: RpTextRole.thought,
-          tokens: tokens,
-          globalFontPreset: cfg.globalFont,
-          lineHeight: lineHeight,
-          isUserMessage: isUserMessage,
+        final resolvedThoughtStyle = applyBubbleLook(
+          cfg.thought.resolveTextStyle(
+            role: RpTextRole.thought,
+            tokens: tokens,
+            globalFontPreset: cfg.globalFont,
+            lineHeight: lineHeight,
+            isUserMessage: isUserMessage,
+          ),
+          isDialogue: false,
         );
 
         if (text.isEmpty && isStreaming) {

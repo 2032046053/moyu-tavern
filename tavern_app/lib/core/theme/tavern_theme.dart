@@ -10,10 +10,12 @@ import '../../shared/widgets/theme_ambient_effects.dart';
 import '../layout/tavern_responsive.dart';
 import '../platform/app_icon_helper.dart';
 import '../platform/desktop_window_helper.dart';
+import 'chat_bubble_style.dart';
 import 'tavern_font.dart';
 import 'tavern_font_loader.dart';
 import 'tavern_text_style.dart';
 
+export 'chat_bubble_style.dart';
 export 'tavern_font.dart';
 export 'tavern_font_loader.dart';
 export 'tavern_text_style.dart';
@@ -470,6 +472,8 @@ class UiPreferences {
     this.thoughtStyle = RpTextStyleConfig.defaultThought,
     this.backdropDim = 0.48,
     this.glassBlur = 15.0,
+    this.chatStageOpacity = 0.22,
+    this.bubbleStyle = ChatBubbleCustomization.defaultStyle,
     this.customHomeBackgroundUrl,
     this.customDrawerBannerUrl,
     this.customChatBackgroundUrl,
@@ -478,6 +482,7 @@ class UiPreferences {
     this.appIconStyle = AppIconStyle.girl,
     this.effectLevel = AmbientEffectLevel.standard,
     this.portraitBreathing = true,
+    this.cinematicRevealGeneration = true,
   });
 
   final TavernThemePreset preset;
@@ -490,6 +495,10 @@ class UiPreferences {
   final RpTextStyleConfig thoughtStyle;
   final double backdropDim;
   final double glassBlur;
+  /// 聊天主舞台底纱不透明度（0.0 = 完全透明零模糊，直看完整清晰立绘；1.0 = 护眼浓雾）
+  final double chatStageOpacity;
+  /// 可自定义的消息气泡样式（我的气泡与角色气泡完全独立可调）
+  final ChatBubbleCustomization bubbleStyle;
   final String? customHomeBackgroundUrl;
   final String? customDrawerBannerUrl;
   final String? customChatBackgroundUrl;
@@ -498,6 +507,8 @@ class UiPreferences {
   final AppIconStyle appIconStyle;
   final AmbientEffectLevel effectLevel;
   final bool portraitBreathing;
+  /// 静谧赏画生成模式（默认开启）：生成回复期间隐去文字展现背景立绘，生成完毕后整段优雅浮现，彻底告别流式吐字乱跳
+  final bool cinematicRevealGeneration;
 
   /// 解析某角色聊天室实际生效的自定义背景（角色专属 > 全局聊天背景 > null 回退立绘）
   String? resolveChatBackground(String characterId) {
@@ -538,6 +549,8 @@ class UiPreferences {
     RpTextStyleConfig? thoughtStyle,
     double? backdropDim,
     double? glassBlur,
+    double? chatStageOpacity,
+    ChatBubbleCustomization? bubbleStyle,
     String? customHomeBackgroundUrl,
     bool clearCustomHomeBackground = false,
     String? customDrawerBannerUrl,
@@ -549,6 +562,7 @@ class UiPreferences {
     AppIconStyle? appIconStyle,
     AmbientEffectLevel? effectLevel,
     bool? portraitBreathing,
+    bool? cinematicRevealGeneration,
   }) {
     return UiPreferences(
       preset: preset ?? this.preset,
@@ -561,6 +575,8 @@ class UiPreferences {
       thoughtStyle: thoughtStyle ?? this.thoughtStyle,
       backdropDim: backdropDim ?? this.backdropDim,
       glassBlur: glassBlur ?? this.glassBlur,
+      chatStageOpacity: chatStageOpacity ?? this.chatStageOpacity,
+      bubbleStyle: bubbleStyle ?? this.bubbleStyle,
       customHomeBackgroundUrl: clearCustomHomeBackground
           ? null
           : (customHomeBackgroundUrl ?? this.customHomeBackgroundUrl),
@@ -576,6 +592,8 @@ class UiPreferences {
       appIconStyle: appIconStyle ?? this.appIconStyle,
       effectLevel: effectLevel ?? this.effectLevel,
       portraitBreathing: portraitBreathing ?? this.portraitBreathing,
+      cinematicRevealGeneration:
+          cinematicRevealGeneration ?? this.cinematicRevealGeneration,
     );
   }
 }
@@ -589,8 +607,11 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   static const _kBgMetaMapKey = 'moyu_custom_bg_meta_map';
   static const _kBackdropDimKey = 'moyu_ui_backdrop_dim';
   static const _kGlassBlurKey = 'moyu_ui_glass_blur';
+  static const _kChatStageOpacityKey = 'moyu_ui_chat_stage_opacity';
+  static const _kBubbleStyleKey = 'moyu_ui_bubble_style_v1';
   static const _kEffectLevelKey = 'moyu_ui_effect_level';
   static const _kPortraitBreathingKey = 'moyu_ui_portrait_breathing';
+  static const _kCinematicRevealKey = 'moyu_ui_cinematic_reveal';
   static const _kAppIconKey = 'moyu_app_icon_style';
   static const _kFontPresetKey = 'moyu_ui_font_preset';
   static const _kFontSizeKey = 'moyu_ui_font_size';
@@ -649,6 +670,15 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
       final chatBg = migrateBg(sp.getString(_kChatBgKey), _kChatBgKey);
       final savedDim = sp.getDouble(_kBackdropDimKey);
       final savedBlur = sp.getDouble(_kGlassBlurKey);
+      final savedStageOpacity = sp.getDouble(_kChatStageOpacityKey);
+      final savedBubbleRaw = sp.getString(_kBubbleStyleKey);
+      ChatBubbleCustomization? savedBubbleStyle;
+      if (savedBubbleRaw != null && savedBubbleRaw.isNotEmpty) {
+        try {
+          savedBubbleStyle =
+              ChatBubbleCustomization.fromJson(jsonDecode(savedBubbleRaw));
+        } catch (_) {}
+      }
       final savedEffectName = sp.getString(_kEffectLevelKey);
       AmbientEffectLevel? savedEffect;
       if (savedEffectName != null && savedEffectName.isNotEmpty) {
@@ -660,6 +690,7 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
         }
       }
       final savedBreathing = sp.getBool(_kPortraitBreathingKey);
+      final savedCinematicReveal = sp.getBool(_kCinematicRevealKey);
       final savedFontPreset =
           TavernFontPresetMeta.fromStorageKey(sp.getString(_kFontPresetKey));
       final savedFontSize = sp.getDouble(_kFontSizeKey);
@@ -762,10 +793,15 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
         proseStyle: savedProseStyle,
         dialogueStyle: savedDialogueStyle,
         thoughtStyle: savedThoughtStyle,
-        backdropDim: savedDim?.clamp(0.15, 0.85) ?? state.backdropDim,
-        glassBlur: savedBlur?.clamp(4.0, 28.0) ?? state.glassBlur,
+        backdropDim: savedDim?.clamp(0.0, 0.85) ?? state.backdropDim,
+        glassBlur: savedBlur?.clamp(0.0, 28.0) ?? state.glassBlur,
+        chatStageOpacity:
+            savedStageOpacity?.clamp(0.0, 1.0) ?? state.chatStageOpacity,
+        bubbleStyle: savedBubbleStyle ?? state.bubbleStyle,
         effectLevel: savedEffect ?? state.effectLevel,
         portraitBreathing: savedBreathing ?? state.portraitBreathing,
+        cinematicRevealGeneration:
+            savedCinematicReveal ?? state.cinematicRevealGeneration,
         customHomeBackgroundUrl: (homeBg != null && homeBg.isNotEmpty)
             ? homeBg
             : null,
@@ -948,15 +984,92 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   }
 
   void setBackdropDim(double dim) {
-    final clamped = dim.clamp(0.15, 0.85);
+    final clamped = dim.clamp(0.0, 0.85);
     state = state.copyWith(backdropDim: clamped);
     _persistDouble(_kBackdropDimKey, clamped);
   }
 
   void setGlassBlur(double blur) {
-    final clamped = blur.clamp(4.0, 28.0);
+    final clamped = blur.clamp(0.0, 28.0);
     state = state.copyWith(glassBlur: clamped);
     _persistDouble(_kGlassBlurKey, clamped);
+  }
+
+  void setChatStageOpacity(double opacity) {
+    final clamped = opacity.clamp(0.0, 1.0);
+    state = state.copyWith(chatStageOpacity: clamped);
+    _persistDouble(_kChatStageOpacityKey, clamped);
+  }
+
+  void setBubbleStyle(ChatBubbleCustomization style) {
+    state = state.copyWith(bubbleStyle: style);
+    _persistString(_kBubbleStyleKey, jsonEncode(style.toJson()));
+  }
+
+  void applyBubblePreset(
+    ChatBubbleStylePreset preset, {
+    bool applyBackdropHints = false,
+  }) {
+    final nextBubble = ChatBubbleCustomization.fromPreset(preset);
+    final nextStage = applyBackdropHints && preset.recommendedStageOpacity != null
+        ? preset.recommendedStageOpacity!.clamp(0.0, 1.0)
+        : state.chatStageOpacity;
+    final nextDim = applyBackdropHints && preset.recommendedBackdropDim != null
+        ? preset.recommendedBackdropDim!.clamp(0.0, 0.85)
+        : state.backdropDim;
+    state = state.copyWith(
+      bubbleStyle: nextBubble,
+      chatStageOpacity: nextStage,
+      backdropDim: nextDim,
+    );
+    _persistString(_kBubbleStyleKey, jsonEncode(nextBubble.toJson()));
+    if (applyBackdropHints && preset.recommendedStageOpacity != null) {
+      _persistDouble(_kChatStageOpacityKey, nextStage);
+    }
+    if (applyBackdropHints && preset.recommendedBackdropDim != null) {
+      _persistDouble(_kBackdropDimKey, nextDim);
+    }
+  }
+
+  void setUserBubbleStyle(ChatBubbleSideStyle style) {
+    setBubbleStyle(
+      state.bubbleStyle.copyWith(
+        presetId: 'custom',
+        userBubble: style,
+      ),
+    );
+  }
+
+  void setAiBubbleStyle(ChatBubbleSideStyle style) {
+    setBubbleStyle(
+      state.bubbleStyle.copyWith(
+        presetId: 'custom',
+        aiBubble: style,
+      ),
+    );
+  }
+
+  /// 一键纯透赏立绘模式：背景压暗归 0%、聊天中枢舞台底纱归 0%、零模糊，完整清晰直看背后立绘
+  void applyPureTransparentStageMode() {
+    state = state.copyWith(
+      backdropDim: 0.0,
+      chatStageOpacity: 0.0,
+    );
+    _persistDouble(_kBackdropDimKey, 0.0);
+    _persistDouble(_kChatStageOpacityKey, 0.0);
+  }
+
+  void resetBubbleAndStageStyle() {
+    state = state.copyWith(
+      bubbleStyle: ChatBubbleCustomization.defaultStyle,
+      chatStageOpacity: 0.22,
+      backdropDim: 0.48,
+      glassBlur: 15.0,
+    );
+    _persistString(_kBubbleStyleKey, null);
+    _persistDouble(_kChatStageOpacityKey, 0.22);
+    _persistDouble(_kBackdropDimKey, 0.48);
+    _persistDouble(_kGlassBlurKey, 15.0);
   }
 
   void setEffectLevel(AmbientEffectLevel level) {
@@ -968,6 +1081,13 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
     state = state.copyWith(portraitBreathing: enabled);
     SharedPreferences.getInstance()
         .then((sp) => sp.setBool(_kPortraitBreathingKey, enabled))
+        .catchError((_) => false);
+  }
+
+  void setCinematicRevealGeneration(bool enabled) {
+    state = state.copyWith(cinematicRevealGeneration: enabled);
+    SharedPreferences.getInstance()
+        .then((sp) => sp.setBool(_kCinematicRevealKey, enabled))
         .catchError((_) => false);
   }
 

@@ -10,6 +10,8 @@ import '../../../shared/widgets/ios_pwa_install_guide.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../companion/presentation/companion_controller.dart';
+import '../../companion/presentation/companion_list_view.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/theme_garb_store_view.dart';
 import '../../worldbook/presentation/worldbook_library_view.dart';
@@ -31,7 +33,7 @@ class CharacterShelfScreen extends ConsumerStatefulWidget {
 }
 
 class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
-  int _activeTabIndex = 0; // 0: 酒馆书架, 1: 世界书库, 2: 个性装扮
+  int _activeTabIndex = 0; // 0: 酒馆书架, 1: 世界书库, 2: 个性装扮, 3: 伴侣好友
   final Set<int> _mountedTabs = <int>{0};
   String _selectedTag = '全部';
   String _searchQuery = '';
@@ -90,6 +92,22 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                 ),
               ),
               const Divider(height: 12),
+              ListTile(
+                leading: const Icon(
+                  Icons.favorite_rounded,
+                  color: Color(0xFFFB7299),
+                ),
+                title: const Text('加为日常伴侣 / 去日常私聊'),
+                subtitle: const Text('微信式短句日常互动，自动保留并同步酒馆剧情记忆'),
+                onTap: () async {
+                  Navigator.pop(sheetCtx);
+                  await ref
+                      .read(companionDirectoryProvider.notifier)
+                      .addFriend(card);
+                  if (!mounted) return;
+                  context.push('/companion/${card.id}');
+                },
+              ),
               ListTile(
                 leading: Icon(
                   Icons.auto_awesome_motion_rounded,
@@ -262,7 +280,7 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
     if (isDesktopTavernLayout(context)) {
       return DesktopTavernShell(
         activeTabIndex: _activeTabIndex,
-        onSelectTab: (idx) => setState(() => _activeTabIndex = idx),
+        onSelectTab: _selectTab,
         onShowCharacterActions: _showCharacterActions,
       );
     }
@@ -419,6 +437,9 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                       final showGarb = mobileWeb
                           ? _activeTabIndex == 2
                           : _mountedTabs.contains(2);
+                      final showCompanion = mobileWeb
+                          ? _activeTabIndex == 3
+                          : _mountedTabs.contains(3);
                       return IndexedStack(
                         index: _activeTabIndex,
                         children: [
@@ -437,6 +458,13 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                             _TabKeepAliveSlot(
                               active: _activeTabIndex == 2,
                               child: const ThemeGarbStoreView(),
+                            )
+                          else
+                            const SizedBox.shrink(),
+                          if (showCompanion)
+                            _TabKeepAliveSlot(
+                              active: _activeTabIndex == 3,
+                              child: const CompanionListView(),
                             )
                           else
                             const SizedBox.shrink(),
@@ -901,7 +929,7 @@ class _ThemedBottomNavBar extends StatelessWidget {
           child: ConstrainedBox(
             constraints: BoxConstraints(
               minHeight: 58,
-              maxWidth: isTabletTavernLayout(context) ? 520 : double.infinity,
+              maxWidth: isTabletTavernLayout(context) ? 580 : double.infinity,
             ),
             child: Row(
               children: [
@@ -913,6 +941,17 @@ class _ThemedBottomNavBar extends StatelessWidget {
                     selected: currentIndex == 0,
                     accent: tokens.accent,
                     onTap: () => onTap(0),
+                  ),
+                ),
+                Expanded(
+                  child: _NavItem(
+                    key: const Key('mobile_bottom_nav_companion'),
+                    icon: Icons.chat_bubble_outline_rounded,
+                    activeIcon: Icons.chat_bubble_rounded,
+                    label: '伴侣',
+                    selected: currentIndex == 3,
+                    accent: tokens.accent,
+                    onTap: () => onTap(3),
                   ),
                 ),
                 Expanded(
@@ -946,6 +985,7 @@ class _ThemedBottomNavBar extends StatelessWidget {
 
 class _NavItem extends StatelessWidget {
   const _NavItem({
+    super.key,
     required this.icon,
     required this.activeIcon,
     required this.label,

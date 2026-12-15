@@ -358,3 +358,45 @@ class ChatCheckpoint(Base):
     preview_text: Mapped[str] = mapped_column(String(240), default="")
     snapshot_json: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class CompanionFriend(Base):
+    """角色好友 / 伴侣日常通讯录（与酒馆正式剧情会话分离存储，共享角色记忆与关系档案）。"""
+
+    __tablename__ = "companion_friends"
+    __table_args__ = (UniqueConstraint("user_id", "character_id", name="uq_user_char_companion"),)
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("cmp"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    character_id: Mapped[str] = mapped_column(String(48), ForeignKey("characters.id"), index=True, nullable=False)
+    nickname_alias: Mapped[str] = mapped_column(String(80), default="")
+    intimacy_score: Mapped[int] = mapped_column(Integer, default=60)
+    mood_emoji: Mapped[str] = mapped_column(String(16), default="🌸")
+    status_text: Mapped[str] = mapped_column(String(160), default="在线 · 等你发消息")
+    companion_memory_note: Mapped[str] = mapped_column(Text, default="")
+    phone_snapshot_json: Mapped[str] = mapped_column(Text, default="{}")
+    is_pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_message_preview: Mapped[str] = mapped_column(String(240), default="")
+    last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class CompanionMessage(Base):
+    """角色好友日常私聊消息气泡（支持普通文本、位置分享卡、表情贴纸、礼物卡、语音时长条与互动事件）。"""
+
+    __tablename__ = "companion_messages"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("cmsg"))
+    friend_id: Mapped[str] = mapped_column(
+        String(48),
+        ForeignKey("companion_friends.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    seq: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)  # user | assistant
+    msg_type: Mapped[str] = mapped_column(String(24), default="text")  # text | location | sticker | gift | voice
+    content: Mapped[str] = mapped_column(Text, default="")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    is_read: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)

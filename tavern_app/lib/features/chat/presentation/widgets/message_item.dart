@@ -13,6 +13,7 @@ import 'chat_inspiration_and_lore_sheets.dart';
 import 'context_compiler_and_state_sheets.dart';
 import 'rich_rp_text.dart';
 import 'status_bar_card.dart';
+import 'styled_message_bubble.dart';
 
 /// 单条聊天消息组件（同时支持 RP 富文本、可播放动态声波语音气泡与角色情感台词有声演绎）
 class ChatMessageItem extends StatelessWidget {
@@ -108,6 +109,8 @@ class ChatMessageItem extends StatelessWidget {
     RpTextStyleConfig? proseStyle,
     RpTextStyleConfig? dialogueStyle,
     RpTextStyleConfig? thoughtStyle,
+    Color? bubbleTextColorOverride,
+    List<Shadow>? bubbleTextShadows,
   }) {
     Widget buildFor(String resolvedText) => RichRpText(
           text: resolvedText,
@@ -119,6 +122,8 @@ class ChatMessageItem extends StatelessWidget {
           proseStyle: proseStyle,
           dialogueStyle: dialogueStyle,
           thoughtStyle: thoughtStyle,
+          bubbleTextColorOverride: bubbleTextColorOverride,
+          bubbleTextShadows: bubbleTextShadows,
         );
     final listenable = streamingPatchListenable;
     if (!isStreaming || !message.isStreaming || listenable == null) {
@@ -356,6 +361,13 @@ class ChatMessageItem extends StatelessWidget {
     final tokens = context.tavernTokens;
 
     if (isUser) {
+      final userBubbleStyle = prefs.bubbleStyle.userBubble;
+      final userLook = TavernStyledBubbleContainer.resolveTextLook(
+        style: userBubbleStyle,
+        isUser: true,
+        accentColor: _effectiveSpeakerAccent,
+        tokens: tokens,
+      );
       return Align(
         alignment: Alignment.centerRight,
         child: ConstrainedBox(
@@ -363,20 +375,12 @@ class ChatMessageItem extends StatelessWidget {
             maxWidth:
                 (MediaQuery.sizeOf(context).width * 0.80).clamp(240.0, 560.0),
           ),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: tokens.userBubbleBg,
-              borderRadius: const BorderRadius.only(
-                topLeft: Radius.circular(18),
-                topRight: Radius.circular(18),
-                bottomLeft: Radius.circular(18),
-                bottomRight: Radius.circular(5),
-              ),
-              border: Border.all(
-                color: Colors.white.withOpacityCompat(0.20),
-              ),
-            ),
+          child: TavernStyledBubbleContainer(
+            key: Key('styled_user_bubble_${message.id}'),
+            style: userBubbleStyle,
+            isUser: true,
+            accentColor: _effectiveSpeakerAccent,
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
             child: message.isVoice
                 ? _VoiceMessageBubbleBody(message: message)
                 : _buildRichText(
@@ -385,21 +389,27 @@ class ChatMessageItem extends StatelessWidget {
                     lineHeight: prefs.lineHeight,
                     isStreaming: false,
                     isUserMessage: true,
+                    bubbleTextColorOverride: userLook.textColorOverride,
+                    bubbleTextShadows: userLook.textShadows,
                   ),
           ),
         ),
       );
     }
 
-    // 滚动消息列表中的气泡跳过昂贵的逐条 BackdropFilter 离屏高斯模糊（避免 Web/手机端多气泡叠加动态立绘时掉帧发烫）
-    final bubbleColor = tokens.aiBubbleBg.a < 0.80
-        ? tokens.aiBubbleBg.withOpacityCompat(0.84)
-        : tokens.aiBubbleBg;
-    return GlassSurface(
-      enableBlur: false,
-      blur: prefs.glassBlur,
-      color: bubbleColor,
-      borderRadius: BorderRadius.circular(20),
+    final aiBubbleStyle = prefs.bubbleStyle.aiBubble;
+    final aiLook = TavernStyledBubbleContainer.resolveTextLook(
+      style: aiBubbleStyle,
+      isUser: false,
+      accentColor: _effectiveSpeakerAccent,
+      tokens: tokens,
+    );
+    return TavernStyledBubbleContainer(
+      key: Key('styled_ai_bubble_${message.id}'),
+      style: aiBubbleStyle,
+      isUser: false,
+      accentColor: _effectiveSpeakerAccent,
+      immersiveCard: true,
       padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -425,6 +435,7 @@ class ChatMessageItem extends StatelessWidget {
                     fontWeight: FontWeight.w700,
                     color: _effectiveSpeakerAccent,
                     letterSpacing: 0.3,
+                    shadows: aiLook.textShadows,
                   ),
                 ),
               ),
@@ -467,6 +478,8 @@ class ChatMessageItem extends StatelessWidget {
             proseStyle: prefs.proseStyle,
             dialogueStyle: prefs.dialogueStyle,
             thoughtStyle: prefs.thoughtStyle,
+            bubbleTextColorOverride: aiLook.textColorOverride,
+            bubbleTextShadows: aiLook.textShadows,
           ),
           if (message.statusData != null && !message.isStreaming)
             StatusBarCard(
@@ -601,51 +614,61 @@ class ChatMessageItem extends StatelessWidget {
                       ),
                     ),
                   ),
-                GlassSurface(
-                  enableBlur: false,
-                  blur: isUser ? 6 : prefs.glassBlur,
-                  color: isUser
-                      ? tokens.userBubbleBg
-                      : (tokens.aiBubbleBg.a < 0.80
-                          ? tokens.aiBubbleBg.withOpacityCompat(0.84)
-                          : tokens.aiBubbleBg),
-                  borderRadius: BorderRadius.only(
-                    topLeft: Radius.circular(isUser ? 18 : 6),
-                    topRight: Radius.circular(isUser ? 6 : 18),
-                    bottomLeft: const Radius.circular(18),
-                    bottomRight: const Radius.circular(18),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 11,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (message.isVoice)
-                        _VoiceMessageBubbleBody(message: message)
-                      else
-                        _buildRichText(
-                          text: message.content,
-                          fontSize: prefs.proseStyle.fontSize,
-                          lineHeight: prefs.lineHeight,
-                          isStreaming: message.isStreaming,
-                          isUserMessage: isUser,
-                          globalFontPreset: prefs.fontPreset,
-                          proseStyle: prefs.proseStyle,
-                          dialogueStyle: prefs.dialogueStyle,
-                          thoughtStyle: prefs.thoughtStyle,
-                        ),
-                      if (!isUser &&
-                          message.statusData != null &&
-                          !message.isStreaming)
-                        StatusBarCard(
-                          status: message.statusData!,
-                          accentColor: accentColor,
-                          blur: prefs.glassBlur,
-                        ),
-                    ],
-                  ),
+                Builder(
+                  builder: (ctx) {
+                    final sideStyle = isUser
+                        ? prefs.bubbleStyle.userBubble
+                        : prefs.bubbleStyle.aiBubble;
+                    final look = TavernStyledBubbleContainer.resolveTextLook(
+                      style: sideStyle,
+                      isUser: isUser,
+                      accentColor: _effectiveSpeakerAccent,
+                      tokens: tokens,
+                    );
+                    return TavernStyledBubbleContainer(
+                      key: Key(
+                        isUser
+                            ? 'styled_user_bubble_${message.id}'
+                            : 'styled_ai_bubble_${message.id}',
+                      ),
+                      style: sideStyle,
+                      isUser: isUser,
+                      accentColor: _effectiveSpeakerAccent,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 15,
+                        vertical: 11,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (message.isVoice)
+                            _VoiceMessageBubbleBody(message: message)
+                          else
+                            _buildRichText(
+                              text: message.content,
+                              fontSize: prefs.proseStyle.fontSize,
+                              lineHeight: prefs.lineHeight,
+                              isStreaming: message.isStreaming,
+                              isUserMessage: isUser,
+                              globalFontPreset: prefs.fontPreset,
+                              proseStyle: prefs.proseStyle,
+                              dialogueStyle: prefs.dialogueStyle,
+                              thoughtStyle: prefs.thoughtStyle,
+                              bubbleTextColorOverride: look.textColorOverride,
+                              bubbleTextShadows: look.textShadows,
+                            ),
+                          if (!isUser &&
+                              message.statusData != null &&
+                              !message.isStreaming)
+                            StatusBarCard(
+                              status: message.statusData!,
+                              accentColor: accentColor,
+                              blur: prefs.glassBlur,
+                            ),
+                        ],
+                      ),
+                    );
+                  },
                 ),
                 if (!isUser && !message.isStreaming)
                   Padding(

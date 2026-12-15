@@ -12,6 +12,7 @@ import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
 import '../../characters/domain/portrait_media.dart';
+import '../../companion/presentation/companion_controller.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
 import '../domain/chat_studio_models.dart';
@@ -20,6 +21,7 @@ import 'chat_scroll_anchor.dart';
 import 'desktop_chat_stage.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
+import 'widgets/cinematic_reveal_widgets.dart';
 import 'widgets/context_compiler_and_state_sheets.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
@@ -51,6 +53,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   int _activeSearchOrder = 0;
   Set<String> _bookmarkedIds = <String>{};
   final Set<String> _selectedGroupMentionIds = <String>{};
+  // 静谧赏画生成态控制：生成期间自动隐去文字欣赏背景立绘，生成完毕后优雅浮现新消息
+  bool _peekDuringGeneration = false;
+  String? _justRevealedMessageId;
+  int _revealNonce = 0;
 
   @override
   void initState() {
@@ -173,8 +179,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       if (_scrollAnchor.observeMessages(next.messages) && mounted) {
         setState(() {});
       }
+      if (prev?.isGenerating != true && next.isGenerating && mounted) {
+        setState(() => _peekDuringGeneration = false);
+      }
       if (prev?.isGenerating == true && !next.isGenerating) {
         final msgs = next.messages;
+        if (mounted) {
+          setState(() {
+            _peekDuringGeneration = false;
+            if (msgs.isNotEmpty &&
+                msgs.last.role == MessageRole.assistant &&
+                !msgs.last.isStreaming &&
+                msgs.last.content.trim().isNotEmpty) {
+              _justRevealedMessageId = msgs.last.id;
+              _revealNonce++;
+            }
+          });
+        }
         if (msgs.isNotEmpty &&
             msgs.last.role == MessageRole.assistant &&
             !msgs.last.isStreaming &&
@@ -287,6 +308,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
 
     final isTablet = isTabletTavernLayout(context);
+    final hideDialogueForPortrait = prefs.cinematicRevealGeneration &&
+        session.isGenerating &&
+        !_peekDuringGeneration;
 
     return Scaffold(
       resizeToAvoidBottomInset: true,
@@ -297,7 +321,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       ),
       body: PortraitBackdrop(
         character: activeChar,
-        dimOpacity: prefs.backdropDim,
+        dimOpacity: hideDialogueForPortrait ? 0.0 : prefs.backdropDim,
         customBackgroundUrl: prefs.resolveChatBackground(activeChar.id),
         customBackgroundMeta: prefs.resolveChatBackgroundMeta(activeChar.id),
         ambientEffect: prefs.preset.ambientEffect,
@@ -518,8 +542,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               size: 18,
                               color: tokens.primaryText,
                             ),
-                            onSelected: (v) {
-                              if (v == 'group_theater') {
+                            onSelected: (v) async {
+                              if (v == 'companion_chat') {
+                                await ref
+                                    .read(companionDirectoryProvider.notifier)
+                                    .addFriend(activeChar);
+                                if (!mounted) return;
+                                context.push('/companion/${activeChar.id}');
+                              } else if (v == 'group_theater') {
                                 openGroupTheater();
                               } else if (v == 'worldline_tree') {
                                 openWorldlineTree();
@@ -560,6 +590,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               }
                             },
                             itemBuilder: (_) => [
+                              const PopupMenuItem(
+                                value: 'companion_chat',
+                                child: Text('💌 切到日常好友私聊（共享记忆）'),
+                              ),
                               PopupMenuItem(
                                 value: 'group_theater',
                                 child: Text(
@@ -677,13 +711,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 }),
               ),
 
-            // 聊天内容区（挂载滚动锚点 + 离底「回到底部」悬浮胶囊）
+            // 聊天内容区（静谧赏画模式下生成期间优雅隐去文字清晰展示背景立绘，生成完毕整段浮现）
             Expanded(
               child: Stack(
                 children: [
-                  GestureDetector(
-                    onTap: () => FocusScope.of(context).unfocus(),
-                    child: ListView.builder(
+                  AnimatedOpacity(
+                    key: const Key('chat_messages_visibility_layer'),
+                    opacity: hideDialogueForPortrait ? 0.0 : 1.0,
+                    duration: const Duration(milliseconds: 360),
+                    curve: Curves.easeInOutCubic,
+                    child: IgnorePointer(
+                      ignoring: hideDialogueForPortrait,
+                      child: GestureDetector(
+                        onTap: () => FocusScope.of(context).unfocus(),
+                        child: ListView.builder(
                       controller: _chatScrollController,
                       reverse: true,
                       addAutomaticKeepAlives: false,
@@ -785,7 +826,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     }
                     return KeyedSubtree(
                       key: _scrollAnchor.keyForMessage(msg.id),
-                      child: ChatMessageItem(
+                      child: CinematicMessageReveal(
+                        key: ValueKey(
+                          'reveal_${msg.id}_${msg.id == _justRevealedMessageId ? _revealNonce : 0}',
+                        ),
+                        animate: prefs.cinematicRevealGeneration &&
+                            msg.id == _justRevealedMessageId &&
+                            !msg.isStreaming,
+                        child: ChatMessageItem(
                         key: ValueKey(msg.id),
                         message: msg,
                       isGenerating: session.isGenerating,
@@ -817,9 +865,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       voiceEmotionLabel: voiceState.isPlayingMessage(msg.id)
                           ? voiceState.emotionLabel
                           : '',
-                      streamingPatchListenable: msg.isStreaming
-                          ? controller.streamingPatchNotifier
-                          : null,
+                      streamingPatchListenable:
+                          (msg.isStreaming && !hideDialogueForPortrait)
+                              ? controller.streamingPatchNotifier
+                              : null,
                       isBookmarked: _bookmarkedIds.contains(msg.id),
                       onToggleBookmark: () => _toggleBookmark(msg.id),
                       onCreateCheckpoint: () => showChatCheckpointsDialog(
@@ -837,12 +886,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       isSearchHighlighted: _searchMatchIds.isNotEmpty &&
                           _activeSearchOrder < _searchMatchIds.length &&
                           _searchMatchIds[_activeSearchOrder] == msg.id,
+                        ),
                       ),
                     );
                   },
                 ),
               ),
-                  if (_scrollAnchor.showScrollToBottom)
+                    ),
+                  ),
+                  if (hideDialogueForPortrait)
+                    CinematicGeneratingOverlay(
+                      characterName: activeChar.name,
+                      accentColor: activeChar.accentColor,
+                      onPeekMessages: () =>
+                          setState(() => _peekDuringGeneration = true),
+                      onStop: controller.stopGeneration,
+                    ),
+                  if (!hideDialogueForPortrait &&
+                      _scrollAnchor.showScrollToBottom)
                     Positioned(
                       right: 16,
                       bottom: 14,

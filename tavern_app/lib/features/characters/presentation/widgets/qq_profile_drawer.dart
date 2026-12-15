@@ -423,6 +423,18 @@ class QqProfileSideDrawer extends ConsumerWidget {
                 padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
                 children: [
                   _DrawerMenuItem(
+                    icon: Icons.favorite_rounded,
+                    iconColor: const Color(0xFFFB7299),
+                    title: '伴侣好友日常',
+                    subtitle: '日常短句私聊 · 与酒馆剧情双向共享记忆',
+                    onTap: () {
+                      Navigator.pop(context);
+                      if (onSelectHomeTab != null) {
+                        onSelectHomeTab!(3);
+                      }
+                    },
+                  ),
+                  _DrawerMenuItem(
                     icon: Icons.add_business_rounded,
                     iconColor: const Color(0xFFFB7299),
                     title: '创建专属酒馆',

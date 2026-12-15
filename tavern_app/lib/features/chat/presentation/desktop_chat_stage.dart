@@ -20,6 +20,7 @@ import '../../characters/domain/character.dart';
 import '../../characters/domain/character_card_exporter.dart';
 import '../../characters/domain/portrait_media.dart';
 import '../../characters/presentation/widgets/portrait_import_sheet.dart';
+import '../../companion/presentation/companion_controller.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
@@ -29,6 +30,7 @@ import 'chat_scroll_anchor.dart';
 import 'widgets/character_voice_sheet.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
+import 'widgets/cinematic_reveal_widgets.dart';
 import 'widgets/context_compiler_and_state_sheets.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
@@ -87,6 +89,10 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   Set<String> _bookmarkedIds = <String>{};
   // 多角色群聊：当前轮次被 @点名 的角色 ID 集合
   final Set<String> _selectedGroupMentionIds = <String>{};
+  // 静谧赏画生成态控制：生成期间自动隐去文字展现背景立绘，生成完毕后优雅浮现新消息
+  bool _peekDuringGeneration = false;
+  String? _justRevealedMessageId;
+  int _revealNonce = 0;
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -371,8 +377,23 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       if (_scrollAnchor.observeMessages(next.messages) && mounted) {
         setState(() {});
       }
+      if (prev?.isGenerating != true && next.isGenerating && mounted) {
+        setState(() => _peekDuringGeneration = false);
+      }
       if (prev?.isGenerating == true && !next.isGenerating) {
         final msgs = next.messages;
+        if (mounted) {
+          setState(() {
+            _peekDuringGeneration = false;
+            if (msgs.isNotEmpty &&
+                msgs.last.role == MessageRole.assistant &&
+                !msgs.last.isStreaming &&
+                msgs.last.content.trim().isNotEmpty) {
+              _justRevealedMessageId = msgs.last.id;
+              _revealNonce++;
+            }
+          });
+        }
         if (msgs.isNotEmpty &&
             msgs.last.role == MessageRole.assistant &&
             !msgs.last.isStreaming &&
@@ -504,6 +525,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     final screenW = size.width;
     final isCompactDesktop = isCompactDesktopLayout(context);
     final compactChrome = metrics.shouldCollapseSecondaryChrome;
+    final hideDialogueForPortrait = prefs.cinematicRevealGeneration &&
+        session.isGenerating &&
+        !_peekDuringGeneration;
     // 960~1179px（及 Windows 窄窗 760~1179px）下右侧控制面板走悬浮侧滑抽屉，避免左中右三栏硬挤把中枢压扁
     final useDrawerInspector = isCompactDesktop;
     if (_autoInspectorVisible == null) {
@@ -691,9 +715,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                     character: activeChar,
                     resolvedBackdropUrl: resolvedBackdropUrl,
                     resolvedBackdropMeta: resolvedBackdropMeta,
-                    dimOpacity:
-                        _purePortraitShowcase ? 0.04 : prefs.backdropDim,
-                    crystalMode: _crystalBackdropMode || _purePortraitShowcase,
+                    dimOpacity: (_purePortraitShowcase || hideDialogueForPortrait)
+                        ? 0.0
+                        : prefs.backdropDim,
+                    crystalMode: _crystalBackdropMode ||
+                        _purePortraitShowcase ||
+                        hideDialogueForPortrait,
                     effectLevel: prefs.effectLevel,
                     enableBreathing: prefs.portraitBreathing,
                     parallax: parallax,
@@ -865,34 +892,74 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                 secondaryColor: tokens.secondaryAccent,
                                 activeGlow: session.isGenerating,
                                 borderRadius: BorderRadius.circular(24),
-                                child: GlassSurface(
-                                  blur: _crystalBackdropMode
-                                      ? (prefs.glassBlur * 0.45)
-                                          .clamp(3.0, 10.0)
-                                      : (prefs.glassBlur + 2).clamp(10.0, 20.0),
-                                  color: tokens.surfaceElevated
-                                      .withOpacityCompat(
-                                    _crystalBackdropMode
-                                        ? (tokens.isDark ? 0.44 : 0.56)
-                                        : (tokens.isDark ? 0.72 : 0.82),
-                                  ),
-                                  borderColor: activeChar.accentColor
-                                      .withOpacityCompat(
-                                    _crystalBackdropMode
-                                        ? (tokens.isDark ? 0.36 : 0.30)
-                                        : (tokens.isDark ? 0.30 : 0.25),
-                                  ),
-                                  borderRadius: BorderRadius.circular(24),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withOpacityCompat(
-                                        tokens.isDark ? 0.28 : 0.08,
+                                child: Builder(
+                                  builder: (stageCtx) {
+                                    final stageOpacity = hideDialogueForPortrait
+                                        ? 0.0
+                                        : prefs.chatStageOpacity.clamp(0.0, 1.0);
+                                    final isPureTransparentStage =
+                                        stageOpacity <= 0.02;
+                                    final effectiveBlur =
+                                        (isPureTransparentStage ||
+                                                prefs.glassBlur <= 0.5)
+                                            ? 0.0
+                                            : (_crystalBackdropMode
+                                                ? (prefs.glassBlur *
+                                                        0.38 *
+                                                        stageOpacity)
+                                                    .clamp(0.0, 10.0)
+                                                : (prefs.glassBlur *
+                                                        0.85 *
+                                                        stageOpacity)
+                                                    .clamp(0.0, 20.0));
+                                    final effectiveBgAlpha =
+                                        isPureTransparentStage
+                                            ? 0.0
+                                            : (stageOpacity *
+                                                    (_crystalBackdropMode
+                                                        ? (tokens.isDark
+                                                            ? 0.62
+                                                            : 0.72)
+                                                        : (tokens.isDark
+                                                            ? 0.88
+                                                            : 0.94)))
+                                                .clamp(0.0, 0.94);
+                                    return GlassSurface(
+                                      key: const Key(
+                                        'desktop_chat_stage_surface',
                                       ),
-                                      blurRadius: 26,
-                                      offset: const Offset(0, 10),
-                                    ),
-                                  ],
-                                  child: Column(
+                                      enableBlur: effectiveBlur > 0.5,
+                                      blur: effectiveBlur,
+                                      color: isPureTransparentStage
+                                          ? Colors.transparent
+                                          : tokens.surfaceElevated
+                                              .withOpacityCompat(
+                                              effectiveBgAlpha,
+                                            ),
+                                      borderColor: isPureTransparentStage
+                                          ? activeChar.accentColor
+                                              .withOpacityCompat(0.18)
+                                          : activeChar.accentColor
+                                              .withOpacityCompat(
+                                              _crystalBackdropMode
+                                                  ? (tokens.isDark ? 0.36 : 0.30)
+                                                  : (tokens.isDark ? 0.30 : 0.25),
+                                            ),
+                                      borderRadius: BorderRadius.circular(24),
+                                      boxShadow: isPureTransparentStage
+                                          ? const <BoxShadow>[]
+                                          : [
+                                              BoxShadow(
+                                                color: Colors.black
+                                                    .withOpacityCompat(
+                                                  (tokens.isDark ? 0.28 : 0.08) *
+                                                      stageOpacity,
+                                                ),
+                                                blurRadius: 26,
+                                                offset: const Offset(0, 10),
+                                              ),
+                                            ],
+                                      child: Column(
                                     children: [
                                       if (isWindowsDesktopApp)
                                         DesktopAuroraBorderLine(
@@ -1005,6 +1072,18 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         onOpenWorldlineTree: () =>
                                             openWorldlineTree(),
                                         onOpenGroupTheater: openGroupTheater,
+                                        onOpenCompanionChat: () async {
+                                          await ref
+                                              .read(
+                                                companionDirectoryProvider
+                                                    .notifier,
+                                              )
+                                              .addFriend(activeChar);
+                                          if (!mounted) return;
+                                          context.push(
+                                            '/companion/${activeChar.id}',
+                                          );
+                                        },
                                         onExportNovel: () =>
                                             showChatNovelExportDialog(
                                           context: context,
@@ -1142,15 +1221,26 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                 color: tokens.glassBorder,
                               ),
 
-                              // 中部对话流（100% 共享 ChatMessageItem 与全部操作能力，隔离 RepaintBoundary 防侧栏动画连带重绘）
+                              // 中部对话流（静谧赏画生成期间自动隐去文字展现 16:9 剧场大背景，成文后优雅浮现）
                               Expanded(
                                 child: RepaintBoundary(
                                   child: Stack(
                                     children: [
-                                      GestureDetector(
-                                        onTap: () =>
-                                            FocusScope.of(context).unfocus(),
-                                        child: ListView.builder(
+                                      AnimatedOpacity(
+                                        key: const Key(
+                                          'desktop_chat_messages_visibility_layer',
+                                        ),
+                                        opacity:
+                                            hideDialogueForPortrait ? 0.0 : 1.0,
+                                        duration:
+                                            const Duration(milliseconds: 360),
+                                        curve: Curves.easeInOutCubic,
+                                        child: IgnorePointer(
+                                          ignoring: hideDialogueForPortrait,
+                                          child: GestureDetector(
+                                            onTap: () =>
+                                                FocusScope.of(context).unfocus(),
+                                            child: ListView.builder(
                                           controller: _chatScrollController,
                                           reverse: true,
                                     addAutomaticKeepAlives: false,
@@ -1265,9 +1355,18 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                       return KeyedSubtree(
                                         key: _scrollAnchor
                                             .keyForMessage(msg.id),
-                                        child: ChatMessageItem(
-                                          key: ValueKey(msg.id),
-                                          message: msg,
+                                        child: CinematicMessageReveal(
+                                          key: ValueKey(
+                                            'desktop_reveal_${msg.id}_${msg.id == _justRevealedMessageId ? _revealNonce : 0}',
+                                          ),
+                                          animate:
+                                              prefs.cinematicRevealGeneration &&
+                                                  msg.id ==
+                                                      _justRevealedMessageId &&
+                                                  !msg.isStreaming,
+                                          child: ChatMessageItem(
+                                            key: ValueKey(msg.id),
+                                            message: msg,
                                         isGenerating: session.isGenerating,
                                         characterName: activeChar.name,
                                         characterPortrait:
@@ -1317,9 +1416,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 .isPlayingMessage(msg.id)
                                             ? voiceState.emotionLabel
                                             : '',
-                                        streamingPatchListenable: msg.isStreaming
-                                            ? controller.streamingPatchNotifier
-                                            : null,
+                                        streamingPatchListenable:
+                                            (msg.isStreaming &&
+                                                    !hideDialogueForPortrait)
+                                                ? controller
+                                                    .streamingPatchNotifier
+                                                : null,
                                         isBookmarked:
                                             _bookmarkedIds.contains(msg.id),
                                         onToggleBookmark: () =>
@@ -1345,12 +1447,27 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 _searchMatchIds[
                                                         _activeSearchOrder] ==
                                                     msg.id,
+                                          ),
                                         ),
                                       );
                                     },
                                   ),
                                 ),
-                                      if (_scrollAnchor.showScrollToBottom)
+                                        ),
+                                      ),
+                                      if (hideDialogueForPortrait)
+                                        CinematicGeneratingOverlay(
+                                          characterName: activeChar.name,
+                                          accentColor: activeChar.accentColor,
+                                          subtitle:
+                                              '正在织就剧场华章 · 静赏 16:9 剧场立绘',
+                                          onPeekMessages: () => setState(
+                                            () => _peekDuringGeneration = true,
+                                          ),
+                                          onStop: controller.stopGeneration,
+                                        ),
+                                      if (!hideDialogueForPortrait &&
+                                          _scrollAnchor.showScrollToBottom)
                                         Positioned(
                                           right: 18,
                                           bottom: 16,
@@ -1536,7 +1653,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                               ),
                             ],
                           ),
-                        ),
+                        );
+                                  },
+                                ),
                         ),
                       ),
                     ),

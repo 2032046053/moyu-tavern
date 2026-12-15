@@ -222,6 +222,7 @@ class _DesktopCharacterPosterCard extends StatefulWidget {
     this.useStudioTiltFx = false,
     required this.onHover,
     required this.onTap,
+    this.onOpenCompanion,
     this.onTogglePin,
     required this.onMoreTap,
   });
@@ -232,6 +233,7 @@ class _DesktopCharacterPosterCard extends StatefulWidget {
   final bool useStudioTiltFx;
   final VoidCallback onHover;
   final VoidCallback onTap;
+  final VoidCallback? onOpenCompanion;
   final VoidCallback? onTogglePin;
   final VoidCallback onMoreTap;
 
@@ -581,10 +583,25 @@ class _DesktopCharacterPosterCardState
               children: [
                 Icon(Icons.chat_bubble_outline_rounded, size: 17),
                 SizedBox(width: 8),
-                Text('进入沉浸对话'),
+                Text('进入酒馆剧场对话'),
               ],
             ),
           ),
+          if (widget.onOpenCompanion != null)
+            const PopupMenuItem<String>(
+              value: 'companion',
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.favorite_border_rounded,
+                    size: 17,
+                    color: Color(0xFFFB7299),
+                  ),
+                  SizedBox(width: 8),
+                  Text('日常伴侣私聊（记忆互通）'),
+                ],
+              ),
+            ),
           if (widget.onTogglePin != null)
             PopupMenuItem<String>(
               value: 'pin',
@@ -649,6 +666,9 @@ class _DesktopCharacterPosterCardState
       switch (selected) {
         case 'chat':
           widget.onTap();
+          break;
+        case 'companion':
+          widget.onOpenCompanion?.call();
           break;
         case 'pin':
           widget.onTogglePin?.call();
@@ -761,6 +781,7 @@ class _DesktopCharacterSpotlightPanel extends StatefulWidget {
     this.onTogglePin,
     this.onClosePanel,
     required this.onEnterChat,
+    this.onEnterCompanion,
     required this.onMoreActions,
   });
 
@@ -772,6 +793,7 @@ class _DesktopCharacterSpotlightPanel extends StatefulWidget {
   final VoidCallback? onTogglePin;
   final VoidCallback? onClosePanel;
   final VoidCallback onEnterChat;
+  final VoidCallback? onEnterCompanion;
   final VoidCallback onMoreActions;
 
   @override
@@ -1150,26 +1172,64 @@ class _DesktopCharacterSpotlightPanelState
                     const SizedBox(height: 12),
                     SizedBox(
                       height: 44,
-                      child: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: character.accentColor,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: character.accentColor,
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                              onPressed: onEnterChat,
+                              icon: const Icon(Icons.forum_rounded, size: 17),
+                              label: Text(
+                                '推门与「${character.name}」对话',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13.0,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.15,
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                        onPressed: onEnterChat,
-                        icon: const Icon(Icons.forum_rounded, size: 18),
-                        label: Text(
-                          '推门与「${character.name}」对话',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 13.4,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.15,
-                          ),
-                        ),
+                          if (widget.onEnterCompanion != null) ...[
+                            const SizedBox(width: 8),
+                            Tooltip(
+                              message: '以好友身份日常私聊（自动共享酒馆记忆）',
+                              child: OutlinedButton(
+                                key: const Key('spotlight_companion_chat_btn'),
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(44, 44),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 11,
+                                  ),
+                                  side: BorderSide(
+                                    color: const Color(0xFFFB7299)
+                                        .withOpacityCompat(0.55),
+                                  ),
+                                  backgroundColor: const Color(0xFFFB7299)
+                                      .withOpacityCompat(
+                                    tokens.isDark ? 0.16 : 0.08,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
+                                onPressed: widget.onEnterCompanion,
+                                child: const Icon(
+                                  Icons.favorite_rounded,
+                                  size: 18,
+                                  color: Color(0xFFFB7299),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ],

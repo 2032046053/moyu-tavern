@@ -176,6 +176,7 @@ class _DesktopNavRail extends StatelessWidget {
   const _DesktopNavRail({
     required this.collapsed,
     required this.activeTabIndex,
+    this.companionCount = 0,
     required this.user,
     required this.prefs,
     required this.onToggleCollapse,
@@ -189,6 +190,7 @@ class _DesktopNavRail extends StatelessWidget {
 
   final bool collapsed;
   final int activeTabIndex;
+  final int companionCount;
   final TavernUser? user;
   final UiPreferences prefs;
   final VoidCallback onToggleCollapse;
@@ -506,6 +508,16 @@ class _DesktopNavRail extends StatelessWidget {
                     selected: activeTabIndex == 0,
                     collapsed: collapsed,
                     onTap: () => onSelectTab(0),
+                  ),
+                  _RailNavButton(
+                    key: const Key('desktop_rail_nav_companion'),
+                    glyph: TavernVectorGlyph.companion,
+                    iconKey: const Key('desktop_rail_icon_companion'),
+                    label: '伴侣好友',
+                    badge: companionCount > 0 ? '$companionCount' : null,
+                    selected: activeTabIndex == 3,
+                    collapsed: collapsed,
+                    onTap: () => onSelectTab(3),
                   ),
                   _RailNavButton(
                     key: const Key('desktop_rail_nav_worldbook'),
@@ -957,6 +969,7 @@ class _DesktopTopCommandBar extends StatelessWidget {
     required this.activeTabIndex,
     required this.greeting,
     required this.characterCount,
+    this.companionCount = 0,
     required this.ownedBookCount,
     required this.prefs,
     required this.searchController,
@@ -974,6 +987,7 @@ class _DesktopTopCommandBar extends StatelessWidget {
   final int activeTabIndex;
   final String greeting;
   final int characterCount;
+  final int companionCount;
   final int ownedBookCount;
   final UiPreferences prefs;
   final TextEditingController searchController;
@@ -993,6 +1007,7 @@ class _DesktopTopCommandBar extends StatelessWidget {
     final (String title, String sub) = switch (activeTabIndex) {
       1 => ('世界书库 · 设定集广场', '当前账号已领取 $ownedBookCount 本设定集 · 免费下载即可在任意聊天室挂载'),
       2 => ('个性装扮工坊', '当前装扮：${prefs.preset.fullTitle} · ${prefs.preset.effectBadgeLabel}'),
+      3 => ('伴侣好友 · 日常私聊', '已相识 $companionCount 位日常伴侣 · 自动继承酒馆剧情记忆与关系状态'),
       _ => ('墨屿酒馆大厅', '$greeting · 书架共有 $characterCount 位旅伴静候对话'),
     };
 

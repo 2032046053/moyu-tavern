@@ -247,33 +247,45 @@ class TavernFontInlineSelector extends ConsumerWidget {
                   children: [
                     Row(
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: tokens.accent.withOpacityCompat(0.18),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '当前字体 · ${activeFont.label}',
-                            style: TextStyle(
-                              fontSize: 12.4,
-                              fontWeight: FontWeight.w700,
-                              color: tokens.accent,
+                        Flexible(
+                          flex: 0,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 168),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.accent.withOpacityCompat(0.18),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '当前字体 · ${activeFont.label}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.2,
+                                  fontWeight: FontWeight.w700,
+                                  color: tokens.accent,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Text(
-                          activeFont.badge,
-                          style: TextStyle(
-                            fontSize: 12.4,
-                            color: tokens.secondaryText,
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            activeFont.badge,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.2,
+                              color: tokens.secondaryText,
+                            ),
                           ),
                         ),
-                        const Spacer(),
+                        const SizedBox(width: 6),
                         if (isActiveLoading)
                           Row(
                             mainAxisSize: MainAxisSize.min,
@@ -300,7 +312,7 @@ class TavernFontInlineSelector extends ConsumerWidget {
                           Text(
                             '字号 ${prefs.fontSize.toStringAsFixed(1)}',
                             style: TextStyle(
-                              fontSize: 12.4,
+                              fontSize: 12.2,
                               color: tokens.secondaryText,
                             ),
                           ),

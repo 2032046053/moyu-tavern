@@ -253,6 +253,7 @@ Future<T?> showTavernAdaptiveModal<T>({
 /// 零字体依赖的桌面高定线性矢量图标枚举（彻底杜绝 Web `--tree-shake-icons` 或旧浏览器字体缓存导致图标隐形）
 enum TavernVectorGlyph {
   hall,
+  companion,
   worldbook,
   garb,
   workshop,
@@ -365,6 +366,32 @@ class _TavernVectorIconPainter extends CustomPainter {
           Offset(w * 0.78, h * 0.12),
           stroke,
         );
+        break;
+
+      case TavernVectorGlyph.companion:
+        // 精致圆润聊天泡 + 中心小心形（伴侣好友日常）
+        final bubble = Path()
+          ..moveTo(w * 0.24, h * 0.18)
+          ..lineTo(w * 0.76, h * 0.18)
+          ..quadraticBezierTo(w * 0.88, h * 0.18, w * 0.88, h * 0.30)
+          ..lineTo(w * 0.88, h * 0.60)
+          ..quadraticBezierTo(w * 0.88, h * 0.72, w * 0.76, h * 0.72)
+          ..lineTo(w * 0.42, h * 0.72)
+          ..lineTo(w * 0.22, h * 0.84)
+          ..lineTo(w * 0.25, h * 0.72)
+          ..quadraticBezierTo(w * 0.12, h * 0.71, w * 0.12, h * 0.60)
+          ..lineTo(w * 0.12, h * 0.30)
+          ..quadraticBezierTo(w * 0.12, h * 0.18, w * 0.24, h * 0.18)
+          ..close();
+        canvas.drawPath(bubble, stroke);
+        final heart = Path()
+          ..moveTo(w * 0.50, h * 0.59)
+          ..cubicTo(w * 0.34, h * 0.49, w * 0.31, h * 0.36, w * 0.41, h * 0.33)
+          ..cubicTo(w * 0.46, h * 0.32, w * 0.49, h * 0.35, w * 0.50, h * 0.38)
+          ..cubicTo(w * 0.51, h * 0.35, w * 0.54, h * 0.32, w * 0.59, h * 0.33)
+          ..cubicTo(w * 0.69, h * 0.36, w * 0.66, h * 0.49, w * 0.50, h * 0.59)
+          ..close();
+        canvas.drawPath(heart, fill);
         break;
 
       case TavernVectorGlyph.worldbook:

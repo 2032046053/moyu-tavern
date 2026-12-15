@@ -15,6 +15,8 @@ import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../auth/presentation/two_factor_sheet.dart';
 import '../../auth/presentation/user_profile_sheet.dart';
+import '../../companion/presentation/companion_controller.dart';
+import '../../companion/presentation/companion_list_view.dart';
 import '../../settings/presentation/client_download_sheet.dart';
 import '../../settings/presentation/community_contact_sheet.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
@@ -40,7 +42,7 @@ class DesktopTavernShell extends ConsumerStatefulWidget {
     required this.onShowCharacterActions,
   });
 
-  final int activeTabIndex; // 0: 酒馆大厅, 1: 世界书库, 2: 个性装扮
+  final int activeTabIndex; // 0: 酒馆大厅, 1: 世界书库, 2: 个性装扮, 3: 伴侣好友
   final ValueChanged<int> onSelectTab;
   final ValueChanged<CharacterCardModel> onShowCharacterActions;
 
@@ -220,6 +222,12 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     return '夜幕低垂 · 酒馆已亮灯';
   }
 
+  Future<void> _openCompanionFor(CharacterCardModel target) async {
+    await ref.read(companionDirectoryProvider.notifier).addFriend(target);
+    if (!mounted) return;
+    context.push('/companion/${target.id}');
+  }
+
   Future<void> _importCharacterCardFromDesktop() async {
     if (_importingCard) return;
     try {
@@ -264,6 +272,8 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     final desktopPrefsCtrl = ref.read(desktopWorkspacePrefsProvider.notifier);
     final user = ref.watch(authControllerProvider).user;
     final characters = ref.watch(characterListProvider);
+    final companionCount =
+        ref.watch(companionDirectoryProvider).companions.length;
     final libState = ref.watch(worldbookLibraryProvider);
     final ownedBooks = libState.booksForUser(user?.id ?? 'u_guest').length;
     final size = MediaQuery.sizeOf(context);
@@ -340,6 +350,8 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
             widget.onSelectTab(1),
         const SingleActivator(LogicalKeyboardKey.digit3, alt: true): () =>
             widget.onSelectTab(2),
+        const SingleActivator(LogicalKeyboardKey.digit4, alt: true): () =>
+            widget.onSelectTab(3),
       },
       child: Scaffold(
       key: const Key('desktop_tavern_shell'),
@@ -416,6 +428,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                       _DesktopNavRail(
                         collapsed: effectiveSidebarCollapsed,
                         activeTabIndex: widget.activeTabIndex,
+                        companionCount: companionCount,
                         user: user,
                         prefs: prefs,
                         onToggleCollapse: () {
@@ -453,6 +466,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                               activeTabIndex: widget.activeTabIndex,
                               greeting: _greetingText(),
                               characterCount: characters.length,
+                              companionCount: companionCount,
                               ownedBookCount: ownedBooks,
                               prefs: prefs,
                               searchController: _searchCtrl,
@@ -525,6 +539,12 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                                       ? TickerMode(
                                           enabled: widget.activeTabIndex == 2,
                                           child: const ThemeGarbStoreView(),
+                                        )
+                                      : const SizedBox.shrink(),
+                                  _mountedTabs.contains(3)
+                                      ? TickerMode(
+                                          enabled: widget.activeTabIndex == 3,
+                                          child: const CompanionListView(),
                                         )
                                       : const SizedBox.shrink(),
                                 ],
@@ -832,6 +852,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                                 }
                               },
                               onTap: () => enterChat(card),
+                              onOpenCompanion: () => _openCompanionFor(card),
                               onTogglePin: isWindowsDesktopApp
                                   ? () => desktopPrefsCtrl
                                       .togglePinCharacter(card.id)
@@ -896,6 +917,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
                           }
                         : null,
                     onEnterChat: () => enterChat(spotlightChar!),
+                    onEnterCompanion: () => _openCompanionFor(spotlightChar!),
                     onMoreActions: () =>
                         widget.onShowCharacterActions(spotlightChar!),
                   ),

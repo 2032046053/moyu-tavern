@@ -23,6 +23,7 @@ import 'font_picker_sheet.dart';
 import 'media_cache_tile.dart';
 import 'personal_backup_tile.dart';
 import 'rp_typography_studio.dart';
+import 'widgets/bubble_style_studio_sheet.dart';
 
 /// 全局设置与外观偏好页面（对话与配音大模型密钥接口已独立至「模型与语音接口」抽屉）
 class AppSettingsScreen extends ConsumerStatefulWidget {
@@ -821,14 +822,16 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                                         ),
                                       ),
                                       const SizedBox(width: 4),
-                                      Text(
-                                        preset.effectBadgeLabel,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 11.0,
-                                          color: tokens.accent,
-                                          fontWeight: FontWeight.w700,
+                                      Flexible(
+                                        child: Text(
+                                          preset.effectBadgeLabel,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11.0,
+                                            color: tokens.accent,
+                                            fontWeight: FontWeight.w700,
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -884,12 +887,16 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    preset.effectBadgeLabel,
-                    style: TextStyle(
-                      fontSize: 11.6,
-                      color: tokens.accent,
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: Text(
+                      preset.effectBadgeLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.6,
+                        color: tokens.accent,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],
@@ -1116,6 +1123,8 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
         const TavernFontInlineSelector(),
         const SizedBox(height: 14),
         const RpTypographyQuickCard(),
+        const SizedBox(height: 12),
+        const ChatBubbleStyleQuickCard(),
         const SizedBox(height: 16),
         _SettingSlider(
           label: '默认正文字号',
@@ -1127,19 +1136,32 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           onChanged: prefsNotifier.setFontSize,
         ),
         _SettingSlider(
-          label: '聊天页立绘压暗遮罩',
-          valueLabel: '${(prefs.backdropDim * 100).round()}%',
-          value: prefs.backdropDim,
-          min: 0.15,
+          label: '聊天舞台底纱（0%纯透看立绘）',
+          valueLabel: prefs.chatStageOpacity <= 0.02
+              ? '0% 纯透'
+              : '${(prefs.chatStageOpacity * 100).round()}%',
+          value: prefs.chatStageOpacity.clamp(0.0, 1.0),
+          min: 0.0,
+          max: 1.0,
+          accent: tokens.accent,
+          onChanged: prefsNotifier.setChatStageOpacity,
+        ),
+        _SettingSlider(
+          label: '聊天页立绘压暗遮罩（可拉0%）',
+          valueLabel: prefs.backdropDim <= 0.01
+              ? '0% 原画'
+              : '${(prefs.backdropDim * 100).round()}%',
+          value: prefs.backdropDim.clamp(0.0, 0.85),
+          min: 0.0,
           max: 0.85,
           accent: tokens.accent,
           onChanged: prefsNotifier.setBackdropDim,
         ),
         _SettingSlider(
-          label: '全局毛玻璃模糊强度',
+          label: '全局毛玻璃模糊强度（0为零模糊）',
           valueLabel: prefs.glassBlur.toStringAsFixed(0),
-          value: prefs.glassBlur,
-          min: 4.0,
+          value: prefs.glassBlur.clamp(0.0, 28.0),
+          min: 0.0,
           max: 28.0,
           accent: tokens.accent,
           onChanged: prefsNotifier.setGlassBlur,
@@ -1216,6 +1238,25 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           ),
           value: prefs.portraitBreathing,
           onChanged: prefsNotifier.setPortraitBreathing,
+        ),
+        const Divider(height: 12),
+        SwitchListTile.adaptive(
+          key: const Key('settings_cinematic_reveal_switch'),
+          contentPadding: EdgeInsets.zero,
+          title: Text(
+            '静谧赏画 · 成文优雅浮现（告别吐字乱跳）',
+            style: TextStyle(
+              fontSize: 14.2,
+              fontWeight: FontWeight.w700,
+              color: tokens.primaryText,
+            ),
+          ),
+          subtitle: Text(
+            '生成回复期间隐去对话文字、清晰欣赏背景立绘，生成完毕后整段柔和浮现；关闭后恢复实时逐字流式',
+            style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
+          ),
+          value: prefs.cinematicRevealGeneration,
+          onChanged: prefsNotifier.setCinematicRevealGeneration,
         ),
       ],
     );
@@ -1643,10 +1684,15 @@ class _SettingSlider extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              label,
-              style: TextStyle(fontSize: 13.5, color: tokens.primaryText),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 13.5, color: tokens.primaryText),
+              ),
             ),
+            const SizedBox(width: 8),
             Text(
               valueLabel,
               style: TextStyle(fontSize: 12, color: tokens.secondaryText),
