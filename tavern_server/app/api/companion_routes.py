@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -26,6 +26,7 @@ from ..models.entities import (
     CompanionMessage,
     CompanionRequestReceipt,
     OfficialModel,
+    PromptPreset,
     User,
 )
 from ..services import chatgpt_plan, gemini_plan
@@ -54,6 +55,36 @@ _STICKERS = {
     "hmpf_cat",
     "goodnight_moon",
     "hug_warm",
+    "hug_cat",
+    "blush_shy",
+    "cheers_milk_tea",
+    "sleepy_yawn",
+    "sparkle_star",
+    "cry_tears",
+    "love_heart",
+    "peek_curious",
+}
+
+_STICKER_ALIASES = {
+    "angry": "angry_bun",
+    "blush": "blush_shy",
+    "shy": "blush_shy",
+    "hug": "hug_cat",
+    "love": "love_heart",
+    "heart": "love_heart",
+    "cry": "cry_tears",
+    "tears": "cry_tears",
+    "sleepy": "sleepy_yawn",
+    "yawn": "sleepy_yawn",
+    "sparkle": "sparkle_star",
+    "star": "sparkle_star",
+    "peek": "peek_curious",
+    "cheers": "cheers_milk_tea",
+    "milktea": "cheers_milk_tea",
+    "milk_tea": "cheers_milk_tea",
+    "pat": "pat_head",
+    "laugh": "laugh_cry",
+    "shocked": "shocked_fox",
 }
 
 _VISIBLE_TYPES = {"text", "location", "sticker", "gift", "play"}
@@ -75,6 +106,7 @@ class SendCompanionMessageRequest(BaseModel):
     msgType: str = "text"
     content: str = ""
     payload: Dict[str, Any] = Field(default_factory=dict)
+    replyTo: Optional[Dict[str, Any]] = None
 
 
 class CompanionModelConfig(BaseModel):
@@ -82,6 +114,7 @@ class CompanionModelConfig(BaseModel):
     modelId: str = Field(default="", max_length=256)
     baseUrl: str = Field(default="", max_length=512)
     apiKey: str = Field(default="", max_length=2048, repr=False)
+    presetId: str = Field(default="", max_length=64)
 
 
 class MemoryRequest(BaseModel):
@@ -345,6 +378,14 @@ def _fallback_reply(
     return f"在呢在呢～|||{remember_hint or '随时找我聊天我都秒回！'}"
 
 
+def _normalize_sticker_id(raw_id: str) -> Optional[str]:
+    key = (raw_id or "").strip().lower()
+    if not key:
+        return None
+    mapped = _STICKER_ALIASES.get(key, key)
+    return mapped if mapped in _STICKERS else None
+
+
 def _parse_companion_bubbles(raw_text: str) -> Dict[str, Any]:
     clean, _ = extract_clean_reply_and_status(raw_text or "")
     status = None
@@ -358,6 +399,8 @@ def _parse_companion_bubbles(raw_text: str) -> Dict[str, Any]:
     if match:
         mood = match.group(1).strip()[:12]
         clean = clean.replace(match.group(0), "")
+    # 清理截断残留的未闭合标签，防止泄露到气泡正文
+    clean = re.sub(r"\[(?:status|mood):[^\]]*$", "", clean, flags=re.I)
 
     # 保留文本与贴纸出现的自然顺序
     raw_segments = re.split(r"\|\|\||\n{2,}|\n", clean)
@@ -366,8 +409,9 @@ def _parse_companion_bubbles(raw_text: str) -> Dict[str, Any]:
     for seg in raw_segments:
         if not seg or not seg.strip():
             continue
-        stickers_in_seg = re.findall(r"\[sticker:([a-zA-Z0-9_]+)\]", seg)
-        text_only = re.sub(r"\[sticker:[a-zA-Z0-9_]+\]", "", seg)
+        stickers_in_seg = re.findall(r"\[sticker:([a-zA-Z0-9_\-]+)\]", seg, flags=re.I)
+        text_only = re.sub(r"\[sticker:[^\]]*\]", "", seg, flags=re.I)
+        text_only = re.sub(r"\[sticker:[^\]]*$", "", text_only, flags=re.I)
         text_only = re.sub(r"^[\-\d\.\)、]+\s*", "", text_only).strip(" \"'“”‘’")
         if text_only:
             payload: Dict[str, Any] = {}
@@ -375,8 +419,9 @@ def _parse_companion_bubbles(raw_text: str) -> Dict[str, Any]:
                 payload["voiceSec"] = max(2, min(15, len(text_only) // 5 + 1))
             bubbles.append({"msgType": "text", "content": text_only, "payload": payload})
             text_seen += 1
-        for st in stickers_in_seg:
-            if st in _STICKERS:
+        for raw_st in stickers_in_seg:
+            st = _normalize_sticker_id(raw_st)
+            if st:
                 bubbles.append(
                     {
                         "msgType": "sticker",
@@ -398,7 +443,9 @@ def _describe_user_event_for_prompt(
         return f"【对方在聊天里给你分享了一个定位位置卡片：{place}】请自然吐槽或关心对方为什么在这个地方！"
     if msg_type == "sticker":
         label = str(payload.get("label") or content or "表情").strip()
-        return f"【对方给你发了一个表情贴纸：{label}】"
+        sticker_id = str(payload.get("stickerId") or "").strip()
+        tag_hint = f"（{sticker_id}）" if sticker_id else ""
+        return f"【对方给你发了一个可爱表情贴纸：{label}{tag_hint}】请顺着这个表情传达的情绪自然回应或互动！"
     if msg_type == "gift":
         gift = str(payload.get("giftName") or content or "礼物").strip()
         note = str(payload.get("note") or "").strip()
@@ -460,6 +507,47 @@ def _companion_target(db: Session, user: User, config: CompanionModelConfig):
     return None, snapshot
 
 
+def _resolve_companion_preset(
+    db: Session, user: User, preset_id: str,
+    *, default_temperature: float = 0.88, default_max_tokens: int = 480,
+) -> Dict[str, Any]:
+    pid = (preset_id or "").strip()
+    if not pid:
+        return {"stylePrompt": "", "temperature": default_temperature, "maxTokens": default_max_tokens}
+    preset = db.get(PromptPreset, pid)
+    if not preset or not (preset.is_official or str(preset.owner_id or "") == str(user.id)):
+        return {"stylePrompt": "", "temperature": default_temperature, "maxTokens": default_max_tokens}
+
+    sampling = _json_load(preset.sampling_json, {})
+    if not isinstance(sampling, dict):
+        sampling = {}
+    try:
+        temp = float(sampling.get("temperature", default_temperature))
+    except (TypeError, ValueError):
+        temp = default_temperature
+    temp = max(0.1, min(1.5, temp))
+    try:
+        max_tok = int(sampling.get("max_tokens", default_max_tokens))
+    except (TypeError, ValueError):
+        max_tok = default_max_tokens
+    max_tok = max(160, min(900, max_tok))
+
+    prompts = _json_load(preset.prompts_json, [])
+    style_parts: List[str] = []
+    if isinstance(prompts, list):
+        for item in prompts:
+            if not isinstance(item, dict) or item.get("enabled") is False:
+                continue
+            content = str(item.get("content") or "").strip()
+            if not content or content.startswith("{{"):
+                continue
+            style_parts.append(content)
+            if sum(len(p) for p in style_parts) >= 1200:
+                break
+    style_prompt = "\n".join(style_parts)[:1200].strip()
+    return {"stylePrompt": style_prompt, "temperature": temp, "maxTokens": max_tok}
+
+
 @router.get("/companion-model")
 def get_companion_model(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     try:
@@ -470,10 +558,25 @@ def get_companion_model(db: Session = Depends(get_db), user: User = Depends(get_
     settings = get_settings()
     official = db.scalars(select(OfficialModel).where(OfficialModel.is_enabled.is_(True))
                           .order_by(OfficialModel.sort_order.asc(), OfficialModel.created_at.desc()))
+    presets = db.scalars(
+        select(PromptPreset)
+        .where(or_(PromptPreset.is_official.is_(True), PromptPreset.owner_id == user.id))
+        .order_by(PromptPreset.is_official.desc(), PromptPreset.updated_at.desc())
+    ).all()
     return {
         "channel": config.channel if config else "unavailable",
         "modelId": config.modelId if config else "",
         "baseUrl": config.baseUrl if config else "",
+        "presetId": config.presetId if config else "",
+        "presets": [
+            {
+                "id": p.id,
+                "name": p.name,
+                "description": p.description or "",
+                "isOfficial": bool(p.is_official),
+            }
+            for p in presets
+        ],
         "saved": [{"id": m["id"], "label": m["label"], "model": m["model"], "baseUrl": m["baseUrl"]}
                   for m in _load_saved_llm_models(user) if m["enabled"] and m["apiKey"]],
         "global": get_global_llm_models_list(settings) if settings.llm_api_key.strip() else [],
@@ -485,9 +588,19 @@ def get_companion_model(db: Session = Depends(get_db), user: User = Depends(get_
 @router.put("/companion-model")
 def set_companion_model(body: CompanionModelConfig, db: Session = Depends(get_db),
                         user: User = Depends(get_current_user)):
+    preset_id = body.presetId.strip()
+    if preset_id:
+        preset = db.get(PromptPreset, preset_id)
+        if not preset or not (preset.is_official or str(preset.owner_id or "") == str(user.id)):
+            raise HTTPException(404, "所选预设不存在或无权访问")
+
     if chatgpt_plan.for_user(user) or gemini_plan.for_user(user):
-        raise HTTPException(409, "本地订阅模式使用当前订阅模型")
-    config = CompanionModelConfig(channel=body.channel)
+        config = CompanionModelConfig(channel="follow", presetId=preset_id)
+        user.companion_llm_json = config.model_dump_json(exclude_defaults=True)
+        db.commit()
+        return {"channel": config.channel, "modelId": config.modelId, "baseUrl": config.baseUrl, "presetId": config.presetId}
+
+    config = CompanionModelConfig(channel=body.channel, presetId=preset_id)
     if body.channel != "follow":
         config.modelId = body.modelId.strip()
         if not config.modelId:
@@ -507,7 +620,7 @@ def set_companion_model(body: CompanionModelConfig, db: Session = Depends(get_db
     _companion_target(db, user, config)
     user.companion_llm_json = config.model_dump_json(exclude_defaults=True)
     db.commit()
-    return {"channel": config.channel, "modelId": config.modelId, "baseUrl": config.baseUrl}
+    return {"channel": config.channel, "modelId": config.modelId, "baseUrl": config.baseUrl, "presetId": config.presetId}
 
 
 async def _call_user_llm(
@@ -882,18 +995,36 @@ async def send_companion(
 
     memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
     friend_id = friend.id
+    try:
+        cfg = _companion_config(user)
+    except HTTPException:
+        cfg = CompanionModelConfig()
+    preset_cfg = _resolve_companion_preset(db, user, cfg.presetId)
+    preset_block = (
+        f"\n【参考文风预设（仅作语气参考，仍需严格遵守短气泡私聊规则）】\n{preset_cfg['stylePrompt']}\n"
+        if preset_cfg["stylePrompt"]
+        else ""
+    )
 
     system_prompt = (
         f"你现在正在手机微信/伴侣私聊里和对方日常聊天，你就是角色「{character.name}」（{character.title}）。\n"
         f"核心人设：{character.system_persona or character.tagline}\n\n"
-        f"{memory['promptBlock']}\n\n"
+        f"{memory['promptBlock']}\n"
+        f"{preset_block}\n"
         "【日常手机私聊风格要求】\n"
         "1. 像真人发微信一样口语化、有情绪、有生活气息，严禁写长篇小说动作旁白（不要用大段 *动作* 或 <status> 标签）。\n"
         "2. 请把你的回复自然拆成 2 到 4 条短消息，用 `|||` 分隔，每条 5~45 字，还原真实连发消息的节奏。\n"
-        "3. 如果情绪到位，可以在某条消息里附带一个贴纸标签（可选集合：[sticker:shocked_fox]、[sticker:shy_cat]、[sticker:angry_bun]、[sticker:heart_spark]、[sticker:laugh_cry]、[sticker:sleepy_bear]、[sticker:coffee_chill]、[sticker:cheer_star]、[sticker:pat_head]、[sticker:hmpf_cat]、[sticker:goodnight_moon]、[sticker:hug_warm]），也可在末尾附带 [status:此刻在做什么] 更新状态。\n"
+        "3. 如果情绪到位，可以在某条消息里附带一个贴纸标签（可选：[sticker:shocked_fox]、[sticker:shy_cat]、[sticker:angry_bun]、[sticker:heart_spark]、[sticker:laugh_cry]、[sticker:sleepy_bear]、[sticker:coffee_chill]、[sticker:cheer_star]、[sticker:pat_head]、[sticker:hmpf_cat]、[sticker:goodnight_moon]、[sticker:hug_warm]、[sticker:hug_cat]、[sticker:blush_shy]、[sticker:cheers_milk_tea]、[sticker:sleepy_yawn]、[sticker:sparkle_star]、[sticker:cry_tears]、[sticker:love_heart]、[sticker:peek_curious]），也可在末尾附带 [status:此刻在做什么] 更新状态。\n"
         "4. 如果对方提到你们在酒馆剧情里发生过的事、关系或约定，要自然地承接并记得，让对方感受到跨模式记忆是完全连贯的。"
     )
-    user_prompt = _describe_user_event_for_prompt(body.msgType, body.content, body.payload)
+    user_payload = dict(body.payload or {})
+    reply_to = body.replyTo or (user_payload.get("replyTo") if isinstance(user_payload.get("replyTo"), dict) else None)
+    if reply_to:
+        user_payload["replyTo"] = reply_to
+    user_prompt = _describe_user_event_for_prompt(body.msgType, body.content, user_payload)
+    if reply_to and str(reply_to.get("content") or "").strip():
+        quoted_text = str(reply_to.get("content") or "").strip()[:120]
+        user_prompt = f"【对方引用回复了消息「{quoted_text}」】\n{user_prompt}"
     llm_messages = [{"role": "system", "content": system_prompt}] + context + [
         {"role": "user", "content": user_prompt}
     ]
@@ -926,7 +1057,7 @@ async def send_companion(
                 role="user",
                 msg_type=body.msgType,
                 content=body.content,
-                payload_json=json.dumps(body.payload, ensure_ascii=False),
+                payload_json=json.dumps(user_payload, ensure_ascii=False),
                 is_read=True,
                 created_at=_now(),
             )
@@ -978,7 +1109,7 @@ async def send_companion(
     result = await _call_user_llm(
         db, user, llm_messages, friend_id=friend_id, request_key=request_key,
         fingerprint=_request_fingerprint("send", body.model_dump()),
-        save_result=save_reply, temperature=0.88, max_tokens=480,
+        save_result=save_reply, temperature=preset_cfg["temperature"], max_tokens=preset_cfg["maxTokens"],
     )
     return {**result, "sharedMemory": memory}
 
@@ -1148,3 +1279,180 @@ def clear_messages(
         friend.last_message_preview = ""
         db.commit()
     return {"ok": True}
+
+
+@router.delete("/companions/{character_id}/messages/{message_id}")
+def delete_single_message(
+    character_id: str,
+    message_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    character = _get_accessible_character(db, user, character_id)
+    friend = _ensure_friend(db, user, character)
+    msg = db.scalar(
+        select(CompanionMessage).where(
+            CompanionMessage.id == message_id,
+            CompanionMessage.friend_id == friend.id,
+        )
+    )
+    if not msg:
+        raise HTTPException(status_code=404, detail="消息不存在")
+    db.delete(msg)
+    db.flush()
+
+    latest = db.scalar(
+        select(CompanionMessage)
+        .where(CompanionMessage.friend_id == friend.id)
+        .order_by(CompanionMessage.seq.desc())
+        .limit(1)
+    )
+    if latest:
+        friend.last_message_preview = (latest.content or "[表情]")[:120]
+        friend.last_message_at = latest.created_at
+    else:
+        friend.last_message_preview = "已清空私聊记录"
+    db.commit()
+    memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
+    return {
+        "deleted": True,
+        "deletedId": message_id,
+        "companion": _serialize_friend(friend, character, has_tavern_memory=memory["hasTavernSession"]),
+    }
+
+
+@router.post("/companions/{character_id}/regenerate")
+async def regenerate_companion_reply(
+    character_id: str,
+    request_key: Optional[str] = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    character = _get_accessible_character(db, user, character_id)
+    friend = _ensure_friend(db, user, character)
+    all_rows = db.scalars(
+        select(CompanionMessage)
+        .where(CompanionMessage.friend_id == friend.id)
+        .order_by(CompanionMessage.seq.asc())
+    ).all()
+    if not all_rows:
+        raise HTTPException(status_code=400, detail="暂无可重新生成的消息")
+
+    last_user_idx = -1
+    for idx, row in enumerate(all_rows):
+        if row.role == "user":
+            last_user_idx = idx
+    if last_user_idx < 0:
+        raise HTTPException(status_code=400, detail="请先发送一条消息再重新生成")
+
+    target_user_msg = all_rows[last_user_idx]
+    trailing_ids = [r.id for r in all_rows[last_user_idx + 1 :] if r.role == "assistant"]
+    history_rows = all_rows[:last_user_idx][-24:]
+
+    context: List[Dict[str, str]] = []
+    for x in history_rows:
+        txt = x.content or ""
+        if txt.strip():
+            context.append({"role": "assistant" if x.role == "assistant" else "user", "content": txt})
+
+    memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
+    try:
+        cfg = _companion_config(user)
+    except HTTPException:
+        cfg = CompanionModelConfig()
+    preset_cfg = _resolve_companion_preset(db, user, cfg.presetId)
+    preset_block = (
+        f"\n【参考文风预设（仅作语气参考，仍需严格遵守短气泡私聊规则）】\n{preset_cfg['stylePrompt']}\n"
+        if preset_cfg["stylePrompt"]
+        else ""
+    )
+
+    system_prompt = (
+        f"你现在正在手机微信/伴侣私聊里和对方日常聊天，你就是角色「{character.name}」（{character.title}）。\n"
+        f"核心人设：{character.system_persona or character.tagline}\n\n"
+        f"{memory['promptBlock']}\n"
+        f"{preset_block}\n"
+        "【日常手机私聊风格要求】\n"
+        "1. 像真人发微信一样口语化、有情绪、有生活气息，严禁写长篇小说动作旁白（不要用大段 *动作* 或 <status> 标签）。\n"
+        "2. 请把你的回复自然拆成 2 到 4 条短消息，用 `|||` 分隔，每条 5~45 字，还原真实连发消息的节奏。\n"
+        "3. 如果情绪到位，可以在某条消息里附带一个贴纸标签（可选：[sticker:shocked_fox]、[sticker:shy_cat]、[sticker:angry_bun]、[sticker:heart_spark]、[sticker:laugh_cry]、[sticker:sleepy_bear]、[sticker:coffee_chill]、[sticker:cheer_star]、[sticker:pat_head]、[sticker:hmpf_cat]、[sticker:goodnight_moon]、[sticker:hug_warm]、[sticker:hug_cat]、[sticker:blush_shy]、[sticker:cheers_milk_tea]、[sticker:sleepy_yawn]、[sticker:sparkle_star]、[sticker:cry_tears]、[sticker:love_heart]、[sticker:peek_curious]），也可在末尾附带 [status:此刻在做什么] 更新状态。"
+    )
+    target_payload = _json_load(target_user_msg.payload_json, {})
+    user_prompt = _describe_user_event_for_prompt(
+        target_user_msg.msg_type, target_user_msg.content, target_payload
+    )
+    llm_messages = [{"role": "system", "content": system_prompt}] + context + [
+        {"role": "user", "content": user_prompt}
+    ]
+
+    def save_regen(friend_obj: CompanionFriend, raw: str) -> Dict[str, Any]:
+        fresh_char = db.get(Character, character_id)
+        if fresh_char is None:
+            raise HTTPException(status_code=404, detail="角色不存在")
+        if trailing_ids:
+            db.execute(
+                delete(CompanionMessage).where(
+                    CompanionMessage.friend_id == friend_obj.id,
+                    CompanionMessage.id.in_(trailing_ids),
+                )
+            )
+            db.flush()
+        parsed = _parse_companion_bubbles(raw)
+        fallback_used = not parsed["bubbles"]
+        if fallback_used:
+            parsed = _parse_companion_bubbles(
+                _fallback_reply(target_user_msg.msg_type, target_user_msg.content, target_payload, memory)
+            )
+        seq_cursor = (
+            db.scalar(
+                select(func.max(CompanionMessage.seq)).where(
+                    CompanionMessage.friend_id == friend_obj.id
+                )
+            )
+            or 0
+        )
+        assistant_messages: List[CompanionMessage] = []
+        for bubble in parsed["bubbles"]:
+            seq_cursor += 1
+            item = CompanionMessage(
+                id=f"cmsg_{uuid.uuid4().hex[:16]}",
+                friend_id=friend_obj.id,
+                seq=seq_cursor,
+                role="assistant",
+                msg_type=bubble["msgType"],
+                content=bubble["content"],
+                payload_json=json.dumps(bubble["payload"], ensure_ascii=False),
+                is_read=True,
+                created_at=_now(),
+            )
+            db.add(item)
+            assistant_messages.append(item)
+
+        last_preview = ""
+        for m in reversed(assistant_messages):
+            if m.msg_type == "text" and m.content.strip():
+                last_preview = m.content.strip()[:120]
+                break
+        if not last_preview:
+            last_preview = "[表情]" if assistant_messages else "刚刚发来一条消息"
+        friend_obj.last_message_preview = last_preview
+        friend_obj.last_message_at = _now()
+        if parsed["status"]:
+            friend_obj.status_text = parsed["status"]
+        if parsed["mood"]:
+            friend_obj.mood_emoji = parsed["mood"]
+        return {
+            "companion": _serialize_friend(
+                friend_obj, fresh_char, has_tavern_memory=memory["hasTavernSession"]
+            ),
+            "deletedMessageIds": trailing_ids,
+            "assistantMessages": [_message_dict(x) for x in assistant_messages],
+            "fallbackUsed": fallback_used,
+        }
+
+    result = await _call_user_llm(
+        db, user, llm_messages, friend_id=friend.id, request_key=request_key,
+        fingerprint=_request_fingerprint("regen", {"targetId": target_user_msg.id, "trailing": trailing_ids}),
+        save_result=save_regen, temperature=preset_cfg["temperature"], max_tokens=preset_cfg["maxTokens"],
+    )
+    return {**result, "sharedMemory": memory}

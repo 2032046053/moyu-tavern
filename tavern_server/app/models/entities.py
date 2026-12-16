@@ -414,3 +414,53 @@ class CompanionMessage(Base):
     payload_json: Mapped[str] = mapped_column(Text, default="{}")
     is_read: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class CompanionGroup(Base):
+    """角色手机群聊房间（支持 2-5 名角色共同参与日常群聊）。"""
+
+    __tablename__ = "companion_groups"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("cgrp"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    avatar_emoji: Mapped[str] = mapped_column(String(16), default="✨")
+    member_ids_json: Mapped[str] = mapped_column(Text, default="[]")
+    last_message_preview: Mapped[str] = mapped_column(String(240), default="")
+    last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class CompanionGroupRequestReceipt(Base):
+    """同一群聊的发送请求幂等凭据。"""
+
+    __tablename__ = "companion_group_request_receipts"
+
+    group_id: Mapped[str] = mapped_column(ForeignKey("companion_groups.id", ondelete="CASCADE"), primary_key=True)
+    request_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    request_id: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    response_json: Mapped[str] = mapped_column(Text, default="")
+
+
+class CompanionGroupMessage(Base):
+    """角色手机群聊消息记录（携带发言角色 ID 与名称）。"""
+
+    __tablename__ = "companion_group_messages"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("cgmsg"))
+    group_id: Mapped[str] = mapped_column(
+        String(48),
+        ForeignKey("companion_groups.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    seq: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)  # user | assistant
+    speaker_character_id: Mapped[str] = mapped_column(String(48), default="")
+    speaker_name: Mapped[str] = mapped_column(String(80), default="")
+    msg_type: Mapped[str] = mapped_column(String(24), default="text")  # text | sticker
+    content: Mapped[str] = mapped_column(Text, default="")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)

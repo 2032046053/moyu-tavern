@@ -9,6 +9,7 @@ import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
 import '../domain/companion_models.dart';
 import 'companion_controller.dart';
+import 'companion_group_controller.dart';
 
 /// 角色好友 / 伴侣通讯录视图（支持手机、平板与桌面端自适应呈现）
 /// - 可将书架中任意已导入或官方角色卡添加为日常好友；
@@ -30,6 +31,169 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _openCreateGroupSheet(
+    BuildContext context,
+    List<CharacterCardModel> allCharacters,
+  ) async {
+    final tokens = context.tavernTokens;
+    final selected = <String>{};
+    final nameCtrl = TextEditingController();
+    bool creating = false;
+
+    final created = await showTavernAdaptiveModal<CompanionGroupModel>(
+      context: context,
+      desktopMaxWidth: 540,
+      builder: (modalCtx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Container(
+          decoration: BoxDecoration(
+            color: tokens.surfaceElevated,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: tokens.glassBorder),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 12, 12),
+                child: Row(
+                  children: [
+                    const Text('💬', style: TextStyle(fontSize: 20)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '发起角色手机群聊',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: tokens.primaryText,
+                            ),
+                          ),
+                          Text(
+                            '选择 2~5 位角色拉入同一个手机群聊 (${selected.length}/5)',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: creating ? null : () => Navigator.pop(modalCtx),
+                      icon: Icon(Icons.close_rounded, color: tokens.secondaryText),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: TextField(
+                  controller: nameCtrl,
+                  style: TextStyle(color: tokens.primaryText, fontSize: 14),
+                  decoration: InputDecoration(
+                    hintText: '群聊名称（可选，留空自动生成）',
+                    hintStyle: TextStyle(color: tokens.secondaryText, fontSize: 13),
+                    filled: true,
+                    fillColor: tokens.surfaceGlass,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: tokens.glassBorder),
+                    ),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  itemCount: allCharacters.length,
+                  itemBuilder: (_, idx) {
+                    final c = allCharacters[idx];
+                    final isSel = selected.contains(c.id);
+                    return CheckboxListTile(
+                      value: isSel,
+                      onChanged: creating
+                          ? null
+                          : (checked) {
+                              setModalState(() {
+                                if (checked == true) {
+                                  if (selected.length < 5) selected.add(c.id);
+                                } else {
+                                  selected.remove(c.id);
+                                }
+                              });
+                            },
+                      secondary: TavernUserAvatar(
+                        source: c.avatarMediaSource,
+                        fallbackText: c.name,
+                        accentColor: c.accentColor,
+                        radius: 18,
+                        enableDynamicMedia: false,
+                        useDefaultUserAvatarFallback: false,
+                      ),
+                      title: Text(
+                        c.name,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
+                      ),
+                      subtitle: Text(
+                        c.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: creating || selected.length < 2
+                        ? null
+                        : () async {
+                            setModalState(() => creating = true);
+                            final chosen = allCharacters
+                                .where((c) => selected.contains(c.id))
+                                .toList();
+                            final grp = await ref
+                                .read(companionGroupListProvider.notifier)
+                                .createGroup(
+                                  name: nameCtrl.text,
+                                  selectedCharacters: chosen,
+                                );
+                            if (modalCtx.mounted) Navigator.pop(modalCtx, grp);
+                          },
+                    child: Text(
+                      creating
+                          ? '创建中…'
+                          : selected.length < 2
+                              ? '请至少选择 2 名角色'
+                              : '创建群聊 (${selected.length}人)',
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    if (created != null && mounted) {
+      context.push('/companion-group/${created.id}');
+    }
   }
 
   Future<void> _openAddFriendSheet(
@@ -285,6 +449,7 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final dirState = ref.watch(companionDirectoryProvider);
+    final groupState = ref.watch(companionGroupListProvider);
     final allCharacters = ref.watch(characterListProvider);
     final isDesktop = isDesktopTavernLayout(context);
     final isTablet = isTabletTavernLayout(context);
@@ -386,7 +551,28 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
                               setState(() => _manageMode = !_manageMode),
                           child: Text(_manageMode ? '完成' : '管理'),
                         ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
+                      if (allCharacters.length >= 2) ...[
+                        OutlinedButton.icon(
+                          key: const Key('companion_create_group_btn'),
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            side: BorderSide(color: tokens.glassBorder),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                          ),
+                          onPressed: () =>
+                              _openCreateGroupSheet(context, allCharacters),
+                          icon: const Icon(Icons.groups_rounded, size: 16),
+                          label: const Text('发起群聊'),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                       FilledButton.icon(
                         key: const Key('companion_add_friend_btn'),
                         style: FilledButton.styleFrom(
@@ -413,6 +599,95 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
                   ),
                 ),
               ),
+
+              // 1.5 角色手机群聊列表
+              if (groupState.groups.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            '角色手机群聊 (${groupState.groups.length})',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ),
+                        for (final grp in groupState.groups)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Material(
+                              color: tokens.surfaceGlass.withOpacityCompat(0.75),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                                side: BorderSide(color: tokens.glassBorder),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                onTap: () => context.push('/companion-group/${grp.id}'),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 11,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      CircleAvatar(
+                                        radius: 20,
+                                        backgroundColor: tokens.accent.withOpacityCompat(0.16),
+                                        child: Text(
+                                          grp.avatarEmoji,
+                                          style: const TextStyle(fontSize: 18),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              '${grp.name} (${grp.members.length}人)',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 14.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: tokens.primaryText,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              grp.lastMessagePreview,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12.2,
+                                                color: tokens.secondaryText,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      Icon(
+                                        Icons.chevron_right_rounded,
+                                        color: tokens.secondaryText,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
 
               // 2. 搜索栏
               SliverToBoxAdapter(

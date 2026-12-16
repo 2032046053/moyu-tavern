@@ -203,6 +203,10 @@ class CompanionMessageModel {
 
   int get voiceSec => (payload['voiceSec'] as num?)?.round() ?? 0;
 
+  Map<String, dynamic>? get replyTo => payload['replyTo'] is Map
+      ? Map<String, dynamic>.from(payload['replyTo'] as Map)
+      : null;
+
   factory CompanionMessageModel.fromJson(Map<String, dynamic> json) {
     final rawPayload = json['payload'];
     final parsedPayload = rawPayload is Map
@@ -473,6 +477,78 @@ class CompanionStickerOption {
       bgEnd: Color(0xFFBBF7D0),
       ringColor: Color(0xFF10B981),
     ),
+    CompanionStickerOption(
+      id: 'hug_cat',
+      label: '抱抱猫猫',
+      emoji: '🐱',
+      badgeText: '蹭蹭~',
+      bgStart: Color(0xFFFFF1F2),
+      bgEnd: Color(0xFFFFE4E6),
+      ringColor: Color(0xFFF43F5E),
+    ),
+    CompanionStickerOption(
+      id: 'blush_shy',
+      label: '脸红害羞',
+      emoji: '😳',
+      badgeText: '呜哇…',
+      bgStart: Color(0xFFFFE4E6),
+      bgEnd: Color(0xFFFECDD3),
+      ringColor: Color(0xFFE11D48),
+    ),
+    CompanionStickerOption(
+      id: 'cheers_milk_tea',
+      label: '干杯奶茶',
+      emoji: '🧋',
+      badgeText: '干杯!',
+      bgStart: Color(0xFFFEF3C7),
+      bgEnd: Color(0xFFFDE68A),
+      ringColor: Color(0xFFD97706),
+    ),
+    CompanionStickerOption(
+      id: 'sleepy_yawn',
+      label: '哈欠困困',
+      emoji: '🥱',
+      badgeText: '好困…',
+      bgStart: Color(0xFFE0E7FF),
+      bgEnd: Color(0xFFC7D2FE),
+      ringColor: Color(0xFF6366F1),
+    ),
+    CompanionStickerOption(
+      id: 'sparkle_star',
+      label: '闪闪发光',
+      emoji: '✨',
+      badgeText: 'bling!',
+      bgStart: Color(0xFFFEF9C3),
+      bgEnd: Color(0xFFFEF08A),
+      ringColor: Color(0xFFEAB308),
+    ),
+    CompanionStickerOption(
+      id: 'cry_tears',
+      label: '泪眼汪汪',
+      emoji: '🥹',
+      badgeText: '感动~',
+      bgStart: Color(0xFFE0F2FE),
+      bgEnd: Color(0xFFBAE6FD),
+      ringColor: Color(0xFF0284C7),
+    ),
+    CompanionStickerOption(
+      id: 'love_heart',
+      label: '比心贴贴',
+      emoji: '🫶',
+      badgeText: '喜欢你',
+      bgStart: Color(0xFFFCE7F3),
+      bgEnd: Color(0xFFFBCFE8),
+      ringColor: Color(0xFFEC4899),
+    ),
+    CompanionStickerOption(
+      id: 'peek_curious',
+      label: '探头暗中观察',
+      emoji: '👀',
+      badgeText: '在干嘛',
+      bgStart: Color(0xFFECFDF5),
+      bgEnd: Color(0xFFD1FAE5),
+      ringColor: Color(0xFF059669),
+    ),
   ];
 
   static CompanionStickerOption byId(String id) {
@@ -484,20 +560,43 @@ class CompanionStickerOption {
 }
 
 /// 精装二次元大贴纸渲染组件（圆润白描边贴纸质感，还原竞品萌宠大表情观感）
-class CompanionStickerArt extends StatelessWidget {
+class CompanionStickerArt extends StatefulWidget {
   const CompanionStickerArt({
     super.key,
     required this.stickerId,
     this.size = 104,
+    this.onTap,
   });
 
   final String stickerId;
   final double size;
+  final VoidCallback? onTap;
+
+  @override
+  State<CompanionStickerArt> createState() => _CompanionStickerArtState();
+}
+
+class _CompanionStickerArtState extends State<CompanionStickerArt> {
+  bool _bouncing = false;
+
+  void _triggerBounce() {
+    if (!mounted) return;
+    setState(() => _bouncing = true);
+    Future<void>.delayed(const Duration(milliseconds: 160), () {
+      if (mounted) setState(() => _bouncing = false);
+    });
+    widget.onTap?.call();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final opt = CompanionStickerOption.byId(stickerId);
-    return Container(
+    final opt = CompanionStickerOption.byId(widget.stickerId);
+    final size = widget.size;
+    final art = AnimatedScale(
+      scale: _bouncing ? 1.12 : 1.0,
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.elasticOut,
+      child: Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
@@ -550,6 +649,17 @@ class CompanionStickerArt extends StatelessWidget {
           ),
         ],
       ),
+      ),
+    );
+    if (widget.onTap == null) {
+      return GestureDetector(
+        onTap: _triggerBounce,
+        child: art,
+      );
+    }
+    return GestureDetector(
+      onTap: _triggerBounce,
+      child: art,
     );
   }
 }
@@ -587,4 +697,168 @@ String formatCompanionRelativeTime(DateTime? dt) {
   if (diff.inHours < 24) return '${diff.inHours}小时前';
   if (diff.inDays < 30) return '${diff.inDays}天前';
   return '${dt.month}/${dt.day}';
+}
+
+
+/// 角色手机群聊成员信息
+class CompanionGroupMemberModel {
+  const CompanionGroupMemberModel({
+    required this.characterId,
+    required this.name,
+    this.title = '',
+    this.accentColor = const Color(0xFFFB7299),
+    this.portraitUrl = '',
+    this.portraitType = 'image',
+  });
+
+  final String characterId;
+  final String name;
+  final String title;
+  final Color accentColor;
+  final String portraitUrl;
+  final String portraitType;
+
+  factory CompanionGroupMemberModel.fromJson(
+    Map<String, dynamic> json, {
+    CharacterCardModel? fallbackChar,
+  }) {
+    return CompanionGroupMemberModel(
+      characterId: (json['characterId'] ?? fallbackChar?.id ?? '').toString(),
+      name: (json['name'] ?? fallbackChar?.name ?? '群友').toString(),
+      title: (json['title'] ?? fallbackChar?.title ?? '').toString(),
+      accentColor: json['accentHex'] != null
+          ? CompanionFriendModel._parseHexColor(json['accentHex']?.toString())
+          : (fallbackChar?.accentColor ?? const Color(0xFFFB7299)),
+      portraitUrl: (json['portraitUrl'] ??
+              fallbackChar?.avatarMediaSource ??
+              fallbackChar?.portraitAssetOrUrl ??
+              '')
+          .toString(),
+      portraitType: (json['portraitType'] ?? 'image').toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'characterId': characterId,
+        'name': name,
+        'title': title,
+        'accentHex':
+            '#${accentColor.toARGB32().toRadixString(16).padLeft(8, '0').substring(2)}',
+        'portraitUrl': portraitUrl,
+        'portraitType': portraitType,
+      };
+}
+
+/// 角色手机群聊房间
+class CompanionGroupModel {
+  const CompanionGroupModel({
+    required this.id,
+    required this.name,
+    this.avatarEmoji = '✨',
+    this.memberIds = const <String>[],
+    this.members = const <CompanionGroupMemberModel>[],
+    this.lastMessagePreview = '',
+    this.lastMessageAt,
+    this.createdAt,
+  });
+
+  final String id;
+  final String name;
+  final String avatarEmoji;
+  final List<String> memberIds;
+  final List<CompanionGroupMemberModel> members;
+  final String lastMessagePreview;
+  final DateTime? lastMessageAt;
+  final DateTime? createdAt;
+
+  factory CompanionGroupModel.fromJson(
+    Map<String, dynamic> json, {
+    List<CharacterCardModel> allCharacters = const [],
+  }) {
+    DateTime? parseDt(dynamic raw) =>
+        raw is String && raw.trim().isNotEmpty ? DateTime.tryParse(raw.trim()) : null;
+
+    final rawMembers = (json['members'] as List? ?? const []).whereType<Map>();
+    final parsedMembers = rawMembers.map((m) {
+      final cid = (m['characterId'] ?? '').toString();
+      CharacterCardModel? matched;
+      for (final c in allCharacters) {
+        if (c.id == cid) {
+          matched = c;
+          break;
+        }
+      }
+      return CompanionGroupMemberModel.fromJson(
+        Map<String, dynamic>.from(m),
+        fallbackChar: matched,
+      );
+    }).toList();
+
+    final rawIds = (json['memberIds'] as List? ?? const [])
+        .map((e) => e.toString())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    return CompanionGroupModel(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '角色群聊').toString(),
+      avatarEmoji: (json['avatarEmoji'] ?? '✨').toString(),
+      memberIds: rawIds.isNotEmpty ? rawIds : parsedMembers.map((m) => m.characterId).toList(),
+      members: parsedMembers,
+      lastMessagePreview: (json['lastMessagePreview'] ?? '').toString(),
+      lastMessageAt: parseDt(json['lastMessageAt']),
+      createdAt: parseDt(json['createdAt']),
+    );
+  }
+}
+
+/// 角色手机群聊单条消息
+class CompanionGroupMessageModel {
+  const CompanionGroupMessageModel({
+    required this.id,
+    required this.seq,
+    required this.role,
+    this.speakerCharacterId = '',
+    this.speakerName = '',
+    this.msgType = 'text',
+    required this.content,
+    this.payload = const <String, dynamic>{},
+    this.createdAt,
+  });
+
+  final String id;
+  final int seq;
+  final String role; // 'user' | 'assistant'
+  final String speakerCharacterId;
+  final String speakerName;
+  final String msgType; // 'text' | 'sticker'
+  final String content;
+  final Map<String, dynamic> payload;
+  final DateTime? createdAt;
+
+  bool get isUser => role == 'user';
+
+  Map<String, dynamic>? get replyTo => payload['replyTo'] is Map
+      ? Map<String, dynamic>.from(payload['replyTo'] as Map)
+      : null;
+
+  factory CompanionGroupMessageModel.fromJson(Map<String, dynamic> json) {
+    final rawPayload = json['payload'];
+    final parsedPayload = rawPayload is Map
+        ? Map<String, dynamic>.from(rawPayload)
+        : const <String, dynamic>{};
+    return CompanionGroupMessageModel(
+      id: (json['id'] ?? '').toString(),
+      seq: (json['seq'] as num?)?.round() ?? 0,
+      role: (json['role'] ?? 'assistant').toString(),
+      speakerCharacterId: (json['speakerCharacterId'] ?? '').toString(),
+      speakerName: (json['speakerName'] ?? '').toString(),
+      msgType: (json['msgType'] ?? 'text').toString(),
+      content: (json['content'] ?? '').toString(),
+      payload: parsedPayload,
+      createdAt: json['createdAt'] is String
+          ? DateTime.tryParse(json['createdAt'].toString())
+          : null,
+    );
+  }
 }

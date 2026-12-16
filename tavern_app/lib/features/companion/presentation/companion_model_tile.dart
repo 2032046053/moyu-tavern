@@ -70,6 +70,16 @@ class CompanionModelTile extends ConsumerWidget {
     } else {
       label = current?.title ?? '模型已不可用，请重新选择';
     }
+    final activePresetId = (data?['presetId'] ?? '').toString();
+    if (activePresetId.isNotEmpty && data != null) {
+      final presetMatch = (data['presets'] as List? ?? const [])
+          .whereType<Map>()
+          .where((p) => p['id']?.toString() == activePresetId)
+          .firstOrNull;
+      if (presetMatch != null) {
+        label = '$label · 预设: ${presetMatch['name']}';
+      }
+    }
     return ListTile(
       contentPadding: EdgeInsets.zero,
       title: Text('模型接入',
@@ -118,6 +128,7 @@ class _ModelDialogState extends State<_ModelDialog> {
   final _api = TavernApiClient.instance;
   late final int _epoch;
   late _Choice? _choice = widget.current;
+  late String _presetId = (widget.data['presetId'] ?? '').toString();
   late final _url = TextEditingController(text: widget.data['baseUrl']);
   late final _model = TextEditingController(
     text: widget.current?.channel == 'custom' ? widget.data['modelId'] : '',
@@ -166,6 +177,7 @@ class _ModelDialogState extends State<_ModelDialog> {
     try {
       await _api.putJson(_modelPath, {
         'channel': choice.channel,
+        'presetId': _presetId,
         'modelId': custom ? _model.text.trim() : choice.id,
         if (custom) 'baseUrl': _url.text.trim(),
         if (custom) 'apiKey': _key.text.trim(),
@@ -254,6 +266,42 @@ class _ModelDialogState extends State<_ModelDialog> {
                         TextStyle(fontSize: 12, color: tokens.secondaryText)),
               ] else if (widget.current?.channel == 'custom')
                 const Text('保存后将清除原伴侣专用接口和密钥。'),
+              const SizedBox(height: 12),
+              Text('文风预设（可选 · 保留微信短气泡节奏）',
+                  style: TextStyle(fontSize: 12.5, color: tokens.secondaryText)),
+              Builder(builder: (_) {
+                final presets = (widget.data['presets'] as List? ?? const [])
+                    .whereType<Map>()
+                    .toList();
+                final validIds = presets.map((p) => p['id']?.toString() ?? '').toSet();
+                final effectivePreset = validIds.contains(_presetId) ? _presetId : '';
+                return DropdownButton<String>(
+                  isExpanded: true,
+                  dropdownColor: tokens.surfaceElevated,
+                  style: TextStyle(color: tokens.primaryText, fontSize: 13.5),
+                  value: effectivePreset,
+                  items: [
+                    const DropdownMenuItem(
+                      value: '',
+                      child: Text('默认伴侣风格（不使用预设）', overflow: TextOverflow.ellipsis),
+                    ),
+                    for (final p in presets)
+                      DropdownMenuItem(
+                        value: (p['id'] ?? '').toString(),
+                        child: Text(
+                          '${p['name'] ?? '预设'}${p['isOfficial'] == true ? '（官方）' : ''}',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (v) => setState(() {
+                            _presetId = v ?? '';
+                            _error = null;
+                          }),
+                );
+              }),
               if (_error != null)
                 Text(_error!,
                     style:
