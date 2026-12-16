@@ -964,7 +964,6 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     _streamSub?.cancel();
     _cancelPendingStreamFlush();
     final token = _generationEpoch;
-    _lastStreamFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
     streamingPatchNotifier.value = null;
     _isLocalStreaming = true;
     _localStreamChatId = chatId;
@@ -1259,7 +1258,6 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     _cancelPendingStreamFlush();
     final token = _generationEpoch;
     var receivedTerminalEvent = false;
-    _lastStreamFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
     streamingPatchNotifier.value = null;
 
     void handleUnexpectedDisconnect() {
@@ -1851,7 +1849,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         _pendingStreamContent = buffer.toString();
         _pendingStreamMessageId = messageId;
         _pendingStreamBranchIndex = branchIndex;
-        _applyPendingStreamFlush();
+        _scheduleStreamPace(token);
       },
       onDone: () {
         if (!_current(token)) return;

@@ -106,9 +106,7 @@ void main() {
             theme: buildTavernTheme(TavernThemePreset.starlightOracle),
             home: const Scaffold(
               body: RichRpText(
-                text: '前文正文。
-
-<think>正在逐字推演人物动机',
+                text: '前文正文。\n\n<think>正在逐字推演人物动机',
                 fontSize: 15,
                 lineHeight: 1.6,
                 isStreaming: true,
