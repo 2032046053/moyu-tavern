@@ -143,6 +143,7 @@ class _StatusBarCardState extends ConsumerState<StatusBarCard> {
               // 展开后的详细信息（心情 + 好感度条 + 内心独白）
               AnimatedCrossFade(
                 duration: const Duration(milliseconds: 220),
+                sizeCurve: Curves.easeOutCubic,
                 crossFadeState: _expanded
                     ? CrossFadeState.showSecond
                     : CrossFadeState.showFirst,

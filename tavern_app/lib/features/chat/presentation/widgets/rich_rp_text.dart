@@ -128,7 +128,7 @@ class RichRpText extends StatelessWidget {
   static final RegExp _closeDetailsTagRe =
       RegExp(r'</details\s*>', caseSensitive: false);
   static final RegExp _unclosedTailRe = RegExp(
-    r'<(?:details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|状态栏|小剧场|思考|草稿|审查|记忆|内心|剧场)(?=[\s/>]|$)[^>]*$',
+    r'<(details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|status|ooc|note|状态栏|小剧场|思考|草稿|审查|记忆|内心|剧场)(?=[\s/>]|$)([^>]*>)?([\s\S]*)$',
     caseSensitive: false,
   );
 
@@ -420,16 +420,43 @@ class RichRpText extends StatelessWidget {
 
     if (cursor < cleaned.length) {
       var tail = cleaned.substring(cursor);
-      // 流式输出时隐藏尾部尚未闭合的 <details / <thinking / <cot 等标签，避免闪烁
+      _RpSegment? pendingCollapsible;
+      // 流式输出时一旦出现未闭合的 <details / <think / <cot 等标签，立即转为实时折叠卡，
+      // 避免先以正文撑高气泡再在闭合瞬间突然塌缩跳变
       if (trimUnclosedTail) {
         final unclosed = _unclosedTailRe.firstMatch(tail);
         if (unclosed != null) {
+          final tag = (unclosed.group(1) ?? '').toLowerCase();
+          final hasCloseAngle = unclosed.group(2) != null;
+          var bodyRaw = unclosed.group(3) ?? '';
           tail = tail.substring(0, unclosed.start);
+          if (hasCloseAngle) {
+            var title = tag == 'details' ? '折叠内容' : _friendlyTitleForTag(tag);
+            if (tag == 'details') {
+              final sumMatch = _summaryTagRe.firstMatch(bodyRaw);
+              if (sumMatch != null) {
+                final parsedTitle = _cleanInnerBlockText(sumMatch.group(1) ?? '');
+                if (parsedTitle.isNotEmpty) {
+                  title = parsedTitle;
+                }
+                bodyRaw = bodyRaw.replaceFirst(_summaryTagRe, '');
+              }
+            }
+            final body = _cleanInnerBlockText(bodyRaw);
+            pendingCollapsible = _RpSegment.collapsible(
+              title: title,
+              body: body.isNotEmpty ? body : '正在生成内容…',
+              isStreamingPending: true,
+            );
+          }
         }
       }
       final trimmedTail = tail.trim();
       if (trimmedTail.isNotEmpty) {
         segments.add(_RpSegment.prose(trimmedTail));
+      }
+      if (pendingCollapsible != null) {
+        segments.add(pendingCollapsible);
       }
     }
 
@@ -700,31 +727,45 @@ class RichRpText extends StatelessWidget {
           );
         }
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var i = 0; i < segments.length; i++) ...[
-              if (i > 0) const SizedBox(height: 8),
-              if (segments[i].isCollapsible)
-                _CollapsibleRpBlock(
-                  title: segments[i].title!,
-                  body: segments[i].content,
-                  fontSize: (resolvedProseStyle.fontSize! - 2.0)
-                      .clamp(12.0, 15.5),
-                )
-              else
-                _buildProseRichText(
-                  context,
-                  segments[i].content,
-                  showStreamingCursor: isStreaming && i == segments.length - 1,
-                  resolvedProseStyle: resolvedProseStyle,
-                  resolvedDialogueStyle: resolvedDialogueStyle,
-                  resolvedThoughtStyle: resolvedThoughtStyle,
-                  allowTokenCache: !isStreaming || i < stableSegmentCount,
-                ),
-            ],
-          ],
+        return ClipRect(
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topLeft,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < segments.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 8),
+                  if (segments[i].isCollapsible)
+                    _CollapsibleRpBlock(
+                      key: ValueKey('rp_fold_${i}_${segments[i].title}'),
+                      title: segments[i].title!,
+                      body: segments[i].content,
+                      fontSize: (resolvedProseStyle.fontSize! - 2.0)
+                          .clamp(12.0, 15.5),
+                      isStreamingPending: segments[i].isStreamingPending,
+                    )
+                  else
+                    KeyedSubtree(
+                      key: ValueKey('rp_prose_$i'),
+                      child: _buildProseRichText(
+                        context,
+                        segments[i].content,
+                        showStreamingCursor:
+                            isStreaming && i == segments.length - 1,
+                        resolvedProseStyle: resolvedProseStyle,
+                        resolvedDialogueStyle: resolvedDialogueStyle,
+                        resolvedThoughtStyle: resolvedThoughtStyle,
+                        allowTokenCache:
+                            !isStreaming || i < stableSegmentCount,
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
         );
       },
     );
@@ -736,6 +777,7 @@ class _RpSegment {
     required this.isCollapsible,
     required this.content,
     this.title,
+    this.isStreamingPending = false,
   });
 
   factory _RpSegment.prose(String text) => _RpSegment._(
@@ -746,29 +788,35 @@ class _RpSegment {
   factory _RpSegment.collapsible({
     required String title,
     required String body,
+    bool isStreamingPending = false,
   }) =>
       _RpSegment._(
         isCollapsible: true,
         title: title,
         content: body,
+        isStreamingPending: isStreamingPending,
       );
 
   final bool isCollapsible;
   final String content;
   final String? title;
+  final bool isStreamingPending;
 }
 
 /// 预设 / 角色卡内嵌折叠块卡片（默认收起，避免长思维链、状态表或小剧场刷屏）
 class _CollapsibleRpBlock extends StatefulWidget {
   const _CollapsibleRpBlock({
+    super.key,
     required this.title,
     required this.body,
     required this.fontSize,
+    this.isStreamingPending = false,
   });
 
   final String title;
   final String body;
   final double fontSize;
+  final bool isStreamingPending;
 
   @override
   State<_CollapsibleRpBlock> createState() => _CollapsibleRpBlockState();
@@ -824,7 +872,9 @@ class _CollapsibleRpBlockState extends State<_CollapsibleRpBlock> {
                   ),
                 ),
                 Text(
-                  _expanded ? '收起' : '展开',
+                  _expanded
+                      ? '收起'
+                      : (widget.isStreamingPending ? '生成中 · 展开' : '展开'),
                   style: TextStyle(
                     fontSize: isDesktop ? 12.4 : 11.4,
                     color: tokens.accent,
@@ -843,6 +893,7 @@ class _CollapsibleRpBlockState extends State<_CollapsibleRpBlock> {
             ),
             AnimatedCrossFade(
               duration: const Duration(milliseconds: 200),
+              sizeCurve: Curves.easeOutCubic,
               crossFadeState: _expanded
                   ? CrossFadeState.showSecond
                   : CrossFadeState.showFirst,

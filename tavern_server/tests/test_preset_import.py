@@ -521,3 +521,37 @@ def test_builtin_presets_use_plain_prose_and_upgrade_legacy_seed():
         assert "*星号包裹" not in upgraded.prompts_json
         assert "不要用星号包裹整段正文" in upgraded.prompts_json
 
+
+
+def test_streaming_partial_cot_stripping_and_prose_wrapper_passthrough():
+    from app.engine.macro_and_status import (
+        apply_regex_scripts,
+        strip_partial_blocks_for_display,
+    )
+
+    # 未闭合的常见 CoT 标签在流式阶段不应泄露出思考正文
+    for tag in ("thinking", "thought", "cot", "analysis", "reasoning", "draft", "scratchpad"):
+        assert strip_partial_blocks_for_display(f"前文。\n<{tag}>正在推理中...") == "前文。"
+
+    # 已闭合的 <thinking> 保留给后续正则或前端折叠卡片处理，而 <think> 仍直接剥离
+    assert strip_partial_blocks_for_display("<think>内部</think>正文") == "正文"
+    assert strip_partial_blocks_for_display("<thinking>推理</thinking>正文") == "<thinking>推理</thinking>正文"
+
+    # 非 CoT 正文包裹标签（如 <output> / <narrative> / 自定义卡片样式）在流式阶段不应憋住正文直到闭合
+    scripts = [
+        {
+            "scriptName": "正文包裹美化",
+            "findRegex": "/<output>([\\s\\S]*?)<\\/output>/g",
+            "replaceString": "<details><summary>正文</summary>$1</details>",
+            "placement": [2],
+        },
+        {
+            "scriptName": "隐藏思考",
+            "findRegex": "/<cot>([\\s\\S]*?)<\\/cot>/g",
+            "replaceString": "<details><summary>思考</summary>$1</details>",
+            "placement": [2],
+        },
+    ]
+    partial_prose = apply_regex_scripts("<output>她推开木门走了进来", scripts, streaming=True)
+    assert "她推开木门走了进来" in partial_prose
+    assert apply_regex_scripts("前文<cot>秘密思考", scripts, streaming=True) == "前文"

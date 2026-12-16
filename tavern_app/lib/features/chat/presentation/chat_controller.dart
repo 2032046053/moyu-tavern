@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/tavern_api_client.dart';
@@ -432,7 +433,6 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   String? _pendingStreamContent;
   String? _pendingStreamMessageId;
   int _pendingStreamBranchIndex = 0;
-  DateTime _lastStreamFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _variantCounter = 0;
 
   // P0-4：每条消息独立的串行变更队列与递增版本号，防止快速切分支/编辑导致并发 PATCH 乱序或静默丢数据
@@ -465,7 +465,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
 
   static const int _initialHistoryPageSize = 60;
   static const int _olderHistoryPageSize = 50;
-  static const Duration _streamUiThrottle = Duration(milliseconds: 60);
+  static const Duration _streamPaceInterval = Duration(milliseconds: 18);
 
   static CharacterStatusData? _parseStatus(dynamic raw) {
     if (raw is! Map<String, dynamic>) return null;
@@ -964,7 +964,6 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     _streamSub?.cancel();
     _cancelPendingStreamFlush();
     final token = _generationEpoch;
-    _lastStreamFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
     streamingPatchNotifier.value = null;
     _isLocalStreaming = true;
     _localStreamChatId = chatId;
@@ -1087,19 +1086,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         _pendingStreamContent = visible;
         _pendingStreamMessageId = messageId;
         _pendingStreamBranchIndex = branchIndex;
-
-        final elapsed = DateTime.now().difference(_lastStreamFlushAt);
-        if (elapsed >= _streamUiThrottle) {
-          _applyPendingStreamFlush();
-        } else if (_streamFlushTimer == null) {
-          _streamFlushTimer = Timer(
-            _streamUiThrottle - elapsed,
-            () {
-              if (!_current(token)) return;
-              _applyPendingStreamFlush();
-            },
-          );
-        }
+        _scheduleStreamPace(token);
       },
       onError: (Object err) {
         if (completed || !_current(token)) return;
@@ -1130,30 +1117,81 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     _pendingStreamMessageId = null;
   }
 
-  void _applyPendingStreamFlush() {
-    _streamFlushTimer?.cancel();
-    _streamFlushTimer = null;
-    if (!mounted) return;
-    final content = _pendingStreamContent;
-    final msgId = _pendingStreamMessageId;
-    final branchIdx = _pendingStreamBranchIndex;
-    _pendingStreamContent = null;
-    _pendingStreamMessageId = null;
-    if (content == null || msgId == null) return;
-
-    final current = streamingPatchNotifier.value;
-    if (current != null &&
-        current.messageId == msgId &&
-        current.branchIndex == branchIdx &&
-        current.content == content) {
+  void _scheduleStreamPace(int token) {
+    if (_streamFlushTimer != null || !mounted) return;
+    if (streamingPatchNotifier.value == null) {
+      _stepPendingStreamFlush(token);
       return;
     }
-    _lastStreamFlushAt = DateTime.now();
-    streamingPatchNotifier.value = StreamingMessagePatch(
-      messageId: msgId,
-      branchIndex: branchIdx,
-      content: content,
-    );
+    _streamFlushTimer = Timer(_streamPaceInterval, () {
+      _streamFlushTimer = null;
+      if (!_current(token)) return;
+      _stepPendingStreamFlush(token);
+    });
+  }
+
+  void _stepPendingStreamFlush(int token) {
+    _streamFlushTimer?.cancel();
+    _streamFlushTimer = null;
+    if (!mounted || !_current(token)) return;
+    final target = _pendingStreamContent;
+    final msgId = _pendingStreamMessageId;
+    final branchIdx = _pendingStreamBranchIndex;
+    if (target == null || msgId == null) return;
+
+    final current = streamingPatchNotifier.value;
+    final shown = (current != null &&
+            current.messageId == msgId &&
+            current.branchIndex == branchIdx)
+        ? current.content
+        : '';
+
+    String nextContent;
+    var caughtUp = true;
+    if (target.startsWith(shown) && target.length > shown.length) {
+      final remaining = target.length - shown.length;
+      final step = remaining <= 12
+          ? math.min(remaining, 3)
+          : (remaining <= 60
+              ? math.max(3, (remaining / 8).ceil())
+              : math.max(8, (remaining / 5).ceil()));
+      var nextEnd = math.min(target.length, shown.length + step);
+      if (nextEnd < target.length) {
+        final code = target.codeUnitAt(nextEnd - 1);
+        if (code >= 0xD800 && code <= 0xDBFF) {
+          nextEnd++;
+        }
+      }
+      nextContent = target.substring(0, nextEnd);
+      caughtUp = nextEnd >= target.length;
+    } else {
+      nextContent = target;
+      caughtUp = true;
+    }
+
+    if (caughtUp) {
+      _pendingStreamContent = null;
+      _pendingStreamMessageId = null;
+    }
+
+    if (current == null ||
+        current.messageId != msgId ||
+        current.branchIndex != branchIdx ||
+        current.content != nextContent) {
+      streamingPatchNotifier.value = StreamingMessagePatch(
+        messageId: msgId,
+        branchIndex: branchIdx,
+        content: nextContent,
+      );
+    }
+
+    if (!caughtUp && mounted && _current(token)) {
+      _streamFlushTimer = Timer(_streamPaceInterval, () {
+        _streamFlushTimer = null;
+        if (!_current(token)) return;
+        _stepPendingStreamFlush(token);
+      });
+    }
   }
 
   List<ChatMessage> _mergeBufferedStreamIntoMessages({
@@ -1220,7 +1258,6 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     _cancelPendingStreamFlush();
     final token = _generationEpoch;
     var receivedTerminalEvent = false;
-    _lastStreamFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
     streamingPatchNotifier.value = null;
 
     void handleUnexpectedDisconnect() {
@@ -1254,19 +1291,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           _pendingStreamContent = fullContent;
           _pendingStreamMessageId = messageId;
           _pendingStreamBranchIndex = branchIndex;
-
-          final elapsed = DateTime.now().difference(_lastStreamFlushAt);
-          if (elapsed >= _streamUiThrottle) {
-            _applyPendingStreamFlush();
-          } else if (_streamFlushTimer == null) {
-            _streamFlushTimer = Timer(
-              _streamUiThrottle - elapsed,
-              () {
-                if (!_current(token)) return;
-                _applyPendingStreamFlush();
-              },
-            );
-          }
+          _scheduleStreamPace(token);
         } else if (frame.event == 'done') {
           receivedTerminalEvent = true;
           final msg = state.messages[idx];
@@ -1824,7 +1849,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         _pendingStreamContent = buffer.toString();
         _pendingStreamMessageId = messageId;
         _pendingStreamBranchIndex = branchIndex;
-        _applyPendingStreamFlush();
+        _scheduleStreamPace(token);
       },
       onDone: () {
         if (!_current(token)) return;

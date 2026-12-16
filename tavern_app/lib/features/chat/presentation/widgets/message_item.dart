@@ -129,14 +129,16 @@ class ChatMessageItem extends StatelessWidget {
     if (!isStreaming || !message.isStreaming || listenable == null) {
       return buildFor(text);
     }
-    return ValueListenableBuilder<StreamingMessagePatch?>(
-      valueListenable: listenable,
-      builder: (_, patch, __) {
-        final active = patch != null &&
-            patch.messageId == message.id &&
-            patch.branchIndex == message.activeBranchIndex;
-        return buildFor(active ? patch.content : text);
-      },
+    return RepaintBoundary(
+      child: ValueListenableBuilder<StreamingMessagePatch?>(
+        valueListenable: listenable,
+        builder: (_, patch, __) {
+          final active = patch != null &&
+              patch.messageId == message.id &&
+              patch.branchIndex == message.activeBranchIndex;
+          return buildFor(active ? patch.content : text);
+        },
+      ),
     );
   }
 
@@ -481,40 +483,54 @@ class ChatMessageItem extends StatelessWidget {
             bubbleTextColorOverride: aiLook.textColorOverride,
             bubbleTextShadows: aiLook.textShadows,
           ),
-          if (message.statusData != null && !message.isStreaming)
-            StatusBarCard(
-              status: message.statusData!,
-              accentColor: accentColor,
-              blur: prefs.glassBlur,
-            ),
-          if (!message.isStreaming &&
-              (message.worldbookHits.isNotEmpty ||
-                  message.storyStateDiff.isNotEmpty))
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 6,
+          ClipRect(
+            child: AnimatedSize(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topLeft,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (message.worldbookHits.isNotEmpty)
-                    WorldbookHitsBadge(
-                      hits: message.worldbookHits,
-                      accentColor: _effectiveSpeakerAccent,
-                      onTap: () => showWorldbookHitsDialog(
-                        context,
-                        hits: message.worldbookHits,
-                        accentColor: _effectiveSpeakerAccent,
-                      ),
+                  if (message.statusData != null && !message.isStreaming)
+                    StatusBarCard(
+                      key: ValueKey('status_imm_${message.id}'),
+                      status: message.statusData!,
+                      accentColor: accentColor,
+                      blur: prefs.glassBlur,
                     ),
-                  if (message.storyStateDiff.isNotEmpty)
-                    StoryStateDiffBadge(
-                      diffs: message.storyStateDiff,
-                      accentColor: _effectiveSpeakerAccent,
-                      onTap: onOpenStoryState,
+                  if (!message.isStreaming &&
+                      (message.worldbookHits.isNotEmpty ||
+                          message.storyStateDiff.isNotEmpty))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          if (message.worldbookHits.isNotEmpty)
+                            WorldbookHitsBadge(
+                              hits: message.worldbookHits,
+                              accentColor: _effectiveSpeakerAccent,
+                              onTap: () => showWorldbookHitsDialog(
+                                context,
+                                hits: message.worldbookHits,
+                                accentColor: _effectiveSpeakerAccent,
+                              ),
+                            ),
+                          if (message.storyStateDiff.isNotEmpty)
+                            StoryStateDiffBadge(
+                              diffs: message.storyStateDiff,
+                              accentColor: _effectiveSpeakerAccent,
+                              onTap: onOpenStoryState,
+                            ),
+                        ],
+                      ),
                     ),
                 ],
               ),
             ),
+          ),
         ],
       ),
     );
@@ -657,72 +673,89 @@ class ChatMessageItem extends StatelessWidget {
                               bubbleTextColorOverride: look.textColorOverride,
                               bubbleTextShadows: look.textShadows,
                             ),
-                          if (!isUser &&
-                              message.statusData != null &&
-                              !message.isStreaming)
-                            StatusBarCard(
-                              status: message.statusData!,
-                              accentColor: accentColor,
-                              blur: prefs.glassBlur,
+                          ClipRect(
+                            child: AnimatedSize(
+                              duration: const Duration(milliseconds: 180),
+                              curve: Curves.easeOutCubic,
+                              alignment: Alignment.topLeft,
+                              child: (!isUser &&
+                                      message.statusData != null &&
+                                      !message.isStreaming)
+                                  ? StatusBarCard(
+                                      key: ValueKey('status_bbl_${message.id}'),
+                                      status: message.statusData!,
+                                      accentColor: accentColor,
+                                      blur: prefs.glassBlur,
+                                    )
+                                  : const SizedBox.shrink(),
                             ),
+                          ),
                         ],
                       ),
                     );
                   },
                 ),
-                if (!isUser && !message.isStreaming)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 5, left: 4),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        if (!message.isVoice &&
-                            message.content.trim().isNotEmpty &&
-                            onPlayVoice != null)
-                          CharacterVoicePlayPill(
-                            key: Key('message_voice_play_${message.id}'),
-                            accentColor: accentColor,
-                            isLoading: isVoiceLoading,
-                            isPlaying: isVoicePlaying,
-                            emotionLabel: voiceEmotionLabel,
-                            onTap: onPlayVoice!,
-                            compact: true,
-                          ),
-                        if (message.worldbookHits.isNotEmpty)
-                          WorldbookHitsBadge(
-                            hits: message.worldbookHits,
-                            accentColor: _effectiveSpeakerAccent,
-                            onTap: () => showWorldbookHitsDialog(
-                              context,
-                              hits: message.worldbookHits,
-                              accentColor: _effectiveSpeakerAccent,
+                ClipRect(
+                  child: AnimatedSize(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topLeft,
+                    child: (!isUser && !message.isStreaming)
+                        ? Padding(
+                            padding: const EdgeInsets.only(top: 5, left: 4),
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (!message.isVoice &&
+                                    message.content.trim().isNotEmpty &&
+                                    onPlayVoice != null)
+                                  CharacterVoicePlayPill(
+                                    key: Key('message_voice_play_${message.id}'),
+                                    accentColor: accentColor,
+                                    isLoading: isVoiceLoading,
+                                    isPlaying: isVoicePlaying,
+                                    emotionLabel: voiceEmotionLabel,
+                                    onTap: onPlayVoice!,
+                                    compact: true,
+                                  ),
+                                if (message.worldbookHits.isNotEmpty)
+                                  WorldbookHitsBadge(
+                                    hits: message.worldbookHits,
+                                    accentColor: _effectiveSpeakerAccent,
+                                    onTap: () => showWorldbookHitsDialog(
+                                      context,
+                                      hits: message.worldbookHits,
+                                      accentColor: _effectiveSpeakerAccent,
+                                    ),
+                                  ),
+                                if (message.storyStateDiff.isNotEmpty)
+                                  StoryStateDiffBadge(
+                                    diffs: message.storyStateDiff,
+                                    accentColor: _effectiveSpeakerAccent,
+                                    onTap: onOpenStoryState,
+                                  ),
+                                if (isLatestAssistant)
+                                  _BranchIndicator(
+                                    activeIndex: message.activeBranchIndex,
+                                    total: message.branchCount,
+                                    onPrev: () => onSwipeBranch(-1),
+                                    onNext: () {
+                                      if (message.activeBranchIndex <
+                                          message.branchCount - 1) {
+                                        onSwipeBranch(1);
+                                      } else {
+                                        onRegenerate();
+                                      }
+                                    },
+                                  ),
+                              ],
                             ),
-                          ),
-                        if (message.storyStateDiff.isNotEmpty)
-                          StoryStateDiffBadge(
-                            diffs: message.storyStateDiff,
-                            accentColor: _effectiveSpeakerAccent,
-                            onTap: onOpenStoryState,
-                          ),
-                        if (isLatestAssistant)
-                          _BranchIndicator(
-                            activeIndex: message.activeBranchIndex,
-                            total: message.branchCount,
-                            onPrev: () => onSwipeBranch(-1),
-                            onNext: () {
-                              if (message.activeBranchIndex <
-                                  message.branchCount - 1) {
-                                onSwipeBranch(1);
-                              } else {
-                                onRegenerate();
-                              }
-                            },
-                          ),
-                      ],
-                    ),
+                          )
+                        : const SizedBox.shrink(),
                   ),
+                ),
               ],
             ),
           ),
