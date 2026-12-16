@@ -857,7 +857,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         _showPortraitWing = false;
                                       });
                                     },
-                                  ),
+                                  );
                                     },
                                   ),
                                 ),
@@ -1458,7 +1458,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 _searchMatchIds[
                                                         _activeSearchOrder] ==
                                                     msg.id,
-                                          ),
+                                          );
                                             },
                                           ),
                                         ),
