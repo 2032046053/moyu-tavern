@@ -1307,14 +1307,25 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                         ),
                         onSelected: (v) async {
                           if (v == 'char_model_preset') {
+                            final companion = ref
+                                .read(companionChatProvider(widget.characterId))
+                                .companion;
                             final saved = await showCharacterModelPresetSheet(
                               context,
                               characterId: activeChar.id,
                               characterName: activeChar.name,
-                              initialPresetId: friend?.presetId ?? '',
-                              initialLlmConfig: friend?.llmConfig ?? const <String, dynamic>{},
+                              initialPresetId: companion?.presetId ?? '',
+                              initialLlmConfig:
+                                  companion?.llmConfig ??
+                                  const <String, dynamic>{},
                             );
                             if (saved && context.mounted) {
+                              await ref
+                                  .read(
+                                    companionChatProvider(widget.characterId)
+                                        .notifier,
+                                  )
+                                  .load();
                               await ref
                                   .read(companionDirectoryProvider.notifier)
                                   .refresh();
