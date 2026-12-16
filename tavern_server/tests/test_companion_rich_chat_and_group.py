@@ -424,3 +424,195 @@ async def test_companion_group_nudge_and_reply_modes():
         after_list = after_msgs.json()["messages"]
         assert len(after_list) == before_count + len(nudge_data["assistantMessages"])
         assert all(m["role"] == "assistant" for m in after_list[before_count:])
+
+
+def test_parse_group_bubbles_strips_think_and_preserves_speaker_tags():
+    from types import SimpleNamespace
+    from app.api.companion_group_routes import _parse_group_bubbles
+
+    members = [
+        SimpleNamespace(id="char_33020b69995643bb", name="星野 奏", title="作曲家"),
+        SimpleNamespace(id="char_camilla", name="夜魅•卡蜜拉", title="暗夜大小姐"),
+    ]
+    raw = (
+        "<think>**Synthesizing Character Dialogue**\n"
+        "I am now carefully shaping Kanata's energetic and slightly tsundere voice.\n"
+        "</think>[speaker:char_33020b69995643bb] 寻宝免了，我只想找家还开着的店喝杯冰草莓汽水！\n"
+        "<think>unclosed reasoning tail"
+    )
+    bubbles = _parse_group_bubbles(raw, [members[1]], all_members=members)
+    assert len(bubbles) == 1
+    assert bubbles[0]["speakerCharacterId"] == "char_33020b69995643bb"
+    assert bubbles[0]["speakerName"] == "星野 奏"
+    assert bubbles[0]["content"] == "寻宝免了，我只想找家还开着的店喝杯冰草莓汽水！"
+    assert "<think" not in bubbles[0]["content"].lower()
+    assert "[speaker:" not in bubbles[0]["content"].lower()
+
+
+@pytest.mark.asyncio
+async def test_group_chat_uses_per_character_preset_model_and_turn_context(monkeypatch):
+    from app.api import companion_group_routes
+
+    Base.metadata.create_all(bind=engine)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        email = f"per_char_{uuid.uuid4().hex[:10]}@example.com"
+        reg = await client.post(
+            "/api/auth/register",
+            json={"email": email, "password": "Password123!", "nickname": "群主"},
+        )
+        assert reg.status_code == 200, reg.text
+        token = reg.json()["accessToken"]
+        user_id = reg.json()["user"]["id"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        c1_id = f"char_pc1_{uuid.uuid4().hex[:8]}"
+        c2_id = f"char_pc2_{uuid.uuid4().hex[:8]}"
+        p1_id = f"pst_pc1_{uuid.uuid4().hex[:8]}"
+        p2_id = f"pst_pc2_{uuid.uuid4().hex[:8]}"
+        with SessionLocal() as db:
+            db.add(
+                Character(
+                    id=c1_id,
+                    owner_id=user_id,
+                    name="星野 奏",
+                    title="作曲家",
+                    system_persona="元气作曲家，爱喝草莓汽水。",
+                    accent_hex="#FB7299",
+                    is_official=False,
+                )
+            )
+            db.add(
+                Character(
+                    id=c2_id,
+                    owner_id=user_id,
+                    name="卡蜜拉",
+                    title="暗夜大小姐",
+                    system_persona="优雅毒舌的暗夜大小姐。",
+                    accent_hex="#9333EA",
+                    is_official=False,
+                )
+            )
+            db.add(
+                PromptPreset(
+                    id=p1_id,
+                    owner_id=user_id,
+                    name="奏专属预设",
+                    sampling_json=json.dumps({"temperature": 0.42, "max_tokens": 210}),
+                    prompts_json=json.dumps(
+                        [{"name": "s1", "enabled": True, "content": "STYLE_ONE_KANATA"}]
+                    ),
+                    is_official=False,
+                )
+            )
+            db.add(
+                PromptPreset(
+                    id=p2_id,
+                    owner_id=user_id,
+                    name="卡蜜拉专属预设",
+                    sampling_json=json.dumps({"temperature": 1.15, "max_tokens": 330}),
+                    prompts_json=json.dumps(
+                        [{"name": "s2", "enabled": True, "content": "STYLE_TWO_CAMILLA"}]
+                    ),
+                    is_official=False,
+                )
+            )
+            db.commit()
+
+        # Ensure friend rows exist & bind distinct preset + custom model per character
+        await client.post("/api/companions", headers=headers, json={"characterId": c1_id})
+        await client.post("/api/companions", headers=headers, json={"characterId": c2_id})
+
+        patch1 = await client.patch(
+            f"/api/companions/{c1_id}",
+            headers=headers,
+            json={
+                "presetId": p1_id,
+                "llmConfig": {
+                    "channel": "custom",
+                    "modelId": "model-kanata-1",
+                    "baseUrl": "https://api.kanata.example/v1",
+                    "apiKey": "sk-secret-kanata",
+                },
+            },
+        )
+        assert patch1.status_code == 200, patch1.text
+        assert patch1.json()["companion"]["presetId"] == p1_id
+        assert patch1.json()["companion"]["llmConfig"]["modelId"] == "model-kanata-1"
+        assert "apiKey" not in patch1.json()["companion"]["llmConfig"]
+
+        patch2 = await client.patch(
+            f"/api/companions/{c2_id}",
+            headers=headers,
+            json={
+                "presetId": p2_id,
+                "llmConfig": {
+                    "channel": "custom",
+                    "modelId": "model-camilla-2",
+                    "baseUrl": "https://api.camilla.example/v1",
+                    "apiKey": "sk-secret-camilla",
+                },
+            },
+        )
+        assert patch2.status_code == 200, patch2.text
+
+        grp_resp = await client.post(
+            "/api/companion/groups",
+            headers=headers,
+            json={"characterIds": [c1_id, c2_id]},
+        )
+        assert grp_resp.status_code == 200, grp_resp.text
+        members_meta = {m["characterId"]: m for m in grp_resp.json()["group"]["members"]}
+        assert members_meta[c1_id]["presetId"] == p1_id
+        assert members_meta[c1_id]["llmConfig"]["modelId"] == "model-kanata-1"
+        assert members_meta[c2_id]["presetId"] == p2_id
+        assert members_meta[c2_id]["llmConfig"]["modelId"] == "model-camilla-2"
+
+        group_id = grp_resp.json()["group"]["id"]
+        calls = []
+
+        async def _per_char_stream(messages, **kwargs):
+            user_snap = kwargs["user"]
+            calls.append(
+                {
+                    "model": user_snap.custom_llm_model,
+                    "baseUrl": user_snap.custom_llm_base_url,
+                    "temperature": kwargs["temperature"],
+                    "maxTokens": kwargs["sampling"]["max_tokens"],
+                    "system": messages[0]["content"],
+                    "tail": messages[-1]["content"],
+                }
+            )
+            if user_snap.custom_llm_model == "model-kanata-1":
+                yield f"<think>internal plan</think>[speaker:{c1_id}] 我先去买冰草莓汽水！"
+            else:
+                yield f"[speaker:{c2_id}] 哼，顺便帮我也带一杯红茶。"
+
+        monkeypatch.setattr(companion_group_routes, "stream_llm_completion", _per_char_stream)
+        send_resp = await client.post(
+            f"/api/companion/groups/{group_id}/send",
+            headers=headers,
+            json={"msgType": "text", "content": "今晚去哪儿？", "replyMode": "all"},
+        )
+        assert send_resp.status_code == 200, send_resp.text
+        assert len(calls) == 2
+
+        # Welcome message was from c1, so recency rotation puts c2 first, then c1
+        assert calls[0]["model"] == "model-camilla-2"
+        assert calls[0]["temperature"] == pytest.approx(1.15)
+        assert calls[0]["maxTokens"] == 330
+        assert "STYLE_TWO_CAMILLA" in calls[0]["system"]
+        assert "优雅毒舌的暗夜大小姐。" in calls[0]["system"]
+
+        assert calls[1]["model"] == "model-kanata-1"
+        assert calls[1]["temperature"] == pytest.approx(0.42)
+        assert calls[1]["maxTokens"] == 210
+        assert "STYLE_ONE_KANATA" in calls[1]["system"]
+        assert "元气作曲家，爱喝草莓汽水。" in calls[1]["system"]
+        # Second speaker sees first speaker's reply from the same round!
+        assert "哼，顺便帮我也带一杯红茶。" in calls[1]["tail"]
+
+        ai_msgs = send_resp.json()["assistantMessages"]
+        assert [m["speakerCharacterId"] for m in ai_msgs] == [c2_id, c1_id]
+        assert ai_msgs[1]["content"] == "我先去买冰草莓汽水！"
+        assert "<think" not in ai_msgs[1]["content"]

@@ -100,6 +100,9 @@ class UpdateCompanionRequest(BaseModel):
     isPinned: Optional[bool] = None
     moodEmoji: Optional[str] = None
     statusText: Optional[str] = None
+    presetId: Optional[str] = Field(default=None, max_length=64)
+    llmConfig: Optional["CompanionModelConfig"] = None
+    clearLlmConfig: Optional[bool] = None
 
 
 class SendCompanionMessageRequest(BaseModel):
@@ -181,6 +184,23 @@ def _friend_query(db: Session, user: User, character_id: str) -> Optional[Compan
     )
 
 
+def _friend_llm_summary(friend: Optional[CompanionFriend]) -> Dict[str, Any]:
+    raw_json = (getattr(friend, "llm_config_json", "") or "").strip() if friend else ""
+    if not raw_json:
+        return {"isCustomOverride": False, "channel": "", "modelId": "", "baseUrl": ""}
+    try:
+        cfg = CompanionModelConfig.model_validate_json(raw_json)
+    except ValueError:
+        return {"isCustomOverride": False, "channel": "", "modelId": "", "baseUrl": ""}
+    return {
+        "isCustomOverride": True,
+        "channel": cfg.channel,
+        "modelId": cfg.modelId,
+        "baseUrl": cfg.baseUrl,
+        "hasApiKey": bool((cfg.apiKey or "").strip()),
+    }
+
+
 def _serialize_friend(
     friend: CompanionFriend,
     character: Character,
@@ -207,6 +227,8 @@ def _serialize_friend(
         "addedAt": _iso(friend.added_at),
         "hasTavernMemory": bool(has_tavern_memory),
         "unreadCount": unread,
+        "presetId": (getattr(friend, "preset_id", "") or "").strip() or (getattr(character, "preset_id", "") or "").strip(),
+        "llmConfig": _friend_llm_summary(friend),
     }
 
 
@@ -548,6 +570,37 @@ def _resolve_companion_preset(
     return {"stylePrompt": style_prompt, "temperature": temp, "maxTokens": max_tok}
 
 
+def _resolve_companion_config_for_character(
+    db: Session,
+    user: User,
+    character: Character,
+    friend: Optional[CompanionFriend] = None,
+) -> tuple[CompanionModelConfig, str]:
+    """解析角色专属的模型接入与文风预设；未单独配置时回退至角色默认预设与用户全局伴侣配置。"""
+    if friend is None:
+        friend = _friend_query(db, user, str(character.id))
+    try:
+        base_cfg = _companion_config(user)
+    except HTTPException:
+        base_cfg = CompanionModelConfig()
+
+    char_cfg = base_cfg
+    raw_override = (getattr(friend, "llm_config_json", "") or "").strip() if friend else ""
+    if raw_override:
+        try:
+            char_cfg = CompanionModelConfig.model_validate_json(raw_override)
+        except ValueError:
+            char_cfg = base_cfg
+
+    effective_preset = (
+        (getattr(friend, "preset_id", "") or "").strip()
+        or (char_cfg.presetId if raw_override else "").strip()
+        or (getattr(character, "preset_id", "") or "").strip()
+        or (base_cfg.presetId or "").strip()
+    )
+    return char_cfg, effective_preset
+
+
 @router.get("/companion-model")
 def get_companion_model(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     try:
@@ -634,6 +687,7 @@ async def _call_user_llm(
     save_result: Callable[[CompanionFriend, str], Dict[str, Any]],
     temperature: float,
     max_tokens: int,
+    config_override: Optional[CompanionModelConfig] = None,
 ) -> Dict[str, Any]:
     """网络等待期间释放连接，返回后在同一事务保存结果、结算和记录回执。"""
     request_id = uuid.uuid4().hex
@@ -666,7 +720,7 @@ async def _call_user_llm(
     raw = ""
     try:
         # 先处理已完成的重试，再读取当前配置，切换模型后重试也只结算一次。
-        config = _companion_config(current_user)
+        config = config_override if config_override is not None else _companion_config(current_user)
         official_model, user_snapshot = _companion_target(db, current_user, config)
         model = OfficialModelSnapshot.from_model(official_model) if official_model else None
         has_key = bool(
@@ -917,6 +971,52 @@ def update_companion(
     ):
         if value is not None:
             setattr(friend, field, value)
+    if body.presetId is not None:
+        pid = body.presetId.strip()
+        if pid:
+            preset = db.get(PromptPreset, pid)
+            if not preset or not (preset.is_official or str(preset.owner_id or "") == str(user.id)):
+                raise HTTPException(status_code=404, detail="所选预设不存在或无权访问")
+        friend.preset_id = pid
+    if body.clearLlmConfig:
+        friend.llm_config_json = ""
+    elif body.llmConfig is not None:
+        raw_in = body.llmConfig
+        if chatgpt_plan.for_user(user) or gemini_plan.for_user(user):
+            cfg_to_save = CompanionModelConfig(channel="follow", presetId=friend.preset_id or "")
+        else:
+            cfg_to_save = CompanionModelConfig(channel=raw_in.channel, presetId=raw_in.presetId.strip())
+            if raw_in.channel != "follow":
+                cfg_to_save.modelId = raw_in.modelId.strip()
+                if not cfg_to_save.modelId:
+                    raise HTTPException(status_code=400, detail="请选择或填写模型名称")
+            if raw_in.channel == "custom":
+                cfg_to_save.baseUrl = _clean_base_url(raw_in.baseUrl)
+                api_key_val = raw_in.apiKey.strip()
+                if not api_key_val and friend.llm_config_json:
+                    try:
+                        prev_cfg = CompanionModelConfig.model_validate_json(friend.llm_config_json)
+                        if prev_cfg.channel == "custom" and prev_cfg.baseUrl == cfg_to_save.baseUrl:
+                            api_key_val = prev_cfg.apiKey
+                    except ValueError:
+                        pass
+                cfg_to_save.apiKey = api_key_val
+                try:
+                    url = urlsplit(cfg_to_save.baseUrl)
+                    if (
+                        url.scheme not in ("https", "http")
+                        or not url.hostname
+                        or url.username is not None
+                        or url.query
+                        or url.fragment
+                    ):
+                        raise ValueError
+                except ValueError:
+                    raise HTTPException(status_code=400, detail="请填写有效的模型接口地址") from None
+                if not cfg_to_save.apiKey:
+                    raise HTTPException(status_code=400, detail="请填写角色专用的 API Key")
+            _companion_target(db, user, cfg_to_save)
+        friend.llm_config_json = cfg_to_save.model_dump_json(exclude_defaults=True)
     db.commit()
     memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
     return {
@@ -995,11 +1095,8 @@ async def send_companion(
 
     memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
     friend_id = friend.id
-    try:
-        cfg = _companion_config(user)
-    except HTTPException:
-        cfg = CompanionModelConfig()
-    preset_cfg = _resolve_companion_preset(db, user, cfg.presetId)
+    cfg, effective_preset_id = _resolve_companion_config_for_character(db, user, character, friend)
+    preset_cfg = _resolve_companion_preset(db, user, effective_preset_id)
     preset_block = (
         f"\n【参考文风预设（仅作语气参考，仍需严格遵守短气泡私聊规则）】\n{preset_cfg['stylePrompt']}\n"
         if preset_cfg["stylePrompt"]
@@ -1110,6 +1207,7 @@ async def send_companion(
         db, user, llm_messages, friend_id=friend_id, request_key=request_key,
         fingerprint=_request_fingerprint("send", body.model_dump()),
         save_result=save_reply, temperature=preset_cfg["temperature"], max_tokens=preset_cfg["maxTokens"],
+        config_override=cfg,
     )
     return {**result, "sharedMemory": memory}
 
@@ -1356,11 +1454,8 @@ async def regenerate_companion_reply(
             context.append({"role": "assistant" if x.role == "assistant" else "user", "content": txt})
 
     memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
-    try:
-        cfg = _companion_config(user)
-    except HTTPException:
-        cfg = CompanionModelConfig()
-    preset_cfg = _resolve_companion_preset(db, user, cfg.presetId)
+    cfg, effective_preset_id = _resolve_companion_config_for_character(db, user, character, friend)
+    preset_cfg = _resolve_companion_preset(db, user, effective_preset_id)
     preset_block = (
         f"\n【参考文风预设（仅作语气参考，仍需严格遵守短气泡私聊规则）】\n{preset_cfg['stylePrompt']}\n"
         if preset_cfg["stylePrompt"]
@@ -1454,5 +1549,6 @@ async def regenerate_companion_reply(
         db, user, llm_messages, friend_id=friend.id, request_key=request_key,
         fingerprint=_request_fingerprint("regen", {"targetId": target_user_msg.id, "trailing": trailing_ids}),
         save_result=save_regen, temperature=preset_cfg["temperature"], max_tokens=preset_cfg["maxTokens"],
+        config_override=cfg,
     )
     return {**result, "sharedMemory": memory}

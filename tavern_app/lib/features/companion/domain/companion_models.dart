@@ -22,6 +22,8 @@ class CompanionFriendModel {
     this.lastMessageAt,
     this.addedAt,
     this.hasTavernMemory = false,
+    this.presetId = '',
+    this.llmConfig = const <String, dynamic>{},
   });
 
   final String id;
@@ -41,6 +43,8 @@ class CompanionFriendModel {
   final DateTime? lastMessageAt;
   final DateTime? addedAt;
   final bool hasTavernMemory;
+  final String presetId;
+  final Map<String, dynamic> llmConfig;
 
   String get displayName =>
       nicknameAlias.trim().isNotEmpty ? nicknameAlias.trim() : characterName;
@@ -123,6 +127,10 @@ class CompanionFriendModel {
       lastMessageAt: parseDt(json['lastMessageAt']),
       addedAt: parseDt(json['addedAt']),
       hasTavernMemory: json['hasTavernMemory'] == true,
+      presetId: (json['presetId'] ?? '').toString(),
+      llmConfig: json['llmConfig'] is Map
+          ? Map<String, dynamic>.from(json['llmConfig'] as Map)
+          : const <String, dynamic>{},
     );
   }
 
@@ -174,6 +182,8 @@ class CompanionFriendModel {
         'lastMessageAt': lastMessageAt?.toIso8601String(),
         'addedAt': addedAt?.toIso8601String(),
         'hasTavernMemory': hasTavernMemory,
+        'presetId': presetId,
+        'llmConfig': llmConfig,
       };
 }
 
@@ -709,6 +719,8 @@ class CompanionGroupMemberModel {
     this.accentColor = const Color(0xFFFB7299),
     this.portraitUrl = '',
     this.portraitType = 'image',
+    this.presetId = '',
+    this.llmConfig = const <String, dynamic>{},
   });
 
   final String characterId;
@@ -717,6 +729,8 @@ class CompanionGroupMemberModel {
   final Color accentColor;
   final String portraitUrl;
   final String portraitType;
+  final String presetId;
+  final Map<String, dynamic> llmConfig;
 
   factory CompanionGroupMemberModel.fromJson(
     Map<String, dynamic> json, {
@@ -735,6 +749,10 @@ class CompanionGroupMemberModel {
               '')
           .toString(),
       portraitType: (json['portraitType'] ?? 'image').toString(),
+      presetId: (json['presetId'] ?? '').toString(),
+      llmConfig: json['llmConfig'] is Map
+          ? Map<String, dynamic>.from(json['llmConfig'] as Map)
+          : const <String, dynamic>{},
     );
   }
 
@@ -746,6 +764,8 @@ class CompanionGroupMemberModel {
             '#${accentColor.toARGB32().toRadixString(16).padLeft(8, '0').substring(2)}',
         'portraitUrl': portraitUrl,
         'portraitType': portraitType,
+        'presetId': presetId,
+        'llmConfig': llmConfig,
       };
 }
 

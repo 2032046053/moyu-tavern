@@ -324,3 +324,329 @@ class _ModelDialogState extends State<_ModelDialog> {
     );
   }
 }
+
+/// 打开单角色专属模型与文风预设配置弹窗（支持私聊与群聊成员独立配置）。
+Future<bool> showCharacterModelPresetSheet(
+  BuildContext context, {
+  required String characterId,
+  required String characterName,
+  String initialPresetId = '',
+  Map<String, dynamic> initialLlmConfig = const <String, dynamic>{},
+}) async {
+  final api = TavernApiClient.instance;
+  if (!api.hasToken) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('请先登录后再配置角色专属模型与预设'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+    return false;
+  }
+
+  Map<String, dynamic> data;
+  try {
+    data = await api.getJson(_modelPath);
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e is ApiException ? e.message : '读取模型与预设列表失败'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+    return false;
+  }
+  if (!context.mounted) return false;
+
+  final saved = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => _CharacterModelDialog(
+      characterId: characterId,
+      characterName: characterName,
+      data: data,
+      initialPresetId: initialPresetId,
+      initialLlmConfig: initialLlmConfig,
+    ),
+  );
+  return saved == true;
+}
+
+class _CharacterModelDialog extends StatefulWidget {
+  const _CharacterModelDialog({
+    required this.characterId,
+    required this.characterName,
+    required this.data,
+    required this.initialPresetId,
+    required this.initialLlmConfig,
+  });
+
+  final String characterId;
+  final String characterName;
+  final Map<String, dynamic> data;
+  final String initialPresetId;
+  final Map<String, dynamic> initialLlmConfig;
+
+  @override
+  State<_CharacterModelDialog> createState() => _CharacterModelDialogState();
+}
+
+class _CharacterModelDialogState extends State<_CharacterModelDialog> {
+  static const _inheritChoice = _Choice('__inherit__', '', '跟随伴侣全局默认');
+
+  final _api = TavernApiClient.instance;
+  late final List<_Choice> _choices = [
+    _inheritChoice,
+    ..._Choice.fromOptions(widget.data),
+  ];
+  late _Choice _choice = _resolveInitialChoice();
+  late String _presetId = widget.initialPresetId;
+  late final _url = TextEditingController(
+    text: (widget.initialLlmConfig['baseUrl'] ?? '').toString(),
+  );
+  late final _model = TextEditingController(
+    text: widget.initialLlmConfig['channel'] == 'custom'
+        ? (widget.initialLlmConfig['modelId'] ?? '').toString()
+        : '',
+  );
+  final _key = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  _Choice _resolveInitialChoice() {
+    if (widget.initialLlmConfig['isCustomOverride'] != true) {
+      return _inheritChoice;
+    }
+    final ch = (widget.initialLlmConfig['channel'] ?? '').toString();
+    final mid = (widget.initialLlmConfig['modelId'] ?? '').toString();
+    final match = _choices
+        .where((c) => c.channel == ch && (ch == 'custom' || c.id == mid))
+        .firstOrNull;
+    return match ?? _inheritChoice;
+  }
+
+  @override
+  void dispose() {
+    _url.dispose();
+    _model.dispose();
+    _key.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_busy) return;
+    final isInherit = _choice.channel == '__inherit__';
+    final isCustom = _choice.channel == 'custom';
+    final hadCustom =
+        widget.initialLlmConfig['isCustomOverride'] == true &&
+        widget.initialLlmConfig['channel'] == 'custom' &&
+        widget.initialLlmConfig['hasApiKey'] == true;
+
+    if (isCustom &&
+        ([_url, _model].any((c) => c.text.trim().isEmpty) ||
+            (!hadCustom && _key.text.trim().isEmpty))) {
+      setState(() => _error = '请填写接口地址、模型名称和 API Key');
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+
+    final payload = <String, dynamic>{
+      'presetId': _presetId,
+      if (isInherit)
+        'clearLlmConfig': true
+      else
+        'llmConfig': {
+          'channel': _choice.channel,
+          'modelId': isCustom ? _model.text.trim() : _choice.id,
+          if (isCustom) 'baseUrl': _url.text.trim(),
+          if (isCustom && _key.text.trim().isNotEmpty)
+            'apiKey': _key.text.trim(),
+        },
+    };
+
+    try {
+      try {
+        await _api.patchJson('/api/companions/${widget.characterId}', payload);
+      } on ApiException catch (e) {
+        if (e.statusCode == 404) {
+          await _api.postJson('/api/companions', {
+            'characterId': widget.characterId,
+          });
+          await _api.patchJson('/api/companions/${widget.characterId}', payload);
+        } else {
+          rethrow;
+        }
+      }
+      if (mounted) Navigator.pop(context, true);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = error is ApiException ? error.message : '保存失败，请检查网络后重试';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final presets = (widget.data['presets'] as List? ?? const [])
+        .whereType<Map>()
+        .toList();
+    final validIds = presets.map((p) => p['id']?.toString() ?? '').toSet();
+    final effectivePreset = validIds.contains(_presetId) ? _presetId : '';
+
+    return PopScope(
+      canPop: !_busy,
+      child: AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+        backgroundColor: tokens.surfaceElevated,
+        title: Text(
+          '${widget.characterName} · 模型与预设',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        scrollable: true,
+        content: SizedBox(
+          width: 410,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '专属配置将同时用于该角色的私聊与群聊发言',
+                style: TextStyle(fontSize: 12.5, color: tokens.secondaryText),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '专属模型接入',
+                style: TextStyle(fontSize: 12.5, color: tokens.secondaryText),
+              ),
+              DropdownButton<_Choice>(
+                isExpanded: true,
+                dropdownColor: tokens.surfaceElevated,
+                style: TextStyle(color: tokens.primaryText, fontSize: 14),
+                value: _choice,
+                items: [
+                  for (final option in _choices)
+                    DropdownMenuItem(
+                      value: option,
+                      child: Text(option.title, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (value) {
+                        if (value == null) return;
+                        setState(() {
+                          _choice = value;
+                          _error = null;
+                        });
+                      },
+              ),
+              if (_choice.detail.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    _choice.detail,
+                    style: TextStyle(fontSize: 12.5, color: tokens.secondaryText),
+                  ),
+                ),
+              if (_choice.channel == 'custom') ...[
+                TextField(
+                  controller: _url,
+                  enabled: !_busy,
+                  style: TextStyle(color: tokens.primaryText),
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(
+                    labelText: '兼容接口地址',
+                    hintText: 'https://…/v1',
+                  ),
+                ),
+                TextField(
+                  controller: _model,
+                  enabled: !_busy,
+                  style: TextStyle(color: tokens.primaryText),
+                  decoration: const InputDecoration(labelText: '模型名称'),
+                ),
+                TextField(
+                  controller: _key,
+                  enabled: !_busy,
+                  style: TextStyle(color: tokens.primaryText),
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(
+                    labelText: 'API Key',
+                    hintText: widget.initialLlmConfig['hasApiKey'] == true
+                        ? '留空则沿用已保存的密钥'
+                        : null,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              Text(
+                '专属文风预设',
+                style: TextStyle(fontSize: 12.5, color: tokens.secondaryText),
+              ),
+              DropdownButton<String>(
+                isExpanded: true,
+                dropdownColor: tokens.surfaceElevated,
+                style: TextStyle(color: tokens.primaryText, fontSize: 13.5),
+                value: effectivePreset,
+                items: [
+                  const DropdownMenuItem(
+                    value: '',
+                    child: Text(
+                      '跟随角色默认 / 伴侣全局设置',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  for (final p in presets)
+                    DropdownMenuItem(
+                      value: (p['id'] ?? '').toString(),
+                      child: Text(
+                        '${p['name'] ?? '预设'}${p['isOfficial'] == true ? '（官方）' : ''}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (v) => setState(() {
+                          _presetId = v ?? '';
+                          _error = null;
+                        }),
+              ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: _busy ? null : () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: _busy ? null : _save,
+            child: Text(_busy ? '保存中…' : '保存'),
+          ),
+        ],
+      ),
+    );
+  }
+}

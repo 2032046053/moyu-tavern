@@ -14,6 +14,7 @@ import '../../chat/presentation/widgets/styled_message_bubble.dart';
 import '../../settings/presentation/widgets/bubble_style_studio_sheet.dart';
 import '../domain/companion_models.dart';
 import 'companion_controller.dart';
+import 'companion_model_tile.dart';
 import 'companion_preferences.dart';
 
 /// 角色好友 / 伴侣日常私聊界面（微信风短气泡 + 全屏立绘背景 + 静谧生成赏立绘 + 共享酒馆剧情记忆）
@@ -1305,7 +1306,20 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                           color: Colors.white,
                         ),
                         onSelected: (v) async {
-                          if (v == 'companion_settings') {
+                          if (v == 'char_model_preset') {
+                            final saved = await showCharacterModelPresetSheet(
+                              context,
+                              characterId: activeChar.id,
+                              characterName: activeChar.name,
+                              initialPresetId: friend?.presetId ?? '',
+                              initialLlmConfig: friend?.llmConfig ?? const <String, dynamic>{},
+                            );
+                            if (saved && context.mounted) {
+                              await ref
+                                  .read(companionDirectoryProvider.notifier)
+                                  .refresh();
+                            }
+                          } else if (v == 'companion_settings') {
                             await showChatBubbleStyleStudio(
                               context,
                               companionMode: true,
@@ -1335,6 +1349,10 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                           }
                         },
                         itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'char_model_preset',
+                            child: Text('🎛️ TA 的专属模型与预设'),
+                          ),
                           PopupMenuItem(
                             value: 'companion_settings',
                             child: Text('伴侣设置 · 模型与聊天外观'),

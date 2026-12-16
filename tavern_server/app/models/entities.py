@@ -376,6 +376,8 @@ class CompanionFriend(Base):
     status_text: Mapped[str] = mapped_column(String(160), default="在线 · 等你发消息")
     companion_memory_note: Mapped[str] = mapped_column(Text, default="")
     phone_snapshot_json: Mapped[str] = mapped_column(Text, default="{}")
+    preset_id: Mapped[str] = mapped_column(String(48), default="")
+    llm_config_json: Mapped[str] = mapped_column(Text, default="")
     is_pinned: Mapped[bool] = mapped_column(Boolean, default=False)
     last_message_preview: Mapped[str] = mapped_column(String(240), default="")
     last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

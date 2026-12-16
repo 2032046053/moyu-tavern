@@ -14,8 +14,11 @@ from sqlalchemy.orm import Session
 
 from ..core.database import get_db
 from ..core.security import get_current_user
+from ..engine.macro_and_status import extract_clean_reply_and_status
+from ..engine.session_worldbooks import _batch_load_worldbooks, _parse_bound_worldbooks
 from ..models.entities import (
     Character,
+    CompanionFriend,
     CompanionGroup,
     CompanionGroupMessage,
     CompanionGroupRequestReceipt,
@@ -28,12 +31,15 @@ from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
 from .chat_routes import _request_fingerprint
 from .companion_routes import (
     CompanionModelConfig,
+    _collect_shared_tavern_memory,
     _companion_config,
     _companion_target,
     _describe_user_event_for_prompt,
+    _friend_llm_summary,
     _get_accessible_character,
     _json_load,
     _normalize_sticker_id,
+    _resolve_companion_config_for_character,
     _resolve_companion_preset,
 )
 
@@ -92,9 +98,18 @@ class _GroupMemberSnapshot:
     accent_hex: str
     portrait_url: str
     portrait_type: str
+    preset_id: str = ""
+    llm_config: Optional[Dict[str, Any]] = None
 
 
-def _snapshot_member(char: Character) -> _GroupMemberSnapshot:
+def _snapshot_member(
+    char: Character,
+    friend: Optional[CompanionFriend] = None,
+) -> _GroupMemberSnapshot:
+    preset_id = (
+        (getattr(friend, "preset_id", "") or "").strip()
+        or (getattr(char, "preset_id", "") or "").strip()
+    )
     return _GroupMemberSnapshot(
         id=str(char.id),
         name=char.name,
@@ -102,10 +117,24 @@ def _snapshot_member(char: Character) -> _GroupMemberSnapshot:
         accent_hex=char.accent_hex or "#FB7299",
         portrait_url=getattr(char, "portrait_url", "") or "",
         portrait_type=getattr(char, "portrait_type", "image") or "image",
+        preset_id=preset_id,
+        llm_config=_friend_llm_summary(friend),
     )
 
 
-def _serialize_member(char: Union[Character, _GroupMemberSnapshot]) -> Dict[str, Any]:
+def _serialize_member(
+    char: Union[Character, _GroupMemberSnapshot],
+    friend: Optional[CompanionFriend] = None,
+) -> Dict[str, Any]:
+    if isinstance(char, _GroupMemberSnapshot):
+        preset_id = char.preset_id
+        llm_cfg = char.llm_config or {"isCustomOverride": False, "channel": "", "modelId": "", "baseUrl": ""}
+    else:
+        preset_id = (
+            (getattr(friend, "preset_id", "") or "").strip()
+            or (getattr(char, "preset_id", "") or "").strip()
+        )
+        llm_cfg = _friend_llm_summary(friend)
     return {
         "characterId": str(char.id),
         "name": char.name,
@@ -113,16 +142,37 @@ def _serialize_member(char: Union[Character, _GroupMemberSnapshot]) -> Dict[str,
         "accentHex": char.accent_hex or "#FB7299",
         "portraitUrl": getattr(char, "portrait_url", "") or "",
         "portraitType": getattr(char, "portrait_type", "image") or "image",
+        "presetId": preset_id,
+        "llmConfig": llm_cfg,
     }
 
 
-def _serialize_group(group: CompanionGroup, members: Sequence[Union[Character, _GroupMemberSnapshot]]) -> Dict[str, Any]:
+def _load_member_friends(
+    db: Session, user: User, members: Sequence[Character]
+) -> Dict[str, CompanionFriend]:
+    cids = [str(m.id) for m in members]
+    if not cids:
+        return {}
+    rows = db.scalars(
+        select(CompanionFriend).where(
+            CompanionFriend.user_id == user.id,
+            CompanionFriend.character_id.in_(cids),
+        )
+    ).all()
+    return {str(r.character_id): r for r in rows}
+
+
+def _serialize_group(
+    group: CompanionGroup,
+    members: Sequence[Union[Character, _GroupMemberSnapshot]],
+    friend_map: Optional[Dict[str, CompanionFriend]] = None,
+) -> Dict[str, Any]:
     return {
         "id": str(group.id),
         "name": group.name,
         "avatarEmoji": group.avatar_emoji or "✨",
         "memberIds": [str(m.id) for m in members],
-        "members": [_serialize_member(m) for m in members],
+        "members": [_serialize_member(m, (friend_map or {}).get(str(m.id))) for m in members],
         "lastMessagePreview": group.last_message_preview or "",
         "lastMessageAt": _iso(group.last_message_at),
         "createdAt": _iso(group.created_at),
@@ -237,8 +287,14 @@ def _parse_group_bubbles(
 ) -> List[Dict[str, Any]]:
     if not raw_text or not raw_text.strip() or not speakers:
         return []
-    clean = re.sub(r"\[(?:status|mood):[^\]]*\]", "", raw_text, flags=re.I)
+    clean, _ = extract_clean_reply_and_status(raw_text or "")
+    clean = re.sub(r"<(?:think|thinking|thought|reasoning)>.*?</(?:think|thinking|thought|reasoning)>", "", clean, flags=re.I | re.S)
+    clean = re.sub(r"<(?:think|thinking|thought|reasoning)>.*$", "", clean, flags=re.I | re.S)
+    clean = re.sub(r"</?(?:think|thinking|thought|reasoning)>", "", clean, flags=re.I)
+    clean = re.sub(r"\[(?:status|mood):[^\]]*\]", "", clean, flags=re.I)
     clean = re.sub(r"\[(?:status|mood):[^\]]*$", "", clean, flags=re.I)
+    if not clean.strip():
+        return []
 
     lookup_pool = all_members if all_members else speakers
     by_id = {str(c.id).lower(): c for c in lookup_pool}
@@ -515,6 +571,268 @@ async def _call_group_llm(
         raise
 
 
+def _collect_character_worldbook_snippet(
+    db: Session,
+    character: Character,
+    query_text: str = "",
+    *,
+    max_chars: int = 800,
+) -> str:
+    """提取角色内嵌或绑定的世界书常驻/关键词条目，补充群聊背景设定。"""
+    entries: List[Dict[str, Any]] = []
+    if getattr(character, "embedded_lorebook_json", None):
+        emb = _json_load(character.embedded_lorebook_json, [])
+        if isinstance(emb, list):
+            entries.extend(e for e in emb if isinstance(e, dict))
+
+    bound = _parse_bound_worldbooks(getattr(character, "bound_worldbooks_json", "") or "[]")
+    wb_ids = [b["worldbookId"] for b in bound if b.get("enabled", True)]
+    if wb_ids:
+        wb_map = _batch_load_worldbooks(db, wb_ids)
+        for b in bound:
+            if not b.get("enabled", True):
+                continue
+            wb = wb_map.get(b["worldbookId"])
+            if not wb:
+                continue
+            wb_entries = _json_load(getattr(wb, "entries_json", "[]"), [])
+            if isinstance(wb_entries, list):
+                entries.extend(e for e in wb_entries if isinstance(e, dict))
+
+    if not entries:
+        return ""
+
+    query_l = (query_text or "").lower()
+    picked: List[str] = []
+    total_len = 0
+    for e in entries:
+        if e.get("enabled") is False or e.get("disable") is True:
+            continue
+        content = str(e.get("content") or "").strip()
+        if not content:
+            continue
+        is_const = bool(e.get("isConstant") or e.get("constant"))
+        keys = e.get("keys") or e.get("key") or []
+        if isinstance(keys, str):
+            keys = [k.strip() for k in keys.split(",") if k.strip()]
+        key_hit = any(str(k).strip().lower() in query_l for k in keys if str(k).strip()) if query_l else False
+        if not is_const and not key_hit:
+            continue
+        title = str(e.get("comment") or e.get("title") or "").strip()
+        line = f"- {title}：{content}" if title else f"- {content}"
+        if total_len + len(line) > max_chars and picked:
+            break
+        picked.append(line[:max_chars])
+        total_len += len(line)
+        if total_len >= max_chars:
+            break
+
+    if not picked:
+        return ""
+    return "【角色世界书设定参考】\n" + "\n".join(picked)
+
+
+@dataclass
+class _SpeakerTurnPlan:
+    snapshot: _GroupMemberSnapshot
+    system_prompt: str
+    config: CompanionModelConfig
+    temperature: float
+    max_tokens: int
+
+
+async def _call_group_llm_multi(
+    db: Session,
+    current_user: User,
+    speaker_plans: List[_SpeakerTurnPlan],
+    *,
+    base_context: List[Dict[str, str]],
+    user_prompt: str,
+    group_id: str,
+    request_key: Optional[str],
+    fingerprint: str,
+    all_members: Sequence[_GroupMemberSnapshot],
+    save_result: Callable[[CompanionGroup, List[Dict[str, Any]], bool], Dict[str, Any]],
+) -> Dict[str, Any]:
+    """按发言顺序依次使用各角色独立的模型/预设/人设生成群聊回复，并注入同轮前序发言上下文。"""
+    request_id = uuid.uuid4().hex
+    user_id = current_user.id
+    if request_key:
+        db.execute(
+            delete(CompanionGroupRequestReceipt).where(
+                CompanionGroupRequestReceipt.group_id == group_id,
+                CompanionGroupRequestReceipt.request_key == request_key,
+                CompanionGroupRequestReceipt.response_json == "",
+                CompanionGroupRequestReceipt.created_at < _now() - timedelta(minutes=10),
+            )
+        )
+        db.add(
+            CompanionGroupRequestReceipt(
+                group_id=group_id,
+                request_key=request_key,
+                fingerprint=fingerprint,
+                request_id=request_id,
+            )
+        )
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            receipt = db.get(CompanionGroupRequestReceipt, (group_id, request_key))
+            if not receipt or receipt.fingerprint != fingerprint:
+                raise HTTPException(status_code=409, detail="请求标识已用于其他操作或参数")
+            if not receipt.response_json:
+                raise HTTPException(status_code=409, detail="请求正在处理中，请稍后刷新")
+            return json.loads(receipt.response_json)
+
+    held_items: List[tuple[str, OfficialModelSnapshot]] = []
+    try:
+        # 1. Pre-resolve all speaker model targets & reserve official holds while DB session is open
+        resolved_targets: List[tuple[_SpeakerTurnPlan, Optional[OfficialModelSnapshot], Any, bool]] = []
+        for idx, plan in enumerate(speaker_plans):
+            official_model, user_snapshot = _companion_target(db, current_user, plan.config)
+            model = OfficialModelSnapshot.from_model(official_model) if official_model else None
+            has_key = bool(
+                chatgpt_plan.for_user(current_user)
+                or gemini_plan.for_user(current_user)
+                or (model.api_key if model else resolve_llm_credentials(user_snapshot)[1]).strip()
+            )
+            sub_req_id = f"{request_id}_{idx}"
+            if has_key and model:
+                hold_msgs = [{"role": "system", "content": plan.system_prompt}] + base_context + [
+                    {"role": "user", "content": user_prompt}
+                ]
+                try:
+                    if reserve(db, user_id, sub_req_id, model, hold_msgs, plan.max_tokens):
+                        held_items.append((sub_req_id, model))
+                except ValueError as exc:
+                    raise HTTPException(status_code=402, detail=str(exc)) from exc
+            resolved_targets.append((plan, model, user_snapshot, has_key))
+
+        db.close()
+
+        # 2. Stream each speaker's turn sequentially so later speakers see earlier speakers' replies
+        all_bubbles: List[Dict[str, Any]] = []
+        round_context: List[Dict[str, str]] = []
+        billing_records: List[Dict[str, Any]] = []
+        speaker_outputs: List[tuple[int, _SpeakerTurnPlan, Optional[OfficialModelSnapshot], List[Dict[str, str]], str, Dict[str, Any], bool]] = []
+        per_speaker_cap = 3
+
+        for idx, (plan, model, user_snapshot, has_key) in enumerate(resolved_targets):
+            if len(all_bubbles) >= 6:
+                break
+            msgs = (
+                [{"role": "system", "content": plan.system_prompt}]
+                + base_context
+                + [{"role": "user", "content": user_prompt}]
+                + round_context
+            )
+            usage: Dict[str, Any] = {}
+            raw = ""
+            if has_key:
+                try:
+                    async with asyncio.timeout(90):
+                        chunks = [
+                            str(part)
+                            async for part in stream_llm_completion(
+                                msgs,
+                                temperature=plan.temperature,
+                                sampling={"max_tokens": plan.max_tokens},
+                                user=user_snapshot,
+                                official_model=model,
+                                usage_out=usage,
+                            )
+                        ]
+                        raw = "".join(chunks).strip()
+                except Exception:
+                    raw = ""
+                if not raw and plan.config.channel != "follow" and idx == 0:
+                    raise HTTPException(502, "伴侣模型未返回内容，请检查模型接入或稍后重试")
+
+            parsed = _parse_group_bubbles(
+                raw, [plan.snapshot], all_members=all_members
+            )[:per_speaker_cap]
+            used = False
+            if parsed:
+                used = True
+                all_bubbles.extend(parsed)
+                for b in parsed:
+                    txt = (b.get("content") or "").strip()
+                    if txt:
+                        round_context.append(
+                            {"role": "assistant", "content": f"[{b['speakerName']}] {txt}"}
+                        )
+            speaker_outputs.append((idx, plan, model, msgs, raw, usage, used))
+
+        all_bubbles = all_bubbles[:6]
+        fallback_used = not all_bubbles
+
+        db.execute(
+            update(CompanionGroup)
+            .where(CompanionGroup.id == group_id)
+            .values(name=CompanionGroup.name)
+        )
+        group = db.get(CompanionGroup, group_id)
+        if group is None:
+            raise HTTPException(status_code=404, detail="群聊不存在")
+        result = save_result(group, all_bubbles, fallback_used)
+        db.flush()
+
+        held_map = {sub_id: True for sub_id, _ in held_items}
+        for idx, plan, model, msgs, raw, usage, used in speaker_outputs:
+            sub_req_id = f"{request_id}_{idx}"
+            was_held = held_map.pop(sub_req_id, False)
+            if model and raw and used and not fallback_used:
+                user = db.get(User, user_id)
+                if user is None:
+                    raise HTTPException(status_code=404, detail="用户已不存在")
+                try:
+                    b_rec = generation_hub.charge_official_usage(
+                        request_id=sub_req_id,
+                        held=was_held,
+                        db=db,
+                        user=user,
+                        official_model=model,
+                        prompt_messages=msgs,
+                        raw_completion=raw,
+                        usage_out=usage,
+                        commit=False,
+                    )
+                    if b_rec:
+                        billing_records.append(b_rec)
+                except ValueError as exc:
+                    raise HTTPException(status_code=402, detail=str(exc)) from exc
+            elif was_held:
+                release_hold(db, user_id, sub_req_id)
+
+        result["billing"] = billing_records[0] if len(billing_records) == 1 else (billing_records or None)
+        if request_key:
+            receipt = db.get(CompanionGroupRequestReceipt, (group_id, request_key))
+            if not receipt or receipt.request_id != request_id:
+                raise HTTPException(status_code=409, detail="群聊状态已变更，请刷新")
+            receipt.response_json = json.dumps(result, ensure_ascii=False)
+        db.commit()
+        return result
+    except (Exception, asyncio.CancelledError):
+        db.rollback()
+        for sub_req_id, _ in held_items:
+            try:
+                release_hold(db, user_id, sub_req_id)
+            except Exception:
+                pass
+        if request_key:
+            db.execute(
+                delete(CompanionGroupRequestReceipt).where(
+                    CompanionGroupRequestReceipt.group_id == group_id,
+                    CompanionGroupRequestReceipt.request_key == request_key,
+                    CompanionGroupRequestReceipt.request_id == request_id,
+                    CompanionGroupRequestReceipt.response_json == "",
+                )
+            )
+        db.commit()
+        raise
+
+
 @router.get("/companion/groups")
 def list_companion_groups(
     db: Session = Depends(get_db),
@@ -529,7 +847,8 @@ def list_companion_groups(
     for g in groups:
         member_ids = [str(x) for x in (_json_load(g.member_ids_json, []) or [])]
         members = _load_group_members(db, user, member_ids)
-        items.append(_serialize_group(g, members))
+        friend_map = _load_member_friends(db, user, members)
+        items.append(_serialize_group(g, members, friend_map))
     return {"groups": items}
 
 
@@ -581,7 +900,8 @@ def create_companion_group(
     )
     db.add(welcome)
     db.commit()
-    return {"group": _serialize_group(group, members), "messages": [_serialize_group_message(welcome)]}
+    friend_map = _load_member_friends(db, user, members)
+    return {"group": _serialize_group(group, members, friend_map), "messages": [_serialize_group_message(welcome)]}
 
 
 @router.get("/companion/groups/{group_id}/messages")
@@ -598,8 +918,9 @@ def get_companion_group_messages(
         .where(CompanionGroupMessage.group_id == group.id)
         .order_by(CompanionGroupMessage.seq.asc())
     ).all()
+    friend_map = _load_member_friends(db, user, members)
     return {
-        "group": _serialize_group(group, members),
+        "group": _serialize_group(group, members, friend_map),
         "messages": [_serialize_group_message(m) for m in messages],
     }
 
@@ -657,34 +978,6 @@ async def send_companion_group_message(
         else:
             context.append({"role": "user", "content": txt})
 
-    try:
-        cfg = _companion_config(user)
-    except HTTPException:
-        cfg = CompanionModelConfig()
-    preset_cfg = _resolve_companion_preset(db, user, cfg.presetId, default_max_tokens=560)
-    preset_block = (
-        f"\n【参考文风预设（仅作语气参考）】\n{preset_cfg['stylePrompt']}\n"
-        if preset_cfg["stylePrompt"]
-        else ""
-    )
-    roster_desc = "\n".join(
-        f"- id={m.id}，名字={m.name}（{m.title or '群友'}）：{(m.system_persona or m.tagline or '')[:180]}"
-        for m in members
-    )
-    speaker_desc = "、".join(f"{s.name}(id={s.id})" for s in speakers)
-    system_prompt = (
-        f"你现在同时扮演手机群聊「{group.name}」里的多位角色成员，正在微信群里和用户日常闲聊。\n"
-        f"群成员档案：\n{roster_desc}\n"
-        f"{preset_block}\n"
-        f"本轮请安排 1 到 {len(speakers)} 位成员自然接话（优先回应：{speaker_desc}）。\n"
-        "【群聊输出格式要求】\n"
-        "1. 每一条消息单独占一行，严格使用 `[speaker:角色id] 消息内容` 格式开头（例如 `[speaker:"
-        + str(speakers[0].id)
-        + "] 哈哈我也觉得！`）。\n"
-        "2. 口语化、有群聊你来我往的吐槽与默契感，每条 5~45 字，不要写长篇动作旁白。\n"
-        "3. 可在消息里附带一个贴纸标签（如 `[sticker:shocked_fox]`、`[sticker:laugh_cry]`、`[sticker:blush_shy]`、`[sticker:hug_cat]`、`[sticker:cheers_milk_tea]`、`[sticker:sparkle_star]`）。"
-    )
-
     user_payload = dict(body.payload or {})
     reply_to = body.replyTo or (user_payload.get("replyTo") if isinstance(user_payload.get("replyTo"), dict) else None)
     if reply_to:
@@ -696,18 +989,56 @@ async def send_companion_group_message(
         quoted = str(reply_to.get("content") or "").strip()[:120]
         user_prompt = f"【用户引用回复了「{quoted}」】\n{user_prompt}"
 
-    llm_messages = [{"role": "system", "content": system_prompt}] + context + [
-        {"role": "user", "content": user_prompt}
-    ]
+    friend_map = _load_member_friends(db, user, members)
+    member_snapshots = [_snapshot_member(m, friend_map.get(str(m.id))) for m in members]
+    speaker_snapshots = [_snapshot_member(s, friend_map.get(str(s.id))) for s in speakers]
+    roster_desc = "\n".join(
+        f"- id={m.id}，名字={m.name}（{m.title or '群友'}）：{(m.system_persona or m.tagline or '')[:140]}"
+        for m in members
+    )
 
-    # Snapshot ORM Character objects before _call_group_llm commits/closes the session,
-    # otherwise SQLAlchemy expires & detaches them and raises DetachedInstanceError.
-    member_snapshots = [_snapshot_member(m) for m in members]
-    speaker_snapshots = [_snapshot_member(s) for s in speakers]
+    speaker_plans: List[_SpeakerTurnPlan] = []
+    for s, s_snap in zip(speakers, speaker_snapshots):
+        s_friend = friend_map.get(str(s.id))
+        char_cfg, eff_preset_id = _resolve_companion_config_for_character(db, user, s, s_friend)
+        preset_cfg = _resolve_companion_preset(db, user, eff_preset_id, default_max_tokens=420)
+        preset_block = (
+            f"\n【参考文风预设（仅作语气参考）】\n{preset_cfg['stylePrompt']}\n"
+            if preset_cfg["stylePrompt"]
+            else ""
+        )
+        memory = _collect_shared_tavern_memory(
+            db, user, s, getattr(s_friend, "companion_memory_note", "") if s_friend else ""
+        )
+        wb_block = _collect_character_worldbook_snippet(db, s, body.content)
+        persona_full = (s.system_persona or s.tagline or "").strip()
+        s_prompt = (
+            f"你现在在手机群聊「{group.name}」里扮演角色「{s.name}」（{s.title or '群友'}），和群友及用户日常聊天。\n"
+            f"你的完整人设：{persona_full}\n\n"
+            f"{memory['promptBlock']}\n"
+            f"{wb_block}\n"
+            f"{preset_block}\n"
+            f"同群其他成员（供你呼应或吐槽）：\n{roster_desc}\n\n"
+            "【群聊回复格式要求】\n"
+            f"1. 你本轮只以「{s.name}」的身份发言，输出 1 到 2 条短消息（每条占一行，使用 `[speaker:{s.id}] 消息内容` 格式）。\n"
+            "2. 口语化、自然接上前面群友或用户的话，每条 5~45 字，严禁输出 `<think>` 思考过程或长篇小说动作旁白。\n"
+            "3. 可在消息里附带一个贴纸标签（如 `[sticker:shocked_fox]`、`[sticker:laugh_cry]`、`[sticker:blush_shy]`、`[sticker:hug_cat]`、`[sticker:cheers_milk_tea]`、`[sticker:sparkle_star]`）。"
+        )
+        speaker_plans.append(
+            _SpeakerTurnPlan(
+                snapshot=s_snap,
+                system_prompt=s_prompt,
+                config=char_cfg,
+                temperature=preset_cfg["temperature"],
+                max_tokens=preset_cfg["maxTokens"],
+            )
+        )
 
-    def save_group_reply(group_obj: CompanionGroup, raw: str) -> Dict[str, Any]:
-        parsed_bubbles = _parse_group_bubbles(raw, speaker_snapshots, all_members=member_snapshots)
-        fallback_used = not parsed_bubbles
+    def save_group_reply(
+        group_obj: CompanionGroup,
+        parsed_bubbles: List[Dict[str, Any]],
+        fallback_used: bool,
+    ) -> Dict[str, Any]:
         if fallback_used:
             parsed_bubbles = _fallback_group_bubbles(body.msgType, body.content, user_payload, speaker_snapshots)
 
@@ -767,16 +1098,17 @@ async def send_companion_group_message(
             "fallbackUsed": fallback_used,
         }
 
-    return await _call_group_llm(
+    return await _call_group_llm_multi(
         db,
         user,
-        llm_messages,
+        speaker_plans,
+        base_context=context,
+        user_prompt=user_prompt,
         group_id=group.id,
         request_key=request_key,
         fingerprint=_request_fingerprint("group_send", body.model_dump()),
+        all_members=member_snapshots,
         save_result=save_group_reply,
-        temperature=preset_cfg["temperature"],
-        max_tokens=preset_cfg["maxTokens"],
     )
 
 
@@ -826,42 +1158,56 @@ async def nudge_companion_group(
         else:
             context.append({"role": "user", "content": txt})
 
-    try:
-        cfg = _companion_config(user)
-    except HTTPException:
-        cfg = CompanionModelConfig()
-    preset_cfg = _resolve_companion_preset(db, user, cfg.presetId, default_max_tokens=360)
-    preset_block = (
-        f"\n【参考文风预设（仅作语气参考）】\n{preset_cfg['stylePrompt']}\n"
-        if preset_cfg["stylePrompt"]
-        else ""
-    )
+    friend_map = _load_member_friends(db, user, members)
+    member_snapshots = [_snapshot_member(m, friend_map.get(str(m.id))) for m in members]
+    speaker_snapshots = [_snapshot_member(s, friend_map.get(str(s.id))) for s in speakers]
     roster_desc = "\n".join(
-        f"- id={m.id}，名字={m.name}（{m.title or '群友'}）：{(m.system_persona or m.tagline or '')[:180]}"
+        f"- id={m.id}，名字={m.name}（{m.title or '群友'}）：{(m.system_persona or m.tagline or '')[:140]}"
         for m in members
     )
-    speaker_desc = "、".join(f"{s.name}(id={s.id})" for s in speakers)
-    system_prompt = (
-        f"你现在同时扮演手机群聊「{group.name}」里的多位角色成员，正在微信群里自然续聊。\n"
-        f"群成员档案：\n{roster_desc}\n"
-        f"{preset_block}\n"
-        f"群里刚刚安静了一会儿，请安排 1 到 {min(2, len(speakers))} 位成员（优先：{speaker_desc}）自然接上一句角色间的日常吐槽、关心或话题延续。\n"
-        "【群聊输出格式要求】\n"
-        "1. 每一条消息单独占一行，严格使用 `[speaker:角色id] 消息内容` 格式开头。\n"
-        "2. 口语化、短平快，每条 5~40 字，共 1~2 条即可，不要假装用户刚发了新消息。"
-    )
-    llm_messages = [{"role": "system", "content": system_prompt}] + context + [
-        {"role": "user", "content": "（群内自然续聊 1~2 句即可）"}
-    ]
+    nudge_prompt = "（群内自然续聊 1~2 句即可）"
+    speaker_plans: List[_SpeakerTurnPlan] = []
+    for s, s_snap in zip(speakers, speaker_snapshots):
+        s_friend = friend_map.get(str(s.id))
+        char_cfg, eff_preset_id = _resolve_companion_config_for_character(db, user, s, s_friend)
+        preset_cfg = _resolve_companion_preset(db, user, eff_preset_id, default_max_tokens=360)
+        preset_block = (
+            f"\n【参考文风预设（仅作语气参考）】\n{preset_cfg['stylePrompt']}\n"
+            if preset_cfg["stylePrompt"]
+            else ""
+        )
+        memory = _collect_shared_tavern_memory(
+            db, user, s, getattr(s_friend, "companion_memory_note", "") if s_friend else ""
+        )
+        wb_block = _collect_character_worldbook_snippet(db, s, "")
+        persona_full = (s.system_persona or s.tagline or "").strip()
+        s_prompt = (
+            f"你现在在手机群聊「{group.name}」里扮演角色「{s.name}」（{s.title or '群友'}），正在群里自然续聊。\n"
+            f"你的完整人设：{persona_full}\n\n"
+            f"{memory['promptBlock']}\n"
+            f"{wb_block}\n"
+            f"{preset_block}\n"
+            f"同群其他成员：\n{roster_desc}\n\n"
+            "【群聊续聊格式要求】\n"
+            f"1. 群里刚刚安静了一会儿，请只以「{s.name}」的身份自然接上一句日常吐槽、关心或话题延续（1 条消息，使用 `[speaker:{s.id}] 消息内容` 格式）。\n"
+            "2. 口语化、短平快，5~40 字，不要假装用户刚发了新消息，严禁输出 `<think>` 思考过程。"
+        )
+        speaker_plans.append(
+            _SpeakerTurnPlan(
+                snapshot=s_snap,
+                system_prompt=s_prompt,
+                config=char_cfg,
+                temperature=preset_cfg["temperature"],
+                max_tokens=min(360, preset_cfg["maxTokens"]),
+            )
+        )
 
-    member_snapshots = [_snapshot_member(m) for m in members]
-    speaker_snapshots = [_snapshot_member(s) for s in speakers]
-
-    def save_nudge_reply(group_obj: CompanionGroup, raw: str) -> Dict[str, Any]:
-        parsed_bubbles = _parse_group_bubbles(
-            raw, speaker_snapshots, all_members=member_snapshots
-        )[:3]
-        fallback_used = not parsed_bubbles
+    def save_nudge_reply(
+        group_obj: CompanionGroup,
+        parsed_bubbles: List[Dict[str, Any]],
+        fallback_used: bool,
+    ) -> Dict[str, Any]:
+        parsed_bubbles = parsed_bubbles[:3]
         if fallback_used:
             parsed_bubbles = _fallback_nudge_bubbles(speaker_snapshots)
 
@@ -906,16 +1252,17 @@ async def nudge_companion_group(
             "fallbackUsed": fallback_used,
         }
 
-    return await _call_group_llm(
+    return await _call_group_llm_multi(
         db,
         user,
-        llm_messages,
+        speaker_plans,
+        base_context=context,
+        user_prompt=nudge_prompt,
         group_id=group.id,
         request_key=request_key,
         fingerprint=_request_fingerprint("group_nudge", {"replyMode": reply_mode}),
+        all_members=member_snapshots,
         save_result=save_nudge_reply,
-        temperature=preset_cfg["temperature"],
-        max_tokens=min(360, preset_cfg["maxTokens"]),
     )
 
 
