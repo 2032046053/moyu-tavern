@@ -20,8 +20,8 @@ def _encoder(directory):
     return tokenizer, model
 
 
-def rank_semantic(query, texts):
-    """用本机模型计算句向量，缺少模型时沿用原有关键词召回。"""
+def rank_semantic_with_scores(query, texts):
+    """用本机模型计算句向量并返回 (索引, 相似度) 列表，缺少模型时返回空列表。"""
     directory = os.environ.get("TAVERN_EMBEDDING_DIR")
     if not directory or not query or not texts:
         return []
@@ -43,10 +43,15 @@ def rank_semantic(query, texts):
         for offset in range(0, len(texts), 16):
             scores.extend(encode(texts[offset:offset + 16]) @ vector)
         order = np.argsort(scores)[::-1]
-        selected = [int(i) for i in order if scores[i] >= 0.45][:3]
+        selected = [(int(i), round(float(scores[i]), 3)) for i in order if scores[i] >= 0.45][:3]
         if not selected and len(order) > 1 and scores[order[0]] >= 0.30 and scores[order[0]] - scores[order[1]] >= 0.12:
-            selected.append(int(order[0]))
+            selected.append((int(order[0]), round(float(scores[order[0]]), 3)))
         return selected
     except Exception as exc:
         logging.getLogger(__name__).warning("语义召回不可用：%s", type(exc).__name__)
         return []
+
+
+def rank_semantic(query, texts):
+    """用本机模型计算句向量，缺少模型时沿用原有关键词召回。"""
+    return [idx for idx, _ in rank_semantic_with_scores(query, texts)]

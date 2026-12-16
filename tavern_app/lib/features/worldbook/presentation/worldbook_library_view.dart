@@ -7,6 +7,7 @@ import '../../auth/presentation/auth_controller.dart';
 import '../../characters/domain/portrait_media.dart';
 import '../domain/worldbook_package.dart';
 import 'worldbook_controller.dart';
+import 'widgets/worldbook_simulator_dialog.dart';
 
 enum _WorldbookSortMode { recommended, popular, mostEntries }
 
@@ -371,9 +372,55 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
             ),
           ),
           const SizedBox(height: 12),
-          SizedBox(
-            height: 46,
-            child: FilledButton.icon(
+          Row(
+            children: [
+              SizedBox(
+                height: 46,
+                child: OutlinedButton.icon(
+                  key: const Key('worldbook_open_simulator_btn'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: activeBook.accentColor,
+                    side: BorderSide(
+                      color: activeBook.accentColor.withOpacityCompat(0.5),
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                  ),
+                  onPressed: loadingEntries
+                      ? null
+                      : () => showWorldbookSimulatorDialog(
+                            sheetCtx,
+                            book: activeBook,
+                            onSimulate: ({
+                              required scanText,
+                              required bookLoadMode,
+                              required maxRecursionDepth,
+                              required tokenBudget,
+                            }) =>
+                                ref
+                                    .read(worldbookLibraryProvider.notifier)
+                                    .simulateWorldbook(
+                                      activeBook,
+                                      scanText: scanText,
+                                      bookLoadMode: bookLoadMode,
+                                      maxRecursionDepth: maxRecursionDepth,
+                                      tokenBudget: tokenBudget,
+                                    ),
+                          ),
+                  icon: const Icon(Icons.science_rounded, size: 17),
+                  label: const Text(
+                    '触发模拟',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 46,
+                  child: FilledButton.icon(
               style: FilledButton.styleFrom(
                 backgroundColor: isOwned
                     ? tokens.secondaryText.withOpacityCompat(0.35)
@@ -411,6 +458,9 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                 ),
               ),
             ),
+                ),
+              ),
+            ],
           ),
         ],
       );

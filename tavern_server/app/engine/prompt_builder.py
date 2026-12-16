@@ -1,7 +1,7 @@
 import json
 from typing import Any, Dict, List, Optional
 from .model_context import enforce_prompt_budget, estimate_messages_tokens
-from .history_memory import build_history_memory
+from .history_memory import build_history_memory_with_hits
 from .lorebook_engine import resolve_lorebook_zones, summarize_lorebook_hits
 from .macro_and_status import apply_regex_scripts, clean_prompt_history, expand_macros, split_card_prompt_scripts
 from .story_studio import (
@@ -178,6 +178,7 @@ def build_tavern_messages(
     preview_only: bool = False,
     zone_usage: Optional[dict] = None,
     lore_hits_out: Optional[List[Dict[str, Any]]] = None,
+    memory_hits_out: Optional[List[Dict[str, Any]]] = None,
     preset: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, str]]:
     """基于预设编排管道（Prompt Orchestration Pipeline）与 KV-Cache 静态前缀保护组装最终 messages：
@@ -329,9 +330,11 @@ def build_tavern_messages(
     if archived_history:
         query = next((m["content"] for m in reversed(clean_history) if m["role"] == "user"), "")
         archived = clean_prompt_history(archived_history, keep_recent=0, filters=filters)
-        excerpt = build_history_memory(archived, query, 750)
+        excerpt, mem_hits = build_history_memory_with_hits(archived, query, 750)
         if excerpt:
             recalled_messages.append({"role": "system", "content": excerpt})
+        if memory_hits_out is not None and mem_hits:
+            memory_hits_out.extend(mem_hits)
     fixed_overhead = (
         sum(len(m["content"]) for m in prefix_messages)
         + sum(len(m["content"]) for m in recalled_messages)
@@ -348,10 +351,12 @@ def build_tavern_messages(
         archived = clean_history[:len(clean_history) - len(candidate_history)]
         query = next((m["content"] for m in reversed(candidate_history) if m["role"] == "user"), "")
         room = history_budget - sum(len(m["content"]) for m in candidate_history)
-        excerpt = build_history_memory(archived, query, min(room, reserve))
+        excerpt, mem_hits = build_history_memory_with_hits(archived, query, min(room, reserve))
         if excerpt:
             selected_history = candidate_history
             recalled_messages.append({"role": "system", "content": excerpt})
+            if memory_hits_out is not None and mem_hits:
+                memory_hits_out.extend(mem_hits)
 
     # 深度注入（Depth Injection）：
     # 先合并同一 depth + 同一 role 的注入块，再按 depth 从大到小插入（避免下标偏移）

@@ -2,7 +2,7 @@
 from collections import Counter
 import math
 import re
-from .semantic_memory import rank_semantic
+from .semantic_memory import rank_semantic_with_scores
 
 _SENTENCES = re.compile(r"[^。！？!?\n]+[。！？!?]?")
 _FACTS = re.compile(r"约定|答应|承诺|欠|归还|钥匙|获得|失去|交给|前往|抵达|离开|决定|身份|秘密")
@@ -34,10 +34,10 @@ def _render(rows, budget):
     return lines
 
 
-def build_history_memory(archived, query, budget):
-    """按时间保留阶段性事实，并用逆文档频率检索与当前发言相关的旧片段。"""
+def build_history_memory_with_hits(archived, query, budget):
+    """按时间保留阶段性事实，并用语义/逆文档频率检索相关旧片段，同时返回命中的结构化摘要列表。"""
     if budget < 100 or not archived:
-        return ""
+        return "", []
     rows = []
     for message in archived:
         for sentence in _SENTENCES.findall(message["content"]):
@@ -45,7 +45,7 @@ def build_history_memory(archived, query, budget):
             if 3 <= len(sentence) <= 220:
                 rows.append((len(rows), message["role"], sentence))
     if not rows:
-        return ""
+        return "", []
     query_terms = _terms(query)
     matches = [query_terms.intersection(_terms(row[2])) for row in rows]
     frequencies = Counter(term for terms in matches for term in terms)
@@ -58,9 +58,11 @@ def build_history_memory(archived, query, budget):
     candidates = list(range(len(rows)))
     if len(candidates) > 96:
         candidates = sorted(set(relevant[:32]) | {i * (len(rows) - 1) // 63 for i in range(64)})
-    semantic = rank_semantic(query, [rows[i][2] for i in candidates])
-    ranked = [candidates[i] for i in semantic] + [i for i in relevant if matches[i]]
-    recalled = [rows[i] for i in dict.fromkeys(ranked)][:3]
+    semantic_pairs = rank_semantic_with_scores(query, [rows[i][2] for i in candidates])
+    semantic_scores = {candidates[i]: score for i, score in semantic_pairs}
+    ranked = [candidates[i] for i, _ in semantic_pairs] + [i for i in relevant if matches[i]]
+    recalled_indices = list(dict.fromkeys(ranked))[:3]
+    recalled = [rows[i] for i in recalled_indices]
     recall_lines = _render(recalled, available // 2)
     old_budget = available - sum(len(line) + 1 for line in recall_lines)
     # 固定分块选取剧情事实，避免只截取长对话最后一段。
@@ -81,4 +83,34 @@ def build_history_memory(archived, query, budget):
         sections.append(header + "\n" + "\n".join(_render(selected, available)))
     if recall_lines:
         sections.append(recall_header + "\n" + "\n".join(recall_lines))
-    return "\n\n".join(sections)
+
+    hits = []
+    seen_excerpts = set()
+    for idx in recalled_indices:
+        _, role, sentence = rows[idx]
+        if sentence in seen_excerpts:
+            continue
+        seen_excerpts.add(sentence)
+        score = semantic_scores.get(idx)
+        hits.append({
+            "source": "semantic" if score is not None else "keyword",
+            "role": role,
+            "excerpt": sentence[:160],
+            "score": score,
+        })
+    for _, role, sentence in selected:
+        if sentence in seen_excerpts:
+            continue
+        seen_excerpts.add(sentence)
+        hits.append({
+            "source": "timeline",
+            "role": role,
+            "excerpt": sentence[:160],
+            "score": None,
+        })
+    return "\n\n".join(sections), hits[:12]
+
+
+def build_history_memory(archived, query, budget):
+    text, _ = build_history_memory_with_hits(archived, query, budget)
+    return text

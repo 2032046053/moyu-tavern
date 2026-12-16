@@ -166,3 +166,90 @@ class WorldbookPackageModel {
     );
   }
 }
+
+
+@immutable
+class WorldbookSimulatedEntry {
+  const WorldbookSimulatedEntry({
+    required this.id,
+    required this.title,
+    required this.zone,
+    required this.matchedKeyword,
+    required this.recursionDepth,
+    required this.tokens,
+    required this.chars,
+    required this.excerpt,
+    this.reason = '',
+  });
+
+  final String id;
+  final String title;
+  final String zone;
+  final String matchedKeyword;
+  final int recursionDepth;
+  final int tokens;
+  final int chars;
+  final String excerpt;
+  final String reason;
+
+  bool get isStatic => zone == 'static';
+
+  factory WorldbookSimulatedEntry.fromJson(Map<String, dynamic> json) {
+    return WorldbookSimulatedEntry(
+      id: (json['id'] ?? '').toString(),
+      title: (json['title'] ?? '未命名设定').toString(),
+      zone: (json['zone'] ?? 'dynamic').toString(),
+      matchedKeyword: (json['matchedKeyword'] ?? '').toString(),
+      recursionDepth: (json['recursionDepth'] as num?)?.toInt() ?? 0,
+      tokens: (json['tokens'] as num?)?.toInt() ?? 0,
+      chars: (json['chars'] as num?)?.toInt() ?? 0,
+      excerpt: (json['excerpt'] ?? '').toString(),
+      reason: (json['reason'] ?? '').toString(),
+    );
+  }
+}
+
+@immutable
+class WorldbookSimulationResult {
+  const WorldbookSimulationResult({
+    required this.matchedEntries,
+    required this.skippedEntries,
+    required this.staticCount,
+    required this.dynamicCount,
+    required this.totalEntries,
+    required this.estimatedTokens,
+    required this.tokenBudget,
+  });
+
+  final List<WorldbookSimulatedEntry> matchedEntries;
+  final List<WorldbookSimulatedEntry> skippedEntries;
+  final int staticCount;
+  final int dynamicCount;
+  final int totalEntries;
+  final int estimatedTokens;
+  final int tokenBudget;
+
+  factory WorldbookSimulationResult.fromJson(Map<String, dynamic> json) {
+    final rawMatched = json['matchedEntries'];
+    final rawSkipped = json['skippedEntries'];
+    return WorldbookSimulationResult(
+      matchedEntries: rawMatched is List
+          ? rawMatched
+              .whereType<Map<String, dynamic>>()
+              .map(WorldbookSimulatedEntry.fromJson)
+              .toList()
+          : const [],
+      skippedEntries: rawSkipped is List
+          ? rawSkipped
+              .whereType<Map<String, dynamic>>()
+              .map(WorldbookSimulatedEntry.fromJson)
+              .toList()
+          : const [],
+      staticCount: (json['staticCount'] as num?)?.toInt() ?? 0,
+      dynamicCount: (json['dynamicCount'] as num?)?.toInt() ?? 0,
+      totalEntries: (json['totalEntries'] as num?)?.toInt() ?? 0,
+      estimatedTokens: (json['estimatedTokens'] as num?)?.toInt() ?? 0,
+      tokenBudget: (json['tokenBudget'] as num?)?.toInt() ?? 2048,
+    );
+  }
+}

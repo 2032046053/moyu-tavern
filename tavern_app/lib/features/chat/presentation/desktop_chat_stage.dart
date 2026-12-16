@@ -1629,6 +1629,10 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                 characterName: activeChar.name,
                                 onFetchSuggestions:
                                     controller.fetchReplySuggestions,
+                                costEstimateListenable:
+                                    controller.costEstimateNotifier,
+                                onDraftChanged:
+                                    controller.scheduleCostEstimate,
                                 isGenerating: session.isGenerating,
                                 accentColor: activeChar.accentColor,
                                 blur: prefs.glassBlur,

@@ -258,3 +258,152 @@ def activate_lorebook_entries(
         selected.append(entry)
         used += len(content)
     return selected
+
+
+def simulate_lorebook_entries(
+    all_entries: List[Dict[str, Any]],
+    recent_messages_text: str,
+    max_recursion_depth: int = 2,
+    max_static_chars: int = 5000,
+    max_dynamic_chars: int = 3500,
+    token_budget: int = 2048,
+) -> Dict[str, Any]:
+    """世界书触发模拟器（Dry-Run）：返回命中词条、触发关键词、递归深度、分区与 Token 预算占用。"""
+    if not all_entries:
+        return {
+            "matchedEntries": [],
+            "skippedEntries": [],
+            "staticCount": 0,
+            "dynamicCount": 0,
+            "totalEntries": 0,
+            "estimatedTokens": 0,
+            "tokenBudget": token_budget,
+            "staticChars": 0,
+            "maxStaticChars": max_static_chars,
+            "dynamicChars": 0,
+            "maxDynamicChars": max_dynamic_chars,
+        }
+
+    static_candidates: List[Tuple[int, Dict[str, Any]]] = []
+    dynamic_candidates: List[Tuple[int, Dict[str, Any]]] = []
+
+    for idx, entry in enumerate(all_entries):
+        if entry.get("enabled") is False or entry.get("disable") is True:
+            continue
+        content = str(entry.get("content") or "").strip()
+        if not content:
+            continue
+        book_mode = str(entry.get("bookLoadMode") or "hybrid").strip().lower()
+        is_constant_entry = bool(entry.get("isConstant") or entry.get("constant"))
+        if book_mode == "constant":
+            static_candidates.append((idx, entry))
+        elif book_mode == "selective":
+            dynamic_candidates.append((idx, entry))
+        else:
+            if is_constant_entry:
+                static_candidates.append((idx, entry))
+            else:
+                dynamic_candidates.append((idx, entry))
+
+    static_candidates.sort(key=lambda pair: _entry_order(pair[1], pair[0]))
+
+    matched_entries: List[Dict[str, Any]] = []
+    skipped_entries: List[Dict[str, Any]] = []
+    used_static = 0
+    used_tokens = 0
+    scan_buffer = ""
+
+    def _entry_meta(entry: Dict[str, Any], idx: int, zone: str, kw: str, depth: int) -> Dict[str, Any]:
+        content = str(entry.get("content") or "").strip()
+        return {
+            "id": str(entry.get("id") or f"entry_{idx + 1}"),
+            "title": str(entry.get("title") or "未命名设定").strip()[:80],
+            "zone": zone,
+            "matchedKeyword": kw[:60],
+            "recursionDepth": depth,
+            "tokens": int(estimate_text_tokens(content)),
+            "chars": len(content),
+            "order": int(entry.get("order", entry.get("insertion_order", 100)) or 100),
+            "excerpt": content[:180],
+        }
+
+    for orig_idx, entry in static_candidates:
+        content = str(entry.get("content") or "").strip()
+        tokens = int(estimate_text_tokens(content))
+        if used_static + len(content) > max_static_chars:
+            skipped_entries.append({
+                **_entry_meta(entry, orig_idx, "static", "常驻加载", 0),
+                "reason": "超出静态区字符上限",
+            })
+            continue
+        if used_tokens + tokens > token_budget:
+            skipped_entries.append({
+                **_entry_meta(entry, orig_idx, "static", "常驻加载", 0),
+                "reason": "超出世界书 Token 预算",
+            })
+            continue
+        used_static += len(content)
+        used_tokens += tokens
+        scan_buffer += "\n" + content
+        matched_entries.append(_entry_meta(entry, orig_idx, "static", "常驻加载", 0))
+
+    activated_dynamic: Dict[int, Tuple[int, str]] = {}
+    for depth in range(max_recursion_depth + 1):
+        next_contents: List[str] = []
+        current_buffer = recent_messages_text + ("\n" + scan_buffer if scan_buffer else "")
+        for orig_idx, entry in dynamic_candidates:
+            if orig_idx in activated_dynamic:
+                continue
+            source = current_buffer if entry.get("recursive", True) else recent_messages_text
+            if _entry_matches_buffer(entry, source):
+                kw = _first_matched_keyword(entry, source)
+                activated_dynamic[orig_idx] = (depth, kw)
+                next_contents.append(str(entry.get("content") or ""))
+        if not next_contents:
+            break
+        scan_buffer += "\n" + "\n".join(next_contents)
+
+    dynamic_matched = [
+        (orig_idx, entry)
+        for orig_idx, entry in dynamic_candidates
+        if orig_idx in activated_dynamic
+    ]
+    dynamic_matched.sort(key=lambda pair: _entry_order(pair[1], pair[0]))
+
+    used_dynamic = 0
+    static_count = len(matched_entries)
+    dynamic_count = 0
+    for orig_idx, entry in dynamic_matched:
+        content = str(entry.get("content") or "").strip()
+        tokens = int(estimate_text_tokens(content))
+        depth, kw = activated_dynamic[orig_idx]
+        if used_dynamic + len(content) > max_dynamic_chars:
+            skipped_entries.append({
+                **_entry_meta(entry, orig_idx, "dynamic", kw, depth),
+                "reason": "超出动态区字符上限",
+            })
+            continue
+        if used_tokens + tokens > token_budget:
+            skipped_entries.append({
+                **_entry_meta(entry, orig_idx, "dynamic", kw, depth),
+                "reason": "超出世界书 Token 预算",
+            })
+            continue
+        used_dynamic += len(content)
+        used_tokens += tokens
+        dynamic_count += 1
+        matched_entries.append(_entry_meta(entry, orig_idx, "dynamic", kw, depth))
+
+    return {
+        "matchedEntries": matched_entries,
+        "skippedEntries": skipped_entries,
+        "staticCount": static_count,
+        "dynamicCount": dynamic_count,
+        "totalEntries": len(all_entries),
+        "estimatedTokens": used_tokens,
+        "tokenBudget": token_budget,
+        "staticChars": used_static,
+        "maxStaticChars": max_static_chars,
+        "dynamicChars": used_dynamic,
+        "maxDynamicChars": max_dynamic_chars,
+    }

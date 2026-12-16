@@ -25,6 +25,7 @@ from ..engine.macro_and_status import (
     extract_clean_reply_and_status,
 )
 from ..engine.model_context import (
+    estimate_text_tokens,
     estimate_messages_tokens,
     infer_model_context_tokens,
 )
@@ -55,6 +56,7 @@ from ..models.entities import (
 from ..services.admin_ops import check_user_daily_spend_limit
 from ..services.rolling_memory import rolling_memory
 from ..services.wallet_holds import reserve, release_hold, recover_expired
+from ..services.wallet_holds import estimate_request_cost
 from ..services import chatgpt_plan, gemini_plan
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion, transcribe_voice_bytes
 from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
@@ -266,6 +268,7 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
             status_data = None
 
     worldbook_hits: List[Dict[str, Any]] = []
+    memory_hits: List[Dict[str, Any]] = []
     story_state_diff: List[Dict[str, Any]] = []
     speaker_id = None
     speaker_name = None
@@ -278,6 +281,8 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
             if isinstance(meta_obj, dict):
                 if isinstance(meta_obj.get("worldbookHits"), list):
                     worldbook_hits = meta_obj["worldbookHits"]
+                if isinstance(meta_obj.get("memoryHits"), list):
+                    memory_hits = meta_obj["memoryHits"]
                 if isinstance(meta_obj.get("storyStateDiff"), list):
                     story_state_diff = meta_obj["storyStateDiff"]
                 speaker_id = meta_obj.get("speakerCharacterId")
@@ -286,6 +291,7 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
                 speaker_accent = meta_obj.get("speakerAccentHex")
         except Exception:
             worldbook_hits = []
+            memory_hits = []
             story_state_diff = []
 
     return {
@@ -298,6 +304,7 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
         "isStreaming": m.status == "generating",
         "statusData": status_data,
         "worldbookHits": worldbook_hits,
+        "memoryHits": memory_hits,
         "storyStateDiff": story_state_diff,
         "speakerCharacterId": speaker_id,
         "speakerName": speaker_name,
@@ -385,6 +392,7 @@ def _reply_speaker(db, user, session, primary, message):
 class _TurnPrompt:
     messages: List[Dict[str, str]]
     lore_hits: List[Dict[str, Any]]
+    memory_hits: List[Dict[str, Any]]
     player_name: str
     affinity: int
     sampling: Dict[str, Any]
@@ -407,6 +415,7 @@ def _build_turn_prompt(db, user, session, character, rows, budget, *, group=None
     config = normalize_compiler_config(session.context_compiler_config_json)
     opts, count, summary = _archive(db, session, history, False, config=config)
     lore_hits = []
+    memory_hits = []
     messages = _bounded_messages(
         budget, preset,
         **_macro_times(rows),
@@ -429,12 +438,20 @@ def _build_turn_prompt(db, user, session, character, rows, budget, *, group=None
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
         lore_hits_out=lore_hits,
+        memory_hits_out=memory_hits,
         compiler_config=config,
         story_state=session.story_state_json,
         director_prompt=build_group_director_prompt(user_name=player, **group) if group else "",
     )
+    if summary and not any(h.get("source") == "rolling_summary" for h in memory_hits):
+        memory_hits.append({
+            "source": "rolling_summary",
+            "role": "system",
+            "excerpt": summary.strip()[:160],
+            "score": None,
+        })
     return _TurnPrompt(
-        messages=messages, lore_hits=lore_hits, player_name=player, affinity=affinity,
+        messages=messages, lore_hits=lore_hits, memory_hits=memory_hits, player_name=player, affinity=affinity,
         sampling=preset.get("sampling"),
         needs_summary=opts.autoSummarize and count > session.merged_count
         and "memory_summary" not in config["excludedBlockIds"],
@@ -482,6 +499,17 @@ def _set_message_worldbook_hits(msg: ChatMessageEntity, hits: List[Dict[str, Any
     except Exception:
         cur = {}
     cur["worldbookHits"] = hits[:40]
+    msg.meta_json = json.dumps(cur, ensure_ascii=False)
+
+
+def _set_message_memory_hits(msg: ChatMessageEntity, hits: List[Dict[str, Any]]) -> None:
+    try:
+        cur = json.loads(getattr(msg, "meta_json", "") or "{}")
+        if not isinstance(cur, dict):
+            cur = {}
+    except Exception:
+        cur = {}
+    cur["memoryHits"] = hits[:20]
     msg.meta_json = json.dumps(cur, ensure_ascii=False)
 
 
@@ -1184,6 +1212,7 @@ def _send_chat_message_sync(
 
     turn = _build_turn_prompt(db, current_user, session, character, all_msgs, budget)
     _set_message_worldbook_hits(ai_msg, turn.lore_hits)
+    _set_message_memory_hits(ai_msg, turn.memory_hits)
     used_tokens = estimate_messages_tokens(turn.messages)
 
     task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex
@@ -1288,6 +1317,7 @@ def _regenerate_last_reply_sync(
     target_msg.active_branch_index = new_branch_idx
     target_msg.status = "generating"
     _set_message_worldbook_hits(target_msg, turn.lore_hits)
+    _set_message_memory_hits(target_msg, turn.memory_hits)
     db.flush()
 
     task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex
@@ -1450,6 +1480,7 @@ def _prepare_local_chat_message_sync(
     )
     turn = _build_turn_prompt(db, current_user, session, character, all_msgs, budget)
     _set_message_worldbook_hits(ai_msg, turn.lore_hits)
+    _set_message_memory_hits(ai_msg, turn.memory_hits)
     used_tokens = estimate_messages_tokens(turn.messages)
 
     return _commit_local_prepare(db, receipt, {
@@ -1521,6 +1552,7 @@ def _prepare_local_regenerate_sync(
     # 客户端在新分支上展示流式内容，数据库保留原选中分支，直到新回复提交。
     target_msg.status = "generating"
     _set_message_worldbook_hits(target_msg, turn.lore_hits)
+    _set_message_memory_hits(target_msg, turn.memory_hits)
 
     return _commit_local_prepare(db, receipt, {
         "assistantMessage": {**_serialize_message(target_msg), "activeBranchIndex": new_branch_idx},
@@ -2348,3 +2380,83 @@ async def generate_reply_suggestions(
     except Exception:
         pass
     return {"source": "fallback", "suggestions": fallback}
+
+
+class EstimateCostRequest(BaseModel):
+    draftText: str = Field(default="", max_length=20000)
+    maxOutputTokens: Optional[int] = Field(default=None, ge=64, le=32768)
+
+
+@router.post("/chats/{chat_id}/estimate")
+def estimate_chat_request_cost(
+    chat_id: str,
+    req: EstimateCostRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """发送前轻量估算本次请求输入 Token 与官方模型费用区间。"""
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    character = db.get(Character, session.character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="角色不存在")
+    budget = _resolve_context_budget(db, current_user, session)
+    official_model = budget.get("officialModel")
+    channel_mode = budget.get("channelMode") or "custom"
+
+    rows = db.scalars(
+        select(ChatMessageEntity)
+        .where(ChatMessageEntity.chat_id == session.id)
+        .order_by(ChatMessageEntity.seq.asc())
+    ).all()
+
+    history_tokens = 0
+    for row in rows:
+        item = _serialize_message(row)
+        branch_text = item["branches"][item["activeBranchIndex"]]
+        history_tokens += estimate_text_tokens(branch_text) + 4
+
+    persona_tokens = estimate_text_tokens(character.system_persona or "")
+    draft_tokens = estimate_text_tokens(req.draftText or "")
+    preset_tokens = 240  # 轻量估算预设与系统指令基础开销
+    raw_input_tokens = history_tokens + persona_tokens + draft_tokens + preset_tokens
+    _, _, preset = _resolve_session_preset(db, current_user, session)
+    default_max_out = int((preset.get("sampling") or {}).get("max_tokens") or 2048)
+    max_output = int(req.maxOutputTokens or default_max_out)
+    input_limit = max(256, int(budget["contextLimitTokens"]) - max_output)
+    estimated_input_tokens = min(raw_input_tokens, input_limit)
+
+    wallet_balance = round(float(current_user.wallet_balance or 0.0), 6)
+    if channel_mode != "official" or official_model is None:
+        label = "订阅直连 · 免费" if channel_mode in ("chatgpt_plan", "gemini_plan") else "自定义节点 · 免费"
+        return {
+            "isMetered": False,
+            "channelMode": channel_mode,
+            "modelDisplayName": budget.get("activeModel") or "",
+            "modelName": budget.get("activeModel") or "",
+            "label": label,
+            "estimatedInputTokens": estimated_input_tokens,
+            "estimatedMaxOutputTokens": max_output,
+            "minCost": 0.0,
+            "maxCost": 0.0,
+            "reserveAmount": 0.0,
+            "walletBalance": wallet_balance,
+            "canAfford": True,
+        }
+
+    cost = estimate_request_cost(official_model, estimated_input_tokens, max_output)
+    return {
+        "isMetered": True,
+        "channelMode": "official",
+        "modelDisplayName": official_model.display_name,
+        "modelName": official_model.model_name,
+        "label": f"{official_model.display_name}（官方计量）",
+        "estimatedInputTokens": estimated_input_tokens,
+        "estimatedMaxOutputTokens": max_output,
+        "minCost": cost["minCost"],
+        "maxCost": cost["maxCost"],
+        "reserveAmount": cost["reserveAmount"],
+        "walletBalance": wallet_balance,
+        "canAfford": wallet_balance >= cost["reserveAmount"],
+    }
