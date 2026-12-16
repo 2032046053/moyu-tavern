@@ -1904,14 +1904,14 @@ class _CompanionMessageBubble extends StatelessWidget {
     final isUser = message.isUser;
     return LayoutBuilder(
       builder: (context, box) {
-        final availableWidth = (box.maxWidth - (isUser ? 0.0 : 42.0)).clamp(180.0, 1200.0);
-        final maxW = (availableWidth * 0.78).clamp(160.0, 320.0);
+        final availableWidth = (box.maxWidth - (isUser ? 0.0 : 52.0)).clamp(180.0, 1200.0);
+        final maxW = (availableWidth * 0.82).clamp(200.0, 480.0);
 
         Widget contentWidget;
         if (message.msgType == 'sticker') {
           final stickerId =
               (message.payload['stickerId'] ?? 'shocked_fox').toString();
-          contentWidget = CompanionStickerArt(stickerId: stickerId, size: 102);
+          contentWidget = CompanionStickerArt(stickerId: stickerId, size: 116);
         } else if (message.msgType == 'location') {
           final place =
               (message.payload['placeName'] ?? message.content).toString();
@@ -1951,12 +1951,12 @@ class _CompanionMessageBubble extends StatelessWidget {
               style: effectiveSideStyle,
               isUser: isUser,
               accentColor: accentColor,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11.5),
               child: Text(
                 message.content,
                 style: TextStyle(
-                  fontSize: 15.0,
-                  height: 1.42,
+                  fontSize: 15.6,
+                  height: 1.46,
                   fontWeight: FontWeight.w500,
                   color: look.textColorOverride ??
                       (isUser ? Colors.white : tokens.primaryText),
@@ -2085,7 +2085,7 @@ class _CompanionMessageBubble extends StatelessWidget {
                     source: characterAvatarSource,
                     fallbackText: characterName,
                     accentColor: accentColor,
-                    radius: 17,
+                    radius: 21,
                     enableDynamicMedia: false,
                     useDefaultUserAvatarFallback: false,
                   ),

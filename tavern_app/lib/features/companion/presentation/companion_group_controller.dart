@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
@@ -167,6 +168,7 @@ class CompanionGroupChatState {
   const CompanionGroupChatState({
     this.group,
     this.messages = const <CompanionGroupMessageModel>[],
+    this.replyMode = CompanionGroupReplyMode.smart,
     this.isLoading = false,
     this.isSending = false,
     this.error,
@@ -174,6 +176,7 @@ class CompanionGroupChatState {
 
   final CompanionGroupModel? group;
   final List<CompanionGroupMessageModel> messages;
+  final CompanionGroupReplyMode replyMode;
   final bool isLoading;
   final bool isSending;
   final String? error;
@@ -181,6 +184,7 @@ class CompanionGroupChatState {
   CompanionGroupChatState copyWith({
     CompanionGroupModel? group,
     List<CompanionGroupMessageModel>? messages,
+    CompanionGroupReplyMode? replyMode,
     bool? isLoading,
     bool? isSending,
     String? error,
@@ -189,6 +193,7 @@ class CompanionGroupChatState {
     return CompanionGroupChatState(
       group: group ?? this.group,
       messages: messages ?? this.messages,
+      replyMode: replyMode ?? this.replyMode,
       isLoading: isLoading ?? this.isLoading,
       isSending: isSending ?? this.isSending,
       error: clearError ? null : (error ?? this.error),
@@ -217,8 +222,31 @@ class CompanionGroupChatController
     return const CompanionGroupChatState(isLoading: true);
   }
 
+  String get _replyModePrefKey => 'moyu_group_reply_mode_v1_$arg';
+
+  Future<void> _restoreReplyMode() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final raw = sp.getString(_replyModePrefKey);
+      if (raw != null && !_disposed) {
+        state = state.copyWith(
+          replyMode: CompanionGroupReplyMode.fromApiValue(raw),
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setReplyMode(CompanionGroupReplyMode mode) async {
+    state = state.copyWith(replyMode: mode);
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_replyModePrefKey, mode.apiValue);
+    } catch (_) {}
+  }
+
   Future<void> load() async {
     if (_disposed) return;
+    unawaited(_restoreReplyMode());
     final api = TavernApiClient.instance;
     final chars = ref.read(characterListProvider);
     if (api.hasToken && !arg.startsWith('local_grp_')) {
@@ -307,6 +335,7 @@ class CompanionGroupChatController
             'content': cleanText,
             'payload': fullPayload,
             'mentions': mentions,
+            'replyMode': state.replyMode.apiValue,
             if (replyTo != null) 'replyTo': replyTo,
           },
           timeout: const Duration(seconds: 120),
@@ -353,11 +382,12 @@ class CompanionGroupChatController
       }
     }
 
-    // 本地兜底回复
+    // 本地兜底回复（与服务端 replyMode / 轮流接龙保持一致）
     final members = state.group?.members ?? const <CompanionGroupMemberModel>[];
+    final selected = _pickLocalSpeakers(members, mentions: mentions);
     final localReplies = <CompanionGroupMessageModel>[];
-    for (var i = 0; i < members.length && i < 2; i++) {
-      final m = members[i];
+    for (var i = 0; i < selected.length; i++) {
+      final m = selected[i];
       localReplies.add(
         CompanionGroupMessageModel(
           id: 'local_gmsg_${now.microsecondsSinceEpoch}_$i',
@@ -376,6 +406,120 @@ class CompanionGroupChatController
     if (!_disposed) {
       state = state.copyWith(
         messages: [...state.messages, ...localReplies],
+        isSending: false,
+      );
+    }
+    return true;
+  }
+
+  List<CompanionGroupMemberModel> _pickLocalSpeakers(
+    List<CompanionGroupMemberModel> members, {
+    List<String> mentions = const <String>[],
+  }) {
+    if (members.isEmpty) return const [];
+    final recentIds = state.messages.reversed
+        .where((m) => !m.isUser && m.speakerCharacterId.isNotEmpty)
+        .take(6)
+        .map((m) => m.speakerCharacterId)
+        .toList();
+    final byId = {for (final m in members) m.characterId: m};
+    final chosen = <CompanionGroupMemberModel>[
+      for (final id in mentions)
+        if (byId.containsKey(id)) byId[id]!,
+    ];
+    final rotated = List<CompanionGroupMemberModel>.from(members)
+      ..sort((a, b) {
+        final ia = recentIds.indexOf(a.characterId);
+        final ib = recentIds.indexOf(b.characterId);
+        final pa = ia == -1 ? 0 : (recentIds.length - ia);
+        final pb = ib == -1 ? 0 : (recentIds.length - ib);
+        return pa.compareTo(pb);
+      });
+    final unchosen = rotated.where((m) => !chosen.contains(m)).toList();
+
+    switch (state.replyMode) {
+      case CompanionGroupReplyMode.all:
+        return [...chosen, ...unchosen].take(5).toList();
+      case CompanionGroupReplyMode.strictMention:
+        if (chosen.isNotEmpty) return chosen.take(3).toList();
+        return rotated.take(1).toList();
+      case CompanionGroupReplyMode.smart:
+        if (chosen.isNotEmpty) {
+          if (chosen.length == 1 && unchosen.isNotEmpty) {
+            return [chosen.first, unchosen.first];
+          }
+          return chosen.take(3).toList();
+        }
+        return rotated.take(members.length >= 3 ? 3 : members.length).toList();
+    }
+  }
+
+  Future<bool> nudgeGroup() async {
+    if (state.isSending) return false;
+    state = state.copyWith(isSending: true, clearError: true);
+    final api = TavernApiClient.instance;
+    final chars = ref.read(characterListProvider);
+    if (api.hasToken && !arg.startsWith('local_grp_')) {
+      try {
+        final data = await api.postChatRequest(
+          '/api/companion/groups/$arg/nudge',
+          {'replyMode': state.replyMode.apiValue},
+          timeout: const Duration(seconds: 90),
+        );
+        if (_disposed) return false;
+        final assistantList = (data['assistantMessages'] as List? ?? const [])
+            .whereType<Map>()
+            .map(
+              (m) => CompanionGroupMessageModel.fromJson(
+                Map<String, dynamic>.from(m),
+              ),
+            )
+            .toList();
+        final updatedGroup = data['group'] is Map
+            ? CompanionGroupModel.fromJson(
+                Map<String, dynamic>.from(data['group'] as Map),
+                allCharacters: chars,
+              )
+            : state.group;
+        state = state.copyWith(
+          group: updatedGroup,
+          messages: [...state.messages, ...assistantList],
+          isSending: false,
+        );
+        if (updatedGroup != null) {
+          ref.read(companionGroupListProvider.notifier).upsertGroup(updatedGroup);
+        }
+        return true;
+      } catch (e) {
+        if (!_disposed) {
+          state = state.copyWith(isSending: false, error: '$e');
+        }
+        return false;
+      }
+    }
+
+    final members = state.group?.members ?? const <CompanionGroupMemberModel>[];
+    final picked = _pickLocalSpeakers(members).take(2).toList();
+    final now = DateTime.now();
+    final nextSeq = (state.messages.isEmpty ? 0 : state.messages.last.seq) + 1;
+    final localBanter = <CompanionGroupMessageModel>[
+      for (var i = 0; i < picked.length; i++)
+        CompanionGroupMessageModel(
+          id: 'local_gnudge_${now.microsecondsSinceEpoch}_$i',
+          seq: nextSeq + i,
+          role: 'assistant',
+          speakerCharacterId: picked[i].characterId,
+          speakerName: picked[i].name,
+          msgType: 'text',
+          content: i == 0
+              ? '话说回来，大家今天过得怎么样呀～'
+              : '群里突然安静下来还有点不习惯呢！',
+          createdAt: now.add(Duration(milliseconds: 60 * (i + 1))),
+        ),
+    ];
+    if (!_disposed) {
+      state = state.copyWith(
+        messages: [...state.messages, ...localBanter],
         isSending: false,
       );
     }

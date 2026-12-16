@@ -14,6 +14,7 @@ enum CustomBackgroundScope {
   drawerBanner, // 左侧个人中心头图
   globalChat, // 全部聊天室默认背景
   characterChat, // 仅当前角色聊天室背景
+  groupChat, // 仅当前群聊背景
 }
 
 /// 打开「自定义背景」底部配置弹窗
@@ -23,12 +24,16 @@ Future<void> showCustomBackgroundSheet(
   BuildContext context, {
   String? characterId,
   String? characterName,
+  String? groupId,
+  String? groupName,
   CustomBackgroundScope? initialScope,
 }) {
   final defaultScope = initialScope ??
-      (characterId != null
-          ? CustomBackgroundScope.characterChat
-          : CustomBackgroundScope.home);
+      (groupId != null
+          ? CustomBackgroundScope.groupChat
+          : characterId != null
+              ? CustomBackgroundScope.characterChat
+              : CustomBackgroundScope.home);
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -36,6 +41,8 @@ Future<void> showCustomBackgroundSheet(
     builder: (_) => _CustomBackgroundSheet(
       characterId: characterId,
       characterName: characterName,
+      groupId: groupId,
+      groupName: groupName,
       initialScope: defaultScope,
     ),
   );
@@ -46,11 +53,15 @@ class _CustomBackgroundSheet extends ConsumerStatefulWidget {
     required this.initialScope,
     this.characterId,
     this.characterName,
+    this.groupId,
+    this.groupName,
   });
 
   final CustomBackgroundScope initialScope;
   final String? characterId;
   final String? characterName;
+  final String? groupId;
+  final String? groupName;
 
   @override
   ConsumerState<_CustomBackgroundSheet> createState() =>
@@ -84,6 +95,9 @@ class _CustomBackgroundSheetState
       CustomBackgroundScope.characterChat => widget.characterId != null
           ? prefs.chatBackgroundByCharacter[widget.characterId!]
           : null,
+      CustomBackgroundScope.groupChat => widget.groupId != null
+          ? prefs.groupBackgroundById[widget.groupId!]
+          : null,
     };
   }
 
@@ -94,6 +108,9 @@ class _CustomBackgroundSheetState
       CustomBackgroundScope.globalChat => prefs.backgroundMetaByKey['chat'],
       CustomBackgroundScope.characterChat => widget.characterId != null
           ? prefs.backgroundMetaByKey['char:${widget.characterId!}']
+          : null,
+      CustomBackgroundScope.groupChat => widget.groupId != null
+          ? prefs.backgroundMetaByKey['group:${widget.groupId!}']
           : null,
     };
   }
@@ -126,6 +143,15 @@ class _CustomBackgroundSheetState
           );
         }
         break;
+      case CustomBackgroundScope.groupChat:
+        if (widget.groupId != null) {
+          notifier.setGroupChatBackground(
+            widget.groupId!,
+            url,
+            meta: meta,
+          );
+        }
+        break;
     }
     _syncUrlField();
   }
@@ -139,6 +165,10 @@ class _CustomBackgroundSheetState
         widget.characterName != null && widget.characterName!.isNotEmpty
             ? '仅「${widget.characterName}」'
             : '当前聊天室',
+      CustomBackgroundScope.groupChat =>
+        widget.groupName != null && widget.groupName!.isNotEmpty
+            ? '仅「${widget.groupName}」'
+            : '当前群聊',
     };
   }
 
@@ -238,6 +268,7 @@ class _CustomBackgroundSheetState
         : null;
 
     final scopes = <CustomBackgroundScope>[
+      if (widget.groupId != null) CustomBackgroundScope.groupChat,
       if (widget.characterId != null) CustomBackgroundScope.characterChat,
       CustomBackgroundScope.home,
       CustomBackgroundScope.drawerBanner,

@@ -279,3 +279,148 @@ async def test_companion_group_send_with_idempotency_key_and_llm_stream(monkeypa
         assert c1_id in speakers
         assert c2_id in speakers
         assert any(m["msgType"] == "sticker" for m in data_2["assistantMessages"])
+
+
+def test_group_speaker_selection_rotation_reply_modes_and_parse_all_members():
+    from types import SimpleNamespace
+    from app.api.companion_group_routes import (
+        _GroupMemberSnapshot,
+        _parse_group_bubbles,
+        _select_responding_members,
+    )
+
+    members = [
+        SimpleNamespace(id="c1", name="星野奏", title="作曲家"),
+        SimpleNamespace(id="c2", name="莱莉", title="毒舌室友"),
+        SimpleNamespace(id="c3", name="卡蜜拉", title="暗夜大小姐"),
+        SimpleNamespace(id="c4", name="白露", title="茶馆掌柜"),
+        SimpleNamespace(id="c5", name="凌霄", title="剑修大师兄"),
+    ]
+
+    # 1. smart mode without @ rotates past recent speakers (c1, c2, c3 -> picks c4, c5, c3/c2)
+    picked = _select_responding_members(
+        members,
+        [],
+        reply_mode="smart",
+        recent_speaker_ids=["c1", "c2", "c3"],
+    )
+    assert [m.id for m in picked[:2]] == ["c4", "c5"]
+
+    # 2. keyword boost brings matching member to front even without @
+    boosted = _select_responding_members(
+        members,
+        [],
+        reply_mode="smart",
+        recent_speaker_ids=["c5"],
+        content="剑修大师兄今天练剑吗？",
+    )
+    assert boosted[0].id == "c5"
+
+    # 3. smart mode with 1 @mention adds 1 rotating unmentioned member
+    smart_one = _select_responding_members(
+        members,
+        ["c2"],
+        reply_mode="smart",
+        recent_speaker_ids=["c1"],
+    )
+    assert [m.id for m in smart_one] == ["c2", "c3"]
+
+    # 4. strict_mention with 1 @mention returns only that member; without @ returns 1 rotating lead
+    strict_one = _select_responding_members(members, ["c2"], reply_mode="strict_mention")
+    assert [m.id for m in strict_one] == ["c2"]
+    strict_none = _select_responding_members(
+        members, [], reply_mode="strict_mention", recent_speaker_ids=["c1", "c2"]
+    )
+    assert [m.id for m in strict_none] == ["c3"]
+
+    # 5. all mode includes all 5 members
+    all_picked = _select_responding_members(members, ["c4"], reply_mode="all")
+    assert len(all_picked) == 5
+    assert all_picked[0].id == "c4"
+
+    # 6. _parse_group_bubbles attributes unmentioned member tags via all_members
+    snaps = [
+        _GroupMemberSnapshot(id=m.id, name=m.name, title=m.title, accent_hex="#FB7299", portrait_url="", portrait_type="image")
+        for m in members
+    ]
+    bubbles = _parse_group_bubbles(
+        "[speaker:c5] 我来插一句话。\n这句没标说话人",
+        snaps[:1],
+        all_members=snaps,
+    )
+    assert bubbles[0]["speakerCharacterId"] == "c5"
+    assert bubbles[1]["speakerCharacterId"] == "c1"
+
+
+@pytest.mark.asyncio
+async def test_companion_group_nudge_and_reply_modes():
+    Base.metadata.create_all(bind=engine)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        email = f"grp_nudge_{uuid.uuid4().hex[:10]}@example.com"
+        reg = await client.post(
+            "/api/auth/register",
+            json={"email": email, "password": "Password123!", "nickname": "群聊旅人"},
+        )
+        assert reg.status_code == 200, reg.text
+        token = reg.json()["accessToken"]
+        user_id = reg.json()["user"]["id"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        cids = []
+        with SessionLocal() as db:
+            for idx in range(4):
+                cid = f"char_gn_{idx}_{uuid.uuid4().hex[:6]}"
+                cids.append(cid)
+                db.add(
+                    Character(
+                        id=cid,
+                        owner_id=user_id,
+                        name=f"群友{idx}",
+                        title=f"头衔{idx}",
+                        accent_hex="#FB7299",
+                        is_official=False,
+                    )
+                )
+            db.commit()
+
+        grp_resp = await client.post(
+            "/api/companion/groups",
+            headers=headers,
+            json={"characterIds": cids},
+        )
+        assert grp_resp.status_code == 200, grp_resp.text
+        group_id = grp_resp.json()["group"]["id"]
+
+        # strict_mention with 1 mention only returns 1 speaker in fallback
+        strict_send = await client.post(
+            f"/api/companion/groups/{group_id}/send",
+            headers=headers,
+            json={
+                "msgType": "text",
+                "content": "@群友1 出来聊两句",
+                "mentions": [cids[1]],
+                "replyMode": "strict_mention",
+            },
+        )
+        assert strict_send.status_code == 200, strict_send.text
+        assert [m["speakerCharacterId"] for m in strict_send.json()["assistantMessages"]] == [cids[1]]
+
+        # nudge endpoint appends assistant messages without a user message
+        before_msgs = await client.get(f"/api/companion/groups/{group_id}/messages", headers=headers)
+        before_count = len(before_msgs.json()["messages"])
+
+        nudge_resp = await client.post(
+            f"/api/companion/groups/{group_id}/nudge",
+            headers=headers,
+            json={"replyMode": "smart"},
+        )
+        assert nudge_resp.status_code == 200, nudge_resp.text
+        nudge_data = nudge_resp.json()
+        assert len(nudge_data["assistantMessages"]) >= 1
+        assert all(m["role"] == "assistant" for m in nudge_data["assistantMessages"])
+
+        after_msgs = await client.get(f"/api/companion/groups/{group_id}/messages", headers=headers)
+        after_list = after_msgs.json()["messages"]
+        assert len(after_list) == before_count + len(nudge_data["assistantMessages"])
+        assert all(m["role"] == "assistant" for m in after_list[before_count:])
