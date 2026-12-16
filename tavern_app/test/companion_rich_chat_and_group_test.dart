@@ -119,9 +119,18 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
         expect(tester.takeException(), isNull);
 
-        // 群成员回复气泡中展示角色名与头像
+        // 群成员回复气泡中展示角色名与头像，且具备壁纸、回复模式与续聊按钮
         expect(find.text(chars[0].name), findsWidgets);
         expect(find.byType(TavernUserAvatar), findsWidgets);
+        expect(find.byKey(const Key('group_bg_btn')), findsOneWidget);
+        expect(find.byKey(const Key('group_reply_mode_btn')), findsOneWidget);
+        expect(find.byKey(const Key('group_nudge_btn')), findsOneWidget);
+
+        // 点击「让TA们继续聊」触发续聊气泡
+        await tester.tap(find.byKey(const Key('group_nudge_btn')));
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(tester.takeException(), isNull);
+        expect(find.textContaining('今天过得怎么样'), findsOneWidget);
       },
     );
   });

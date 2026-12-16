@@ -862,3 +862,25 @@ class CompanionGroupMessageModel {
     );
   }
 }
+
+
+/// 群聊回复策略模式
+enum CompanionGroupReplyMode {
+  smart('smart', '智能热闹', '单人 @ 时可带 1 人接话，未 @ 时轮流接龙'),
+  strictMention('strict_mention', '严格 @', '仅被 @ 成员回复，未 @ 时由 1 位轮值主讲'),
+  all('all', '全员接龙', '全员（最多 5 人）均可参与本轮接话');
+
+  const CompanionGroupReplyMode(this.apiValue, this.label, this.description);
+
+  final String apiValue;
+  final String label;
+  final String description;
+
+  static CompanionGroupReplyMode fromApiValue(String? raw) {
+    final clean = (raw ?? '').trim().toLowerCase();
+    for (final mode in values) {
+      if (mode.apiValue == clean) return mode;
+    }
+    return CompanionGroupReplyMode.smart;
+  }
+}

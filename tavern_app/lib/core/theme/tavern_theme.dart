@@ -478,6 +478,7 @@ class UiPreferences {
     this.customDrawerBannerUrl,
     this.customChatBackgroundUrl,
     this.chatBackgroundByCharacter = const {},
+    this.groupBackgroundById = const {},
     this.backgroundMetaByKey = const {},
     this.appIconStyle = AppIconStyle.girl,
     this.effectLevel = AmbientEffectLevel.standard,
@@ -503,6 +504,7 @@ class UiPreferences {
   final String? customDrawerBannerUrl;
   final String? customChatBackgroundUrl;
   final Map<String, String> chatBackgroundByCharacter;
+  final Map<String, String> groupBackgroundById;
   final Map<String, Map<String, dynamic>> backgroundMetaByKey;
   final AppIconStyle appIconStyle;
   final AmbientEffectLevel effectLevel;
@@ -532,11 +534,34 @@ class UiPreferences {
     return null;
   }
 
+  /// 解析某群聊房间实际生效的自定义背景（群聊专属 > 全局聊天背景 > null 回退默认场景）
+  String? resolveGroupBackground(String groupId) {
+    final perGroup = groupBackgroundById[groupId]?.trim();
+    if (perGroup != null && perGroup.isNotEmpty) return perGroup;
+    final globalChat = customChatBackgroundUrl?.trim();
+    if (globalChat != null && globalChat.isNotEmpty) return globalChat;
+    return null;
+  }
+
+  /// 解析某群聊房间自定义背景关联的动态 / Live2D 元数据
+  Map<String, dynamic>? resolveGroupBackgroundMeta(String groupId) {
+    final perGroup = groupBackgroundById[groupId]?.trim();
+    if (perGroup != null && perGroup.isNotEmpty) {
+      return backgroundMetaByKey['group:$groupId'];
+    }
+    final globalChat = customChatBackgroundUrl?.trim();
+    if (globalChat != null && globalChat.isNotEmpty) {
+      return backgroundMetaByKey['chat'];
+    }
+    return null;
+  }
+
   bool get hasAnyCustomBackground =>
       (customHomeBackgroundUrl?.trim().isNotEmpty ?? false) ||
       (customDrawerBannerUrl?.trim().isNotEmpty ?? false) ||
       (customChatBackgroundUrl?.trim().isNotEmpty ?? false) ||
-      chatBackgroundByCharacter.isNotEmpty;
+      chatBackgroundByCharacter.isNotEmpty ||
+      groupBackgroundById.isNotEmpty;
 
   UiPreferences copyWith({
     TavernThemePreset? preset,
@@ -558,6 +583,7 @@ class UiPreferences {
     String? customChatBackgroundUrl,
     bool clearCustomChatBackground = false,
     Map<String, String>? chatBackgroundByCharacter,
+    Map<String, String>? groupBackgroundById,
     Map<String, Map<String, dynamic>>? backgroundMetaByKey,
     AppIconStyle? appIconStyle,
     AmbientEffectLevel? effectLevel,
@@ -588,6 +614,7 @@ class UiPreferences {
           : (customChatBackgroundUrl ?? this.customChatBackgroundUrl),
       chatBackgroundByCharacter:
           chatBackgroundByCharacter ?? this.chatBackgroundByCharacter,
+      groupBackgroundById: groupBackgroundById ?? this.groupBackgroundById,
       backgroundMetaByKey: backgroundMetaByKey ?? this.backgroundMetaByKey,
       appIconStyle: appIconStyle ?? this.appIconStyle,
       effectLevel: effectLevel ?? this.effectLevel,
@@ -604,6 +631,7 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
   static const _kDrawerBannerKey = 'moyu_custom_drawer_banner';
   static const _kChatBgKey = 'moyu_custom_chat_bg';
   static const _kChatBgMapKey = 'moyu_custom_chat_bg_map';
+  static const _kGroupBgMapKey = 'moyu_custom_group_bg_map';
   static const _kBgMetaMapKey = 'moyu_custom_bg_meta_map';
   static const _kBackdropDimKey = 'moyu_ui_backdrop_dim';
   static const _kGlassBlurKey = 'moyu_ui_glass_blur';
@@ -740,6 +768,21 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
         await sp.setString(_kChatBgMapKey, jsonEncode(parsedMap));
       }
 
+      final groupMapRaw = sp.getString(_kGroupBgMapKey);
+      final parsedGroupMap = <String, String>{};
+      if (groupMapRaw != null && groupMapRaw.isNotEmpty) {
+        final decoded = jsonDecode(groupMapRaw);
+        if (decoded is Map) {
+          for (final entry in decoded.entries) {
+            final k = entry.key.toString().trim();
+            final v = entry.value.toString().trim();
+            if (k.isNotEmpty && v.isNotEmpty) {
+              parsedGroupMap[k] = v;
+            }
+          }
+        }
+      }
+
       final metaRaw = sp.getString(_kBgMetaMapKey);
       final parsedMeta = <String, Map<String, dynamic>>{};
       if (metaRaw != null && metaRaw.isNotEmpty) {
@@ -816,6 +859,8 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
         clearCustomChatBackground: chatBg == null || chatBg.isEmpty,
         chatBackgroundByCharacter:
             parsedMap.isNotEmpty ? parsedMap : state.chatBackgroundByCharacter,
+        groupBackgroundById:
+            parsedGroupMap.isNotEmpty ? parsedGroupMap : state.groupBackgroundById,
         backgroundMetaByKey:
             parsedMeta.isNotEmpty ? parsedMeta : state.backgroundMetaByKey,
         appIconStyle: savedIcon ?? state.appIconStyle,
@@ -1183,18 +1228,44 @@ class UiPreferencesNotifier extends Notifier<UiPreferences> {
     _persistString(_kChatBgMapKey, next.isEmpty ? null : jsonEncode(next));
   }
 
+  void setGroupChatBackground(
+    String groupId,
+    String? url, {
+    Map<String, dynamic>? meta,
+  }) {
+    final next = Map<String, String>.from(state.groupBackgroundById);
+    final clean = url?.trim() ?? '';
+    if (clean.isEmpty) {
+      next.remove(groupId);
+    } else {
+      next[groupId] = clean;
+    }
+    final nextMeta = _nextMetaMap(
+      'group:$groupId',
+      meta,
+      remove: clean.isEmpty || meta == null,
+    );
+    state = state.copyWith(
+      groupBackgroundById: next,
+      backgroundMetaByKey: nextMeta,
+    );
+    _persistString(_kGroupBgMapKey, next.isEmpty ? null : jsonEncode(next));
+  }
+
   void clearAllCustomBackgrounds() {
     state = state.copyWith(
       clearCustomHomeBackground: true,
       clearCustomDrawerBanner: true,
       clearCustomChatBackground: true,
       chatBackgroundByCharacter: const {},
+      groupBackgroundById: const {},
       backgroundMetaByKey: const {},
     );
     _persistString(_kHomeBgKey, null);
     _persistString(_kDrawerBannerKey, null);
     _persistString(_kChatBgKey, null);
     _persistString(_kChatBgMapKey, null);
+    _persistString(_kGroupBgMapKey, null);
     _persistString(_kBgMetaMapKey, null);
   }
 }
