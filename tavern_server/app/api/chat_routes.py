@@ -29,6 +29,12 @@ from ..engine.model_context import (
     infer_model_context_tokens,
 )
 from ..engine.preset_engine import get_default_preset_dict, normalize_prompts, normalize_sampling
+from ..engine.session_worldbooks import (
+    _build_session_worldbooks_payload,
+    _collect_candidate_lore_entries,
+    _count_entry_zones,
+    _parse_bound_worldbooks,
+)
 from ..engine.prompt_builder import build_tavern_messages
 from ..engine.story_studio import build_group_director_prompt, normalize_group_config, normalize_compiler_config
 from ..models.entities import (
@@ -477,230 +483,6 @@ def _set_message_worldbook_hits(msg: ChatMessageEntity, hits: List[Dict[str, Any
         cur = {}
     cur["worldbookHits"] = hits[:40]
     msg.meta_json = json.dumps(cur, ensure_ascii=False)
-
-
-def _parse_bound_worldbooks(raw_json: str) -> List[Dict[str, Any]]:
-    try:
-        data = json.loads(raw_json or "[]")
-        if not isinstance(data, list):
-            return []
-    except Exception:
-        return []
-    result: List[Dict[str, Any]] = []
-    seen = set()
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        wb_id = str(item.get("worldbookId") or "").strip()
-        if not wb_id or wb_id in seen:
-            continue
-        seen.add(wb_id)
-        mode = str(item.get("loadMode") or "hybrid").strip().lower()
-        if mode not in ("hybrid", "constant", "selective"):
-            mode = "hybrid"
-        result.append(
-            {
-                "worldbookId": wb_id,
-                "enabled": item.get("enabled") is not False,
-                "priority": item.get("priority", 100),
-                "scanDepth": item.get("scanDepth", 8), "tokenBudget": item.get("tokenBudget", 2048), "recursive": item.get("recursive", True),
-                "loadMode": mode,
-            }
-        )
-    return result
-
-
-def _count_entry_zones(entries: List[Any], load_mode: str) -> tuple[int, int]:
-    total_valid = 0
-    const_cnt = 0
-    for e in entries:
-        if not isinstance(e, dict):
-            continue
-        if e.get("enabled") is False or e.get("disable") is True:
-            continue
-        total_valid += 1
-        if load_mode == "constant":
-            const_cnt += 1
-        elif load_mode == "selective":
-            continue
-        else:
-            if e.get("isConstant") or e.get("constant"):
-                const_cnt += 1
-    return const_cnt, total_valid - const_cnt
-
-
-def _build_session_worldbooks_payload(
-    db: Session,
-    session: ChatSession,
-    character: Character,
-    user_id: str,
-) -> Dict[str, Any]:
-    try:
-        disabled_ids = set(json.loads(session.disabled_lorebooks_json or "[]"))
-    except Exception:
-        disabled_ids = set()
-
-    # 1. 角色卡自带内嵌世界书
-    emb_entries: List[Any] = []
-    if character.embedded_lorebook_json:
-        try:
-            parsed_emb = json.loads(character.embedded_lorebook_json)
-            if isinstance(parsed_emb, list):
-                emb_entries = parsed_emb
-        except Exception:
-            emb_entries = []
-    emb_const, emb_sel = _count_entry_zones(emb_entries, "hybrid")
-
-    # 2. 用户个人书架拥有的全部世界书（本地导入 + 书库领取）
-    owned_wbs = db.scalars(
-        select(WorldbookPackage)
-        .join(
-            UserWorldbookDownload,
-            UserWorldbookDownload.worldbook_id == WorldbookPackage.id,
-        )
-        .where(UserWorldbookDownload.user_id == user_id)
-        .order_by(UserWorldbookDownload.downloaded_at.desc())
-    ).all()
-    wb_map = {wb.id: wb for wb in owned_wbs}
-
-    # 3. 当前角色会话已绑定的多本世界书（缓存反序列化结果，避免同一本书重复 json.loads）
-    entries_cache: Dict[str, List[Any]] = {}
-
-    def _get_wb_entries(wb_obj: WorldbookPackage) -> List[Any]:
-        cached = entries_cache.get(wb_obj.id)
-        if cached is not None:
-            return cached
-        try:
-            parsed = json.loads(wb_obj.entries_json)
-            result = parsed if isinstance(parsed, list) else []
-        except Exception:
-            result = []
-        entries_cache[wb_obj.id] = result
-        return result
-
-    raw_bindings = _parse_bound_worldbooks(session.bound_worldbooks_json)
-    bound_list: List[Dict[str, Any]] = []
-    for b in raw_bindings:
-        wb = wb_map.get(b["worldbookId"]) or db.get(WorldbookPackage, b["worldbookId"])
-        if not wb:
-            continue
-        entries = _get_wb_entries(wb)
-        const_cnt, sel_cnt = _count_entry_zones(entries, b["loadMode"])
-        bound_list.append(
-            {
-                "worldbookId": wb.id,
-                "title": wb.title,
-                "author": wb.author_name,
-                "enabled": b["enabled"],
-                "priority": b["priority"],
-                "scanDepth": b["scanDepth"], "tokenBudget": b["tokenBudget"], "recursive": b["recursive"],
-                "loadMode": b["loadMode"],
-                "totalEntries": len(entries),
-                "constantCount": const_cnt,
-                "selectiveCount": sel_cnt,
-                "isPrivate": wb.is_private,
-            }
-        )
-
-    available_list: List[Dict[str, Any]] = []
-    for wb in owned_wbs:
-        entries = _get_wb_entries(wb)
-        const_cnt, sel_cnt = _count_entry_zones(entries, "hybrid")
-        available_list.append(
-            {
-                "id": wb.id,
-                "title": wb.title,
-                "author": wb.author_name,
-                "summary": wb.summary,
-                "totalEntries": len(entries),
-                "constantCount": const_cnt,
-                "selectiveCount": sel_cnt,
-                "isPrivate": wb.is_private,
-            }
-        )
-
-    # 兼容旧版前端 lorebooks 字段
-    legacy_toggles = [
-        {
-            "id": item["worldbookId"],
-            "title": item["title"],
-            "keywords": (
-                "全书常驻(静态区)"
-                if item["loadMode"] == "constant"
-                else "按需触发(动态区)"
-                if item["loadMode"] == "selective"
-                else f"静态 {item['constantCount']} / 动态 {item['selectiveCount']}"
-            ),
-            "enabled": item["enabled"],
-            "loadMode": item["loadMode"],
-            "constantCount": item["constantCount"],
-            "selectiveCount": item["selectiveCount"],
-        }
-        for item in bound_list
-    ]
-
-    return {
-        "embeddedLorebook": {
-            "enabled": "char_embedded" not in disabled_ids,
-            "totalEntries": len(emb_entries),
-            "constantCount": emb_const,
-            "selectiveCount": emb_sel,
-        },
-        "boundWorldbooks": bound_list,
-        "availableWorldbooks": available_list,
-        "lorebooks": legacy_toggles,
-    }
-
-
-def _collect_candidate_lore_entries(
-    db: Session,
-    session: ChatSession,
-    character: Character,
-) -> List[Dict[str, Any]]:
-    entries: List[Dict[str, Any]] = []
-    try:
-        disabled_ids = set(json.loads(session.disabled_lorebooks_json or "[]"))
-    except Exception:
-        disabled_ids = set()
-
-    # 1. 角色卡自带内嵌世界书（默认遵循按词条规则）
-    if "char_embedded" not in disabled_ids and character.embedded_lorebook_json:
-        try:
-            emb = json.loads(character.embedded_lorebook_json)
-            if isinstance(emb, list):
-                for item in emb:
-                    if isinstance(item, dict):
-                        cloned = dict(item)
-                        cloned["bookLoadMode"] = "hybrid"
-                        cloned["bookPriority"] = 50
-                        cloned["bookTitle"] = f"{character.name} 内嵌设定"
-                        entries.append(cloned)
-        except Exception:
-            pass
-
-    # 2. 当前角色会话绑定的多本世界书（严格按各自 loadMode 分配至静态区或动态按需触发区）
-    bindings = _parse_bound_worldbooks(session.bound_worldbooks_json)
-    for b in bindings:
-        if not b["enabled"]:
-            continue
-        wb = db.get(WorldbookPackage, b["worldbookId"])
-        if not wb:
-            continue
-        try:
-            wb_entries = json.loads(wb.entries_json)
-            if isinstance(wb_entries, list):
-                for item in wb_entries:
-                    if isinstance(item, dict):
-                        cloned = dict(item)
-                        cloned["bookLoadMode"] = b["loadMode"]
-                        cloned.update(bookId=wb.id, scanDepth=b["scanDepth"], tokenBudget=b["tokenBudget"], recursive=b["recursive"])
-                        cloned["bookPriority"] = b["priority"]
-                        cloned["bookTitle"] = wb.title
-                        entries.append(cloned)
-        except Exception:
-            continue
-
-    return entries
 
 
 def _latest_affinity(messages: List[ChatMessageEntity], default_val: int) -> int:
@@ -1308,6 +1090,23 @@ async def send_chat_message(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    response, gen_kwargs, summary_args = await asyncio.to_thread(
+        _send_chat_message_sync, chat_id, req, request_key, current_user, db
+    )
+    if gen_kwargs is not None:
+        generation_hub.start_generation(**gen_kwargs)
+    if summary_args is not None:
+        _schedule_summary(*summary_args)
+    return response
+
+
+def _send_chat_message_sync(
+    chat_id: str,
+    req: SendMessageRequest,
+    request_key: Optional[str],
+    current_user: User,
+    db: Session,
+):
     session = db.get(ChatSession, chat_id)
     if not session or session.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="会话不存在")
@@ -1323,7 +1122,7 @@ async def send_chat_message(
     fingerprint = _request_fingerprint("send", [clean_content, req.voiceDurationSec])
     replay = _replay_request(db, chat_id, request_key, fingerprint)
     if replay is not None:
-        return replay
+        return replay, None, None
 
     budget = _resolve_context_budget(db, current_user, session)
     official_model = budget["officialModel"]
@@ -1341,7 +1140,7 @@ async def send_chat_message(
 
     receipt, replay = _claim_request(db, chat_id, request_key, fingerprint)
     if replay is not None:
-        return replay
+        return replay, None, None
 
     max_seq = (
         db.scalar(
@@ -1398,7 +1197,7 @@ async def send_chat_message(
     if receipt is not None:
         receipt.response_json = json.dumps(response, ensure_ascii=False)
     db.commit()
-    generation_hub.start_generation(
+    gen_kwargs = dict(
         task_id=task_id, chat_id=chat_id,
         message_id=ai_msg.id,
         branch_index=0,
@@ -1414,10 +1213,8 @@ async def send_chat_message(
         extra_regex_scripts=extract_card_regex_scripts(character.raw_card_json),
         user_name=turn.player_name,
     )
-
-    if turn.needs_summary:
-        _schedule_summary(chat_id, current_user.id)
-    return response
+    summary_args = (chat_id, current_user.id) if turn.needs_summary else None
+    return response, gen_kwargs, summary_args
 
 
 @router.post("/chats/{chat_id}/regenerate")
@@ -1426,6 +1223,20 @@ async def regenerate_last_reply(
     request_key: Optional[str] = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+):
+    response, gen_kwargs = await asyncio.to_thread(
+        _regenerate_last_reply_sync, chat_id, request_key, current_user, db
+    )
+    if gen_kwargs is not None:
+        generation_hub.start_generation(**gen_kwargs)
+    return response
+
+
+def _regenerate_last_reply_sync(
+    chat_id: str,
+    request_key: Optional[str],
+    current_user: User,
+    db: Session,
 ):
     session = db.get(ChatSession, chat_id)
     if not session or session.user_id != current_user.id:
@@ -1438,7 +1249,7 @@ async def regenerate_last_reply(
     fingerprint = _request_fingerprint("regenerate", {})
     replay = _replay_request(db, chat_id, request_key, fingerprint)
     if replay is not None:
-        return replay
+        return replay, None
 
     all_msgs = db.scalars(
         select(ChatMessageEntity)
@@ -1472,7 +1283,7 @@ async def regenerate_last_reply(
 
     receipt, replay = _claim_request(db, chat_id, request_key, fingerprint)
     if replay is not None:
-        return replay
+        return replay, None
     target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
     target_msg.active_branch_index = new_branch_idx
     target_msg.status = "generating"
@@ -1487,7 +1298,7 @@ async def regenerate_last_reply(
     if receipt is not None:
         receipt.response_json = json.dumps(response, ensure_ascii=False)
     db.commit()
-    generation_hub.start_generation(
+    gen_kwargs = dict(
         task_id=task_id, chat_id=chat_id,
         message_id=target_msg.id,
         branch_index=new_branch_idx,
@@ -1503,8 +1314,7 @@ async def regenerate_last_reply(
         extra_regex_scripts=extract_card_regex_scripts(character.raw_card_json),
         user_name=turn.player_name,
     )
-
-    return response
+    return response, gen_kwargs
 
 
 def _resolve_local_subscription_budget(
@@ -1563,6 +1373,18 @@ async def prepare_local_chat_message(
     req: PrepareLocalMessageRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+):
+    bind = db.get_bind()
+    if bind.dialect.name == "sqlite" and (not bind.url.database or bind.url.database == ":memory:"):
+        return _prepare_local_chat_message_sync(chat_id, req, current_user, db)
+    return await asyncio.to_thread(_prepare_local_chat_message_sync, chat_id, req, current_user, db)
+
+
+def _prepare_local_chat_message_sync(
+    chat_id: str,
+    req: PrepareLocalMessageRequest,
+    current_user: User,
+    db: Session,
 ):
     """混合本机订阅模式第 1 步：在云端会话落库用户消息与占位回复，并按完整角色卡/世界书/预设组装 promptMessages（不扣钱包）。"""
     session = db.get(ChatSession, chat_id)
@@ -1646,6 +1468,18 @@ async def prepare_local_regenerate(
     req: PrepareLocalRegenerateRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+):
+    bind = db.get_bind()
+    if bind.dialect.name == "sqlite" and (not bind.url.database or bind.url.database == ":memory:"):
+        return _prepare_local_regenerate_sync(chat_id, req, current_user, db)
+    return await asyncio.to_thread(_prepare_local_regenerate_sync, chat_id, req, current_user, db)
+
+
+def _prepare_local_regenerate_sync(
+    chat_id: str,
+    req: PrepareLocalRegenerateRequest,
+    current_user: User,
+    db: Session,
 ):
     """混合本机订阅模式重生成第 1 步：追加新分支并返回完整组装好的 promptMessages（不扣钱包）。"""
     session = db.get(ChatSession, chat_id)

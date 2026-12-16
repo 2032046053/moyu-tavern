@@ -1002,6 +1002,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                             style.previewAsset,
                             width: 44,
                             height: 44,
+                            cacheWidth: (44 * MediaQuery.devicePixelRatioOf(context)).round(),
                             fit: BoxFit.cover,
                           ),
                         ),

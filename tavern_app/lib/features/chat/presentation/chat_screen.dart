@@ -170,7 +170,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final currentUser = ref.watch(authControllerProvider).user;
     final session = ref.watch(chatSessionProvider(characterId));
     final controller = ref.read(chatSessionProvider(characterId).notifier);
-    final voiceState = ref.watch(characterVoiceProvider);
     final voiceCtrl = ref.read(characterVoiceProvider.notifier);
 
     // 监听新剧情回复完成：若玩家开启「自动朗读」，自动提取台词与情绪深情念出；
@@ -833,7 +832,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         animate: prefs.cinematicRevealGeneration &&
                             msg.id == _justRevealedMessageId &&
                             !msg.isStreaming,
-                        child: ChatMessageItem(
+                        child: Consumer(
+                          builder: (context, voiceRef, _) {
+                            final voiceState = voiceRef.watch(characterVoiceProvider);
+                            return ChatMessageItem(
                         key: ValueKey(msg.id),
                         message: msg,
                       isGenerating: session.isGenerating,
@@ -886,6 +888,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       isSearchHighlighted: _searchMatchIds.isNotEmpty &&
                           _activeSearchOrder < _searchMatchIds.length &&
                           _searchMatchIds[_activeSearchOrder] == msg.id,
+                            );
+                          },
                         ),
                       ),
                     );

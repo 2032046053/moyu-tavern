@@ -362,6 +362,7 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                             child: Image.asset(
                               prefs.appIconStyle.previewAsset,
                               fit: BoxFit.cover,
+                              cacheWidth: (24 * MediaQuery.devicePixelRatioOf(context)).round(),
                               filterQuality: FilterQuality.medium,
                               errorBuilder: (_, __, ___) => Icon(
                                 Icons.auto_awesome_rounded,

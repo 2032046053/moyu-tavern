@@ -132,22 +132,24 @@ class _CharacterVoicePlayPillState extends State<CharacterVoicePlayPill>
                     ),
                   )
                 else if (widget.isPlaying)
-                  AnimatedBuilder(
-                    animation: _waveCtrl,
-                    builder: (_, __) {
-                      final t = _waveCtrl.value;
-                      return Row(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          _waveBar(4 + 7 * t, widget.accentColor),
-                          const SizedBox(width: 1.8),
-                          _waveBar(11 - 6 * t, widget.accentColor),
-                          const SizedBox(width: 1.8),
-                          _waveBar(5 + 6 * (1 - t), widget.accentColor),
-                        ],
-                      );
-                    },
+                  RepaintBoundary(
+                    child: AnimatedBuilder(
+                      animation: _waveCtrl,
+                      builder: (_, __) {
+                        final t = _waveCtrl.value;
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            _waveBar(4 + 7 * t, widget.accentColor),
+                            const SizedBox(width: 1.8),
+                            _waveBar(11 - 6 * t, widget.accentColor),
+                            const SizedBox(width: 1.8),
+                            _waveBar(5 + 6 * (1 - t), widget.accentColor),
+                          ],
+                        );
+                      },
+                    ),
                   )
                 else
                   Icon(

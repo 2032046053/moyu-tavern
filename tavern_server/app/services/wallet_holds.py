@@ -60,13 +60,21 @@ def reserve(db, user_id, request_id, model, messages, max_output):
     if amount <= 0:
         return False
     recover_expired(db, user_id)
-    user = db.get(User, user_id)
-    if user is None:
-        raise ValueError("用户已不存在")
-    check_user_daily_spend_limit(db, user)
     if not apply_wallet_delta(db, user_id, -amount):
         db.rollback()
+        user = db.get(User, user_id)
+        if user is None:
+            raise ValueError("用户已不存在")
         raise ValueError("余额不足以预留本次请求，请减少最大回复长度或充值")
+    user = db.get(User, user_id)
+    if user is None:
+        db.rollback()
+        raise ValueError("用户已不存在")
+    try:
+        check_user_daily_spend_limit(db, user)
+    except Exception:
+        db.rollback()
+        raise
     db.add(WalletHold(request_id=request_id, user_id=user_id, amount=amount,
                       expires_at=datetime.now(timezone.utc) + timedelta(minutes=10)))
     try:

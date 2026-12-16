@@ -996,13 +996,26 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
       (c) => c.id == widget.characterId,
       orElse: () => allChars.first,
     );
-    final chatState = ref.watch(companionChatProvider(widget.characterId));
-    final voiceState = ref.watch(characterVoiceProvider);
+    final isSending = ref.watch(
+      companionChatProvider(widget.characterId).select((s) => s.isSending),
+    );
+    final chatError = ref.watch(
+      companionChatProvider(widget.characterId).select((s) => s.error),
+    );
+    final headerMeta = ref.watch(
+      companionChatProvider(widget.characterId).select(
+        (s) => (
+          displayName: s.companion?.displayName,
+          moodEmoji: s.companion?.moodEmoji,
+          hasTavernMemory: s.sharedMemory.hasAnyTavernMemory,
+        ),
+      ),
+    );
     final voiceCtrl = ref.read(characterVoiceProvider.notifier);
     final isWide = isDesktopTavernLayout(context);
 
     final hideForPortrait = prefs.cinematicRevealGeneration &&
-        chatState.isSending &&
+        isSending &&
         !_peekDuringGeneration;
 
     final portraitSource = activeChar.verticalPortraitSource ??
@@ -1113,7 +1126,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                               const SizedBox(width: 8),
                               Flexible(
                                 child: Text(
-                                  chatState.companion?.displayName ??
+                                  headerMeta.displayName ??
                                       activeChar.name,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -1126,7 +1139,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                               ),
                               const SizedBox(width: 6),
                               Text(
-                                chatState.companion?.moodEmoji ?? '🌸',
+                                headerMeta.moodEmoji ?? '🌸',
                                 style: const TextStyle(fontSize: 15),
                               ),
                             ],
@@ -1240,11 +1253,13 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                       _TopGlassPill(
                         key: const Key('companion_memory_pill'),
                         emoji: '🏺',
-                        label: chatState.sharedMemory.hasAnyTavernMemory
+                        label: headerMeta.hasTavernMemory
                             ? '记忆 · 已同步剧情'
                             : '记忆',
-                        onTap: () =>
-                            _openSharedMemorySheet(activeChar, chatState),
+                        onTap: () => _openSharedMemorySheet(
+                          activeChar,
+                          ref.read(companionChatProvider(widget.characterId)),
+                        ),
                       ),
                       const SizedBox(width: 8),
                       _TopGlassPill(
@@ -1275,47 +1290,60 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                 setState(() => _showPlusTray = false);
                               }
                             },
-                            child: chatState.isLoading &&
-                                    chatState.messages.isEmpty
-                                ? const Center(
+                            child: Consumer(
+                              builder: (context, listRef, _) {
+                                final msgSlice = listRef.watch(
+                                  companionChatProvider(widget.characterId).select(
+                                    (s) => (
+                                      isLoading: s.isLoading,
+                                      messages: s.messages,
+                                      newlyRevealedIds: s.newlyRevealedIds,
+                                    ),
+                                  ),
+                                );
+                                final voiceState =
+                                    listRef.watch(characterVoiceProvider);
+                                if (msgSlice.isLoading &&
+                                    msgSlice.messages.isEmpty) {
+                                  return const Center(
                                     child: CircularProgressIndicator(
                                       color: Colors.white,
                                     ),
-                                  )
-                                : ListView.builder(
-                                    controller: _scrollCtrl,
-                                    reverse: true,
-                                    physics: const BouncingScrollPhysics(),
-                                    padding: const EdgeInsets.fromLTRB(
-                                      14,
-                                      8,
-                                      14,
-                                      14,
-                                    ),
-                                    itemCount: chatState.messages.length,
-                                    itemBuilder: (context, reversedIdx) {
-                                      final idx = chatState.messages.length -
-                                          1 -
-                                          reversedIdx;
-                                      final msg = chatState.messages[idx];
-                                      final revealOrder = chatState
-                                          .newlyRevealedIds
-                                          .indexOf(msg.id);
-                                      final shouldAnimate =
-                                          prefs.cinematicRevealGeneration &&
-                                              revealOrder >= 0;
-                                      return CinematicMessageReveal(
-                                        key: ValueKey(
-                                          'cmp_msg_${msg.id}_${shouldAnimate ? chatState.revealBatchNonce : 0}',
-                                        ),
-                                        animate: shouldAnimate,
-                                        delay: shouldAnimate
-                                            ? Duration(
-                                                milliseconds:
-                                                    revealOrder * 140,
-                                              )
-                                            : Duration.zero,
-                                        slideOffsetY: 14,
+                                  );
+                                }
+                                return ListView.builder(
+                                  controller: _scrollCtrl,
+                                  reverse: true,
+                                  physics: const BouncingScrollPhysics(),
+                                  padding: const EdgeInsets.fromLTRB(
+                                    14,
+                                    8,
+                                    14,
+                                    14,
+                                  ),
+                                  itemCount: msgSlice.messages.length,
+                                  itemBuilder: (context, reversedIdx) {
+                                    final idx = msgSlice.messages.length -
+                                        1 -
+                                        reversedIdx;
+                                    final msg = msgSlice.messages[idx];
+                                    final revealOrder = msgSlice
+                                        .newlyRevealedIds
+                                        .indexOf(msg.id);
+                                    final shouldAnimate =
+                                        prefs.cinematicRevealGeneration &&
+                                            revealOrder >= 0;
+                                    return CinematicMessageReveal(
+                                      key: ValueKey('cmp_msg_${msg.id}'),
+                                      animate: shouldAnimate,
+                                      delay: shouldAnimate
+                                          ? Duration(
+                                              milliseconds:
+                                                  revealOrder * 140,
+                                            )
+                                          : Duration.zero,
+                                      slideOffsetY: 14,
+                                      child: RepaintBoundary(
                                         child: _CompanionMessageBubble(
                                           message: msg,
                                           accentColor: activeChar.accentColor,
@@ -1332,9 +1360,12 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                                   )
                                               : null,
                                         ),
-                                      );
-                                    },
-                                  ),
+                                      ),
+                                    );
+                                  },
+                                );
+                              },
+                            ),
                           ),
                         ),
                       ),
@@ -1352,7 +1383,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                   ),
                 ),
 
-                if (chatState.error != null && chatState.error!.isNotEmpty)
+                if (chatError != null && chatError.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
                     child: Container(
@@ -1365,7 +1396,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
-                        chatState.error!,
+                        chatError,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -1395,7 +1426,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                       children: [
                         IconButton(
                           tooltip: '查岗 · 问 TA 现在在干嘛',
-                          onPressed: chatState.isSending
+                          onPressed: isSending
                               ? null
                               : () async {
                                   setState(() => _peekDuringGeneration = false);
@@ -1448,10 +1479,10 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                         IconButton(
                           key: const Key('companion_send_btn'),
                           tooltip: '发送消息',
-                          onPressed: chatState.isSending ? null : _submitText,
+                          onPressed: isSending ? null : _submitText,
                           icon: Icon(
                             Icons.send_rounded,
-                            color: chatState.isSending
+                            color: isSending
                                 ? Colors.white38
                                 : Colors.white,
                             size: 20,
