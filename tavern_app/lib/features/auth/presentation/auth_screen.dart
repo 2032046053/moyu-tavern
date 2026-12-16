@@ -1933,6 +1933,7 @@ class _BrandEmblem extends StatelessWidget {
       child: Image.asset(
         imageAsset,
         fit: BoxFit.cover,
+        cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round(),
         filterQuality: FilterQuality.high,
       ),
     );
@@ -2273,26 +2274,28 @@ class _ShimmerActionButton extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               // 柔和斜向流光扫掠层
-              AnimatedBuilder(
-                animation: controller,
-                builder: (context, _) {
-                  final x = -1.4 + controller.value * 2.8;
-                  return IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment(x - 0.35, -1),
-                          end: Alignment(x + 0.35, 1),
-                          colors: [
-                            Colors.transparent,
-                            Colors.white.withOpacityCompat(0.24),
-                            Colors.transparent,
-                          ],
+              RepaintBoundary(
+                child: AnimatedBuilder(
+                  animation: controller,
+                  builder: (context, _) {
+                    final x = -1.4 + controller.value * 2.8;
+                    return IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment(x - 0.35, -1),
+                            end: Alignment(x + 0.35, 1),
+                            colors: [
+                              Colors.transparent,
+                              Colors.white.withOpacityCompat(0.24),
+                              Colors.transparent,
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
               Center(
                 child: loading

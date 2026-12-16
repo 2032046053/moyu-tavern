@@ -367,7 +367,6 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     final allCharacters = ref.watch(characterListProvider);
     final session = ref.watch(chatSessionProvider(activeChar.id));
     final controller = ref.read(chatSessionProvider(activeChar.id).notifier);
-    final voiceState = ref.watch(characterVoiceProvider);
     final voiceCtrl = ref.read(characterVoiceProvider.notifier);
 
     // 监听新剧情回复完成：若玩家开启「自动朗读」，自动提取台词与情绪深情念出；
@@ -791,7 +790,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                       : Duration.zero,
                                   curve: Curves.easeOutCubic,
                                   width: portraitWingWidth,
-                                  child: _DesktopPortraitTheaterWing(
+                                  child: Consumer(
+                                    builder: (context, voiceRef, _) {
+                                      final voiceState = voiceRef.watch(
+                                        characterVoiceProvider,
+                                      );
+                                      return _DesktopPortraitTheaterWing(
                                     character: stagePortraitChar,
                                     allCharacters: allCharacters,
                                     latestStatus: latestStatus,
@@ -852,6 +856,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         _cinemaFocusMode = false;
                                         _showPortraitWing = false;
                                       });
+                                    },
+                                  ),
                                     },
                                   ),
                                 ),
@@ -1364,7 +1370,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                   msg.id ==
                                                       _justRevealedMessageId &&
                                                   !msg.isStreaming,
-                                          child: ChatMessageItem(
+                                          child: Consumer(
+                                            builder: (context, voiceRef, _) {
+                                              final voiceState = voiceRef.watch(
+                                                characterVoiceProvider,
+                                              );
+                                              return ChatMessageItem(
                                             key: ValueKey(msg.id),
                                             message: msg,
                                         isGenerating: session.isGenerating,
@@ -1447,6 +1458,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 _searchMatchIds[
                                                         _activeSearchOrder] ==
                                                     msg.id,
+                                          ),
+                                            },
                                           ),
                                         ),
                                       );

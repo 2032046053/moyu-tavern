@@ -273,6 +273,7 @@ class _DesktopNavRail extends StatelessWidget {
                         child: Image.asset(
                           prefs.appIconStyle.previewAsset,
                           fit: BoxFit.cover,
+                          cacheWidth: (44 * MediaQuery.devicePixelRatioOf(context)).round(),
                           filterQuality: FilterQuality.medium,
                         ),
                       ),

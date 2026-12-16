@@ -937,14 +937,16 @@ class _DesktopPrismaticRimState extends State<DesktopPrismaticRim>
         if (widget.activeGlow)
           Positioned.fill(
             child: IgnorePointer(
-              child: AnimatedBuilder(
-                animation: _controller,
-                builder: (context, _) => CustomPaint(
-                  painter: _PrismaticBorderPainter(
-                    phase: _controller.value * math.pi * 2.0,
-                    radius: widget.borderRadius.topLeft.x,
-                    primary: widget.primaryColor,
-                    secondary: widget.secondaryColor,
+              child: RepaintBoundary(
+                child: AnimatedBuilder(
+                  animation: _controller,
+                  builder: (context, _) => CustomPaint(
+                    painter: _PrismaticBorderPainter(
+                      phase: _controller.value * math.pi * 2.0,
+                      radius: widget.borderRadius.topLeft.x,
+                      primary: widget.primaryColor,
+                      secondary: widget.secondaryColor,
+                    ),
                   ),
                 ),
               ),

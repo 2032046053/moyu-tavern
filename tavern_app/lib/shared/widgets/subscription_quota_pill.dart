@@ -452,21 +452,21 @@ class SubscriptionQuotaPill extends StatelessWidget {
 
             final canDrag = prefs.moveMode != QuotaPillMoveMode.dockPreset;
 
-            Widget pillBody = ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                child: AnimatedContainer(
-                  key: const Key('subscription_quota_pill'),
-                  duration: const Duration(milliseconds: 160),
-                  padding: prefs.collapsed
-                      ? const EdgeInsets.all(7)
-                      : EdgeInsets.symmetric(
-                          horizontal: prefs.compact ? 10 : 12,
-                          vertical: prefs.compact ? 5.5 : 6.5,
-                        ),
-                  decoration: BoxDecoration(
-                    color: baseBg.withValues(alpha: prefs.opacity),
+            final pillContainer = AnimatedContainer(
+              key: const Key('subscription_quota_pill'),
+              duration: const Duration(milliseconds: 160),
+              padding: prefs.collapsed
+                  ? const EdgeInsets.all(7)
+                  : EdgeInsets.symmetric(
+                      horizontal: prefs.compact ? 10 : 12,
+                      vertical: prefs.compact ? 5.5 : 6.5,
+                    ),
+              decoration: BoxDecoration(
+                color: baseBg.withValues(
+                  alpha: dragging
+                      ? (prefs.opacity + 0.14).clamp(0.0, 0.96)
+                      : prefs.opacity,
+                ),
                     borderRadius: BorderRadius.circular(999),
                     border: Border.all(
                       color: borderColor,
@@ -597,8 +597,16 @@ class SubscriptionQuotaPill extends StatelessWidget {
                       ],
                     ],
                   ),
-                ),
-              ),
+            );
+
+            Widget pillBody = ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: dragging
+                  ? pillContainer
+                  : BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                      child: pillContainer,
+                    ),
             );
 
             if (onTap != null || onSecondaryTap != null) {
