@@ -22,6 +22,10 @@ class CompanionFriendModel {
     this.lastMessageAt,
     this.addedAt,
     this.hasTavernMemory = false,
+    this.presetId = '',
+    this.llmConfig = const <String, dynamic>{},
+    this.voiceId = '',
+    this.voiceReplyMode = 'occasional',
   });
 
   final String id;
@@ -41,6 +45,10 @@ class CompanionFriendModel {
   final DateTime? lastMessageAt;
   final DateTime? addedAt;
   final bool hasTavernMemory;
+  final String presetId;
+  final Map<String, dynamic> llmConfig;
+  final String voiceId;
+  final String voiceReplyMode;
 
   String get displayName =>
       nicknameAlias.trim().isNotEmpty ? nicknameAlias.trim() : characterName;
@@ -123,6 +131,12 @@ class CompanionFriendModel {
       lastMessageAt: parseDt(json['lastMessageAt']),
       addedAt: parseDt(json['addedAt']),
       hasTavernMemory: json['hasTavernMemory'] == true,
+      presetId: (json['presetId'] ?? '').toString(),
+      llmConfig: json['llmConfig'] is Map
+          ? Map<String, dynamic>.from(json['llmConfig'] as Map)
+          : const <String, dynamic>{},
+      voiceId: (json['voiceId'] ?? '').toString(),
+      voiceReplyMode: (json['voiceReplyMode'] ?? 'occasional').toString(),
     );
   }
 
@@ -174,6 +188,10 @@ class CompanionFriendModel {
         'lastMessageAt': lastMessageAt?.toIso8601String(),
         'addedAt': addedAt?.toIso8601String(),
         'hasTavernMemory': hasTavernMemory,
+        'presetId': presetId,
+        'llmConfig': llmConfig,
+        'voiceId': voiceId,
+        'voiceReplyMode': voiceReplyMode,
       };
 }
 
@@ -202,6 +220,16 @@ class CompanionMessageModel {
   bool get isUser => role == 'user';
 
   int get voiceSec => (payload['voiceSec'] as num?)?.round() ?? 0;
+
+  bool get isVoice => msgType == 'voice';
+
+  String get audioUrl => (payload['audioUrl'] ?? '').toString();
+
+  int get durationSec =>
+      (payload['durationSec'] as num?)?.round() ??
+      (voiceSec > 0 ? voiceSec : 4);
+
+  String get transcript => (payload['transcript'] ?? content).toString();
 
   Map<String, dynamic>? get replyTo => payload['replyTo'] is Map
       ? Map<String, dynamic>.from(payload['replyTo'] as Map)
@@ -709,6 +737,10 @@ class CompanionGroupMemberModel {
     this.accentColor = const Color(0xFFFB7299),
     this.portraitUrl = '',
     this.portraitType = 'image',
+    this.presetId = '',
+    this.llmConfig = const <String, dynamic>{},
+    this.voiceId = '',
+    this.voiceReplyMode = 'occasional',
   });
 
   final String characterId;
@@ -717,6 +749,10 @@ class CompanionGroupMemberModel {
   final Color accentColor;
   final String portraitUrl;
   final String portraitType;
+  final String presetId;
+  final Map<String, dynamic> llmConfig;
+  final String voiceId;
+  final String voiceReplyMode;
 
   factory CompanionGroupMemberModel.fromJson(
     Map<String, dynamic> json, {
@@ -735,6 +771,12 @@ class CompanionGroupMemberModel {
               '')
           .toString(),
       portraitType: (json['portraitType'] ?? 'image').toString(),
+      presetId: (json['presetId'] ?? '').toString(),
+      llmConfig: json['llmConfig'] is Map
+          ? Map<String, dynamic>.from(json['llmConfig'] as Map)
+          : const <String, dynamic>{},
+      voiceId: (json['voiceId'] ?? '').toString(),
+      voiceReplyMode: (json['voiceReplyMode'] ?? 'occasional').toString(),
     );
   }
 
@@ -746,6 +788,10 @@ class CompanionGroupMemberModel {
             '#${accentColor.toARGB32().toRadixString(16).padLeft(8, '0').substring(2)}',
         'portraitUrl': portraitUrl,
         'portraitType': portraitType,
+        'presetId': presetId,
+        'llmConfig': llmConfig,
+        'voiceId': voiceId,
+        'voiceReplyMode': voiceReplyMode,
       };
 }
 
@@ -837,6 +883,16 @@ class CompanionGroupMessageModel {
   final DateTime? createdAt;
 
   bool get isUser => role == 'user';
+
+  bool get isVoice => msgType == 'voice';
+
+  String get audioUrl => (payload['audioUrl'] ?? '').toString();
+
+  int get durationSec =>
+      (payload['durationSec'] as num?)?.round() ??
+      ((payload['voiceSec'] as num?)?.round() ?? 4);
+
+  String get transcript => (payload['transcript'] ?? content).toString();
 
   Map<String, dynamic>? get replyTo => payload['replyTo'] is Map
       ? Map<String, dynamic>.from(payload['replyTo'] as Map)

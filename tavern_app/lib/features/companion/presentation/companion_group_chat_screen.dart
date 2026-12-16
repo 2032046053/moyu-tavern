@@ -12,7 +12,9 @@ import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/widgets/bubble_style_studio_sheet.dart';
 import '../domain/companion_models.dart';
 import 'companion_group_controller.dart';
+import 'companion_model_tile.dart';
 import 'companion_preferences.dart';
+import 'widgets/companion_voice_bubble.dart';
 
 /// 角色手机群聊界面（支持 2-5 名角色同屏互动、@点名、回复模式切换、续聊、群聊壁纸与跨端自适应布局）
 class CompanionGroupChatScreen extends ConsumerStatefulWidget {
@@ -187,6 +189,174 @@ class _CompanionGroupChatScreenState
         previewPortraitSource: bgSource,
       );
     }
+  }
+
+  Future<void> _openMemberModelPicker(
+    List<CompanionGroupMemberModel> members,
+  ) async {
+    if (members.isEmpty) return;
+    final tokens = context.tavernTokens;
+    final picked = await showTavernAdaptiveModal<CompanionGroupMemberModel>(
+      context: context,
+      desktopMaxWidth: 440,
+      builder: (ctx) => Container(
+        decoration: BoxDecoration(
+          color: tokens.surfaceElevated,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: tokens.glassBorder),
+        ),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.tune_rounded, color: tokens.accent, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '群成员专属模型与文风预设',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  icon: Icon(Icons.close_rounded, color: tokens.secondaryText),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            for (final m in members)
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                leading: TavernUserAvatar(
+                  source: m.portraitUrl,
+                  fallbackText: m.name,
+                  accentColor: m.accentColor,
+                  radius: 19,
+                  enableDynamicMedia: false,
+                  useDefaultUserAvatarFallback: false,
+                ),
+                title: Text(
+                  m.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                subtitle: Text(
+                  [
+                    if (m.llmConfig['isCustomOverride'] == true)
+                      '独立模型: ${m.llmConfig['modelId'] ?? m.llmConfig['channel'] ?? '已配置'}'
+                    else
+                      '模型: 跟随伴侣全局',
+                    if (m.presetId.isNotEmpty) '已绑定预设' else '预设: 默认',
+                    if (m.voiceReplyMode == 'always')
+                      '优先语音'
+                    else if (m.voiceReplyMode == 'off')
+                      '仅文字'
+                    else
+                      '偶尔语音',
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                ),
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  color: tokens.secondaryText,
+                ),
+                onTap: () => Navigator.pop(ctx, m),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final saved = await showCharacterModelPresetSheet(
+      context,
+      characterId: picked.characterId,
+      characterName: picked.name,
+      initialPresetId: picked.presetId,
+      initialLlmConfig: picked.llmConfig,
+      initialVoiceId: picked.voiceId,
+      initialVoiceReplyMode: picked.voiceReplyMode,
+    );
+    if (saved && mounted) {
+      await ref.read(companionGroupChatProvider(widget.groupId).notifier).load();
+    }
+  }
+
+  Future<void> _openGroupMessageActions(
+    CompanionGroupMessageModel msg,
+    CompanionGroupMemberModel? member,
+  ) async {
+    final tokens = context.tavernTokens;
+    await showTavernAdaptiveModal<void>(
+      context: context,
+      desktopMaxWidth: 360,
+      builder: (ctx) => Container(
+        decoration: BoxDecoration(
+          color: tokens.surfaceElevated,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: tokens.glassBorder),
+        ),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(Icons.reply_rounded, color: tokens.primaryText),
+              title: Text('引用回复', style: TextStyle(color: tokens.primaryText)),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() => _replyingTo = msg);
+                _inputFocus.requestFocus();
+              },
+            ),
+            if (!msg.isUser &&
+                msg.msgType == 'text' &&
+                msg.content.trim().isNotEmpty &&
+                msg.speakerCharacterId.isNotEmpty)
+              ListTile(
+                leading: Icon(Icons.volume_up_rounded, color: tokens.accent),
+                title: Text('🔊 转语音朗读', style: TextStyle(color: tokens.primaryText)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  playCompanionTextAsVoice(
+                    context,
+                    characterId: msg.speakerCharacterId,
+                    text: msg.content,
+                    voiceId: member?.voiceId ?? '',
+                  );
+                },
+              ),
+            if (msg.content.trim().isNotEmpty)
+              ListTile(
+                leading: Icon(Icons.copy_rounded, color: tokens.primaryText),
+                title: Text('复制消息', style: TextStyle(color: tokens.primaryText)),
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: msg.content));
+                  Navigator.pop(ctx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('已复制到剪贴板'),
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _openStickerSheet() async {
@@ -394,8 +564,9 @@ class _CompanionGroupChatScreenState
                         color: tokens.primaryText,
                       ),
                       if (members.isNotEmpty) ...[
+                        const SizedBox(width: 2),
                         _GroupAvatarStack(members: members),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 10),
                       ],
                       Expanded(
                         child: Column(
@@ -468,7 +639,9 @@ class _CompanionGroupChatScreenState
                           color: tokens.primaryText,
                         ),
                         onSelected: (v) async {
-                          if (v == 'style') {
+                          if (v == 'member_models') {
+                            await _openMemberModelPicker(members);
+                          } else if (v == 'style') {
                             await _openBackgroundAndBubbleMenu(
                               group?.name,
                               stageBgUrl,
@@ -495,6 +668,10 @@ class _CompanionGroupChatScreenState
                           }
                         },
                         itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'member_models',
+                            child: Text('🎛️ 成员模型与预设'),
+                          ),
                           PopupMenuItem(
                             value: 'style',
                             child: Text('🎨 群聊背景与气泡'),
@@ -531,10 +708,7 @@ class _CompanionGroupChatScreenState
                             message: msg,
                             member: member,
                             bubbleStyle: prefs.bubbleStyle,
-                            onLongPress: () {
-                              setState(() => _replyingTo = msg);
-                              _inputFocus.requestFocus();
-                            },
+                            onLongPress: () => _openGroupMessageActions(msg, member),
                           );
                         },
                       ),
@@ -758,24 +932,43 @@ class _GroupAvatarStack extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final visible = members.take(4).toList();
-    const double radius = 13;
-    const double step = 16;
-    final double width = radius * 2 + (visible.length - 1) * step;
+    final compact = MediaQuery.sizeOf(context).width < 420;
+    final maxVisible = compact ? 3 : 4;
+    final visible = members.take(maxVisible).toList();
+    final extraCount = members.length - visible.length;
+    final double radius = compact ? 12.0 : 13.5;
+    final double borderW = 1.6;
+    final double itemSize = radius * 2 + borderW * 2;
+    final double step = compact ? 15.5 : 18.5;
+    final int slotCount = visible.length + (extraCount > 0 ? 1 : 0);
+    final double width = itemSize + (slotCount - 1) * step;
 
     return SizedBox(
       width: width,
-      height: radius * 2 + 2,
+      height: itemSize + 2,
       child: Stack(
+        clipBehavior: Clip.none,
         children: [
           for (var i = 0; i < visible.length; i++)
             Positioned(
               left: i * step,
               top: 1,
               child: Container(
+                width: itemSize,
+                height: itemSize,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 1.5),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.92),
+                    width: borderW,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.22),
+                      blurRadius: 4,
+                      offset: const Offset(0, 1),
+                    ),
+                  ],
                 ),
                 child: TavernUserAvatar(
                   source: visible[i].portraitUrl,
@@ -784,6 +977,32 @@ class _GroupAvatarStack extends StatelessWidget {
                   radius: radius,
                   enableDynamicMedia: false,
                   useDefaultUserAvatarFallback: false,
+                ),
+              ),
+            ),
+          if (extraCount > 0)
+            Positioned(
+              left: visible.length * step,
+              top: 1,
+              child: Container(
+                width: itemSize,
+                height: itemSize,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.black.withValues(alpha: 0.62),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.92),
+                    width: borderW,
+                  ),
+                ),
+                child: Text(
+                  '+$extraCount',
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
                 ),
               ),
             ),
@@ -984,6 +1203,41 @@ class _GroupMessageBubble extends StatelessWidget {
           final stickerId =
               (message.payload['stickerId'] ?? 'shocked_fox').toString();
           content = CompanionStickerArt(stickerId: stickerId, size: 116);
+        } else if (message.msgType == 'voice') {
+          final effectiveStyle =
+              isUser ? bubbleStyle.userBubble : bubbleStyle.aiBubble;
+          final look = TavernStyledBubbleContainer.resolveTextLook(
+            style: effectiveStyle,
+            companionMode: true,
+            isUser: isUser,
+            accentColor: accent,
+            tokens: tokens,
+          );
+          final voiceTextColor =
+              look.textColorOverride ?? (isUser ? Colors.white : tokens.primaryText);
+          content = ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxW),
+            child: TavernStyledBubbleContainer(
+              style: effectiveStyle,
+              isUser: isUser,
+              accentColor: accent,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: CompanionVoiceBubble(
+                messageId: message.id,
+                characterId: message.speakerCharacterId.isNotEmpty
+                    ? message.speakerCharacterId
+                    : (member?.characterId ?? ''),
+                audioUrl: message.audioUrl,
+                durationSec: message.durationSec,
+                transcript: message.transcript,
+                accentColor: accent,
+                textColor: voiceTextColor,
+                voiceId: (message.payload['voiceId'] ?? member?.voiceId ?? '')
+                    .toString(),
+                isUser: isUser,
+              ),
+            ),
+          );
         } else {
           final effectiveStyle =
               isUser ? bubbleStyle.userBubble : bubbleStyle.aiBubble;

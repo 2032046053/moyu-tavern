@@ -205,6 +205,25 @@ def run_lightweight_migrations() -> None:
                     text("ALTER TABLE chat_sessions ADD COLUMN preset_id VARCHAR(48) NOT NULL DEFAULT ''")
                 )
 
+        if "companion_friends" in tables:
+            cf_cols = {c["name"] for c in inspector.get_columns("companion_friends")}
+            if "preset_id" not in cf_cols:
+                conn.execute(
+                    text("ALTER TABLE companion_friends ADD COLUMN preset_id VARCHAR(48) NOT NULL DEFAULT ''")
+                )
+            if "llm_config_json" not in cf_cols:
+                conn.execute(
+                    text("ALTER TABLE companion_friends ADD COLUMN llm_config_json TEXT NOT NULL DEFAULT ''")
+                )
+            if "voice_id" not in cf_cols:
+                conn.execute(
+                    text("ALTER TABLE companion_friends ADD COLUMN voice_id VARCHAR(64) NOT NULL DEFAULT ''")
+                )
+            if "voice_reply_mode" not in cf_cols:
+                conn.execute(
+                    text("ALTER TABLE companion_friends ADD COLUMN voice_reply_mode VARCHAR(24) NOT NULL DEFAULT 'occasional'")
+                )
+
         if "companion_messages" in tables and not any(
             idx["name"] == "uq_companion_friend_seq"
             for idx in inspector.get_indexes("companion_messages")

@@ -14,7 +14,9 @@ import '../../chat/presentation/widgets/styled_message_bubble.dart';
 import '../../settings/presentation/widgets/bubble_style_studio_sheet.dart';
 import '../domain/companion_models.dart';
 import 'companion_controller.dart';
+import 'companion_model_tile.dart';
 import 'companion_preferences.dart';
+import 'widgets/companion_voice_bubble.dart';
 
 /// 角色好友 / 伴侣日常私聊界面（微信风短气泡 + 全屏立绘背景 + 静谧生成赏立绘 + 共享酒馆剧情记忆）
 class CompanionChatScreen extends ConsumerStatefulWidget {
@@ -157,6 +159,25 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                 _inputFocus.requestFocus();
               },
             ),
+            if (!msg.isUser &&
+                msg.msgType == 'text' &&
+                msg.content.trim().isNotEmpty)
+              ListTile(
+                leading: Icon(Icons.volume_up_rounded, color: tokens.accent),
+                title: Text('🔊 转语音朗读', style: TextStyle(color: tokens.primaryText)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  final comp = ref
+                      .read(companionChatProvider(widget.characterId))
+                      .companion;
+                  playCompanionTextAsVoice(
+                    context,
+                    characterId: widget.characterId,
+                    text: msg.content,
+                    voiceId: comp?.voiceId ?? '',
+                  );
+                },
+              ),
             if (msg.content.trim().isNotEmpty)
               ListTile(
                 leading: Icon(Icons.bookmark_add_outlined, color: tokens.accent),
@@ -1305,7 +1326,34 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                           color: Colors.white,
                         ),
                         onSelected: (v) async {
-                          if (v == 'companion_settings') {
+                          if (v == 'char_model_preset') {
+                            final companion = ref
+                                .read(companionChatProvider(widget.characterId))
+                                .companion;
+                            final saved = await showCharacterModelPresetSheet(
+                              context,
+                              characterId: activeChar.id,
+                              characterName: activeChar.name,
+                              initialPresetId: companion?.presetId ?? '',
+                              initialLlmConfig:
+                                  companion?.llmConfig ??
+                                  const <String, dynamic>{},
+                              initialVoiceId: companion?.voiceId ?? '',
+                              initialVoiceReplyMode:
+                                  companion?.voiceReplyMode ?? 'occasional',
+                            );
+                            if (saved && context.mounted) {
+                              await ref
+                                  .read(
+                                    companionChatProvider(widget.characterId)
+                                        .notifier,
+                                  )
+                                  .load();
+                              await ref
+                                  .read(companionDirectoryProvider.notifier)
+                                  .refresh();
+                            }
+                          } else if (v == 'companion_settings') {
                             await showChatBubbleStyleStudio(
                               context,
                               companionMode: true,
@@ -1335,6 +1383,10 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                           }
                         },
                         itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'char_model_preset',
+                            child: Text('🎛️ TA 的专属模型与预设'),
+                          ),
                           PopupMenuItem(
                             value: 'companion_settings',
                             child: Text('伴侣设置 · 模型与聊天外观'),
@@ -1457,6 +1509,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                       slideOffsetY: 14,
                                       child: RepaintBoundary(
                                         child: _CompanionMessageBubble(
+                                          characterId: activeChar.id,
                                           message: msg,
                                           characterName: activeChar.name,
                                           characterAvatarSource:
@@ -1880,6 +1933,7 @@ class _TopGlassPill extends StatelessWidget {
 
 class _CompanionMessageBubble extends StatelessWidget {
   const _CompanionMessageBubble({
+    required this.characterId,
     required this.message,
     required this.characterName,
     required this.characterAvatarSource,
@@ -1890,6 +1944,7 @@ class _CompanionMessageBubble extends StatelessWidget {
     this.onLongPress,
   });
 
+  final String characterId;
   final CompanionMessageModel message;
   final String characterName;
   final String? characterAvatarSource;
@@ -1933,6 +1988,39 @@ class _CompanionMessageBubble extends StatelessWidget {
             note: note,
             accentColor: accentColor,
             maxWidth: maxW,
+          );
+        } else if (message.msgType == 'voice') {
+          final tokens = context.tavernTokens;
+          final effectiveSideStyle =
+              isUser ? bubbleStyle.userBubble : bubbleStyle.aiBubble;
+          final look = TavernStyledBubbleContainer.resolveTextLook(
+            style: effectiveSideStyle,
+            companionMode: true,
+            isUser: isUser,
+            accentColor: accentColor,
+            tokens: tokens,
+          );
+          final voiceTextColor =
+              look.textColorOverride ?? (isUser ? Colors.white : tokens.primaryText);
+          contentWidget = ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxW),
+            child: TavernStyledBubbleContainer(
+              style: effectiveSideStyle,
+              isUser: isUser,
+              accentColor: accentColor,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: CompanionVoiceBubble(
+                messageId: message.id,
+                characterId: characterId,
+                audioUrl: message.audioUrl,
+                durationSec: message.durationSec,
+                transcript: message.transcript,
+                accentColor: accentColor,
+                textColor: voiceTextColor,
+                voiceId: (message.payload['voiceId'] ?? '').toString(),
+                isUser: isUser,
+              ),
+            ),
           );
         } else {
           final tokens = context.tavernTokens;
