@@ -463,7 +463,7 @@ class _CompanionGroupChatScreenState
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [tokens.backdropBase, tokens.surfaceBase],
+          colors: [tokens.scaffoldBg, tokens.surfaceElevated],
         ),
       ),
       child: isWide
@@ -473,7 +473,7 @@ class _CompanionGroupChatScreenState
                 child: Container(
                   margin: const EdgeInsets.symmetric(vertical: 12),
                   decoration: BoxDecoration(
-                    color: tokens.surfaceBase.withOpacityCompat(0.92),
+                    color: tokens.surfaceElevated.withOpacityCompat(0.92),
                     borderRadius: BorderRadius.circular(24),
                     border: Border.all(color: tokens.glassBorder),
                   ),
