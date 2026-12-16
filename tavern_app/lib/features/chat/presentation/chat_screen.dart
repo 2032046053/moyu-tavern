@@ -659,9 +659,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 config: session.groupConfig,
                 selectedMentionIds: _selectedGroupMentionIds,
                 accentColor: activeChar.accentColor,
-                costEstimateListenable: controller.costEstimateNotifier,
-              onDraftChanged: controller.scheduleCostEstimate,
-              isGenerating: session.isGenerating,
+                isGenerating: session.isGenerating,
                 compact: TavernAdaptiveMetrics.of(context)
                     .shouldCollapseSecondaryChrome,
                 onToggleMention: (charId) {
@@ -1036,6 +1034,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   '${currentUser?.id ?? 'guest'}::${activeChar.id}${session.remoteChatId != null ? '::${session.remoteChatId}' : ''}',
               characterName: activeChar.name,
               onFetchSuggestions: controller.fetchReplySuggestions,
+              costEstimateListenable: controller.costEstimateNotifier,
+              onDraftChanged: controller.scheduleCostEstimate,
               isGenerating: session.isGenerating,
               accentColor: activeChar.accentColor,
               blur: prefs.glassBlur,

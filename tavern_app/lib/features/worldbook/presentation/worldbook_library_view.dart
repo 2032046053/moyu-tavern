@@ -388,7 +388,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                     ),
                     padding: const EdgeInsets.symmetric(horizontal: 14),
                   ),
-                  onPressed: loadingDetail
+                  onPressed: loadingEntries
                       ? null
                       : () => showWorldbookSimulatorDialog(
                             sheetCtx,

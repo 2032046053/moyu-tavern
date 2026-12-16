@@ -425,7 +425,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
 
   Future<void> _fetchCostEstimate(String chatId, String draftText) async {
     try {
-      final res = await _api.postJson(
+      final res = await TavernApiClient.instance.postJson(
         '/api/chats/$chatId/estimate',
         {'draftText': draftText},
       );

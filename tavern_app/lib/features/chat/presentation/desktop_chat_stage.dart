@@ -751,9 +751,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                       key: const Key('desktop_pure_portrait_showcase'),
                       character: activeChar,
                       latestStatus: latestStatus,
-                      costEstimateListenable: controller.costEstimateNotifier,
-              onDraftChanged: controller.scheduleCostEstimate,
-              isGenerating: session.isGenerating,
+                      isGenerating: session.isGenerating,
                       enableBreathing: prefs.portraitBreathing,
                       hasWideBackdrop: backdropLinkedFromCharacter ||
                           (resolvedBackdropUrl != null &&
@@ -1631,6 +1629,10 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                 characterName: activeChar.name,
                                 onFetchSuggestions:
                                     controller.fetchReplySuggestions,
+                                costEstimateListenable:
+                                    controller.costEstimateNotifier,
+                                onDraftChanged:
+                                    controller.scheduleCostEstimate,
                                 isGenerating: session.isGenerating,
                                 accentColor: activeChar.accentColor,
                                 blur: prefs.glassBlur,
