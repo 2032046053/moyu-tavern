@@ -431,3 +431,147 @@ class _ReplySuggestionsDialogState extends State<_ReplySuggestionsDialog> {
     );
   }
 }
+
+
+/// 聊天气泡上的轻量「回忆命中 N 条」长期/语义记忆透视胶囊徽章
+class MemoryHitsBadge extends StatelessWidget {
+  const MemoryHitsBadge({
+    super.key,
+    required this.hits,
+    required this.accentColor,
+    required this.onTap,
+  });
+
+  final List<MemoryHitItem> hits;
+  final Color accentColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    if (hits.isEmpty) return const SizedBox.shrink();
+    final tokens = context.tavernTokens;
+    final badgeColor = Color.lerp(accentColor, const Color(0xFF7C69EF), 0.45) ?? accentColor;
+    final semanticCount = hits.where((h) => h.source == 'semantic').length;
+    final label = semanticCount > 0
+        ? '回忆命中 ${hits.length} 条（语义 $semanticCount）'
+        : '回忆命中 ${hits.length} 条';
+    return InkWell(
+      key: const Key('memory_hits_badge'),
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+        decoration: BoxDecoration(
+          color: badgeColor.withValues(alpha: tokens.isDark ? 0.16 : 0.10),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: badgeColor.withValues(alpha: 0.34),
+            width: 0.85,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.psychology_alt_rounded, size: 12.5, color: badgeColor),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: badgeColor,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 弹出本轮语义与滚动记忆召回详情窗
+Future<void> showMemoryHitsDialog(
+  BuildContext context, {
+  required List<MemoryHitItem> hits,
+  required Color accentColor,
+}) async {
+  final tokens = context.tavernTokens;
+  final badgeColor = Color.lerp(accentColor, const Color(0xFF7C69EF), 0.45) ?? accentColor;
+  await showDialog<void>(
+    context: context,
+    builder: (dialogCtx) => AlertDialog(
+      key: const Key('memory_hits_dialog'),
+      backgroundColor: tokens.surfaceElevated,
+      title: Row(
+        children: [
+          Icon(Icons.psychology_alt_rounded, color: badgeColor, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '本轮记忆召回透视（${hits.length} 条）',
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w700,
+                color: tokens.primaryText,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 460,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: hits.map((h) {
+              final roleName = h.role == 'user'
+                  ? '玩家'
+                  : (h.role == 'system' ? '摘要' : '角色');
+              final scoreText = h.score != null
+                  ? ' · 相似度 ${(h.score! * 100).toStringAsFixed(0)}%'
+                  : '';
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: tokens.primaryText.withValues(alpha: 0.045),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: tokens.glassBorder),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${h.sourceLabel} · $roleName$scoreText',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: badgeColor,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      h.excerpt,
+                      style: TextStyle(
+                        fontSize: 12.6,
+                        color: tokens.primaryText,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogCtx),
+          child: const Text('关闭'),
+        ),
+      ],
+    ),
+  );
+}

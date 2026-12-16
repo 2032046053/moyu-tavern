@@ -83,6 +83,93 @@ class StoryStateDiffItem {
   }
 }
 
+
+/// 本轮对话语义与滚动记忆召回摘要（Memory Recall Transparency）
+@immutable
+class MemoryHitItem {
+  const MemoryHitItem({
+    required this.source,
+    required this.role,
+    required this.excerpt,
+    this.score,
+  });
+
+  final String source; // semantic | keyword | timeline | rolling_summary
+  final String role; // user | assistant | system
+  final String excerpt;
+  final double? score;
+
+  String get sourceLabel {
+    switch (source) {
+      case 'semantic':
+        return '语义召回';
+      case 'keyword':
+        return '关键词召回';
+      case 'rolling_summary':
+        return '滚动摘要';
+      default:
+        return '剧情时间线';
+    }
+  }
+
+  factory MemoryHitItem.fromJson(Map<String, dynamic> json) {
+    return MemoryHitItem(
+      source: (json['source'] ?? 'timeline').toString(),
+      role: (json['role'] ?? 'assistant').toString(),
+      excerpt: (json['excerpt'] ?? '').toString(),
+      score: (json['score'] as num?)?.toDouble(),
+    );
+  }
+}
+
+/// 请求前 Token 与费用区间预估结果
+@immutable
+class ChatCostEstimate {
+  const ChatCostEstimate({
+    required this.isMetered,
+    required this.channelMode,
+    required this.modelDisplayName,
+    required this.label,
+    required this.estimatedInputTokens,
+    required this.estimatedMaxOutputTokens,
+    required this.minCost,
+    required this.maxCost,
+    required this.reserveAmount,
+    required this.walletBalance,
+    required this.canAfford,
+  });
+
+  final bool isMetered;
+  final String channelMode;
+  final String modelDisplayName;
+  final String label;
+  final int estimatedInputTokens;
+  final int estimatedMaxOutputTokens;
+  final double minCost;
+  final double maxCost;
+  final double reserveAmount;
+  final double walletBalance;
+  final bool canAfford;
+
+  factory ChatCostEstimate.fromJson(Map<String, dynamic> json) {
+    return ChatCostEstimate(
+      isMetered: json['isMetered'] == true,
+      channelMode: (json['channelMode'] ?? 'custom').toString(),
+      modelDisplayName: (json['modelDisplayName'] ?? '').toString(),
+      label: (json['label'] ?? '').toString(),
+      estimatedInputTokens:
+          (json['estimatedInputTokens'] as num?)?.toInt() ?? 0,
+      estimatedMaxOutputTokens:
+          (json['estimatedMaxOutputTokens'] as num?)?.toInt() ?? 0,
+      minCost: (json['minCost'] as num?)?.toDouble() ?? 0.0,
+      maxCost: (json['maxCost'] as num?)?.toDouble() ?? 0.0,
+      reserveAmount: (json['reserveAmount'] as num?)?.toDouble() ?? 0.0,
+      walletBalance: (json['walletBalance'] as num?)?.toDouble() ?? 0.0,
+      canAfford: json['canAfford'] != false,
+    );
+  }
+}
+
 /// 聊天消息实体（支持多分支 Swipe、流式状态、世界书命中透视、剧情状态 diff、群聊发言人归属与语音消息气泡）
 @immutable
 class ChatMessage {
@@ -94,6 +181,7 @@ class ChatMessage {
     this.isStreaming = false,
     this.statusData,
     this.worldbookHits = const <WorldbookHitItem>[],
+    this.memoryHits = const <MemoryHitItem>[],
     this.storyStateDiff = const <StoryStateDiffItem>[],
     this.speakerCharacterId,
     this.speakerName,
@@ -111,6 +199,7 @@ class ChatMessage {
   final bool isStreaming;
   final CharacterStatusData? statusData;
   final List<WorldbookHitItem> worldbookHits;
+  final List<MemoryHitItem> memoryHits;
   final List<StoryStateDiffItem> storyStateDiff;
   final String? speakerCharacterId;
   final String? speakerName;
@@ -134,6 +223,7 @@ class ChatMessage {
     bool? isStreaming,
     CharacterStatusData? statusData,
     List<WorldbookHitItem>? worldbookHits,
+    List<MemoryHitItem>? memoryHits,
     List<StoryStateDiffItem>? storyStateDiff,
     String? speakerCharacterId,
     String? speakerName,
@@ -148,6 +238,7 @@ class ChatMessage {
       isStreaming: isStreaming ?? this.isStreaming,
       statusData: statusData ?? this.statusData,
       worldbookHits: worldbookHits ?? this.worldbookHits,
+      memoryHits: memoryHits ?? this.memoryHits,
       storyStateDiff: storyStateDiff ?? this.storyStateDiff,
       speakerCharacterId: speakerCharacterId ?? this.speakerCharacterId,
       speakerName: speakerName ?? this.speakerName,

@@ -659,7 +659,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 config: session.groupConfig,
                 selectedMentionIds: _selectedGroupMentionIds,
                 accentColor: activeChar.accentColor,
-                isGenerating: session.isGenerating,
+                costEstimateListenable: controller.costEstimateNotifier,
+              onDraftChanged: controller.scheduleCostEstimate,
+              isGenerating: session.isGenerating,
                 compact: TavernAdaptiveMetrics.of(context)
                     .shouldCollapseSecondaryChrome,
                 onToggleMention: (charId) {

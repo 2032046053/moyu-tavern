@@ -14,6 +14,7 @@ from ..models.entities import (
     WorldbookPackage,
 )
 from .character_routes import serialize_character
+from ..engine.lorebook_engine import simulate_lorebook_entries
 
 router = APIRouter(prefix="/api/worldbooks", tags=["worldbooks"])
 
@@ -58,6 +59,15 @@ class ImportWorldbookRequest(BaseModel):
     defaultLoadMode: str = "hybrid"  # hybrid | constant | selective
     bindToCharacterId: Optional[str] = None
     shareToLibrary: bool = False
+
+
+class SimulateWorldbookRequest(BaseModel):
+    scanText: str = ""
+    sampleMessages: List[str] = Field(default_factory=list)
+    bookLoadMode: str = "hybrid"  # hybrid | constant | selective
+    maxRecursionDepth: int = Field(default=2, ge=0, le=5)
+    tokenBudget: int = Field(default=2048, ge=128, le=32768)
+    entries: Optional[List[WorldbookEntryInput]] = None
 
 
 def parse_sillytavern_worldbook_json(raw_json: str) -> tuple[str, str, List[Dict[str, Any]]]:
@@ -604,3 +614,94 @@ def download_worldbook_to_account(
         "downloadsCount": wb.downloads_count,
         "unlockedCharacter": unlocked_char,
     }
+
+
+def _build_simulation_entries(
+    raw_entries: List[Dict[str, Any]],
+    load_mode: str,
+) -> List[Dict[str, Any]]:
+    mode = load_mode.strip().lower()
+    if mode not in ("hybrid", "constant", "selective"):
+        mode = "hybrid"
+    result: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_entries):
+        if not isinstance(item, dict):
+            continue
+        entry = dict(item)
+        entry.setdefault("id", f"entry_{idx + 1}")
+        entry["bookLoadMode"] = mode
+        result.append(entry)
+    return result
+
+
+@router.post("/simulate")
+def simulate_adhoc_worldbook(
+    req: SimulateWorldbookRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """对临时/未保存的世界书词条列表执行触发模拟，返回命中词条与 Token 预算评估。"""
+    if not req.entries:
+        raise HTTPException(status_code=400, detail="请提供待模拟的词条列表")
+    scan_parts = [m.strip() for m in req.sampleMessages if m and m.strip()]
+    if req.scanText.strip():
+        scan_parts.append(req.scanText.strip())
+    scan_text = "\n".join(scan_parts)
+    entries = _build_simulation_entries(
+        [e.model_dump() for e in req.entries],
+        req.bookLoadMode,
+    )
+    sim = simulate_lorebook_entries(
+        entries,
+        scan_text,
+        max_recursion_depth=req.maxRecursionDepth,
+        token_budget=req.tokenBudget,
+    )
+    return {"worldbookId": "", "title": "自定义词条演练", **sim}
+
+
+@router.post("/{book_id}/simulate")
+def simulate_worldbook_by_id(
+    book_id: str,
+    req: SimulateWorldbookRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """对指定世界书执行触发模拟（支持传入示例对话与负载模式）。"""
+    wb = db.get(WorldbookPackage, book_id)
+    if not wb:
+        raise HTTPException(status_code=404, detail="世界书不存在")
+    if wb.is_private and wb.creator_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=404, detail="世界书不存在")
+    if not wb.is_published and not wb.is_private and not current_user.is_admin:
+        downloaded = db.scalar(
+            select(UserWorldbookDownload.id).where(
+                UserWorldbookDownload.user_id == current_user.id,
+                UserWorldbookDownload.worldbook_id == book_id,
+            )
+        )
+        if not downloaded:
+            raise HTTPException(status_code=404, detail="世界书不存在")
+
+    if req.entries:
+        raw_entries = [e.model_dump() for e in req.entries]
+    else:
+        try:
+            raw_entries = json.loads(wb.entries_json or "[]")
+            if not isinstance(raw_entries, list):
+                raw_entries = []
+        except Exception:
+            raw_entries = []
+
+    scan_parts = [m.strip() for m in req.sampleMessages if m and m.strip()]
+    if req.scanText.strip():
+        scan_parts.append(req.scanText.strip())
+    scan_text = "\n".join(scan_parts)
+
+    entries = _build_simulation_entries(raw_entries, req.bookLoadMode)
+    sim = simulate_lorebook_entries(
+        entries,
+        scan_text,
+        max_recursion_depth=req.maxRecursionDepth,
+        token_budget=req.tokenBudget,
+    )
+    return {"worldbookId": wb.id, "title": wb.title, **sim}

@@ -784,6 +784,106 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     }
   }
 
+  Future<WorldbookSimulationResult> simulateWorldbook(
+    WorldbookPackageModel book, {
+    required String scanText,
+    String bookLoadMode = 'hybrid',
+    int maxRecursionDepth = 2,
+    int tokenBudget = 2048,
+  }) async {
+    try {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/worldbooks/${book.id}/simulate',
+        {
+          'scanText': scanText,
+          'bookLoadMode': bookLoadMode,
+          'maxRecursionDepth': maxRecursionDepth,
+          'tokenBudget': tokenBudget,
+          if (book.entries.isNotEmpty)
+            'entries': book.entries
+                .map((e) => {
+                      'id': e.id,
+                      'title': e.title,
+                      'keywords': e.keywords,
+                      'secondaryKeywords': e.secondaryKeywords,
+                      'selectiveLogic': e.selectiveLogic,
+                      'content': e.content,
+                      'isConstant': e.isConstant,
+                      'order': e.order,
+                      'enabled': e.enabled,
+                    })
+                .toList(),
+        },
+      );
+      return WorldbookSimulationResult.fromJson(res);
+    } catch (_) {
+      // 本地或离线演示世界书时执行轻量本地干跑回退
+      final lowerScan = scanText.toLowerCase();
+      final matched = <WorldbookSimulatedEntry>[];
+      var staticCnt = 0;
+      var dynamicCnt = 0;
+      var tokens = 0;
+      for (final e in book.entries) {
+        if (!e.enabled) continue;
+        final isStatic = bookLoadMode == 'constant' ||
+            (bookLoadMode == 'hybrid' && e.isConstant);
+        final approxTok = (e.content.length / 2.2).ceil().clamp(1, 9999);
+        if (isStatic) {
+          staticCnt++;
+          tokens += approxTok;
+          matched.add(WorldbookSimulatedEntry(
+            id: e.id,
+            title: e.title,
+            zone: 'static',
+            matchedKeyword: '常驻加载',
+            recursionDepth: 0,
+            tokens: approxTok,
+            chars: e.content.length,
+            excerpt: e.content.length > 140
+                ? '${e.content.substring(0, 140)}…'
+                : e.content,
+          ));
+          continue;
+        }
+        final keys = e.keywords
+            .replaceAll('，', ',')
+            .split(',')
+            .map((k) => k.trim())
+            .where((k) => k.isNotEmpty)
+            .toList();
+        final hit = keys.firstWhere(
+          (k) => lowerScan.contains(k.toLowerCase()),
+          orElse: () => '',
+        );
+        if (hit.isNotEmpty) {
+          dynamicCnt++;
+          tokens += approxTok;
+          matched.add(WorldbookSimulatedEntry(
+            id: e.id,
+            title: e.title,
+            zone: 'dynamic',
+            matchedKeyword: hit,
+            recursionDepth: 0,
+            tokens: approxTok,
+            chars: e.content.length,
+            excerpt: e.content.length > 140
+                ? '${e.content.substring(0, 140)}…'
+                : e.content,
+          ));
+        }
+      }
+      return WorldbookSimulationResult(
+        matchedEntries: matched,
+        skippedEntries: const [],
+        staticCount: staticCnt,
+        dynamicCount: dynamicCnt,
+        totalEntries: book.entries.length,
+        estimatedTokens: tokens,
+        tokenBudget: tokenBudget,
+      );
+    }
+  }
+
   static List<WorldbookEntryModel>? tryParseSillyTavernLorebookJson(
     String rawJson,
   ) {

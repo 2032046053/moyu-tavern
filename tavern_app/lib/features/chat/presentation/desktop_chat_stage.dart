@@ -751,7 +751,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                       key: const Key('desktop_pure_portrait_showcase'),
                       character: activeChar,
                       latestStatus: latestStatus,
-                      isGenerating: session.isGenerating,
+                      costEstimateListenable: controller.costEstimateNotifier,
+              onDraftChanged: controller.scheduleCostEstimate,
+              isGenerating: session.isGenerating,
                       enableBreathing: prefs.portraitBreathing,
                       hasWideBackdrop: backdropLinkedFromCharacter ||
                           (resolvedBackdropUrl != null &&

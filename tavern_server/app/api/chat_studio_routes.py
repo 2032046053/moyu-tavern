@@ -60,6 +60,7 @@ from .chat_routes import (
     _resolve_session_preset,
     _schedule_summary,
     _serialize_message,
+    _set_message_memory_hits,
     _set_message_worldbook_hits,
 )
 
@@ -1107,6 +1108,7 @@ async def trigger_group_chat_turn(
         },
     )
     _set_message_worldbook_hits(ai_msg, turn.lore_hits)
+    _set_message_memory_hits(ai_msg, turn.memory_hits)
     used_tokens = estimate_messages_tokens(turn.messages)
 
     task_id = receipt.task_id if receipt is not None else "tsk_" + uuid.uuid4().hex

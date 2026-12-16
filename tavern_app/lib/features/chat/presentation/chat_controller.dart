@@ -408,7 +408,36 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     );
   }
 
+  final ValueNotifier<ChatCostEstimate?> costEstimateNotifier =
+      ValueNotifier<ChatCostEstimate?>(null);
+  Timer? _costEstimateDebounce;
+  String _lastCostDraft = '';
+
+  void scheduleCostEstimate(String draftText) {
+    _lastCostDraft = draftText;
+    final chatId = state.remoteChatId;
+    if (chatId == null || chatId.isEmpty) return;
+    _costEstimateDebounce?.cancel();
+    _costEstimateDebounce = Timer(const Duration(milliseconds: 450), () {
+      unawaited(_fetchCostEstimate(chatId, draftText));
+    });
+  }
+
+  Future<void> _fetchCostEstimate(String chatId, String draftText) async {
+    try {
+      final res = await _api.postJson(
+        '/api/chats/$chatId/estimate',
+        {'draftText': draftText},
+      );
+      if (state.remoteChatId != chatId) return;
+      costEstimateNotifier.value = ChatCostEstimate.fromJson(res);
+    } catch (_) {
+      // 离线或演示会话静默跳过
+    }
+  }
+
   void _onChannelChanged() {
+    scheduleCostEstimate(_lastCostDraft);
     if (!mounted) return;
     final next = _subscriptions.state;
     if (next.kind == _channel.kind &&
@@ -478,6 +507,14 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     );
   }
 
+  static List<MemoryHitItem> _parseMemoryHits(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(MemoryHitItem.fromJson)
+        .toList();
+  }
+
   static List<WorldbookHitItem> _parseWorldbookHits(dynamic raw) {
     if (raw is! List) return const <WorldbookHitItem>[];
     return raw
@@ -507,6 +544,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       isStreaming: m['isStreaming'] == true,
       statusData: _parseStatus(m['statusData']),
       worldbookHits: _parseWorldbookHits(m['worldbookHits']),
+      memoryHits: _parseMemoryHits(m['memoryHits']),
       storyStateDiff: _parseStoryStateDiff(m['storyStateDiff']),
       speakerCharacterId: m['speakerCharacterId']?.toString(),
       speakerName: m['speakerName']?.toString(),
@@ -626,6 +664,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         totalMessages:
             totalMessages > 0 ? totalMessages : parsedMsgs.length,
       ));
+      scheduleCostEstimate('');
       unawaited(refreshGroupConfig());
     } catch (_) {
       if (!mounted) return;
@@ -2541,6 +2580,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       _subscriptions.abortActiveStream();
     }
     _cancelPendingStreamFlush();
+    _costEstimateDebounce?.cancel();
+    costEstimateNotifier.dispose();
     streamingPatchNotifier.dispose();
     super.dispose();
   }

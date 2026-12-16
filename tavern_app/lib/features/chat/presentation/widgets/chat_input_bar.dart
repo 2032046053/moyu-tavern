@@ -7,6 +7,7 @@ import '../../../../core/layout/tavern_adaptive_metrics.dart';
 import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
+import '../../domain/chat_message.dart';
 import 'chat_inspiration_and_lore_sheets.dart';
 
 /// 按账号和角色隔离的聊天草稿存储（内存即时同步 + SharedPreferences 300ms 防抖异步持久化）
@@ -142,6 +143,8 @@ class ChatInputBar extends StatefulWidget {
     this.draftKey,
     this.characterName,
     this.onFetchSuggestions,
+    this.costEstimateListenable,
+    this.onDraftChanged,
   });
 
   final bool isGenerating;
@@ -154,6 +157,8 @@ class ChatInputBar extends StatefulWidget {
   final String? draftKey;
   final String? characterName;
   final Future<List<ReplySuggestionItem>> Function()? onFetchSuggestions;
+  final ValueListenable<ChatCostEstimate?>? costEstimateListenable;
+  final ValueChanged<String>? onDraftChanged;
 
   @override
   State<ChatInputBar> createState() => _ChatInputBarState();
@@ -294,6 +299,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
   }
 
   void _onDraftChanged() {
+    widget.onDraftChanged?.call(_controller.text);
     _draftRevision++;
     _draftChanged = true;
     final key = _loadedDraftKey;
@@ -567,6 +573,17 @@ class _ChatInputBarState extends State<ChatInputBar> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (widget.costEstimateListenable != null)
+              ValueListenableBuilder<ChatCostEstimate?>(
+                valueListenable: widget.costEstimateListenable!,
+                builder: (context, est, _) {
+                  if (est == null) return const SizedBox.shrink();
+                  return _CostEstimatePill(
+                    estimate: est,
+                    accentColor: widget.accentColor,
+                  );
+                },
+              ),
             // 录音中实时声波状态横条
             if (_isRecording)
               Padding(
@@ -975,6 +992,125 @@ class _QuickSymbolChip extends StatelessWidget {
             fontSize: isDesktop ? 12.6 : 12.0,
             fontWeight: FontWeight.w500,
             color: tokens.primaryText.withOpacityCompat(0.92),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+
+class _CostEstimatePill extends StatelessWidget {
+  const _CostEstimatePill({
+    required this.estimate,
+    required this.accentColor,
+  });
+
+  final ChatCostEstimate estimate;
+  final Color accentColor;
+
+  String _fmtTok(int n) {
+    if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}k';
+    return '$n';
+  }
+
+  String _fmtCost(double v) {
+    if (v <= 0) return '0';
+    if (v < 0.001) return v.toStringAsFixed(5);
+    return v.toStringAsFixed(3);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final isWarn = estimate.isMetered && !estimate.canAfford;
+    final tint = isWarn
+        ? Colors.redAccent
+        : (estimate.isMetered ? accentColor : tokens.secondaryText);
+    final text = estimate.isMetered
+        ? (isWarn
+            ? '余额不足 · 预计需 ¥${_fmtCost(estimate.reserveAmount)}（约 ${_fmtTok(estimate.estimatedInputTokens)} tok）'
+            : '约 ${_fmtTok(estimate.estimatedInputTokens)} tok · 预计 ¥${_fmtCost(estimate.minCost)}~${_fmtCost(estimate.maxCost)}')
+        : '${estimate.label} · 约 ${_fmtTok(estimate.estimatedInputTokens)} tok';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 5),
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: InkWell(
+          key: const Key('chat_cost_estimate_pill'),
+          borderRadius: BorderRadius.circular(999),
+          onTap: () {
+            showDialog<void>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                backgroundColor: tokens.surfaceElevated,
+                title: Text(
+                  estimate.isMetered ? '请求前 Token 与费用预估' : '当前通道说明',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                content: Text(
+                  estimate.isMetered
+                      ? '模型：${estimate.modelDisplayName}\n'
+                          '预计输入：~${estimate.estimatedInputTokens} tokens\n'
+                          '最大输出上限：${estimate.estimatedMaxOutputTokens} tokens\n'
+                          '最低预估：¥${_fmtCost(estimate.minCost)}（命中缓存）\n'
+                          '最高预留：¥${_fmtCost(estimate.reserveAmount)}\n'
+                          '当前钱包余额：¥${estimate.walletBalance.toStringAsFixed(4)}'
+                      : '当前使用 ${estimate.label}（${estimate.modelDisplayName}），不扣除平台钱包余额。\n'
+                          '预计输入：~${estimate.estimatedInputTokens} tokens',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: tokens.secondaryText,
+                    height: 1.5,
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('知道了'),
+                  ),
+                ],
+              ),
+            );
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+            decoration: BoxDecoration(
+              color: tint.withOpacityCompat(tokens.isDark ? 0.14 : 0.08),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: tint.withOpacityCompat(0.28),
+                width: 0.75,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  isWarn
+                      ? Icons.warning_amber_rounded
+                      : (estimate.isMetered
+                          ? Icons.payments_outlined
+                          : Icons.bolt_rounded),
+                  size: 12,
+                  color: tint,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  text,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: tint,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

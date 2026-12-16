@@ -501,6 +501,7 @@ class ChatMessageItem extends StatelessWidget {
                     ),
                   if (!message.isStreaming &&
                       (message.worldbookHits.isNotEmpty ||
+                          message.memoryHits.isNotEmpty ||
                           message.storyStateDiff.isNotEmpty))
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
@@ -515,6 +516,16 @@ class ChatMessageItem extends StatelessWidget {
                               onTap: () => showWorldbookHitsDialog(
                                 context,
                                 hits: message.worldbookHits,
+                                accentColor: _effectiveSpeakerAccent,
+                              ),
+                            ),
+                          if (message.memoryHits.isNotEmpty)
+                            MemoryHitsBadge(
+                              hits: message.memoryHits,
+                              accentColor: _effectiveSpeakerAccent,
+                              onTap: () => showMemoryHitsDialog(
+                                context,
+                                hits: message.memoryHits,
                                 accentColor: _effectiveSpeakerAccent,
                               ),
                             ),
@@ -727,6 +738,16 @@ class ChatMessageItem extends StatelessWidget {
                                     onTap: () => showWorldbookHitsDialog(
                                       context,
                                       hits: message.worldbookHits,
+                                      accentColor: _effectiveSpeakerAccent,
+                                    ),
+                                  ),
+                                if (message.memoryHits.isNotEmpty)
+                                  MemoryHitsBadge(
+                                    hits: message.memoryHits,
+                                    accentColor: _effectiveSpeakerAccent,
+                                    onTap: () => showMemoryHitsDialog(
+                                      context,
+                                      hits: message.memoryHits,
                                       accentColor: _effectiveSpeakerAccent,
                                     ),
                                   ),

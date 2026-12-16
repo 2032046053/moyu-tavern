@@ -83,3 +83,21 @@ def reserve(db, user_id, request_id, model, messages, max_output):
         db.rollback()
         raise
     return True
+
+
+def estimate_request_cost(model, input_tokens: int, max_output: int):
+    """估算官方计量模型单次请求的最低费用、最高预留费用（与 reserve 保持一致）。"""
+    in_tok = max(0, int(input_tokens or 0))
+    out_tok = max(0, int(max_output or 0))
+    input_price = max(0.0, float(model.input_price_per_m or 0.0))
+    cached_price = max(0.0, float(model.cached_input_price_per_m or 0.0))
+    output_price = max(0.0, float(model.output_price_per_m or 0.0))
+    min_in_price = min(input_price, cached_price) if cached_price > 0 else input_price
+    max_in_price = max(input_price, cached_price)
+    min_cost = round((in_tok * min_in_price) / 1_000_000, 6)
+    reserve_amount = round((in_tok * max_in_price + out_tok * output_price) / 1_000_000, 6)
+    return {
+        "minCost": min_cost,
+        "maxCost": reserve_amount,
+        "reserveAmount": reserve_amount,
+    }
