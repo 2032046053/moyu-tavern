@@ -36,6 +36,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
   final ScrollController _scrollCtrl = ScrollController();
   bool _showPlusTray = false;
   bool _peekDuringGeneration = false;
+  CompanionMessageModel? _replyingTo;
   CharacterVoiceController? _voiceCtrl;
 
   @override
@@ -78,13 +79,23 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
     final text = (overrideText ?? _inputCtrl.text).trim();
     if (text.isEmpty) return;
     if (overrideText == null) _inputCtrl.clear();
+    final replyTarget = _replyingTo;
     setState(() {
       _showPlusTray = false;
       _peekDuringGeneration = false;
+      _replyingTo = null;
     });
+    final payload = <String, dynamic>{
+      if (replyTarget != null)
+        'replyTo': {
+          'id': replyTarget.id,
+          'role': replyTarget.role,
+          'content': replyTarget.content,
+        },
+    };
     final ok = await ref
         .read(companionChatProvider(widget.characterId).notifier)
-        .sendMessage(msgType: 'text', content: text);
+        .sendMessage(msgType: 'text', content: text, payload: payload);
     if (!mounted) return;
     if (ok) {
       _scrollToBottom();
@@ -102,6 +113,90 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
         curve: Curves.easeOutCubic,
       );
     });
+  }
+
+  Future<void> _openMessageActions(
+    CompanionMessageModel msg, {
+    required bool canRegenerate,
+  }) async {
+    final tokens = context.tavernTokens;
+    final notifier = ref.read(companionChatProvider(widget.characterId).notifier);
+    await showTavernAdaptiveModal<void>(
+      context: context,
+      desktopMaxWidth: 380,
+      builder: (ctx) => Container(
+        decoration: BoxDecoration(
+          color: tokens.surfaceElevated,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: tokens.glassBorder),
+        ),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(Icons.copy_rounded, color: tokens.primaryText),
+              title: Text('复制消息', style: TextStyle(color: tokens.primaryText)),
+              onTap: () {
+                Clipboard.setData(ClipboardData(text: msg.content));
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('已复制到剪贴板'),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.reply_rounded, color: tokens.primaryText),
+              title: Text('引用回复', style: TextStyle(color: tokens.primaryText)),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() => _replyingTo = msg);
+                _inputFocus.requestFocus();
+              },
+            ),
+            if (msg.content.trim().isNotEmpty)
+              ListTile(
+                leading: Icon(Icons.bookmark_add_outlined, color: tokens.accent),
+                title: Text('记住这句', style: TextStyle(color: tokens.primaryText)),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final ok = await notifier.pinMessageToMemory(msg.content);
+                  if (mounted && ok) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('已写入伴侣日常记忆'),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  }
+                },
+              ),
+            if (canRegenerate)
+              ListTile(
+                leading: Icon(Icons.refresh_rounded, color: tokens.secondaryAccent),
+                title: Text('重新生成回复', style: TextStyle(color: tokens.primaryText)),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  setState(() => _peekDuringGeneration = false);
+                  final ok = await notifier.regenerateLastReply();
+                  if (ok && mounted) _scrollToBottom();
+                },
+              ),
+            ListTile(
+              leading: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
+              title: Text('删除消息', style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await notifier.deleteMessage(msg.id);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _openLocationSheet() async {
@@ -1125,16 +1220,33 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                               ),
                               const SizedBox(width: 8),
                               Flexible(
-                                child: Text(
-                                  headerMeta.displayName ??
-                                      activeChar.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xFF1F2329),
-                                  ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      headerMeta.displayName ??
+                                          activeChar.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w800,
+                                        color: Color(0xFF1F2329),
+                                      ),
+                                    ),
+                                    if (isSending)
+                                      Text(
+                                        '对方正在输入…',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: activeChar.accentColor,
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ),
                               const SizedBox(width: 6),
@@ -1346,6 +1458,9 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                       child: RepaintBoundary(
                                         child: _CompanionMessageBubble(
                                           message: msg,
+                                          characterName: activeChar.name,
+                                          characterAvatarSource:
+                                              activeChar.avatarMediaSource,
                                           accentColor: activeChar.accentColor,
                                           bubbleStyle: prefs.bubbleStyle,
                                           isVoicePlaying: voiceState
@@ -1359,6 +1474,14 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                                     character: activeChar,
                                                   )
                                               : null,
+                                          onLongPress: () {
+                                            final isLatestAssistant = !msg.isUser &&
+                                                idx >= msgSlice.messages.lastIndexWhere((m) => m.isUser) + 1;
+                                            _openMessageActions(
+                                              msg,
+                                              canRegenerate: isLatestAssistant && !isSending,
+                                            );
+                                          },
                                         ),
                                       ),
                                     );
@@ -1403,6 +1526,38 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                           fontSize: 12,
                           color: Colors.white,
                         ),
+                      ),
+                    ),
+                  ),
+
+                if (_replyingTo != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                    child: Container(
+                      key: const Key('companion_reply_preview'),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withOpacityCompat(0.56),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: Colors.white.withOpacityCompat(0.18)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.reply_rounded, size: 15, color: activeChar.accentColor),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '引用 ${_replyingTo!.isUser ? "我" : activeChar.name}：${_replyingTo!.content}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white, fontSize: 12.5),
+                            ),
+                          ),
+                          InkWell(
+                            onTap: () => setState(() => _replyingTo = null),
+                            child: const Icon(Icons.close_rounded, size: 16, color: Colors.white70),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -1486,6 +1641,16 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                 ? Colors.white38
                                 : Colors.white,
                             size: 20,
+                          ),
+                        ),
+                        IconButton(
+                          key: const Key('companion_sticker_btn'),
+                          tooltip: '发送表情贴纸',
+                          onPressed: isSending ? null : _openStickerSheet,
+                          icon: const Icon(
+                            Icons.emoji_emotions_outlined,
+                            color: Colors.white,
+                            size: 22,
                           ),
                         ),
                         IconButton(
@@ -1716,24 +1881,31 @@ class _TopGlassPill extends StatelessWidget {
 class _CompanionMessageBubble extends StatelessWidget {
   const _CompanionMessageBubble({
     required this.message,
+    required this.characterName,
+    required this.characterAvatarSource,
     required this.accentColor,
     required this.bubbleStyle,
     this.isVoicePlaying = false,
     this.onPlayVoice,
+    this.onLongPress,
   });
 
   final CompanionMessageModel message;
+  final String characterName;
+  final String? characterAvatarSource;
   final Color accentColor;
   final ChatBubbleCustomization bubbleStyle;
   final bool isVoicePlaying;
   final VoidCallback? onPlayVoice;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
     final isUser = message.isUser;
     return LayoutBuilder(
       builder: (context, box) {
-        final maxW = (box.maxWidth * 0.76).clamp(180.0, 340.0);
+        final availableWidth = (box.maxWidth - (isUser ? 0.0 : 42.0)).clamp(180.0, 1200.0);
+        final maxW = (availableWidth * 0.78).clamp(160.0, 320.0);
 
         Widget contentWidget;
         if (message.msgType == 'sticker') {
@@ -1848,35 +2020,79 @@ class _CompanionMessageBubble extends StatelessWidget {
           }
         }
 
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4.5),
-          child: Column(
-            crossAxisAlignment:
-                isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-            children: [
-              contentWidget,
-              if (isUser && message.isRead)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4, right: 2),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withOpacityCompat(0.38),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: const Text(
-                      '已读',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        color: Colors.white,
-                        fontWeight: FontWeight.w600,
-                      ),
+        final replyTo = message.replyTo;
+        final bubbleColumn = Column(
+          crossAxisAlignment:
+              isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (replyTo != null && (replyTo['content']?.toString().trim().isNotEmpty ?? false))
+              Container(
+                margin: const EdgeInsets.only(bottom: 4),
+                constraints: BoxConstraints(maxWidth: maxW),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.black.withOpacityCompat(0.34),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '引用：${replyTo['content']}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11.5, color: Colors.white70),
+                ),
+              ),
+            GestureDetector(
+              onLongPress: onLongPress,
+              child: contentWidget,
+            ),
+            if (isUser && message.isRead)
+              Padding(
+                padding: const EdgeInsets.only(top: 4, right: 2),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacityCompat(0.38),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Text(
+                    '已读',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
+              ),
+          ],
+        );
+
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4.5),
+          child: Row(
+            mainAxisAlignment:
+                isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (!isUser) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: TavernUserAvatar(
+                    source: characterAvatarSource,
+                    fallbackText: characterName,
+                    accentColor: accentColor,
+                    radius: 17,
+                    enableDynamicMedia: false,
+                    useDefaultUserAvatarFallback: false,
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Flexible(child: bubbleColumn),
             ],
           ),
         );

@@ -835,6 +835,97 @@ class CompanionChatController
     }
   }
 
+
+  Future<bool> deleteMessage(String messageId) async {
+    final api = TavernApiClient.instance;
+    if (api.hasToken) {
+      try {
+        final data = await api.deleteJson('/api/companions/$arg/messages/$messageId');
+        if (_disposed) return false;
+        final char = _findCharacter();
+        final updatedFriend = data['companion'] is Map
+            ? CompanionFriendModel.fromJson(
+                Map<String, dynamic>.from(data['companion'] as Map),
+                fallbackChar: char,
+              )
+            : state.companion;
+        final next = state.messages.where((m) => m.id != messageId).toList();
+        state = state.copyWith(messages: next, companion: updatedFriend);
+        if (updatedFriend != null) {
+          ref.read(companionDirectoryProvider.notifier).upsertLocalFriend(updatedFriend);
+        }
+        unawaited(_saveLocalMessages(next));
+        return true;
+      } catch (e) {
+        if (!_disposed) state = state.copyWith(error: '$e');
+        return false;
+      }
+    }
+    final next = state.messages.where((m) => m.id != messageId).toList();
+    if (!_disposed) state = state.copyWith(messages: next);
+    unawaited(_saveLocalMessages(next));
+    return true;
+  }
+
+  Future<bool> regenerateLastReply() async {
+    if (state.isSending) return false;
+    state = state.copyWith(isSending: true, clearError: true, newlyRevealedIds: const []);
+    final api = TavernApiClient.instance;
+    final char = _findCharacter();
+    if (api.hasToken) {
+      try {
+        final data = await api.postChatRequest(
+          '/api/companions/$arg/regenerate',
+          const {},
+          timeout: const Duration(seconds: 120),
+        );
+        if (_disposed) return false;
+        final deletedIds = (data['deletedMessageIds'] as List? ?? const [])
+            .map((e) => e.toString())
+            .toSet();
+        final assistantList = (data['assistantMessages'] as List? ?? const [])
+            .whereType<Map>()
+            .map((m) => CompanionMessageModel.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+        final updatedFriend = data['companion'] is Map
+            ? CompanionFriendModel.fromJson(
+                Map<String, dynamic>.from(data['companion'] as Map),
+                fallbackChar: char,
+              )
+            : state.companion;
+        final base = state.messages.where((m) => !deletedIds.contains(m.id)).toList();
+        final merged = [...base, ...assistantList];
+        state = state.copyWith(
+          companion: updatedFriend,
+          messages: merged,
+          isSending: false,
+          newlyRevealedIds: assistantList.map((m) => m.id).toList(),
+          revealBatchNonce: state.revealBatchNonce + 1,
+        );
+        if (updatedFriend != null) {
+          ref.read(companionDirectoryProvider.notifier).upsertLocalFriend(updatedFriend);
+        }
+        unawaited(_saveLocalMessages(merged));
+        return true;
+      } catch (e) {
+        if (!_disposed) state = state.copyWith(isSending: false, error: '$e');
+        return false;
+      }
+    }
+    if (!_disposed) state = state.copyWith(isSending: false);
+    return false;
+  }
+
+  Future<bool> pinMessageToMemory(String snippet) async {
+    final clean = snippet.trim();
+    if (clean.isEmpty) return false;
+    final existing = state.sharedMemory.companionMemoryNote.trim();
+    final entry = clean.length > 160 ? '${clean.substring(0, 160)}…' : clean;
+    final nextNote = existing.isEmpty ? entry : '$existing\n• $entry';
+    await saveCompanionMemory(nextNote);
+    return true;
+  }
+
   Future<void> clearMessages() async {
     final api = TavernApiClient.instance;
     if (api.hasToken) {

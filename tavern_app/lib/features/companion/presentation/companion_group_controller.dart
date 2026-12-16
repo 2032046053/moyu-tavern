@@ -1,0 +1,396 @@
+import 'dart:async';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/network/tavern_api_client.dart';
+import '../../auth/presentation/auth_controller.dart';
+import '../../characters/data/mock_character_repository.dart';
+import '../../characters/domain/character.dart';
+import '../domain/companion_models.dart';
+
+class CompanionGroupListState {
+  const CompanionGroupListState({
+    this.groups = const <CompanionGroupModel>[],
+    this.isLoading = false,
+    this.error,
+  });
+
+  final List<CompanionGroupModel> groups;
+  final bool isLoading;
+  final String? error;
+
+  CompanionGroupListState copyWith({
+    List<CompanionGroupModel>? groups,
+    bool? isLoading,
+    String? error,
+    bool clearError = false,
+  }) {
+    return CompanionGroupListState(
+      groups: groups ?? this.groups,
+      isLoading: isLoading ?? this.isLoading,
+      error: clearError ? null : (error ?? this.error),
+    );
+  }
+}
+
+final companionGroupListProvider =
+    NotifierProvider<CompanionGroupListController, CompanionGroupListState>(
+  CompanionGroupListController.new,
+);
+
+class CompanionGroupListController extends Notifier<CompanionGroupListState> {
+  bool _disposed = false;
+  bool _initialized = false;
+
+  @override
+  CompanionGroupListState build() {
+    _disposed = false;
+    ref.onDispose(() => _disposed = true);
+    ref.listen<AuthState>(authControllerProvider, (prev, next) {
+      if (prev?.user?.id != next.user?.id) {
+        unawaited(refresh());
+      }
+    });
+    if (!_initialized) {
+      _initialized = true;
+      Future.microtask(refresh);
+    }
+    return const CompanionGroupListState();
+  }
+
+  Future<void> refresh() async {
+    if (_disposed) return;
+    final api = TavernApiClient.instance;
+    if (!api.hasToken) return;
+    state = state.copyWith(isLoading: true, clearError: true);
+    try {
+      final data = await api.getJson('/api/companion/groups');
+      if (_disposed) return;
+      final chars = ref.read(characterListProvider);
+      final list = (data['groups'] as List? ?? const [])
+          .whereType<Map>()
+          .map(
+            (g) => CompanionGroupModel.fromJson(
+              Map<String, dynamic>.from(g),
+              allCharacters: chars,
+            ),
+          )
+          .toList();
+      state = state.copyWith(groups: list, isLoading: false);
+    } catch (e) {
+      if (!_disposed) {
+        state = state.copyWith(isLoading: false, error: '$e');
+      }
+    }
+  }
+
+  Future<CompanionGroupModel?> createGroup({
+    required String name,
+    required List<CharacterCardModel> selectedCharacters,
+  }) async {
+    if (selectedCharacters.length < 2 || selectedCharacters.length > 5) {
+      return null;
+    }
+    final api = TavernApiClient.instance;
+    if (api.hasToken) {
+      try {
+        final data = await api.postJson('/api/companion/groups', {
+          'name': name.trim(),
+          'characterIds': selectedCharacters.map((c) => c.id).toList(),
+        });
+        if (_disposed) return null;
+        final chars = ref.read(characterListProvider);
+        if (data['group'] is Map) {
+          final created = CompanionGroupModel.fromJson(
+            Map<String, dynamic>.from(data['group'] as Map),
+            allCharacters: chars,
+          );
+          state = state.copyWith(groups: [created, ...state.groups]);
+          return created;
+        }
+      } catch (e) {
+        if (!_disposed) state = state.copyWith(error: '$e');
+        return null;
+      }
+    }
+    final local = CompanionGroupModel(
+      id: 'local_grp_${DateTime.now().millisecondsSinceEpoch}',
+      name: name.trim().isNotEmpty
+          ? name.trim()
+          : '${selectedCharacters.take(3).map((c) => c.name).join('、')}的小群',
+      memberIds: selectedCharacters.map((c) => c.id).toList(),
+      members: selectedCharacters
+          .map(
+            (c) => CompanionGroupMemberModel(
+              characterId: c.id,
+              name: c.name,
+              title: c.title,
+              accentColor: c.accentColor,
+              portraitUrl: c.avatarMediaSource ?? c.portraitAssetOrUrl ?? '',
+              portraitType: c.effectivePortraitType.name,
+            ),
+          )
+          .toList(),
+      lastMessagePreview: '群聊已建立，发句话打个招呼吧～',
+      lastMessageAt: DateTime.now(),
+      createdAt: DateTime.now(),
+    );
+    state = state.copyWith(groups: [local, ...state.groups]);
+    return local;
+  }
+
+  void upsertGroup(CompanionGroupModel group) {
+    final idx = state.groups.indexWhere((g) => g.id == group.id);
+    final next = List<CompanionGroupModel>.from(state.groups);
+    if (idx >= 0) {
+      next[idx] = group;
+    } else {
+      next.insert(0, group);
+    }
+    state = state.copyWith(groups: next);
+  }
+
+  Future<void> deleteGroup(String groupId) async {
+    final api = TavernApiClient.instance;
+    if (api.hasToken && !groupId.startsWith('local_grp_')) {
+      try {
+        await api.deleteJson('/api/companion/groups/$groupId');
+      } catch (_) {}
+    }
+    if (!_disposed) {
+      state = state.copyWith(
+        groups: state.groups.where((g) => g.id != groupId).toList(),
+      );
+    }
+  }
+}
+
+class CompanionGroupChatState {
+  const CompanionGroupChatState({
+    this.group,
+    this.messages = const <CompanionGroupMessageModel>[],
+    this.isLoading = false,
+    this.isSending = false,
+    this.error,
+  });
+
+  final CompanionGroupModel? group;
+  final List<CompanionGroupMessageModel> messages;
+  final bool isLoading;
+  final bool isSending;
+  final String? error;
+
+  CompanionGroupChatState copyWith({
+    CompanionGroupModel? group,
+    List<CompanionGroupMessageModel>? messages,
+    bool? isLoading,
+    bool? isSending,
+    String? error,
+    bool clearError = false,
+  }) {
+    return CompanionGroupChatState(
+      group: group ?? this.group,
+      messages: messages ?? this.messages,
+      isLoading: isLoading ?? this.isLoading,
+      isSending: isSending ?? this.isSending,
+      error: clearError ? null : (error ?? this.error),
+    );
+  }
+}
+
+final companionGroupChatProvider = NotifierProvider.family<
+    CompanionGroupChatController, CompanionGroupChatState, String>(
+  CompanionGroupChatController.new,
+);
+
+class CompanionGroupChatController
+    extends FamilyNotifier<CompanionGroupChatState, String> {
+  bool _disposed = false;
+  bool _initialized = false;
+
+  @override
+  CompanionGroupChatState build(String arg) {
+    _disposed = false;
+    ref.onDispose(() => _disposed = true);
+    if (!_initialized) {
+      _initialized = true;
+      Future.microtask(load);
+    }
+    return const CompanionGroupChatState(isLoading: true);
+  }
+
+  Future<void> load() async {
+    if (_disposed) return;
+    final api = TavernApiClient.instance;
+    final chars = ref.read(characterListProvider);
+    if (api.hasToken && !arg.startsWith('local_grp_')) {
+      try {
+        final data = await api.getJson('/api/companion/groups/$arg/messages');
+        if (_disposed) return;
+        final group = data['group'] is Map
+            ? CompanionGroupModel.fromJson(
+                Map<String, dynamic>.from(data['group'] as Map),
+                allCharacters: chars,
+              )
+            : null;
+        final msgs = (data['messages'] as List? ?? const [])
+            .whereType<Map>()
+            .map(
+              (m) => CompanionGroupMessageModel.fromJson(
+                Map<String, dynamic>.from(m),
+              ),
+            )
+            .toList();
+        state = state.copyWith(group: group, messages: msgs, isLoading: false);
+        return;
+      } catch (e) {
+        if (!_disposed) {
+          state = state.copyWith(isLoading: false, error: '$e');
+        }
+        return;
+      }
+    }
+    final list = ref.read(companionGroupListProvider).groups;
+    CompanionGroupModel? found;
+    for (final g in list) {
+      if (g.id == arg) {
+        found = g;
+        break;
+      }
+    }
+    if (!_disposed) {
+      state = state.copyWith(group: found, isLoading: false);
+    }
+  }
+
+  Future<bool> sendMessage({
+    String msgType = 'text',
+    String content = '',
+    Map<String, dynamic> payload = const <String, dynamic>{},
+    List<String> mentions = const <String>[],
+    Map<String, dynamic>? replyTo,
+  }) async {
+    if (state.isSending) return false;
+    final cleanText = content.trim();
+    if (msgType == 'text' && cleanText.isEmpty) return false;
+
+    final now = DateTime.now();
+    final nextSeq = (state.messages.isEmpty ? 0 : state.messages.last.seq) + 1;
+    final fullPayload = <String, dynamic>{
+      ...payload,
+      if (replyTo != null) 'replyTo': replyTo,
+      if (mentions.isNotEmpty) 'mentions': mentions,
+    };
+    final optimistic = CompanionGroupMessageModel(
+      id: 'tmp_gmsg_${now.microsecondsSinceEpoch}',
+      seq: nextSeq,
+      role: 'user',
+      speakerName: '我',
+      msgType: msgType,
+      content: cleanText,
+      payload: fullPayload,
+      createdAt: now,
+    );
+
+    state = state.copyWith(
+      messages: [...state.messages, optimistic],
+      isSending: true,
+      clearError: true,
+    );
+
+    final api = TavernApiClient.instance;
+    final chars = ref.read(characterListProvider);
+    if (api.hasToken && !arg.startsWith('local_grp_')) {
+      try {
+        final data = await api.postChatRequest(
+          '/api/companion/groups/$arg/send',
+          {
+            'msgType': msgType,
+            'content': cleanText,
+            'payload': fullPayload,
+            'mentions': mentions,
+            if (replyTo != null) 'replyTo': replyTo,
+          },
+          timeout: const Duration(seconds: 120),
+        );
+        if (_disposed) return false;
+        final serverUser = data['userMessage'] is Map
+            ? CompanionGroupMessageModel.fromJson(
+                Map<String, dynamic>.from(data['userMessage'] as Map),
+              )
+            : optimistic;
+        final assistantList = (data['assistantMessages'] as List? ?? const [])
+            .whereType<Map>()
+            .map(
+              (m) => CompanionGroupMessageModel.fromJson(
+                Map<String, dynamic>.from(m),
+              ),
+            )
+            .toList();
+        final updatedGroup = data['group'] is Map
+            ? CompanionGroupModel.fromJson(
+                Map<String, dynamic>.from(data['group'] as Map),
+                allCharacters: chars,
+              )
+            : state.group;
+        final base = state.messages.where((m) => m.id != optimistic.id).toList();
+        state = state.copyWith(
+          group: updatedGroup,
+          messages: [...base, serverUser, ...assistantList],
+          isSending: false,
+        );
+        if (updatedGroup != null) {
+          ref.read(companionGroupListProvider.notifier).upsertGroup(updatedGroup);
+        }
+        return true;
+      } catch (e) {
+        if (!_disposed) {
+          state = state.copyWith(
+            messages: state.messages.where((m) => m.id != optimistic.id).toList(),
+            isSending: false,
+            error: '$e',
+          );
+        }
+        return false;
+      }
+    }
+
+    // 本地兜底回复
+    final members = state.group?.members ?? const <CompanionGroupMemberModel>[];
+    final localReplies = <CompanionGroupMessageModel>[];
+    for (var i = 0; i < members.length && i < 2; i++) {
+      final m = members[i];
+      localReplies.add(
+        CompanionGroupMessageModel(
+          id: 'local_gmsg_${now.microsecondsSinceEpoch}_$i',
+          seq: nextSeq + 1 + i,
+          role: 'assistant',
+          speakerCharacterId: m.characterId,
+          speakerName: m.name,
+          msgType: 'text',
+          content: i == 0
+              ? '哈哈收到！大家一起聊真热闹呀～'
+              : '算我一个，这话题我超感兴趣！',
+          createdAt: now.add(Duration(milliseconds: 80 * (i + 1))),
+        ),
+      );
+    }
+    if (!_disposed) {
+      state = state.copyWith(
+        messages: [...state.messages, ...localReplies],
+        isSending: false,
+      );
+    }
+    return true;
+  }
+
+  Future<void> clearMessages() async {
+    final api = TavernApiClient.instance;
+    if (api.hasToken && !arg.startsWith('local_grp_')) {
+      try {
+        await api.deleteJson('/api/companion/groups/$arg/messages');
+      } catch (_) {}
+    }
+    if (!_disposed) {
+      state = state.copyWith(messages: const []);
+    }
+  }
+}

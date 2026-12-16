@@ -8,6 +8,7 @@ import '../../features/characters/presentation/character_shelf_screen.dart';
 import '../../features/characters/presentation/create_tavern_screen.dart';
 import '../../features/chat/presentation/chat_screen.dart';
 import '../../features/companion/presentation/companion_chat_screen.dart';
+import '../../features/companion/presentation/companion_group_chat_screen.dart';
 import '../../features/presets/presentation/preset_manager_screen.dart';
 import '../../features/settings/presentation/app_settings_screen.dart';
 import '../../features/settings/presentation/model_hub_screen.dart';
@@ -188,6 +189,18 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return _smoothSlidePage(
             key: state.pageKey,
             child: CompanionChatScreen(characterId: characterId),
+            beginOffset: const Offset(0.05, 0),
+          );
+        },
+      ),
+      GoRoute(
+        path: '/companion-group/:groupId',
+        name: 'companionGroup',
+        pageBuilder: (context, state) {
+          final groupId = state.pathParameters['groupId'] ?? '';
+          return _smoothSlidePage(
+            key: state.pageKey,
+            child: CompanionGroupChatScreen(groupId: groupId),
             beginOffset: const Offset(0.05, 0),
           );
         },
