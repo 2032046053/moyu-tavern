@@ -5,6 +5,14 @@ import '../../../../core/audio/tts_audio_player.dart';
 import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/theme/tavern_theme.dart';
 
+String _resolveCompanionAudioUrl(String raw) {
+  final clean = raw.trim();
+  if (clean.startsWith('http://') || clean.startsWith('https://')) return clean;
+  final base = TavernApiClient.instance.baseUrl.replaceAll(RegExp(r'/+$'), '');
+  final path = clean.startsWith('/') ? clean : '/$clean';
+  return '$base$path';
+}
+
 /// 微信风格伴侣语音消息气泡（支持跨平台播放、波形动画、未读红点与「转文字」展开/收起）。
 class CompanionVoiceBubble extends StatefulWidget {
   const CompanionVoiceBubble({
@@ -123,7 +131,7 @@ class _CompanionVoiceBubbleState extends State<CompanionVoiceBubble> {
         return;
       }
 
-      final fullUrl = TavernApiClient.instance.resolveUrl(relUrl);
+      final fullUrl = _resolveCompanionAudioUrl(relUrl);
       CompanionVoiceBubble.activeIdNotifier.value = widget.messageId;
       if (mounted) setState(() => _loading = false);
 
@@ -338,7 +346,7 @@ Future<void> playCompanionTextAsVoice(
     );
     final rawUrl = (res['audioUrl'] ?? '').toString().trim();
     if (rawUrl.isEmpty) return;
-    final fullUrl = TavernApiClient.instance.resolveUrl(rawUrl);
+    final fullUrl = _resolveCompanionAudioUrl(rawUrl);
     final dur = (res['durationSec'] as num?)?.round() ?? 5;
     await TtsAudioPlayer.instance.playUrl(
       url: fullUrl,
