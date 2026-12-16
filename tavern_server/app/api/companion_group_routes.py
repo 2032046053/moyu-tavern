@@ -2,8 +2,9 @@ import asyncio
 import json
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -78,7 +79,28 @@ def _load_group_members(db: Session, user: User, member_ids: List[str]) -> List[
     return chars
 
 
-def _serialize_member(char: Character) -> Dict[str, Any]:
+@dataclass(frozen=True)
+class _GroupMemberSnapshot:
+    id: str
+    name: str
+    title: str
+    accent_hex: str
+    portrait_url: str
+    portrait_type: str
+
+
+def _snapshot_member(char: Character) -> _GroupMemberSnapshot:
+    return _GroupMemberSnapshot(
+        id=str(char.id),
+        name=char.name,
+        title=char.title or "",
+        accent_hex=char.accent_hex or "#FB7299",
+        portrait_url=getattr(char, "portrait_url", "") or "",
+        portrait_type=getattr(char, "portrait_type", "image") or "image",
+    )
+
+
+def _serialize_member(char: Union[Character, _GroupMemberSnapshot]) -> Dict[str, Any]:
     return {
         "characterId": str(char.id),
         "name": char.name,
@@ -89,7 +111,7 @@ def _serialize_member(char: Character) -> Dict[str, Any]:
     }
 
 
-def _serialize_group(group: CompanionGroup, members: List[Character]) -> Dict[str, Any]:
+def _serialize_group(group: CompanionGroup, members: Sequence[Union[Character, _GroupMemberSnapshot]]) -> Dict[str, Any]:
     return {
         "id": str(group.id),
         "name": group.name,
@@ -143,7 +165,7 @@ def _select_responding_members(
 
 def _parse_group_bubbles(
     raw_text: str,
-    speakers: List[Character],
+    speakers: Sequence[Union[Character, _GroupMemberSnapshot]],
 ) -> List[Dict[str, Any]]:
     if not raw_text or not raw_text.strip() or not speakers:
         return []
@@ -157,7 +179,7 @@ def _parse_group_bubbles(
     bubbles: List[Dict[str, Any]] = []
     rr_idx = 0
     for line in lines:
-        matched_char: Optional[Character] = None
+        matched_char: Optional[Union[Character, _GroupMemberSnapshot]] = None
         body = line
 
         tag_match = re.match(r"^\[speaker:([^\]]+)\]\s*(.*)$", line, flags=re.I)
@@ -212,7 +234,7 @@ def _fallback_group_bubbles(
     msg_type: str,
     content: str,
     payload: Dict[str, Any],
-    speakers: List[Character],
+    speakers: Sequence[Union[Character, _GroupMemberSnapshot]],
 ) -> List[Dict[str, Any]]:
     bubbles: List[Dict[str, Any]] = []
     if msg_type == "sticker":
@@ -568,11 +590,16 @@ async def send_companion_group_message(
         {"role": "user", "content": user_prompt}
     ]
 
+    # Snapshot ORM Character objects before _call_group_llm commits/closes the session,
+    # otherwise SQLAlchemy expires & detaches them and raises DetachedInstanceError.
+    member_snapshots = [_snapshot_member(m) for m in members]
+    speaker_snapshots = [_snapshot_member(s) for s in speakers]
+
     def save_group_reply(group_obj: CompanionGroup, raw: str) -> Dict[str, Any]:
-        parsed_bubbles = _parse_group_bubbles(raw, speakers)
+        parsed_bubbles = _parse_group_bubbles(raw, speaker_snapshots)
         fallback_used = not parsed_bubbles
         if fallback_used:
-            parsed_bubbles = _fallback_group_bubbles(body.msgType, body.content, user_payload, speakers)
+            parsed_bubbles = _fallback_group_bubbles(body.msgType, body.content, user_payload, speaker_snapshots)
 
         seq_cursor = (
             db.scalar(
@@ -624,7 +651,7 @@ async def send_companion_group_message(
         group_obj.last_message_preview = preview or "群里有新消息"
         group_obj.last_message_at = _now()
         return {
-            "group": _serialize_group(group_obj, members),
+            "group": _serialize_group(group_obj, member_snapshots),
             "userMessage": _serialize_group_message(user_msg),
             "assistantMessages": [_serialize_group_message(m) for m in assistant_msgs],
             "fallbackUsed": fallback_used,

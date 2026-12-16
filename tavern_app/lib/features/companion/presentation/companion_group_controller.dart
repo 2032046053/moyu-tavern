@@ -239,7 +239,7 @@ class CompanionGroupChatController
               ),
             )
             .toList();
-        state = state.copyWith(group: group, messages: msgs, isLoading: false);
+        state = state.copyWith(group: group, messages: msgs, isLoading: false, clearError: true);
         return;
       } catch (e) {
         if (!_disposed) {

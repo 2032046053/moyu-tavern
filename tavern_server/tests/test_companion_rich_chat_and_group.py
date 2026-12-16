@@ -171,3 +171,111 @@ async def test_companion_preset_quote_delete_regen_and_group_chat():
         gmsgs = await client.get(f"/api/companion/groups/{group_id}/messages", headers=headers)
         assert gmsgs.status_code == 200
         assert len(gmsgs.json()["messages"]) >= 3
+
+
+@pytest.mark.asyncio
+async def test_companion_group_send_with_idempotency_key_and_llm_stream(monkeypatch):
+    """Regression test: Idempotency-Key commits & closes the DB session before save_group_reply;
+    members/speakers must not raise DetachedInstanceError."""
+    from app.api import companion_group_routes
+
+    Base.metadata.create_all(bind=engine)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        email = f"grp_idem_{uuid.uuid4().hex[:10]}@example.com"
+        reg = await client.post(
+            "/api/auth/register",
+            json={"email": email, "password": "Password123!", "nickname": "群聊旅人"},
+        )
+        assert reg.status_code == 200, reg.text
+        token = reg.json()["accessToken"]
+        user_id = reg.json()["user"]["id"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        c1_id = f"char_gi1_{uuid.uuid4().hex[:8]}"
+        c2_id = f"char_gi2_{uuid.uuid4().hex[:8]}"
+        with SessionLocal() as db:
+            db.add(
+                Character(
+                    id=c1_id,
+                    owner_id=user_id,
+                    name="夜魅•卡蜜拉",
+                    title="暗夜大小姐",
+                    accent_hex="#9333EA",
+                    is_official=False,
+                )
+            )
+            db.add(
+                Character(
+                    id=c2_id,
+                    owner_id=user_id,
+                    name="星野 奏",
+                    title="元气作曲家",
+                    accent_hex="#FB7299",
+                    is_official=False,
+                )
+            )
+            db.commit()
+
+        grp_resp = await client.post(
+            "/api/companion/groups",
+            headers=headers,
+            json={"characterIds": [c1_id, c2_id]},
+        )
+        assert grp_resp.status_code == 200, grp_resp.text
+        group_id = grp_resp.json()["group"]["id"]
+
+        # 1. Send with Idempotency-Key in fallback mode (no LLM key configured)
+        idem_key_1 = f"idem_{uuid.uuid4().hex[:12]}"
+        send_1 = await client.post(
+            f"/api/companion/groups/{group_id}/send",
+            headers={**headers, "Idempotency-Key": idem_key_1},
+            json={"msgType": "text", "content": "晚上好呀大家"},
+        )
+        assert send_1.status_code == 200, send_1.text
+        data_1 = send_1.json()
+        assert data_1["userMessage"]["content"] == "晚上好呀大家"
+        assert len(data_1["assistantMessages"]) >= 1
+        assert len(data_1["group"]["members"]) == 2
+
+        # 2. Idempotent replay with same key & payload returns cached response without duplicating messages
+        replay_1 = await client.post(
+            f"/api/companion/groups/{group_id}/send",
+            headers={**headers, "Idempotency-Key": idem_key_1},
+            json={"msgType": "text", "content": "晚上好呀大家"},
+        )
+        assert replay_1.status_code == 200, replay_1.text
+        assert replay_1.json()["userMessage"]["id"] == data_1["userMessage"]["id"]
+
+        # 3. Same key with different payload returns 409
+        conflict_1 = await client.post(
+            f"/api/companion/groups/{group_id}/send",
+            headers={**headers, "Idempotency-Key": idem_key_1},
+            json={"msgType": "text", "content": "换个内容"},
+        )
+        assert conflict_1.status_code == 409
+
+        # 4. Send with Idempotency-Key and mocked LLM stream returning [speaker:...] tags
+        async def _fake_stream(*args, **kwargs):
+            yield f"[speaker:{c1_id}] 晚上好呀，刚倒了杯红茶～\n"
+            yield f"[speaker:{c2_id}] 我也刚写完副歌！[sticker:sparkle_star]"
+
+        monkeypatch.setattr(companion_group_routes, "stream_llm_completion", _fake_stream)
+        monkeypatch.setattr(
+            companion_group_routes,
+            "resolve_llm_credentials",
+            lambda _u: ("https://mock.local/v1", "sk-mock-key", "mock-model"),
+        )
+        idem_key_2 = f"idem_{uuid.uuid4().hex[:12]}"
+        send_2 = await client.post(
+            f"/api/companion/groups/{group_id}/send",
+            headers={**headers, "Idempotency-Key": idem_key_2},
+            json={"msgType": "text", "content": "今天过得怎么样？"},
+        )
+        assert send_2.status_code == 200, send_2.text
+        data_2 = send_2.json()
+        assert data_2["fallbackUsed"] is False
+        speakers = [m["speakerCharacterId"] for m in data_2["assistantMessages"]]
+        assert c1_id in speakers
+        assert c2_id in speakers
+        assert any(m["msgType"] == "sticker" for m in data_2["assistantMessages"])
