@@ -26,7 +26,9 @@ from .api.preset_routes import router as preset_router
 from .api.tts_routes import router as tts_router
 from .api.wallet_routes import router as wallet_router
 from .api.worldbook_routes import router as worldbook_router
-from .core.config import get_settings
+import asyncio
+import logging
+from .core.config import DEV_JWT_SECRET, get_settings
 from .core.database import (
     Base,
     SessionLocal,
@@ -101,13 +103,19 @@ class _MaintenanceGuardMiddleware:
             claims = decode_access_token_claims(token)
             uid = str(claims.get("sub") or "") if claims else ""
             if uid:
-                with SessionLocal() as db:
-                    user = db.get(User, uid)
-                    if user and user.is_active and user.is_admin:
-                        token_tv = int(claims.get("tv", 0) or 0)
-                        if token_tv == int(getattr(user, "token_version", 0) or 0):
-                            await self.app(scope, receive, send)
-                            return
+                token_tv = int(claims.get("tv", 0) or 0)
+                def _is_active_admin() -> bool:
+                    with SessionLocal() as db:
+                        user = db.get(User, uid)
+                        return bool(
+                            user
+                            and user.is_active
+                            and user.is_admin
+                            and token_tv == int(getattr(user, "token_version", 0) or 0)
+                        )
+                if await asyncio.to_thread(_is_active_admin):
+                    await self.app(scope, receive, send)
+                    return
 
         resp = JSONResponse(
             status_code=503,
@@ -390,7 +398,8 @@ async def lifespan(_: FastAPI):
         seed_defaults_if_empty(db)
     finally:
         db.close()
-    import asyncio
+    from .workers.generation_hub import generation_hub
+    generation_hub.bind_loop(asyncio.get_running_loop())
     worker = asyncio.create_task(_recover_wallet_holds())
     storage_worker = asyncio.create_task(_periodic_storage_maintenance())
     try:
@@ -451,16 +460,21 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    if settings.jwt_secret == DEV_JWT_SECRET:
+        logging.getLogger(__name__).warning(
+            "安全警告：当前正在使用默认开发 JWT 密钥 (DEV_JWT_SECRET)，生产环境请务必在 .env 中覆盖 JWT_SECRET"
+        )
     origins = [
         o.strip() for o in settings.cors_origins.split(",") if o.strip()
     ] or ["*"]
+    allow_creds = origins != ["*"]
     app.add_middleware(_MaintenanceGuardMiddleware)
     app.add_middleware(_SafeGZipMiddleware, minimum_size=1024, compresslevel=5)
     app.add_middleware(_SecurityHeadersMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
-        allow_credentials=True,
+        allow_credentials=allow_creds,
         allow_methods=["*"],
         allow_headers=["*"],
     )

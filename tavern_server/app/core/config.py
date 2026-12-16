@@ -1,3 +1,5 @@
+DEV_JWT_SECRET = "moyu-tavern-dev-secret-please-override-in-prod-2026"
+
 from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -12,7 +14,7 @@ class Settings(BaseSettings):
     windows_release_dir: str = "./data/windows-releases"
 
     # JWT 安全配置（生产部署务必在 .env 中修改 jwt_secret）
-    jwt_secret: str = "moyu-tavern-dev-secret-please-override-in-prod-2026"
+    jwt_secret: str = DEV_JWT_SECRET
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60 * 24 * 30  # 移动端默认保持 30 天登录态
 

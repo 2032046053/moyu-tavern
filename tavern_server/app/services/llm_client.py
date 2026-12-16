@@ -1,5 +1,6 @@
 import asyncio
 import json
+import random
 from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
 from . import chatgpt_plan, gemini_plan
@@ -266,49 +267,64 @@ async def stream_llm_completion(
     counters = usage_out if usage_out is not None else {}
 
     client = get_shared_http_client()
-    async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
-        resp.raise_for_status()
-        async for line in resp.aiter_lines():
-            if not line or not line.startswith("data:"):
-                continue
-            data_str = line[5:].strip()
-            if data_str == "[DONE]":
-                break
-            if native:
-                content = native_chunk(protocol, json.loads(data_str), counters)
-                if content:
-                    yield content
-                continue
-            try:
-                chunk_obj = json.loads(data_str)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(chunk_obj, dict):
-                continue
-            choices = chunk_obj.get("choices") or []
-            if chunk_obj.get("error") is not None or any(
-                str(choice.get("finish_reason")).strip().lower() == "error"
-                for choice in (chunk_obj, *choices) if isinstance(choice, dict)
-            ):
-                raise RuntimeError("上游模型流式请求失败")
-            _extract_usage_from_chunk(chunk_obj, counters)
-            if not choices or not isinstance(choices[0], dict):
-                continue
-            choice0 = choices[0]
-            finish_reason = choice0.get("finish_reason")
-            if finish_reason:
-                counters["finish_reason"] = str(finish_reason)
-            delta = choice0.get("delta")
-            if not isinstance(delta, dict):
-                continue
-            # 兼容 DeepSeek R1 reasoning_content 包裹进 <think>
-            reasoning = delta.get("reasoning_content")
-            if reasoning:
-                yield f"<think>{reasoning}</think>"
-            content = delta.get("content")
-            if content:
-                yield str(content)
-
+    max_connect_attempts = 3
+    for attempt in range(max_connect_attempts):
+        emitted_any = False
+        try:
+            async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    if native:
+                        try:
+                            native_obj = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        content = native_chunk(protocol, native_obj, counters)
+                        if content:
+                            emitted_any = True
+                            yield content
+                        continue
+                    try:
+                        chunk_obj = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(chunk_obj, dict):
+                        continue
+                    choices = chunk_obj.get("choices") or []
+                    if chunk_obj.get("error") is not None or any(
+                        str(choice.get("finish_reason")).strip().lower() == "error"
+                        for choice in (chunk_obj, *choices) if isinstance(choice, dict)
+                    ):
+                        raise RuntimeError("上游模型流式请求失败")
+                    _extract_usage_from_chunk(chunk_obj, counters)
+                    if not choices or not isinstance(choices[0], dict):
+                        continue
+                    choice0 = choices[0]
+                    finish_reason = choice0.get("finish_reason")
+                    if finish_reason:
+                        counters["finish_reason"] = str(finish_reason)
+                    delta = choice0.get("delta")
+                    if not isinstance(delta, dict):
+                        continue
+                    # 兼容 DeepSeek R1 reasoning_content 包裹进 <think>
+                    reasoning = delta.get("reasoning_content")
+                    if reasoning:
+                        emitted_any = True
+                        yield f"<think>{reasoning}</think>"
+                    content = delta.get("content")
+                    if content:
+                        emitted_any = True
+                        yield str(content)
+            return
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if emitted_any or attempt >= max_connect_attempts - 1:
+                raise
+            await asyncio.sleep(0.25 * (2 ** attempt) + random.uniform(0.0, 0.15))
 
 async def transcribe_voice_bytes(
     audio_bytes: bytes,

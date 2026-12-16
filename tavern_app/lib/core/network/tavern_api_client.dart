@@ -492,18 +492,17 @@ class TavernApiClient {
     final epoch = _sessionEpoch;
     final client = http.Client();
     try {
-      final tokenParam =
-          hasToken ? '?token=${Uri.encodeQueryComponent(_accessToken!)}' : '';
       final req = http.Request(
         'GET',
-        _uri('/api/tasks/$taskId/stream$tokenParam'),
+        _uri('/api/tasks/$taskId/stream'),
       );
       req.headers['Accept'] = 'text/event-stream';
       if (hasToken) {
         req.headers['Authorization'] = 'Bearer $_accessToken';
       }
 
-      final streamed = await client.send(req);
+      final streamed =
+          await client.send(req).timeout(const Duration(seconds: 25));
       _checkResponse(streamed, epoch);
       if (streamed.statusCode >= 400) {
         throw ApiException('流式连接失败 (${streamed.statusCode})');
@@ -512,7 +511,8 @@ class TavernApiClient {
       var currentEvent = 'message';
       await for (final line in streamed.stream
           .transform(utf8.decoder)
-          .transform(const LineSplitter())) {
+          .transform(const LineSplitter())
+          .timeout(const Duration(seconds: 90))) {
         _checkSession(epoch);
         if (line.isEmpty) continue;
         if (line.startsWith('event:')) {

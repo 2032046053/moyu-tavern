@@ -701,40 +701,43 @@ def list_companions(
         ).all()
     )
 
-    result = []
-    used = set()
-    for friend in friends:
-        character = db.get(Character, friend.character_id)
-        if not character or not (
-            bool(getattr(character, "is_official", False))
-            or str(getattr(character, "owner_id", "")) == str(user.id)
-        ):
-            continue
-        used.add(str(character.id))
-        unread = (
-            db.scalar(
-                select(func.count(CompanionMessage.id)).where(
-                    CompanionMessage.friend_id == friend.id,
-                    CompanionMessage.role == "assistant",
-                    CompanionMessage.is_read.is_(False),
-                )
-            )
-            or 0
-        )
-        result.append(
-            _serialize_friend(
-                friend,
-                character,
-                unread=int(unread),
-                has_tavern_memory=character.id in tavern_char_ids,
-            )
-        )
-
     characters = db.scalars(
         select(Character).where(
             (Character.is_official.is_(True)) | (Character.owner_id == user.id)
         )
     ).all()
+    char_map = {str(c.id): c for c in characters}
+
+    friend_ids = [f.id for f in friends]
+    unread_map = {}
+    if friend_ids:
+        unread_rows = db.execute(
+            select(CompanionMessage.friend_id, func.count(CompanionMessage.id))
+            .where(
+                CompanionMessage.friend_id.in_(friend_ids),
+                CompanionMessage.role == "assistant",
+                CompanionMessage.is_read.is_(False),
+            )
+            .group_by(CompanionMessage.friend_id)
+        ).all()
+        unread_map = {fid: int(cnt or 0) for fid, cnt in unread_rows}
+
+    result = []
+    used = set()
+    for friend in friends:
+        character = char_map.get(str(friend.character_id))
+        if not character:
+            continue
+        used.add(str(character.id))
+        unread = unread_map.get(friend.id, 0)
+        result.append(
+            _serialize_friend(
+                friend,
+                character,
+                unread=unread,
+                has_tavern_memory=character.id in tavern_char_ids,
+            )
+        )
     available = [
         {
             "id": str(c.id),

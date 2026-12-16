@@ -138,6 +138,10 @@ class GenerationHub:
         self._last_payloads = {}
         self._tasks: Dict[str, GenerationTaskState] = {}
         self._completed: OrderedDict[str, float] = OrderedDict()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
 
     def _prune_completed(self) -> None:
         cutoff = monotonic() - self._replay_seconds
@@ -199,23 +203,33 @@ class GenerationHub:
         )
         self._tasks[task_id] = task_state
 
-        task_state.bg_task = asyncio.create_task(
-            self._run_worker(
-                task_state=task_state, chat_id=chat_id,
-                prompt_messages=prompt_messages,
-                temperature=temperature,
-                sampling=sampling,
-                user_id=user_id,
-                char_name=char_name,
-                default_location=default_location,
-                enable_status_bar=enable_status_bar,
-                fallback_affinity=fallback_affinity,
-                official_model_id=official_model_id,
-                model_snapshot=model_snapshot,
-                extra_regex_scripts=extra_regex_scripts,
-                user_name=user_name,
-            )
+        coro = self._run_worker(
+            task_state=task_state, chat_id=chat_id,
+            prompt_messages=prompt_messages,
+            temperature=temperature,
+            sampling=sampling,
+            user_id=user_id,
+            char_name=char_name,
+            default_location=default_location,
+            enable_status_bar=enable_status_bar,
+            fallback_affinity=fallback_affinity,
+            official_model_id=official_model_id,
+            model_snapshot=model_snapshot,
+            extra_regex_scripts=extra_regex_scripts,
+            user_name=user_name,
         )
+        try:
+            loop = asyncio.get_running_loop()
+            self._loop = loop
+            task_state.bg_task = asyncio.create_task(coro)
+        except RuntimeError:
+            loop = self._loop
+            if loop is None or loop.is_closed():
+                coro.close()
+                raise RuntimeError("GenerationHub event loop is not bound")
+            def _schedule() -> None:
+                task_state.bg_task = asyncio.create_task(coro)
+            loop.call_soon_threadsafe(_schedule)
         return task_state
 
     def abort_task(self, task_id: str) -> bool:
@@ -310,21 +324,26 @@ class GenerationHub:
             if official_model_id and model_snapshot is None:
                 raise ValueError("官方模型已不存在")
             # 流式等待期间不持有数据库连接。无密钥的演示请求无需冻结余额。
-            with SessionLocal() as init_db:
-                user = init_db.get(User, user_id)
-                if user is None:
-                    raise ValueError("用户已不存在")
-                user_snapshot = SimpleNamespace(
-                    id=user.id,
-                    custom_llm_base_url=user.custom_llm_base_url or "",
-                    custom_llm_api_key=user.custom_llm_api_key or "",
-                    custom_llm_model=user.custom_llm_model or "",
-                )
-                if model_snapshot is not None and model_snapshot.has_api_key:
-                    held = reserve(
-                        init_db, user_id, task_state.task_id, model_snapshot, prompt_messages,
-                        int((sampling or {}).get("max_tokens") or 2048),
+            def _init_worker_db():
+                with SessionLocal() as init_db:
+                    user = init_db.get(User, user_id)
+                    if user is None:
+                        raise ValueError("用户已不存在")
+                    snap = SimpleNamespace(
+                        id=user.id,
+                        custom_llm_base_url=user.custom_llm_base_url or "",
+                        custom_llm_api_key=user.custom_llm_api_key or "",
+                        custom_llm_model=user.custom_llm_model or "",
                     )
+                    did_hold = False
+                    if model_snapshot is not None and model_snapshot.has_api_key:
+                        did_hold = reserve(
+                            init_db, user_id, task_state.task_id, model_snapshot, prompt_messages,
+                            int((sampling or {}).get("max_tokens") or 2048),
+                        )
+                    return snap, did_hold
+
+            user_snapshot, held = await asyncio.to_thread(_init_worker_db)
 
             usage_out: Dict[str, Any] = {}
             prev_len = 0
@@ -403,7 +422,8 @@ class GenerationHub:
                         and not task_state.raw_buffer
                         and _is_failover_eligible_error(primary_exc)
                     ):
-                        record_system_error(
+                        await asyncio.to_thread(
+                            record_system_error,
                             message=f"主渠道触发自动故障转移至备用上游：{primary_exc}",
                             source="official_failover",
                             user_id=user_id,
@@ -463,61 +483,65 @@ class GenerationHub:
             # 仅当本任务仍拥有活动分支时，才将最终回复与钱包结算一起提交。
             billing_info = None
             story_state_diff: List[Dict[str, Any]] = []
-            with SessionLocal.begin() as finish_db:
-                saved = self._persist_message(
-                    db=finish_db,
-                    message_id=task_state.message_id,
-                    branch_index=task_state.branch_index,
-                    content=clean_prose,
-                    msg_status="done",
-                    status_data=parsed_status,
-                )
-                if not saved:
-                    raise ValueError("消息或活动分支已更新，本次生成未结算")
-                if story_state_patch:
-                    chat_sess = finish_db.get(ChatSession, chat_id)
-                    if chat_sess is not None:
-                        cur_st = normalize_story_state(
-                            getattr(chat_sess, "story_state_json", "{}"),
-                            initial_location=default_location,
-                            initial_affinity=fallback_affinity,
-                        )
-                        if cur_st.get("enabled", True) and cur_st.get("autoExtract", True):
-                            next_st, diff = apply_story_state_patch(
-                                cur_st,
-                                story_state_patch,
-                                source="ai",
-                                message_id=task_state.message_id,
-                                note="剧情自动推进",
-                            )
-                            if diff:
-                                chat_sess.story_state_json = json.dumps(next_st, ensure_ascii=False)
-                                story_state_diff = diff
-                                msg_ent = finish_db.get(ChatMessageEntity, task_state.message_id)
-                                if msg_ent is not None:
-                                    try:
-                                        meta_obj = json.loads(getattr(msg_ent, "meta_json", "") or "{}")
-                                        if not isinstance(meta_obj, dict):
-                                            meta_obj = {}
-                                    except Exception:
-                                        meta_obj = {}
-                                    meta_obj["storyStateDiff"] = diff
-                                    msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
-                if model_snapshot is not None:
-                    fresh_user = finish_db.get(User, user_id)
-                    if fresh_user is None:
-                        raise ValueError("用户已不存在")
-                    billing_info = self.charge_official_usage(
-                        request_id=task_state.task_id,
-                        held=held,
+            def _finish_worker_db():
+                nonlocal billing_info, story_state_diff
+                with SessionLocal.begin() as finish_db:
+                    saved = self._persist_message(
                         db=finish_db,
-                        user=fresh_user,
-                        official_model=model_snapshot,
-                        prompt_messages=prompt_messages,
-                        raw_completion=task_state.raw_buffer,
-                        usage_out=usage_out,
-                        commit=False,
+                        message_id=task_state.message_id,
+                        branch_index=task_state.branch_index,
+                        content=clean_prose,
+                        msg_status="done",
+                        status_data=parsed_status,
                     )
+                    if not saved:
+                        raise ValueError("消息或活动分支已更新，本次生成未结算")
+                    if story_state_patch:
+                        chat_sess = finish_db.get(ChatSession, chat_id)
+                        if chat_sess is not None:
+                            cur_st = normalize_story_state(
+                                getattr(chat_sess, "story_state_json", "{}"),
+                                initial_location=default_location,
+                                initial_affinity=fallback_affinity,
+                            )
+                            if cur_st.get("enabled", True) and cur_st.get("autoExtract", True):
+                                next_st, diff = apply_story_state_patch(
+                                    cur_st,
+                                    story_state_patch,
+                                    source="ai",
+                                    message_id=task_state.message_id,
+                                    note="剧情自动推进",
+                                )
+                                if diff:
+                                    chat_sess.story_state_json = json.dumps(next_st, ensure_ascii=False)
+                                    story_state_diff = diff
+                                    msg_ent = finish_db.get(ChatMessageEntity, task_state.message_id)
+                                    if msg_ent is not None:
+                                        try:
+                                            meta_obj = json.loads(getattr(msg_ent, "meta_json", "") or "{}")
+                                            if not isinstance(meta_obj, dict):
+                                                meta_obj = {}
+                                        except Exception:
+                                            meta_obj = {}
+                                        meta_obj["storyStateDiff"] = diff
+                                        msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+                    if model_snapshot is not None:
+                        fresh_user = finish_db.get(User, user_id)
+                        if fresh_user is None:
+                            raise ValueError("用户已不存在")
+                        billing_info = self.charge_official_usage(
+                            request_id=task_state.task_id,
+                            held=held,
+                            db=finish_db,
+                            user=fresh_user,
+                            official_model=model_snapshot,
+                            prompt_messages=prompt_messages,
+                            raw_completion=task_state.raw_buffer,
+                            usage_out=usage_out,
+                            commit=False,
+                        )
+
+            await asyncio.to_thread(_finish_worker_db)
             held = False
             task_state.finished = True
             task_state.billing = billing_info
@@ -535,15 +559,17 @@ class GenerationHub:
             await self._broadcast(task_state, "done", done_payload)
         except asyncio.CancelledError:
             task_state.finished = True
-            with SessionLocal.begin() as cancel_db:
-                self._persist_message(
-                    db=cancel_db,
-                    message_id=task_state.message_id,
-                    branch_index=task_state.branch_index,
-                    content=task_state.display_text or "（已中断生成）",
-                    msg_status="aborted",
-                    status_data=None,
-                )
+            def _cancel_worker_db():
+                with SessionLocal.begin() as cancel_db:
+                    self._persist_message(
+                        db=cancel_db,
+                        message_id=task_state.message_id,
+                        branch_index=task_state.branch_index,
+                        content=task_state.display_text or "（已中断生成）",
+                        msg_status="aborted",
+                        status_data=None,
+                    )
+            await asyncio.to_thread(_cancel_worker_db)
             await self._broadcast(
                 task_state,
                 "done",
@@ -553,31 +579,35 @@ class GenerationHub:
             err_msg = f"生成异常：{exc}"
             task_state.error = err_msg
             task_state.finished = True
-            record_system_error(
-                message=str(exc),
-                source="chat_generation",
-                user_id=user_id,
-                model_name=model_snapshot.model_name if model_snapshot else "",
-            )
-            with SessionLocal.begin() as err_db:
-                self._persist_message(
-                    db=err_db,
-                    message_id=task_state.message_id,
-                    branch_index=task_state.branch_index,
-                    content=f"*{err_msg}*",
-                    msg_status="error",
-                    status_data=None,
+            def _record_and_persist_error():
+                record_system_error(
+                    message=str(exc),
+                    source="chat_generation",
+                    user_id=user_id,
+                    model_name=model_snapshot.model_name if model_snapshot else "",
                 )
+                with SessionLocal.begin() as err_db:
+                    self._persist_message(
+                        db=err_db,
+                        message_id=task_state.message_id,
+                        branch_index=task_state.branch_index,
+                        content=f"*{err_msg}*",
+                        msg_status="error",
+                        status_data=None,
+                    )
+            await asyncio.to_thread(_record_and_persist_error)
             await self._broadcast(task_state, "error", {"message": err_msg})
         finally:
             try:
                 if held:
-                    release_db = SessionLocal()
-                    try:
-                        release_hold(release_db, user_id, task_state.task_id)
-                        release_db.commit()
-                    finally:
-                        release_db.close()
+                    def _release_worker_hold():
+                        release_db = SessionLocal()
+                        try:
+                            release_hold(release_db, user_id, task_state.task_id)
+                            release_db.commit()
+                        finally:
+                            release_db.close()
+                    await asyncio.to_thread(_release_worker_hold)
             finally:
                 task_state.raw_buffer = ""
                 task_state.bg_task = None
