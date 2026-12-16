@@ -175,9 +175,11 @@ class _ModelDialogState extends State<_ModelDialog> {
       _error = null;
     });
     try {
+      final initialPresetId = (widget.data['presetId'] ?? '').toString();
       await _api.putJson(_modelPath, {
         'channel': choice.channel,
-        'presetId': _presetId,
+        if (_presetId.isNotEmpty || _presetId != initialPresetId)
+          'presetId': _presetId,
         'modelId': custom ? _model.text.trim() : choice.id,
         if (custom) 'baseUrl': _url.text.trim(),
         if (custom) 'apiKey': _key.text.trim(),

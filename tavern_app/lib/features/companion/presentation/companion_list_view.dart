@@ -551,25 +551,22 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
                               setState(() => _manageMode = !_manageMode),
                           child: Text(_manageMode ? '完成' : '管理'),
                         ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 8),
                       if (allCharacters.length >= 2) ...[
-                        OutlinedButton.icon(
+                        IconButton(
                           key: const Key('companion_create_group_btn'),
-                          style: OutlinedButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
+                          tooltip: '发起群聊',
+                          style: IconButton.styleFrom(
+                            backgroundColor: tokens.surfaceGlass,
                             side: BorderSide(color: tokens.glassBorder),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(999),
-                            ),
                           ),
                           onPressed: () =>
                               _openCreateGroupSheet(context, allCharacters),
-                          icon: const Icon(Icons.groups_rounded, size: 16),
-                          label: const Text('发起群聊'),
+                          icon: Icon(
+                            Icons.groups_rounded,
+                            size: 19,
+                            color: tokens.primaryText,
+                          ),
                         ),
                         const SizedBox(width: 6),
                       ],
