@@ -29,20 +29,41 @@ class _ThemeGarbStoreViewState extends ConsumerState<ThemeGarbStoreView> {
     final previousPreset = ref.read(uiPreferencesProvider).preset;
     notifier.setPreset(preset);
     final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
+    final accent = tokensForPreset(preset).accent;
+    messenger.clearSnackBars();
     messenger.showSnackBar(
       SnackBar(
-        content: Text('已换上「${preset.fullTitle}」(${preset.serialCode})'),
-        duration: const Duration(seconds: 6),
-        action: previousPreset != preset
-            ? SnackBarAction(
-                label: '撤销',
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(milliseconds: 3500),
+        content: Row(
+          children: [
+            Expanded(
+              child: Text('已换上「${preset.fullTitle}」(${preset.serialCode})'),
+            ),
+            if (previousPreset != preset) ...[
+              const SizedBox(width: 8),
+              TextButton(
+                key: const Key('dressup_snackbar_undo_btn'),
+                style: TextButton.styleFrom(
+                  foregroundColor: accent,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
                 onPressed: () {
                   HapticFeedback.selectionClick();
                   notifier.setPreset(previousPreset);
+                  messenger.hideCurrentSnackBar();
                 },
-              )
-            : null,
+                child: const Text(
+                  '撤销',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
