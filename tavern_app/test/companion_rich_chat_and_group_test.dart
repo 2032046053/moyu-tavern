@@ -6,7 +6,6 @@ import 'package:tavern_app/core/theme/tavern_theme.dart';
 import 'package:tavern_app/features/characters/data/mock_character_repository.dart';
 import 'package:tavern_app/features/companion/domain/companion_models.dart';
 import 'package:tavern_app/features/companion/presentation/companion_chat_screen.dart';
-import 'package:tavern_app/features/companion/presentation/companion_controller.dart';
 import 'package:tavern_app/features/companion/presentation/companion_group_chat_screen.dart';
 import 'package:tavern_app/features/companion/presentation/companion_group_controller.dart';
 import 'package:tavern_app/shared/widgets/tavern_portrait_image.dart';
@@ -52,14 +51,19 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 300));
         expect(tester.takeException(), isNull);
 
         // 发送一条消息以触发本地兜底的 AI 气泡回复
-        await container
-            .read(companionChatProvider(firstChar.id).notifier)
-            .sendMessage(msgType: 'text', content: '早安呀');
-        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('companion_chat_input')),
+          '早安呀',
+        );
+        await tester.tap(find.byKey(const Key('companion_send_btn')));
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pump(const Duration(milliseconds: 500));
         expect(tester.takeException(), isNull);
 
         // 顶部胶囊 1 个头像 + 至少 1 条 AI 气泡头像 => >= 2
@@ -67,7 +71,7 @@ void main() {
 
         // 点击输入栏快捷贴纸按钮，打开贴纸选择器
         await tester.tap(find.byKey(const Key('companion_sticker_btn')));
-        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 350));
         expect(find.text('萌宠表情贴纸'), findsOneWidget);
       },
     );
@@ -100,7 +104,7 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
         expect(tester.takeException(), isNull);
 
         expect(find.text('测试双人小群'), findsOneWidget);
@@ -112,7 +116,7 @@ void main() {
           '大家早上好！',
         );
         await tester.tap(find.byKey(const Key('group_send_btn')));
-        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 400));
         expect(tester.takeException(), isNull);
 
         // 群成员回复气泡中展示角色名与头像
