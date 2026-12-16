@@ -921,9 +921,9 @@ class CompanionChatController
     if (clean.isEmpty) return false;
     final existing = state.sharedMemory.companionMemoryNote.trim();
     final entry = clean.length > 160 ? '${clean.substring(0, 160)}…' : clean;
-    final nextNote = existing.isEmpty ? entry : '$existing
-• $entry';
-    return saveMemoryNote(nextNote);
+    final nextNote = existing.isEmpty ? entry : '$existing\n• $entry';
+    await saveCompanionMemory(nextNote);
+    return true;
   }
 
   Future<void> clearMessages() async {

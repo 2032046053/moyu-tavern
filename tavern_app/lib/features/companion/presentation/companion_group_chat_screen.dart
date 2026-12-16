@@ -40,7 +40,7 @@ class _CompanionGroupChatScreenState
     super.dispose();
   }
 
-  KeyEventResult _handleKeyEvent(FocusNode node, KeyEventEvent event) {
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (event.logicalKey != LogicalKeyboardKey.enter &&
         event.logicalKey != LogicalKeyboardKey.numpadEnter) {
@@ -197,7 +197,7 @@ class _CompanionGroupChatScreenState
     final memberMap = <String, CompanionGroupMemberModel>{
       for (final m in members) m.characterId: m,
     };
-    final isWide = context.isWideLayout;
+    final isWide = MediaQuery.sizeOf(context).width >= 840;
 
     Widget stage = Scaffold(
       backgroundColor: Colors.transparent,
