@@ -1509,6 +1509,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                       slideOffsetY: 14,
                                       child: RepaintBoundary(
                                         child: _CompanionMessageBubble(
+                                          characterId: activeChar.id,
                                           message: msg,
                                           characterName: activeChar.name,
                                           characterAvatarSource:
@@ -1932,6 +1933,7 @@ class _TopGlassPill extends StatelessWidget {
 
 class _CompanionMessageBubble extends StatelessWidget {
   const _CompanionMessageBubble({
+    required this.characterId,
     required this.message,
     required this.characterName,
     required this.characterAvatarSource,
@@ -1942,6 +1944,7 @@ class _CompanionMessageBubble extends StatelessWidget {
     this.onLongPress,
   });
 
+  final String characterId;
   final CompanionMessageModel message;
   final String characterName;
   final String? characterAvatarSource;
@@ -2008,7 +2011,7 @@ class _CompanionMessageBubble extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: CompanionVoiceBubble(
                 messageId: message.id,
-                characterId: message.characterId,
+                characterId: characterId,
                 audioUrl: message.audioUrl,
                 durationSec: message.durationSec,
                 transcript: message.transcript,
