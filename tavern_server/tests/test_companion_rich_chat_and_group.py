@@ -616,3 +616,152 @@ async def test_group_chat_uses_per_character_preset_model_and_turn_context(monke
         assert [m["speakerCharacterId"] for m in ai_msgs] == [c2_id, c1_id]
         assert ai_msgs[1]["content"] == "我先去买冰草莓汽水！"
         assert "<think" not in ai_msgs[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_companion_voice_messages_private_group_and_audio_stream(monkeypatch):
+    from app.api import companion_group_routes, companion_routes
+    from app.services import tts_service
+
+    Base.metadata.create_all(bind=engine)
+    cache_dir = tts_service.get_tts_cache_dir()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    fake_hash = uuid.uuid4().hex[:32]
+    fake_mp3 = cache_dir / f"{fake_hash}.mp3"
+    fake_mp3.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x0fMOCK_MP3_AUDIO_DATA")
+
+    async def _fake_synth(**kwargs):
+        txt = kwargs.get("raw_text", "")
+        vid = (kwargs.get("voice_config") or {}).get("voicePresetId") or "sakura_genki"
+        return {
+            "cacheKey": fake_hash,
+            "audioUrl": f"/api/tts/audio/{fake_mp3.name}",
+            "mimeType": "audio/mpeg",
+            "durationEstimateSec": max(2, min(15, len(txt) // 3)),
+            "spokenText": txt,
+            "voicePresetId": vid,
+            "provider": "edge",
+        }
+
+    monkeypatch.setattr(companion_routes, "synthesize_character_speech", _fake_synth)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        email = f"voice_{uuid.uuid4().hex[:10]}@example.com"
+        reg = await client.post(
+            "/api/auth/register",
+            json={"email": email, "password": "Password123!", "nickname": "声控旅人"},
+        )
+        assert reg.status_code == 200, reg.text
+        token = reg.json()["accessToken"]
+        user_id = reg.json()["user"]["id"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        c1_id = f"char_v1_{uuid.uuid4().hex[:8]}"
+        c2_id = f"char_v2_{uuid.uuid4().hex[:8]}"
+        with SessionLocal() as db:
+            db.add(
+                Character(
+                    id=c1_id,
+                    owner_id=user_id,
+                    name="星野 奏",
+                    title="主唱",
+                    system_persona="元气少女",
+                    accent_hex="#FB7299",
+                    is_official=False,
+                )
+            )
+            db.add(
+                Character(
+                    id=c2_id,
+                    owner_id=user_id,
+                    name="卡蜜拉",
+                    title="女王",
+                    system_persona="御姐女王",
+                    accent_hex="#9333EA",
+                    is_official=False,
+                )
+            )
+            db.commit()
+
+        await client.post("/api/companions", headers=headers, json={"characterId": c1_id})
+        patch_v = await client.patch(
+            f"/api/companions/{c1_id}",
+            headers=headers,
+            json={"voiceId": "sakura_genki", "voiceReplyMode": "always"},
+        )
+        assert patch_v.status_code == 200, patch_v.text
+        assert patch_v.json()["companion"]["voiceId"] == "sakura_genki"
+        assert patch_v.json()["companion"]["voiceReplyMode"] == "always"
+
+        # 1. On-demand synthesize endpoint + audio stream serving
+        synth_resp = await client.post(
+            "/api/companion/voice/synthesize",
+            headers=headers,
+            json={"characterId": c1_id, "text": "晚安，明天见！"},
+        )
+        assert synth_resp.status_code == 200, synth_resp.text
+        synth_data = synth_resp.json()
+        assert synth_data["audioUrl"] == f"/api/companion/voice/{fake_mp3.name}"
+        assert synth_data["transcript"] == "晚安，明天见！"
+        assert synth_data["durationSec"] >= 2
+
+        audio_resp = await client.get(synth_data["audioUrl"])
+        assert audio_resp.status_code == 200
+        assert audio_resp.headers["content-type"].startswith("audio/mpeg")
+        assert audio_resp.headers.get("accept-ranges") == "bytes"
+        assert b"MOCK_MP3_AUDIO_DATA" in audio_resp.content
+
+        bad_audio = await client.get("/api/companion/voice/../etc/passwd")
+        assert bad_audio.status_code == 404
+
+        # 2. Private chat voice bubble (voiceReplyMode='always')
+        async def _fake_priv_stream(*args, **kwargs):
+            yield "哈哈，今晚月色真美呢！|||早点休息呀～"
+
+        monkeypatch.setattr(companion_routes, "stream_llm_completion", _fake_priv_stream)
+        monkeypatch.setattr(
+            companion_routes,
+            "resolve_llm_credentials",
+            lambda _u: ("https://mock.local/v1", "sk-mock", "mock-model"),
+        )
+        priv_resp = await client.post(
+            f"/api/companions/{c1_id}/send",
+            headers=headers,
+            json={"msgType": "text", "content": "晚上好"},
+        )
+        assert priv_resp.status_code == 200, priv_resp.text
+        priv_msgs = priv_resp.json()["assistantMessages"]
+        assert priv_msgs[0]["msgType"] == "voice"
+        assert priv_msgs[0]["payload"]["audioUrl"] == f"/api/companion/voice/{fake_mp3.name}"
+        assert priv_msgs[0]["payload"]["transcript"] == "哈哈，今晚月色真美呢！"
+
+        # 3. Group chat voice bubble via [voice] tag
+        grp_resp = await client.post(
+            "/api/companion/groups",
+            headers=headers,
+            json={"characterIds": [c1_id, c2_id]},
+        )
+        assert grp_resp.status_code == 200, grp_resp.text
+        group_id = grp_resp.json()["group"]["id"]
+
+        async def _fake_grp_stream(*args, **kwargs):
+            yield f"[speaker:{c2_id}] [voice] 哼，过来喝一杯红茶吧。"
+
+        monkeypatch.setattr(companion_group_routes, "stream_llm_completion", _fake_grp_stream)
+        monkeypatch.setattr(
+            companion_group_routes,
+            "resolve_llm_credentials",
+            lambda _u: ("https://mock.local/v1", "sk-mock", "mock-model"),
+        )
+        gsend = await client.post(
+            f"/api/companion/groups/{group_id}/send",
+            headers=headers,
+            json={"msgType": "text", "content": "在干嘛", "mentions": [c2_id], "replyMode": "strict_mention"},
+        )
+        assert gsend.status_code == 200, gsend.text
+        gmsgs = gsend.json()["assistantMessages"]
+        assert gmsgs[0]["msgType"] == "voice"
+        assert gmsgs[0]["speakerCharacterId"] == c2_id
+        assert gmsgs[0]["payload"]["audioUrl"] == f"/api/companion/voice/{fake_mp3.name}"
+        assert gmsgs[0]["payload"]["transcript"] == "哼，过来喝一杯红茶吧。"

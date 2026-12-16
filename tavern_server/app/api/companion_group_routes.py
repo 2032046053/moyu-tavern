@@ -26,7 +26,9 @@ from ..models.entities import (
 )
 from ..services import chatgpt_plan, gemini_plan
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion
+from ..services.tts_service import VOICE_PRESET_MAP
 from ..services.wallet_holds import release_hold, reserve
+from .tts_routes import _get_user_tts_config, get_official_tts_config
 from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
 from .chat_routes import _request_fingerprint
 from .companion_routes import (
@@ -35,12 +37,15 @@ from .companion_routes import (
     _companion_config,
     _companion_target,
     _describe_user_event_for_prompt,
+    _effective_companion_voice_id,
     _friend_llm_summary,
     _get_accessible_character,
     _json_load,
     _normalize_sticker_id,
     _resolve_companion_config_for_character,
     _resolve_companion_preset,
+    _user_requested_voice,
+    synthesize_companion_voice_bubble,
 )
 
 router = APIRouter(prefix="/api", tags=["companion-groups"])
@@ -100,6 +105,8 @@ class _GroupMemberSnapshot:
     portrait_type: str
     preset_id: str = ""
     llm_config: Optional[Dict[str, Any]] = None
+    voice_id: str = ""
+    voice_reply_mode: str = "occasional"
 
 
 def _snapshot_member(
@@ -110,6 +117,8 @@ def _snapshot_member(
         (getattr(friend, "preset_id", "") or "").strip()
         or (getattr(char, "preset_id", "") or "").strip()
     )
+    voice_id = _effective_companion_voice_id(friend, char)
+    voice_mode = (getattr(friend, "voice_reply_mode", "") or "occasional").strip() or "occasional"
     return _GroupMemberSnapshot(
         id=str(char.id),
         name=char.name,
@@ -119,6 +128,8 @@ def _snapshot_member(
         portrait_type=getattr(char, "portrait_type", "image") or "image",
         preset_id=preset_id,
         llm_config=_friend_llm_summary(friend),
+        voice_id=voice_id,
+        voice_reply_mode=voice_mode,
     )
 
 
@@ -129,12 +140,17 @@ def _serialize_member(
     if isinstance(char, _GroupMemberSnapshot):
         preset_id = char.preset_id
         llm_cfg = char.llm_config or {"isCustomOverride": False, "channel": "", "modelId": "", "baseUrl": ""}
+        voice_id = char.voice_id
+        voice_mode = char.voice_reply_mode
     else:
         preset_id = (
             (getattr(friend, "preset_id", "") or "").strip()
             or (getattr(char, "preset_id", "") or "").strip()
         )
         llm_cfg = _friend_llm_summary(friend)
+        voice_id = _effective_companion_voice_id(friend, char)
+        voice_mode = (getattr(friend, "voice_reply_mode", "") or "occasional").strip() or "occasional"
+    voice_label = VOICE_PRESET_MAP[voice_id].label if voice_id in VOICE_PRESET_MAP else "自动声线"
     return {
         "characterId": str(char.id),
         "name": char.name,
@@ -144,6 +160,9 @@ def _serialize_member(
         "portraitType": getattr(char, "portrait_type", "image") or "image",
         "presetId": preset_id,
         "llmConfig": llm_cfg,
+        "voiceId": voice_id,
+        "voiceLabel": voice_label,
+        "voiceReplyMode": voice_mode,
     }
 
 
@@ -324,8 +343,10 @@ def _parse_group_bubbles(
             matched_char = speakers[rr_idx % len(speakers)]
             rr_idx += 1
 
+        wants_voice = bool(re.search(r"\[(?:voice|语音)\]", body, flags=re.I))
         stickers = re.findall(r"\[sticker:([a-zA-Z0-9_\-]+)\]", body, flags=re.I)
-        text_only = re.sub(r"\[sticker:[^\]]*\]", "", body, flags=re.I)
+        text_only = re.sub(r"\[(?:voice|语音)\]", "", body, flags=re.I)
+        text_only = re.sub(r"\[sticker:[^\]]*\]", "", text_only, flags=re.I)
         text_only = re.sub(r"\[sticker:[^\]]*$", "", text_only, flags=re.I).strip(" \"'“”‘’")
 
         if text_only:
@@ -335,7 +356,7 @@ def _parse_group_bubbles(
                     "speakerName": matched_char.name,
                     "msgType": "text",
                     "content": text_only,
-                    "payload": {},
+                    "payload": {"_wantsVoice": True} if wants_voice else {},
                 }
             )
         for raw_st in stickers:
@@ -639,6 +660,7 @@ class _SpeakerTurnPlan:
     config: CompanionModelConfig
     temperature: float
     max_tokens: int
+    persona_summary: str = ""
 
 
 async def _call_group_llm_multi(
@@ -653,6 +675,9 @@ async def _call_group_llm_multi(
     fingerprint: str,
     all_members: Sequence[_GroupMemberSnapshot],
     save_result: Callable[[CompanionGroup, List[Dict[str, Any]], bool], Dict[str, Any]],
+    official_tts_cfg: Optional[Dict[str, Any]] = None,
+    user_tts_cfg: Optional[Dict[str, Any]] = None,
+    user_asked_voice: bool = False,
 ) -> Dict[str, Any]:
     """按发言顺序依次使用各角色独立的模型/预设/人设生成群聊回复，并注入同轮前序发言上下文。"""
     request_id = uuid.uuid4().hex
@@ -755,6 +780,34 @@ async def _call_group_llm_multi(
             used = False
             if parsed:
                 used = True
+                speaker_voice_sent = False
+                member_by_id = {m.id: m for m in all_members}
+                for b in parsed:
+                    pl = dict(b.get("payload") or {})
+                    wants_voice = bool(pl.pop("_wantsVoice", False))
+                    b["payload"] = pl
+                    if b.get("msgType") != "text":
+                        continue
+                    sp_snap = member_by_id.get(str(b.get("speakerCharacterId") or ""), plan.snapshot)
+                    v_mode = sp_snap.voice_reply_mode or "occasional"
+                    should_voice = (
+                        v_mode != "off"
+                        and not speaker_voice_sent
+                        and (wants_voice or v_mode == "always" or (user_asked_voice and idx == 0))
+                    )
+                    if should_voice:
+                        s_res = await synthesize_companion_voice_bubble(
+                            str(b.get("content") or ""),
+                            character_name=sp_snap.name,
+                            character_persona=plan.persona_summary,
+                            voice_id=sp_snap.voice_id,
+                            official_tts_cfg=official_tts_cfg,
+                            user_tts_cfg=user_tts_cfg,
+                        )
+                        if s_res is not None:
+                            b["msgType"] = "voice"
+                            b["payload"] = {**pl, **s_res}
+                            speaker_voice_sent = True
                 all_bubbles.extend(parsed)
                 for b in parsed:
                     txt = (b.get("content") or "").strip()
@@ -1023,6 +1076,7 @@ async def send_companion_group_message(
             f"1. 你本轮只以「{s.name}」的身份发言，输出 1 到 2 条短消息（每条占一行，使用 `[speaker:{s.id}] 消息内容` 格式）。\n"
             "2. 口语化、自然接上前面群友或用户的话，每条 5~45 字，严禁输出 `<think>` 思考过程或长篇小说动作旁白。\n"
             "3. 可在消息里附带一个贴纸标签（如 `[sticker:shocked_fox]`、`[sticker:laugh_cry]`、`[sticker:blush_shy]`、`[sticker:hug_cat]`、`[sticker:cheers_milk_tea]`、`[sticker:sparkle_star]`）。"
+            + ("\n4. 如想发一条语音消息，可在该条内容前加 `[voice]` 标签（每轮最多 1 条语音）。" if s_snap.voice_reply_mode != "off" else "")
         )
         speaker_plans.append(
             _SpeakerTurnPlan(
@@ -1031,6 +1085,7 @@ async def send_companion_group_message(
                 config=char_cfg,
                 temperature=preset_cfg["temperature"],
                 max_tokens=preset_cfg["maxTokens"],
+                persona_summary=persona_full[:300],
             )
         )
 
@@ -1109,6 +1164,9 @@ async def send_companion_group_message(
         fingerprint=_request_fingerprint("group_send", body.model_dump()),
         all_members=member_snapshots,
         save_result=save_group_reply,
+        official_tts_cfg=get_official_tts_config(db),
+        user_tts_cfg=_get_user_tts_config(user),
+        user_asked_voice=_user_requested_voice(body.content),
     )
 
 
@@ -1263,6 +1321,8 @@ async def nudge_companion_group(
         fingerprint=_request_fingerprint("group_nudge", {"replyMode": reply_mode}),
         all_members=member_snapshots,
         save_result=save_nudge_reply,
+        official_tts_cfg=get_official_tts_config(db),
+        user_tts_cfg=_get_user_tts_config(user),
     )
 
 

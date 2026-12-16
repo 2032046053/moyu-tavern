@@ -14,6 +14,7 @@ import '../domain/companion_models.dart';
 import 'companion_group_controller.dart';
 import 'companion_model_tile.dart';
 import 'companion_preferences.dart';
+import 'widgets/companion_voice_bubble.dart';
 
 /// 角色手机群聊界面（支持 2-5 名角色同屏互动、@点名、回复模式切换、续聊、群聊壁纸与跨端自适应布局）
 class CompanionGroupChatScreen extends ConsumerStatefulWidget {
@@ -257,6 +258,12 @@ class _CompanionGroupChatScreenState
                     else
                       '模型: 跟随伴侣全局',
                     if (m.presetId.isNotEmpty) '已绑定预设' else '预设: 默认',
+                    if (m.voiceReplyMode == 'always')
+                      '优先语音'
+                    else if (m.voiceReplyMode == 'off')
+                      '仅文字'
+                    else
+                      '偶尔语音',
                   ].join(' · '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -279,10 +286,77 @@ class _CompanionGroupChatScreenState
       characterName: picked.name,
       initialPresetId: picked.presetId,
       initialLlmConfig: picked.llmConfig,
+      initialVoiceId: picked.voiceId,
+      initialVoiceReplyMode: picked.voiceReplyMode,
     );
     if (saved && mounted) {
       await ref.read(companionGroupChatProvider(widget.groupId).notifier).load();
     }
+  }
+
+  Future<void> _openGroupMessageActions(
+    CompanionGroupMessageModel msg,
+    CompanionGroupMemberModel? member,
+  ) async {
+    final tokens = context.tavernTokens;
+    await showTavernAdaptiveModal<void>(
+      context: context,
+      desktopMaxWidth: 360,
+      builder: (ctx) => Container(
+        decoration: BoxDecoration(
+          color: tokens.surfaceElevated,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: tokens.glassBorder),
+        ),
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(Icons.reply_rounded, color: tokens.primaryText),
+              title: Text('引用回复', style: TextStyle(color: tokens.primaryText)),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() => _replyingTo = msg);
+                _inputFocus.requestFocus();
+              },
+            ),
+            if (!msg.isUser &&
+                msg.msgType == 'text' &&
+                msg.content.trim().isNotEmpty &&
+                msg.speakerCharacterId.isNotEmpty)
+              ListTile(
+                leading: Icon(Icons.volume_up_rounded, color: tokens.accent),
+                title: Text('🔊 转语音朗读', style: TextStyle(color: tokens.primaryText)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  playCompanionTextAsVoice(
+                    context,
+                    characterId: msg.speakerCharacterId,
+                    text: msg.content,
+                    voiceId: member?.voiceId ?? '',
+                  );
+                },
+              ),
+            if (msg.content.trim().isNotEmpty)
+              ListTile(
+                leading: Icon(Icons.copy_rounded, color: tokens.primaryText),
+                title: Text('复制消息', style: TextStyle(color: tokens.primaryText)),
+                onTap: () {
+                  Clipboard.setData(ClipboardData(text: msg.content));
+                  Navigator.pop(ctx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('已复制到剪贴板'),
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _openStickerSheet() async {
@@ -634,10 +708,7 @@ class _CompanionGroupChatScreenState
                             message: msg,
                             member: member,
                             bubbleStyle: prefs.bubbleStyle,
-                            onLongPress: () {
-                              setState(() => _replyingTo = msg);
-                              _inputFocus.requestFocus();
-                            },
+                            onLongPress: () => _openGroupMessageActions(msg, member),
                           );
                         },
                       ),
@@ -1132,6 +1203,41 @@ class _GroupMessageBubble extends StatelessWidget {
           final stickerId =
               (message.payload['stickerId'] ?? 'shocked_fox').toString();
           content = CompanionStickerArt(stickerId: stickerId, size: 116);
+        } else if (message.msgType == 'voice') {
+          final effectiveStyle =
+              isUser ? bubbleStyle.userBubble : bubbleStyle.aiBubble;
+          final look = TavernStyledBubbleContainer.resolveTextLook(
+            style: effectiveStyle,
+            companionMode: true,
+            isUser: isUser,
+            accentColor: accent,
+            tokens: tokens,
+          );
+          final voiceTextColor =
+              look.textColorOverride ?? (isUser ? Colors.white : tokens.primaryText);
+          content = ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxW),
+            child: TavernStyledBubbleContainer(
+              style: effectiveStyle,
+              isUser: isUser,
+              accentColor: accent,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: CompanionVoiceBubble(
+                messageId: message.id,
+                characterId: message.speakerCharacterId.isNotEmpty
+                    ? message.speakerCharacterId
+                    : (member?.characterId ?? ''),
+                audioUrl: message.audioUrl,
+                durationSec: message.durationSec,
+                transcript: message.transcript,
+                accentColor: accent,
+                textColor: voiceTextColor,
+                voiceId: (message.payload['voiceId'] ?? member?.voiceId ?? '')
+                    .toString(),
+                isUser: isUser,
+              ),
+            ),
+          );
         } else {
           final effectiveStyle =
               isUser ? bubbleStyle.userBubble : bubbleStyle.aiBubble;

@@ -31,7 +31,17 @@ from ..models.entities import (
 )
 from ..services import chatgpt_plan, gemini_plan
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion
+from ..services.tts_service import (
+    VOICE_PRESET_MAP,
+    infer_default_voice_preset,
+    synthesize_character_speech,
+)
 from ..services.wallet_holds import release_hold, reserve
+from .tts_routes import (
+    _get_user_tts_config,
+    get_official_tts_config,
+    serve_cached_tts_audio,
+)
 from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
 from .auth_routes import _clean_base_url, _load_saved_llm_models
 from .wallet_routes import serialize_public_official_model
@@ -87,7 +97,7 @@ _STICKER_ALIASES = {
     "shocked": "shocked_fox",
 }
 
-_VISIBLE_TYPES = {"text", "location", "sticker", "gift", "play"}
+_VISIBLE_TYPES = {"text", "location", "sticker", "gift", "play", "voice"}
 
 
 class AddCompanionRequest(BaseModel):
@@ -103,6 +113,8 @@ class UpdateCompanionRequest(BaseModel):
     presetId: Optional[str] = Field(default=None, max_length=64)
     llmConfig: Optional["CompanionModelConfig"] = None
     clearLlmConfig: Optional[bool] = None
+    voiceId: Optional[str] = Field(default=None, max_length=64)
+    voiceReplyMode: Optional[Literal["off", "occasional", "always"]] = None
 
 
 class SendCompanionMessageRequest(BaseModel):
@@ -184,6 +196,70 @@ def _friend_query(db: Session, user: User, character_id: str) -> Optional[Compan
     )
 
 
+def _effective_companion_voice_id(
+    friend: Optional[CompanionFriend], character: Character
+) -> str:
+    explicit = (getattr(friend, "voice_id", "") or "").strip() if friend else ""
+    if explicit and explicit in VOICE_PRESET_MAP:
+        return explicit
+    return infer_default_voice_preset(
+        name=getattr(character, "name", "") or "",
+        title=getattr(character, "title", "") or "",
+        persona=getattr(character, "system_persona", "") or "",
+    )
+
+
+def _user_requested_voice(text: str) -> bool:
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    return any(
+        kw in t
+        for kw in ("发语音", "发条语音", "语音回复", "用语音", "听声音", "听听你的声音", "念一下", "读给我听")
+    )
+
+
+async def synthesize_companion_voice_bubble(
+    text: str,
+    *,
+    character_name: str,
+    character_persona: str = "",
+    voice_id: str = "",
+    official_tts_cfg: Optional[Dict[str, Any]] = None,
+    user_tts_cfg: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """合成伴侣语音气泡音频，失败时静默返回 None 以保证降级为文本气泡。"""
+    clean_text = (text or "").strip()
+    if not clean_text:
+        return None
+    try:
+        res = await synthesize_character_speech(
+            raw_text=clean_text,
+            character_name=character_name,
+            character_persona=character_persona,
+            voice_config={
+                "voicePresetId": voice_id,
+                "readMode": "dialogue_only",
+                "speed": 1.0,
+            },
+            read_mode="dialogue_only",
+            official_tts_cfg=official_tts_cfg,
+            user_tts_cfg=user_tts_cfg,
+        )
+        raw_url = str(res.get("audioUrl") or "").strip()
+        filename = raw_url.rsplit("/", 1)[-1] if raw_url else ""
+        companion_url = f"/api/companion/voice/{filename}" if filename else raw_url
+        return {
+            "audioUrl": companion_url,
+            "durationSec": max(1, int(res.get("durationEstimateSec") or 1)),
+            "transcript": clean_text,
+            "voiceId": str(res.get("voicePresetId") or voice_id),
+            "provider": str(res.get("provider") or "edge"),
+        }
+    except Exception:
+        return None
+
+
 def _friend_llm_summary(friend: Optional[CompanionFriend]) -> Dict[str, Any]:
     raw_json = (getattr(friend, "llm_config_json", "") or "").strip() if friend else ""
     if not raw_json:
@@ -229,6 +305,11 @@ def _serialize_friend(
         "unreadCount": unread,
         "presetId": (getattr(friend, "preset_id", "") or "").strip() or (getattr(character, "preset_id", "") or "").strip(),
         "llmConfig": _friend_llm_summary(friend),
+        "voiceId": _effective_companion_voice_id(friend, character),
+        "voiceLabel": VOICE_PRESET_MAP[_effective_companion_voice_id(friend, character)].label
+        if _effective_companion_voice_id(friend, character) in VOICE_PRESET_MAP
+        else "自动声线",
+        "voiceReplyMode": (getattr(friend, "voice_reply_mode", "") or "occasional").strip() or "occasional",
     }
 
 
@@ -408,6 +489,19 @@ def _normalize_sticker_id(raw_id: str) -> Optional[str]:
     return mapped if mapped in _STICKERS else None
 
 
+def _apply_voice_synth_to_bubbles(
+    bubbles: List[Dict[str, Any]], voice_opts: Optional[Dict[str, Any]]
+) -> None:
+    synth_map = (voice_opts or {}).get("_results") or {}
+    for b in bubbles:
+        pl = dict(b.get("payload") or {})
+        pl.pop("_wantsVoice", None)
+        if b.get("msgType") == "text" and b.get("content") in synth_map:
+            b["msgType"] = "voice"
+            pl.update(synth_map[b["content"]])
+        b["payload"] = pl
+
+
 def _parse_companion_bubbles(raw_text: str) -> Dict[str, Any]:
     clean, _ = extract_clean_reply_and_status(raw_text or "")
     status = None
@@ -431,14 +525,18 @@ def _parse_companion_bubbles(raw_text: str) -> Dict[str, Any]:
     for seg in raw_segments:
         if not seg or not seg.strip():
             continue
+        wants_voice = bool(re.search(r"\[(?:voice|语音)\]", seg, flags=re.I))
         stickers_in_seg = re.findall(r"\[sticker:([a-zA-Z0-9_\-]+)\]", seg, flags=re.I)
-        text_only = re.sub(r"\[sticker:[^\]]*\]", "", seg, flags=re.I)
+        text_only = re.sub(r"\[(?:voice|语音)\]", "", seg, flags=re.I)
+        text_only = re.sub(r"\[sticker:[^\]]*\]", "", text_only, flags=re.I)
         text_only = re.sub(r"\[sticker:[^\]]*$", "", text_only, flags=re.I)
         text_only = re.sub(r"^[\-\d\.\)、]+\s*", "", text_only).strip(" \"'“”‘’")
         if text_only:
             payload: Dict[str, Any] = {}
             if text_seen == 0:
                 payload["voiceSec"] = max(2, min(15, len(text_only) // 5 + 1))
+            if wants_voice:
+                payload["_wantsVoice"] = True
             bubbles.append({"msgType": "text", "content": text_only, "payload": payload})
             text_seen += 1
         for raw_st in stickers_in_seg:
@@ -688,6 +786,7 @@ async def _call_user_llm(
     temperature: float,
     max_tokens: int,
     config_override: Optional[CompanionModelConfig] = None,
+    voice_opts: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """网络等待期间释放连接，返回后在同一事务保存结果、结算和记录回执。"""
     request_id = uuid.uuid4().hex
@@ -748,6 +847,33 @@ async def _call_user_llm(
             # 独立接入失败时提示用户检查配置，避免将演示回复误认为模型输出。
             if not raw and config.channel != "follow":
                 raise HTTPException(502, "伴侣模型未返回内容，请检查模型接入或稍后重试")
+
+        if voice_opts and voice_opts.get("voice_reply_mode", "occasional") != "off" and raw:
+            preview_parsed = _parse_companion_bubbles(raw)
+            v_mode = voice_opts.get("voice_reply_mode", "occasional")
+            asked = bool(voice_opts.get("user_asked_voice"))
+            synth_map: Dict[str, Dict[str, Any]] = {}
+            voice_count = 0
+            first_text_seen = False
+            for b in preview_parsed["bubbles"]:
+                if b["msgType"] != "text":
+                    continue
+                wants = bool(b["payload"].get("_wantsVoice"))
+                should_voice = wants or (not first_text_seen and (v_mode == "always" or asked))
+                first_text_seen = True
+                if should_voice and voice_count < 1:
+                    s_res = await synthesize_companion_voice_bubble(
+                        b["content"],
+                        character_name=voice_opts.get("character_name", "角色"),
+                        character_persona=voice_opts.get("character_persona", ""),
+                        voice_id=voice_opts.get("voice_id", ""),
+                        official_tts_cfg=voice_opts.get("official_tts_cfg"),
+                        user_tts_cfg=voice_opts.get("user_tts_cfg"),
+                    )
+                    if s_res is not None:
+                        synth_map[b["content"]] = s_res
+                        voice_count += 1
+            voice_opts["_results"] = synth_map
 
         # SQLite 和 PostgreSQL 均先取得写锁，再分配同一好友的连续序号。
         db.execute(update(CompanionFriend).where(CompanionFriend.id == friend_id)
@@ -850,6 +976,48 @@ def _ensure_friend(
     db.commit()
     db.refresh(friend)
     return friend
+
+
+class CompanionVoiceSynthRequest(BaseModel):
+    characterId: str = Field(default="", max_length=48)
+    text: str = Field(min_length=1, max_length=800)
+    voiceId: str = Field(default="", max_length=64)
+
+
+@router.get("/companion/voice/{filename}")
+def serve_companion_voice_audio(filename: str):
+    """提供伴侣语音消息音频流（复用 TTS 缓存目录，支持 Range 与 CORS）。"""
+    return serve_cached_tts_audio(filename)
+
+
+@router.post("/companion/voice/synthesize")
+async def synthesize_companion_voice_endpoint(
+    body: CompanionVoiceSynthRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """按需将伴侣私聊/群聊文本气泡合成为可播放语音。"""
+    char: Optional[Character] = None
+    friend: Optional[CompanionFriend] = None
+    if body.characterId.strip():
+        char = _get_accessible_character(db, user, body.characterId.strip())
+        friend = _friend_query(db, user, str(char.id))
+    voice_id = body.voiceId.strip() or (
+        _effective_companion_voice_id(friend, char) if char is not None else "sakura_genki"
+    )
+    official_tts_cfg = get_official_tts_config(db)
+    user_tts_cfg = _get_user_tts_config(user)
+    res = await synthesize_companion_voice_bubble(
+        body.text,
+        character_name=char.name if char is not None else "角色",
+        character_persona=(char.system_persona or char.tagline) if char is not None else "",
+        voice_id=voice_id,
+        official_tts_cfg=official_tts_cfg,
+        user_tts_cfg=user_tts_cfg,
+    )
+    if res is None:
+        raise HTTPException(status_code=502, detail="语音合成暂时不可用，请稍后重试")
+    return res
 
 
 @router.get("/companions")
@@ -1017,6 +1185,13 @@ def update_companion(
                     raise HTTPException(status_code=400, detail="请填写角色专用的 API Key")
             _companion_target(db, user, cfg_to_save)
         friend.llm_config_json = cfg_to_save.model_dump_json(exclude_defaults=True)
+    if body.voiceId is not None:
+        vid = body.voiceId.strip()
+        if vid and vid not in VOICE_PRESET_MAP:
+            raise HTTPException(status_code=400, detail="无效的角色声线 ID")
+        friend.voice_id = vid
+    if body.voiceReplyMode is not None:
+        friend.voice_reply_mode = body.voiceReplyMode
     db.commit()
     memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
     return {
@@ -1096,6 +1271,15 @@ async def send_companion(
     memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
     friend_id = friend.id
     cfg, effective_preset_id = _resolve_companion_config_for_character(db, user, character, friend)
+    voice_opts: Dict[str, Any] = {
+        "voice_id": _effective_companion_voice_id(friend, character),
+        "voice_reply_mode": (getattr(friend, "voice_reply_mode", "") or "occasional").strip() or "occasional",
+        "character_name": character.name,
+        "character_persona": (character.system_persona or character.tagline or ""),
+        "user_asked_voice": _user_requested_voice(body.content),
+        "official_tts_cfg": get_official_tts_config(db),
+        "user_tts_cfg": _get_user_tts_config(user),
+    }
     preset_cfg = _resolve_companion_preset(db, user, effective_preset_id)
     preset_block = (
         f"\n【参考文风预设（仅作语气参考，仍需严格遵守短气泡私聊规则）】\n{preset_cfg['stylePrompt']}\n"
@@ -1112,7 +1296,8 @@ async def send_companion(
         "1. 像真人发微信一样口语化、有情绪、有生活气息，严禁写长篇小说动作旁白（不要用大段 *动作* 或 <status> 标签）。\n"
         "2. 请把你的回复自然拆成 2 到 4 条短消息，用 `|||` 分隔，每条 5~45 字，还原真实连发消息的节奏。\n"
         "3. 如果情绪到位，可以在某条消息里附带一个贴纸标签（可选：[sticker:shocked_fox]、[sticker:shy_cat]、[sticker:angry_bun]、[sticker:heart_spark]、[sticker:laugh_cry]、[sticker:sleepy_bear]、[sticker:coffee_chill]、[sticker:cheer_star]、[sticker:pat_head]、[sticker:hmpf_cat]、[sticker:goodnight_moon]、[sticker:hug_warm]、[sticker:hug_cat]、[sticker:blush_shy]、[sticker:cheers_milk_tea]、[sticker:sleepy_yawn]、[sticker:sparkle_star]、[sticker:cry_tears]、[sticker:love_heart]、[sticker:peek_curious]），也可在末尾附带 [status:此刻在做什么] 更新状态。\n"
-        "4. 如果对方提到你们在酒馆剧情里发生过的事、关系或约定，要自然地承接并记得，让对方感受到跨模式记忆是完全连贯的。"
+        "4. 如果对方提到你们在酒馆剧情里发生过的事、关系或约定，要自然地承接并记得，让对方感受到跨模式记忆是完全连贯的。\n"
+        "5. 如想发语音消息（或对方要求听语音），可在该条短消息开头加 `[voice]` 标签（每轮最多 1 条语音）。"
     )
     user_payload = dict(body.payload or {})
     reply_to = body.replyTo or (user_payload.get("replyTo") if isinstance(user_payload.get("replyTo"), dict) else None)
@@ -1161,6 +1346,7 @@ async def send_companion(
             db.add(user_message)
             seq_cursor += 1
 
+        _apply_voice_synth_to_bubbles(parsed["bubbles"], voice_opts)
         assistant_messages: List[CompanionMessage] = []
         for bubble in parsed["bubbles"]:
             seq_cursor += 1
@@ -1183,6 +1369,9 @@ async def send_companion(
         )
         last_preview = ""
         for m in reversed(assistant_messages):
+            if m.msg_type == "voice":
+                last_preview = f"[语音] {(m.content or '').strip()[:100]}"
+                break
             if m.msg_type == "text" and m.content.strip():
                 last_preview = m.content.strip()[:120]
                 break
@@ -1207,7 +1396,7 @@ async def send_companion(
         db, user, llm_messages, friend_id=friend_id, request_key=request_key,
         fingerprint=_request_fingerprint("send", body.model_dump()),
         save_result=save_reply, temperature=preset_cfg["temperature"], max_tokens=preset_cfg["maxTokens"],
-        config_override=cfg,
+        config_override=cfg, voice_opts=voice_opts,
     )
     return {**result, "sharedMemory": memory}
 
@@ -1506,6 +1695,7 @@ async def regenerate_companion_reply(
             )
             or 0
         )
+        _apply_voice_synth_to_bubbles(parsed["bubbles"], None)
         assistant_messages: List[CompanionMessage] = []
         for bubble in parsed["bubbles"]:
             seq_cursor += 1
@@ -1525,6 +1715,9 @@ async def regenerate_companion_reply(
 
         last_preview = ""
         for m in reversed(assistant_messages):
+            if m.msg_type == "voice":
+                last_preview = f"[语音] {(m.content or '').strip()[:100]}"
+                break
             if m.msg_type == "text" and m.content.strip():
                 last_preview = m.content.strip()[:120]
                 break

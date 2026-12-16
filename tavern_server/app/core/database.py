@@ -215,6 +215,14 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE companion_friends ADD COLUMN llm_config_json TEXT NOT NULL DEFAULT ''")
                 )
+            if "voice_id" not in cf_cols:
+                conn.execute(
+                    text("ALTER TABLE companion_friends ADD COLUMN voice_id VARCHAR(64) NOT NULL DEFAULT ''")
+                )
+            if "voice_reply_mode" not in cf_cols:
+                conn.execute(
+                    text("ALTER TABLE companion_friends ADD COLUMN voice_reply_mode VARCHAR(24) NOT NULL DEFAULT 'occasional'")
+                )
 
         if "companion_messages" in tables and not any(
             idx["name"] == "uq_companion_friend_seq"

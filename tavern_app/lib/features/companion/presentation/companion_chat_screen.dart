@@ -16,6 +16,7 @@ import '../domain/companion_models.dart';
 import 'companion_controller.dart';
 import 'companion_model_tile.dart';
 import 'companion_preferences.dart';
+import 'widgets/companion_voice_bubble.dart';
 
 /// 角色好友 / 伴侣日常私聊界面（微信风短气泡 + 全屏立绘背景 + 静谧生成赏立绘 + 共享酒馆剧情记忆）
 class CompanionChatScreen extends ConsumerStatefulWidget {
@@ -158,6 +159,25 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                 _inputFocus.requestFocus();
               },
             ),
+            if (!msg.isUser &&
+                msg.msgType == 'text' &&
+                msg.content.trim().isNotEmpty)
+              ListTile(
+                leading: Icon(Icons.volume_up_rounded, color: tokens.accent),
+                title: Text('🔊 转语音朗读', style: TextStyle(color: tokens.primaryText)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  final comp = ref
+                      .read(companionChatProvider(widget.characterId))
+                      .companion;
+                  playCompanionTextAsVoice(
+                    context,
+                    characterId: widget.characterId,
+                    text: msg.content,
+                    voiceId: comp?.voiceId ?? '',
+                  );
+                },
+              ),
             if (msg.content.trim().isNotEmpty)
               ListTile(
                 leading: Icon(Icons.bookmark_add_outlined, color: tokens.accent),
@@ -1318,6 +1338,9 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                               initialLlmConfig:
                                   companion?.llmConfig ??
                                   const <String, dynamic>{},
+                              initialVoiceId: companion?.voiceId ?? '',
+                              initialVoiceReplyMode:
+                                  companion?.voiceReplyMode ?? 'occasional',
                             );
                             if (saved && context.mounted) {
                               await ref
@@ -1962,6 +1985,39 @@ class _CompanionMessageBubble extends StatelessWidget {
             note: note,
             accentColor: accentColor,
             maxWidth: maxW,
+          );
+        } else if (message.msgType == 'voice') {
+          final tokens = context.tavernTokens;
+          final effectiveSideStyle =
+              isUser ? bubbleStyle.userBubble : bubbleStyle.aiBubble;
+          final look = TavernStyledBubbleContainer.resolveTextLook(
+            style: effectiveSideStyle,
+            companionMode: true,
+            isUser: isUser,
+            accentColor: accentColor,
+            tokens: tokens,
+          );
+          final voiceTextColor =
+              look.textColorOverride ?? (isUser ? Colors.white : tokens.primaryText);
+          contentWidget = ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxW),
+            child: TavernStyledBubbleContainer(
+              style: effectiveSideStyle,
+              isUser: isUser,
+              accentColor: accentColor,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: CompanionVoiceBubble(
+                messageId: message.id,
+                characterId: message.characterId,
+                audioUrl: message.audioUrl,
+                durationSec: message.durationSec,
+                transcript: message.transcript,
+                accentColor: accentColor,
+                textColor: voiceTextColor,
+                voiceId: (message.payload['voiceId'] ?? '').toString(),
+                isUser: isUser,
+              ),
+            ),
           );
         } else {
           final tokens = context.tavernTokens;

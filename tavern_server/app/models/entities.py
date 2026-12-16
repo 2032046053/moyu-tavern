@@ -378,6 +378,8 @@ class CompanionFriend(Base):
     phone_snapshot_json: Mapped[str] = mapped_column(Text, default="{}")
     preset_id: Mapped[str] = mapped_column(String(48), default="")
     llm_config_json: Mapped[str] = mapped_column(Text, default="")
+    voice_id: Mapped[str] = mapped_column(String(64), default="")
+    voice_reply_mode: Mapped[str] = mapped_column(String(24), default="occasional")
     is_pinned: Mapped[bool] = mapped_column(Boolean, default=False)
     last_message_preview: Mapped[str] = mapped_column(String(240), default="")
     last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

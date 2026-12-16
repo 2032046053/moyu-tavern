@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/audio/character_tts_service.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -332,6 +333,8 @@ Future<bool> showCharacterModelPresetSheet(
   required String characterName,
   String initialPresetId = '',
   Map<String, dynamic> initialLlmConfig = const <String, dynamic>{},
+  String initialVoiceId = '',
+  String initialVoiceReplyMode = 'occasional',
 }) async {
   final api = TavernApiClient.instance;
   if (!api.hasToken) {
@@ -358,6 +361,15 @@ Future<bool> showCharacterModelPresetSheet(
     }
     return false;
   }
+  var voicePresets = VoicePresetOption.defaults;
+  try {
+    final ttsRes = await api.getJson('/api/tts/presets');
+    final raw = (ttsRes['presets'] as List? ?? const [])
+        .whereType<Map>()
+        .map((e) => VoicePresetOption.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    if (raw.isNotEmpty) voicePresets = raw;
+  } catch (_) {}
   if (!context.mounted) return false;
 
   final saved = await showDialog<bool>(
@@ -369,6 +381,9 @@ Future<bool> showCharacterModelPresetSheet(
       data: data,
       initialPresetId: initialPresetId,
       initialLlmConfig: initialLlmConfig,
+      initialVoiceId: initialVoiceId,
+      initialVoiceReplyMode: initialVoiceReplyMode,
+      voicePresets: voicePresets,
     ),
   );
   return saved == true;
@@ -381,6 +396,9 @@ class _CharacterModelDialog extends StatefulWidget {
     required this.data,
     required this.initialPresetId,
     required this.initialLlmConfig,
+    required this.initialVoiceId,
+    required this.initialVoiceReplyMode,
+    required this.voicePresets,
   });
 
   final String characterId;
@@ -388,6 +406,9 @@ class _CharacterModelDialog extends StatefulWidget {
   final Map<String, dynamic> data;
   final String initialPresetId;
   final Map<String, dynamic> initialLlmConfig;
+  final String initialVoiceId;
+  final String initialVoiceReplyMode;
+  final List<VoicePresetOption> voicePresets;
 
   @override
   State<_CharacterModelDialog> createState() => _CharacterModelDialogState();
@@ -403,6 +424,11 @@ class _CharacterModelDialogState extends State<_CharacterModelDialog> {
   ];
   late _Choice _choice = _resolveInitialChoice();
   late String _presetId = widget.initialPresetId;
+  late String _voiceId = widget.initialVoiceId;
+  late String _voiceReplyMode =
+      const {'off', 'occasional', 'always'}.contains(widget.initialVoiceReplyMode)
+          ? widget.initialVoiceReplyMode
+          : 'occasional';
   late final _url = TextEditingController(
     text: (widget.initialLlmConfig['baseUrl'] ?? '').toString(),
   );
@@ -458,6 +484,8 @@ class _CharacterModelDialogState extends State<_CharacterModelDialog> {
 
     final payload = <String, dynamic>{
       'presetId': _presetId,
+      'voiceId': _voiceId,
+      'voiceReplyMode': _voiceReplyMode,
       if (isInherit)
         'clearLlmConfig': true
       else
@@ -622,6 +650,76 @@ class _CharacterModelDialogState extends State<_CharacterModelDialog> {
                     ? null
                     : (v) => setState(() {
                           _presetId = v ?? '';
+                          _error = null;
+                        }),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                '专属声线（用于私聊与群聊语音消息）',
+                style: TextStyle(fontSize: 12.5, color: tokens.secondaryText),
+              ),
+              Builder(builder: (_) {
+                final validVoices = widget.voicePresets.map((v) => v.id).toSet();
+                final effectiveVoice =
+                    validVoices.contains(_voiceId) ? _voiceId : '';
+                return DropdownButton<String>(
+                  isExpanded: true,
+                  dropdownColor: tokens.surfaceElevated,
+                  style: TextStyle(color: tokens.primaryText, fontSize: 13.5),
+                  value: effectiveVoice,
+                  items: [
+                    const DropdownMenuItem(
+                      value: '',
+                      child: Text(
+                        '自动匹配角色声线',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    for (final vp in widget.voicePresets)
+                      DropdownMenuItem(
+                        value: vp.id,
+                        child: Text(
+                          '${vp.label}（${vp.badge}）',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (v) => setState(() {
+                            _voiceId = v ?? '';
+                            _error = null;
+                          }),
+                );
+              }),
+              const SizedBox(height: 10),
+              Text(
+                '语音消息偏好',
+                style: TextStyle(fontSize: 12.5, color: tokens.secondaryText),
+              ),
+              DropdownButton<String>(
+                isExpanded: true,
+                dropdownColor: tokens.surfaceElevated,
+                style: TextStyle(color: tokens.primaryText, fontSize: 13.5),
+                value: _voiceReplyMode,
+                items: const [
+                  DropdownMenuItem(
+                    value: 'off',
+                    child: Text('关闭（仅发文字，仍可长按转语音）'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'occasional',
+                    child: Text('偶尔发语音（自然穿插语音条）'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'always',
+                    child: Text('优先发语音（每轮优先语音回复）'),
+                  ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (v) => setState(() {
+                          _voiceReplyMode = v ?? 'occasional';
                           _error = null;
                         }),
               ),
