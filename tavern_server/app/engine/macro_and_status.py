@@ -219,7 +219,13 @@ _FOLD_HINT_RE = re.compile(
 )
 _PROSE_WRAPPER_TAGS = {
     "now_plot", "plot", "content", "story", "body_text", "main_text", "text", "response", "reply", "正文",
+    "output", "narrative", "scene", "chapter", "prose", "story_text", "正文内容", "剧情", "小说",
+    "div", "section", "article", "main", "p", "span",
 }
+_STREAM_COT_HIDE_RE = re.compile(
+    r"<(thinking|thought|cot|analysis|reasoning|draft|scratchpad)\b[^>]*>",
+    re.IGNORECASE,
+)
 _PURE_TAG_RE = re.compile(r"^\s*</?[A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*\b[^>]*>\s*$")
 _PLACEHOLDER_REF_RE = re.compile(r"\{\{match\}\}|\$(?:\d{1,2}|&|<[A-Za-z_]\w*>)")
 
@@ -657,8 +663,13 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
             continue
 
         if streaming and text and should_hide_unclosed:
-            # 1) 仅对删除/折叠规则隐藏尚未闭合的 <tag> 尾部（绝不隐藏 <now_plot>/<content> 等正文流）
-            tags = [t for t in _PATTERN_TAG_RE.findall(source) if t.lower() not in _PROSE_WRAPPER_TAGS]
+            # 1) 仅对删除规则或明确的 CoT/折叠语义标签隐藏尚未闭合的 <tag> 尾部（绝不阻塞普通正文包裹标签）
+            is_delete_rule = not replacement.strip()
+            tags = [
+                t for t in _PATTERN_TAG_RE.findall(source)
+                if t.lower() not in _PROSE_WRAPPER_TAGS
+                and (is_delete_rule or _FOLD_HINT_RE.search(t) or _FOLD_HINT_RE.search(script_name))
+            ]
             for tag in tags:
                 open_m = None
                 for m in re.finditer(rf"<{re.escape(tag)}(?:\s[^>]*)?>", text, re.IGNORECASE):
@@ -683,11 +694,18 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
 
 
 def strip_partial_blocks_for_display(streaming_text: str) -> str:
-    """在流式吐字阶段隐藏未闭合或已闭合的 <think> 与 <status> 块，让前端打字机只展示纯净正文。"""
+    """在流式吐字阶段隐藏未闭合或已闭合的 <think>/<status> 及未闭合的 CoT 思考标签尾部，让前端只展示纯净正文。"""
     cleaned = _THINK_RE.sub("", streaming_text)
     if "<think>" in cleaned.lower():
         idx = cleaned.lower().find("<think>")
         cleaned = cleaned[:idx]
+
+    # 对常见 CoT 标签，仅隐藏「尚未闭合」的尾部（已闭合的保留给后续正则折叠或前端折叠卡片处理）
+    for m in _STREAM_COT_HIDE_RE.finditer(cleaned):
+        tag_name = m.group(1)
+        if not re.search(rf"</{re.escape(tag_name)}\s*>", cleaned[m.end():], re.IGNORECASE):
+            cleaned = cleaned[:m.start()]
+            break
 
     cleaned = _STATUS_TAG_RE.sub("", cleaned)
     cleaned = _STATUS_FENCE_RE.sub("", cleaned)

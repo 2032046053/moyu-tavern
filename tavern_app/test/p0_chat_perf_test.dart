@@ -97,6 +97,31 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('流式未闭合 <think> 立即渲染为收起态折叠卡且可点击展开',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+            home: const Scaffold(
+              body: RichRpText(
+                text: '前文正文。
+
+<think>正在逐字推演人物动机',
+                fontSize: 15,
+                lineHeight: 1.6,
+                isStreaming: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('思维链 · 推理过程'), findsOneWidget);
+      expect(find.text('生成中 · 展开'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('P0 ChatDraftStore 按角色隔离草稿持久化测试', () {
