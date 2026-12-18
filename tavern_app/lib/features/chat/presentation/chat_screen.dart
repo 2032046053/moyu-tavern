@@ -13,6 +13,7 @@ import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
 import '../../characters/domain/portrait_media.dart';
 import '../../companion/presentation/companion_controller.dart';
+import '../../fun_modes/presentation/memories_and_achievements_screen.dart';
 import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
@@ -978,6 +979,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 messageContent: msg.content,
                                 source: 'tavern',
                               )
+                          : null,
+                      onCreatePolaroid: msg.content.trim().isNotEmpty
+                          ? () async {
+                              final saved = await showCreatePolaroidSheet(
+                                context,
+                                characterId: activeChar.id,
+                                characterName:
+                                    msg.speakerName?.trim().isNotEmpty == true
+                                        ? msg.speakerName!
+                                        : activeChar.name,
+                                accentColor: activeChar.accentColor,
+                                portraitUrl: activeChar.portraitAssetOrUrl ?? '',
+                                initialQuote: msg.content,
+                                source: 'tavern',
+                              );
+                              if (saved != null && context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: const Text('📸 已冲印并收入羁绊拍立得相册！'),
+                                    action: SnackBarAction(
+                                      label: '去看看',
+                                      onPressed: () => context.push('/memories'),
+                                    ),
+                                  ),
+                                );
+                              }
+                            }
                           : null,
                       isVoiceLoading: voiceState.isSynthesizingMessage(msg.id),
                       isVoicePlaying: voiceState.isPlayingMessage(msg.id),

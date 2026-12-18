@@ -798,6 +798,39 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        height: 36,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          children: [
+                            for (final item in const [
+                              ('🎮 游乐厅全览', '/fun-hub'),
+                              ('🃏 微醺小游戏', '/mini-games'),
+                              ('🎬 吃瓜大乱斗', '/arena'),
+                              ('💌 慢递信箱', '/letters'),
+                              ('📸 拍立得成就墙', '/memories'),
+                              ('⏱️ 番茄自习室', '/focus'),
+                            ]) ...[
+                              ActionChip(
+                                label: Text(
+                                  item.$1,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
+                                backgroundColor:
+                                    tokens.surfaceGlass.withValues(alpha: 0.78),
+                                side: BorderSide(color: tokens.glassBorder),
+                                onPressed: () => context.push(item.$2),
+                              ),
+                              const SizedBox(width: 7),
+                            ],
+                          ],
+                        ),
+                      ),
                       if (_proactiveBanner != null) ...[
                         const SizedBox(height: 8),
                         Material(

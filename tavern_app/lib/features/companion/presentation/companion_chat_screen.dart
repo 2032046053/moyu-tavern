@@ -11,6 +11,7 @@ import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
 import '../../chat/presentation/widgets/cinematic_reveal_widgets.dart';
 import '../../chat/presentation/widgets/styled_message_bubble.dart';
+import '../../fun_modes/presentation/memories_and_achievements_screen.dart';
 import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../settings/presentation/widgets/bubble_style_studio_sheet.dart';
 import '../domain/companion_models.dart';
@@ -216,6 +217,37 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                       messageContent: msg.content,
                       source: 'companion',
                     );
+                  },
+                ),
+              if (msg.content.trim().isNotEmpty)
+                ListTile(
+                  leading: Icon(Icons.camera_alt_rounded, color: tokens.accent),
+                  title: Text('📸 定格为心动拍立得', style: TextStyle(color: tokens.primaryText)),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final comp = ref
+                        .read(companionChatProvider(widget.characterId))
+                        .companion;
+                    final saved = await showCreatePolaroidSheet(
+                      context,
+                      characterId: widget.characterId,
+                      characterName: comp?.displayName ?? 'TA',
+                      accentColor: comp?.accentColor ?? tokens.accent,
+                      portraitUrl: comp?.portraitUrl ?? '',
+                      initialQuote: msg.content,
+                      source: 'companion',
+                    );
+                    if (saved != null && mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: const Text('📸 已冲印并收入羁绊拍立得相册！'),
+                          action: SnackBarAction(
+                            label: '去看看',
+                            onPressed: () => context.push('/memories'),
+                          ),
+                        ),
+                      );
+                    }
                   },
                 ),
               if (msg.content.trim().isNotEmpty)

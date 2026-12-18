@@ -523,3 +523,55 @@ class MysteryGameSession(Base):
     verdict_json: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class CompanionLetter(Base):
+    """墨屿慢递信箱：角色手写长信与随信附赠的小信物（支持火漆拆信仪式与信物陈列）。"""
+
+    __tablename__ = "companion_letters"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("ltr"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    character_id: Mapped[str] = mapped_column(String(48), ForeignKey("characters.id"), index=True, nullable=False)
+    direction: Mapped[str] = mapped_column(String(20), default="to_user")  # to_user | from_user
+    paper_style: Mapped[str] = mapped_column(String(24), default="sakura")  # sakura | parchment | starlight | tea
+    title: Mapped[str] = mapped_column(String(140), default="致旅人的一封信")
+    content: Mapped[str] = mapped_column(Text, default="")
+    postscript: Mapped[str] = mapped_column(String(280), default="")
+    keepsake_emoji: Mapped[str] = mapped_column(String(16), default="🌸")
+    keepsake_name: Mapped[str] = mapped_column(String(80), default="压干的樱花书签")
+    keepsake_note: Mapped[str] = mapped_column(String(240), default="")
+    is_opened: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class PolaroidMemory(Base):
+    """心动拍立得纪念册：将酒馆或伴侣聊天中的名场面定格成带角色手写批注与地点戳的纪念卡片。"""
+
+    __tablename__ = "polaroid_memories"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("plr"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    character_id: Mapped[str] = mapped_column(String(48), ForeignKey("characters.id"), index=True, nullable=False)
+    quote: Mapped[str] = mapped_column(Text, default="")
+    handwritten_note: Mapped[str] = mapped_column(String(280), default="")
+    location_stamp: Mapped[str] = mapped_column(String(80), default="墨屿酒馆 · 窗边")
+    mood_emoji: Mapped[str] = mapped_column(String(16), default="✨")
+    frame_style: Mapped[str] = mapped_column(String(24), default="classic")  # classic | sakura | midnight | gold
+    source: Mapped[str] = mapped_column(String(24), default="tavern")  # tavern | companion | manual
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class FocusStudyRecord(Base):
+    """伴侣番茄自习室打卡记录：记录陪伴角色、专注时长、氛围音景与角色夸夸评语。"""
+
+    __tablename__ = "focus_study_records"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("fcs"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    character_id: Mapped[str] = mapped_column(String(48), ForeignKey("characters.id"), index=True, nullable=False)
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=25)
+    ambience: Mapped[str] = mapped_column(String(24), default="rain")  # rain | fireplace | ocean | night
+    task_title: Mapped[str] = mapped_column(String(120), default="专注陪伴")
+    companion_praise: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)

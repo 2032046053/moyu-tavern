@@ -21,6 +21,7 @@ import '../../characters/domain/character_card_exporter.dart';
 import '../../characters/domain/portrait_media.dart';
 import '../../characters/presentation/widgets/portrait_import_sheet.dart';
 import '../../companion/presentation/companion_controller.dart';
+import '../../fun_modes/presentation/memories_and_achievements_screen.dart';
 import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
@@ -1505,6 +1506,46 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                   messageContent: msg.content,
                                                   source: 'tavern',
                                                 )
+                                            : null,
+                                        onCreatePolaroid: msg.content
+                                                .trim()
+                                                .isNotEmpty
+                                            ? () async {
+                                                final saved =
+                                                    await showCreatePolaroidSheet(
+                                                  context,
+                                                  characterId: activeChar.id,
+                                                  characterName: msg.speakerName
+                                                              ?.trim()
+                                                              .isNotEmpty ==
+                                                          true
+                                                      ? msg.speakerName!
+                                                      : activeChar.name,
+                                                  accentColor:
+                                                      activeChar.accentColor,
+                                                  portraitUrl: activeChar
+                                                          .portraitAssetOrUrl ??
+                                                      '',
+                                                  initialQuote: msg.content,
+                                                  source: 'tavern',
+                                                );
+                                                if (saved != null &&
+                                                    context.mounted) {
+                                                  ScaffoldMessenger.of(context)
+                                                      .showSnackBar(
+                                                    SnackBar(
+                                                      content: const Text(
+                                                        '📸 已冲印并收入羁绊拍立得相册！',
+                                                      ),
+                                                      action: SnackBarAction(
+                                                        label: '去看看',
+                                                        onPressed: () => context
+                                                            .push('/memories'),
+                                                      ),
+                                                    ),
+                                                  );
+                                                }
+                                              }
                                             : null,
                                         isVoiceLoading: voiceState
                                             .isSynthesizingMessage(msg.id),

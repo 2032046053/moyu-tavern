@@ -451,6 +451,16 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     },
                   ),
                   _DrawerMenuItem(
+                    icon: Icons.sports_esports_rounded,
+                    iconColor: const Color(0xFFEC4899),
+                    title: '墨屿游乐厅（7 大趣味玩法）',
+                    subtitle: '微醺小游戏 · 吃瓜大乱斗 · 慢递信箱 · 拍立得 · 番茄自习室',
+                    onTap: () {
+                      Navigator.pop(context);
+                      context.push('/fun-hub');
+                    },
+                  ),
+                  _DrawerMenuItem(
                     icon: Icons.auto_awesome_rounded,
                     iconColor: const Color(0xFFFB7299),
                     title: '墨屿朋友圈',

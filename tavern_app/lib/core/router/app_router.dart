@@ -9,6 +9,12 @@ import '../../features/characters/presentation/create_tavern_screen.dart';
 import '../../features/chat/presentation/chat_screen.dart';
 import '../../features/companion/presentation/companion_chat_screen.dart';
 import '../../features/companion/presentation/companion_group_chat_screen.dart';
+import '../../features/fun_modes/presentation/crossover_arena_screen.dart';
+import '../../features/fun_modes/presentation/focus_study_room_screen.dart';
+import '../../features/fun_modes/presentation/fun_hub_screen.dart';
+import '../../features/fun_modes/presentation/memories_and_achievements_screen.dart';
+import '../../features/fun_modes/presentation/mini_games_screen.dart';
+import '../../features/fun_modes/presentation/slow_letters_screen.dart';
 import '../../features/play_modes/presentation/moments_screen.dart';
 import '../../features/play_modes/presentation/mystery_theater_screen.dart';
 import '../../features/play_modes/presentation/voice_call_screen.dart';
@@ -234,6 +240,54 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => _smoothSlidePage(
           key: state.pageKey,
           child: const MysteryTheaterScreen(),
+        ),
+      ),
+      GoRoute(
+        path: '/fun-hub',
+        name: 'funHub',
+        pageBuilder: (context, state) => _smoothSlidePage(
+          key: state.pageKey,
+          child: const FunHubScreen(),
+        ),
+      ),
+      GoRoute(
+        path: '/mini-games',
+        name: 'miniGames',
+        pageBuilder: (context, state) => _smoothSlidePage(
+          key: state.pageKey,
+          child: const MiniGamesScreen(),
+        ),
+      ),
+      GoRoute(
+        path: '/arena',
+        name: 'arena',
+        pageBuilder: (context, state) => _smoothSlidePage(
+          key: state.pageKey,
+          child: const CrossoverArenaScreen(),
+        ),
+      ),
+      GoRoute(
+        path: '/letters',
+        name: 'letters',
+        pageBuilder: (context, state) => _smoothSlidePage(
+          key: state.pageKey,
+          child: const SlowLettersScreen(),
+        ),
+      ),
+      GoRoute(
+        path: '/memories',
+        name: 'memories',
+        pageBuilder: (context, state) => _smoothSlidePage(
+          key: state.pageKey,
+          child: const MemoriesAndAchievementsScreen(),
+        ),
+      ),
+      GoRoute(
+        path: '/focus',
+        name: 'focus',
+        pageBuilder: (context, state) => _smoothSlidePage(
+          key: state.pageKey,
+          child: const FocusStudyRoomScreen(),
         ),
       ),
     ],

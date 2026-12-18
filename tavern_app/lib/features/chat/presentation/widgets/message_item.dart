@@ -38,6 +38,7 @@ class ChatMessageItem extends StatelessWidget {
     required this.onDelete,
     this.onPlayVoice,
     this.onPeekInnerThought,
+    this.onCreatePolaroid,
     this.isVoiceLoading = false,
     this.isVoicePlaying = false,
     this.voiceEmotionLabel = '',
@@ -68,6 +69,7 @@ class ChatMessageItem extends StatelessWidget {
   final VoidCallback onDelete;
   final VoidCallback? onPlayVoice;
   final VoidCallback? onPeekInnerThought;
+  final VoidCallback? onCreatePolaroid;
   final bool isVoiceLoading;
   final bool isVoicePlaying;
   final String voiceEmotionLabel;
@@ -235,6 +237,12 @@ class ChatMessageItem extends StatelessWidget {
             icon: Icons.psychology_alt_rounded,
             label: '🔮 偷看 TA 此刻心声',
           ),
+        if (onCreatePolaroid != null && !message.isVoice)
+          buildMenuItem(
+            value: 'polaroid',
+            icon: Icons.camera_alt_rounded,
+            label: '📸 定格为心动拍立得',
+          ),
         if (onToggleBookmark != null)
           buildMenuItem(
             value: 'bookmark',
@@ -297,6 +305,9 @@ class ChatMessageItem extends StatelessWidget {
         break;
       case 'inner_thought':
         onPeekInnerThought?.call();
+        break;
+      case 'polaroid':
+        onCreatePolaroid?.call();
         break;
       case 'bookmark':
         onToggleBookmark?.call();
@@ -881,6 +892,17 @@ class ChatMessageItem extends StatelessWidget {
                       onTap: () {
                         Navigator.pop(sheetCtx);
                         onPeekInnerThought!();
+                      },
+                    ),
+                  if (!message.isStreaming &&
+                      !message.isVoice &&
+                      onCreatePolaroid != null)
+                    _ActionTile(
+                      icon: Icons.camera_alt_rounded,
+                      label: '📸 定格此段为心动拍立得',
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        onCreatePolaroid!();
                       },
                     ),
                   if (!message.isVoice)

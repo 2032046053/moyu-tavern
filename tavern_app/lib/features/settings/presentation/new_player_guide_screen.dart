@@ -424,11 +424,27 @@ class NewPlayerGuideScreen extends ConsumerWidget {
           body:
               '内置 3 套官方精品推理本，也支持挑选书架上任意 2~4 张角色卡自定义开局。真凶底牌严格隔离，支持大厅对质、拉嫌疑人进小黑屋 1v1 私聊套话、现场搜证与指认结案评级。',
         ),
+        const SizedBox(height: 10),
+        const _GuideBullet(
+          badge: '7',
+          title: '墨屿游乐厅：微醺小游戏 · 吃瓜大乱斗 · 慢递信箱 · 拍立得 · 番茄自习室',
+          body:
+              '• 微醺小游戏厅：玩三档尺度真心话大冒险、心有灵犀默契考验，或请角色当塔罗占卜师抽 22 大阿卡纳为你解牌；\n'
+              '• 跨次元吃瓜小剧场：挑选 2~3 位不同世界观角色同台飙戏辩论/修罗场，发弹幕拱火并颁发偏爱 MVP；\n'
+              '• 墨屿慢递信箱：选 4 款信纸写手写长信，拆开火漆印章收角色走心回信与附赠信物；\n'
+              '• 羁绊成就墙 & 拍立得相册：聊天消息支持一键「📸 定格拍立得」留存角色手写批注，并自动点亮 10 枚全站勋章；\n'
+              '• 伴侣番茄自习室：选主角全屏立绘陪你专注学习/工作，支持雨夜/炉火/海浪氛围与「👀 摸鱼戳一下」实时监督。',
+        ),
         const SizedBox(height: 12),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
+            _QuickActionChip(
+              icon: Icons.sports_esports_rounded,
+              label: '进入墨屿游乐厅',
+              onTap: () => context.push('/fun-hub'),
+            ),
             _QuickActionChip(
               icon: Icons.auto_awesome_rounded,
               label: '进入墨屿朋友圈',
