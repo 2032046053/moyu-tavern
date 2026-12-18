@@ -46,146 +46,153 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
       context: context,
       desktopMaxWidth: 540,
       builder: (modalCtx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Container(
-          decoration: BoxDecoration(
-            color: tokens.surfaceElevated,
+        builder: (ctx, setModalState) => Material(
+          color: tokens.surfaceElevated,
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: tokens.glassBorder),
+            side: BorderSide(color: tokens.glassBorder),
           ),
           clipBehavior: Clip.antiAlias,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 12, 12),
-                child: Row(
-                  children: [
-                    const Text('💬', style: TextStyle(fontSize: 20)),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '发起角色手机群聊',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              color: tokens.primaryText,
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 12, 12),
+                  child: Row(
+                    children: [
+                      const Text('💬', style: TextStyle(fontSize: 20)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '发起角色手机群聊',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                                color: tokens.primaryText,
+                              ),
                             ),
-                          ),
-                          Text(
-                            '选择 2~5 位角色拉入同一个手机群聊 (${selected.length}/5)',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: tokens.secondaryText,
+                            Text(
+                              '选择 2~5 位角色拉入同一个手机群聊 (${selected.length}/5)',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.secondaryText,
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: creating ? null : () => Navigator.pop(modalCtx),
-                      icon: Icon(Icons.close_rounded, color: tokens.secondaryText),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                child: TextField(
-                  controller: nameCtrl,
-                  style: TextStyle(color: tokens.primaryText, fontSize: 14),
-                  decoration: InputDecoration(
-                    hintText: '群聊名称（可选，留空自动生成）',
-                    hintStyle: TextStyle(color: tokens.secondaryText, fontSize: 13),
-                    filled: true,
-                    fillColor: tokens.surfaceGlass,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide(color: tokens.glassBorder),
-                    ),
-                    isDense: true,
-                  ),
-                ),
-              ),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                  itemCount: allCharacters.length,
-                  itemBuilder: (_, idx) {
-                    final c = allCharacters[idx];
-                    final isSel = selected.contains(c.id);
-                    return CheckboxListTile(
-                      value: isSel,
-                      onChanged: creating
-                          ? null
-                          : (checked) {
-                              setModalState(() {
-                                if (checked == true) {
-                                  if (selected.length < 5) selected.add(c.id);
-                                } else {
-                                  selected.remove(c.id);
-                                }
-                              });
-                            },
-                      secondary: TavernUserAvatar(
-                        source: c.avatarMediaSource,
-                        fallbackText: c.name,
-                        accentColor: c.accentColor,
-                        radius: 18,
-                        enableDynamicMedia: false,
-                        useDefaultUserAvatarFallback: false,
-                      ),
-                      title: Text(
-                        c.name,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: tokens.primaryText,
+                          ],
                         ),
                       ),
-                      subtitle: Text(
-                        c.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                      IconButton(
+                        onPressed: creating ? null : () => Navigator.pop(modalCtx),
+                        icon: Icon(Icons.close_rounded, color: tokens.secondaryText),
                       ),
-                    );
-                  },
+                    ],
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: creating || selected.length < 2
-                        ? null
-                        : () async {
-                            setModalState(() => creating = true);
-                            final chosen = allCharacters
-                                .where((c) => selected.contains(c.id))
-                                .toList();
-                            final grp = await ref
-                                .read(companionGroupListProvider.notifier)
-                                .createGroup(
-                                  name: nameCtrl.text,
-                                  selectedCharacters: chosen,
-                                );
-                            if (modalCtx.mounted) Navigator.pop(modalCtx, grp);
-                          },
-                    child: Text(
-                      creating
-                          ? '创建中…'
-                          : selected.length < 2
-                              ? '请至少选择 2 名角色'
-                              : '创建群聊 (${selected.length}人)',
+                Divider(height: 1, color: tokens.glassBorder),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                  child: TextField(
+                    controller: nameCtrl,
+                    style: TextStyle(color: tokens.primaryText, fontSize: 14),
+                    decoration: InputDecoration(
+                      hintText: '群聊名称（可选，留空自动生成）',
+                      hintStyle: TextStyle(color: tokens.secondaryText, fontSize: 13),
+                      filled: true,
+                      fillColor: tokens.surfaceGlass,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: tokens.glassBorder),
+                      ),
+                      isDense: true,
                     ),
                   ),
                 ),
-              ),
-            ],
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    itemCount: allCharacters.length,
+                    itemBuilder: (_, idx) {
+                      final c = allCharacters[idx];
+                      final isSel = selected.contains(c.id);
+                      return CheckboxListTile(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        value: isSel,
+                        onChanged: creating
+                            ? null
+                            : (checked) {
+                                setModalState(() {
+                                  if (checked == true) {
+                                    if (selected.length < 5) selected.add(c.id);
+                                  } else {
+                                    selected.remove(c.id);
+                                  }
+                                });
+                              },
+                        secondary: TavernUserAvatar(
+                          source: c.avatarMediaSource,
+                          fallbackText: c.name,
+                          accentColor: c.accentColor,
+                          radius: 18,
+                          enableDynamicMedia: false,
+                          useDefaultUserAvatarFallback: false,
+                        ),
+                        title: Text(
+                          c.name,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                        subtitle: Text(
+                          c.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: creating || selected.length < 2
+                          ? null
+                          : () async {
+                              setModalState(() => creating = true);
+                              final chosen = allCharacters
+                                  .where((c) => selected.contains(c.id))
+                                  .toList();
+                              final grp = await ref
+                                  .read(companionGroupListProvider.notifier)
+                                  .createGroup(
+                                    name: nameCtrl.text,
+                                    selectedCharacters: chosen,
+                                  );
+                              if (modalCtx.mounted) Navigator.pop(modalCtx, grp);
+                            },
+                      child: Text(
+                        creating
+                            ? '创建中…'
+                            : selected.length < 2
+                                ? '请至少选择 2 名角色'
+                                : '创建群聊 (${selected.length}人)',
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -478,122 +485,163 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
               parent: AlwaysScrollableScrollPhysics(),
             ),
             slivers: [
-              // 1. 顶部伴侣标题 + 统计 + 管理/添加操作栏
+              // 1. 顶部伴侣标题 + 统计 + 管理/添加操作栏（适配 360px 极窄手机屏零溢出）
               SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(hPad, isDesktop ? 6 : 8, hPad, 10),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
+                child: Builder(
+                  builder: (headerCtx) {
+                    final narrowPhone = MediaQuery.sizeOf(headerCtx).width < 410;
+                    return Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        hPad,
+                        isDesktop ? 6 : 8,
+                        hPad,
+                        10,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  '伴侣好友',
-                                  style: TextStyle(
-                                    fontSize: isDesktop ? 22 : 20,
-                                    fontWeight: FontWeight.w800,
-                                    color: tokens.primaryText,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
-                                    vertical: 2.5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: tokens.accent.withOpacityCompat(0.16),
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    '${dirState.companions.length}',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: tokens.accent,
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        '伴侣好友',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: isDesktop
+                                              ? 22
+                                              : (narrowPhone ? 18.5 : 20),
+                                          fontWeight: FontWeight.w800,
+                                          color: tokens.primaryText,
+                                        ),
+                                      ),
                                     ),
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: narrowPhone ? 7.5 : 9,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: tokens.accent
+                                            .withOpacityCompat(0.16),
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        '${dirState.companions.length}',
+                                        style: TextStyle(
+                                          fontSize: 12.2,
+                                          fontWeight: FontWeight.w800,
+                                          color: tokens.accent,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '日常轻松聊天 · 跨模式保留酒馆剧情记忆 · 随时推门进剧场',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.0,
+                                    color: tokens.secondaryText,
                                   ),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '日常轻松聊天 · 跨模式保留酒馆剧情记忆 · 随时推门进剧场',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.2,
-                                color: tokens.secondaryText,
+                          ),
+                          SizedBox(width: narrowPhone ? 5 : 8),
+                          if (dirState.companions.isNotEmpty) ...[
+                            OutlinedButton(
+                              key: const Key('companion_manage_toggle_btn'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: narrowPhone ? 9 : 12,
+                                  vertical: 8,
+                                ),
+                                side: BorderSide(color: tokens.glassBorder),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                              ),
+                              onPressed: () =>
+                                  setState(() => _manageMode = !_manageMode),
+                              child: Text(
+                                _manageMode ? '完成' : '管理',
+                                style: TextStyle(
+                                  fontSize: narrowPhone ? 12.2 : 13.0,
+                                ),
                               ),
                             ),
+                            SizedBox(width: narrowPhone ? 5 : 8),
                           ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      if (dirState.companions.isNotEmpty)
-                        OutlinedButton(
-                          key: const Key('companion_manage_toggle_btn'),
-                          style: OutlinedButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
+                          if (allCharacters.length >= 2) ...[
+                            IconButton(
+                              key: const Key('companion_create_group_btn'),
+                              tooltip: '发起群聊',
+                              visualDensity: VisualDensity.compact,
+                              constraints: BoxConstraints.tightFor(
+                                width: narrowPhone ? 34 : 38,
+                                height: narrowPhone ? 34 : 38,
+                              ),
+                              padding: EdgeInsets.zero,
+                              style: IconButton.styleFrom(
+                                backgroundColor: tokens.surfaceGlass,
+                                side: BorderSide(color: tokens.glassBorder),
+                              ),
+                              onPressed: () =>
+                                  _openCreateGroupSheet(context, allCharacters),
+                              icon: Icon(
+                                Icons.groups_rounded,
+                                size: narrowPhone ? 18 : 19,
+                                color: tokens.primaryText,
+                              ),
                             ),
-                            side: BorderSide(color: tokens.glassBorder),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(999),
+                            SizedBox(width: narrowPhone ? 5 : 6),
+                          ],
+                          FilledButton.icon(
+                            key: const Key('companion_add_friend_btn'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: tokens.accent,
+                              foregroundColor: Colors.white,
+                              visualDensity: VisualDensity.compact,
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              padding: EdgeInsets.symmetric(
+                                horizontal: narrowPhone ? 10 : 13,
+                                vertical: 9,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                            ),
+                            onPressed: () => _openAddFriendSheet(
+                              context,
+                              allCharacters,
+                              dirState,
+                            ),
+                            icon: Icon(
+                              Icons.person_add_alt_1_rounded,
+                              size: narrowPhone ? 15 : 16,
+                            ),
+                            label: Text(
+                              '加好友',
+                              style: TextStyle(
+                                fontSize: narrowPhone ? 12.2 : 13.0,
+                              ),
                             ),
                           ),
-                          onPressed: () =>
-                              setState(() => _manageMode = !_manageMode),
-                          child: Text(_manageMode ? '完成' : '管理'),
-                        ),
-                      const SizedBox(width: 8),
-                      if (allCharacters.length >= 2) ...[
-                        IconButton(
-                          key: const Key('companion_create_group_btn'),
-                          tooltip: '发起群聊',
-                          style: IconButton.styleFrom(
-                            backgroundColor: tokens.surfaceGlass,
-                            side: BorderSide(color: tokens.glassBorder),
-                          ),
-                          onPressed: () =>
-                              _openCreateGroupSheet(context, allCharacters),
-                          icon: Icon(
-                            Icons.groups_rounded,
-                            size: 19,
-                            color: tokens.primaryText,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      FilledButton.icon(
-                        key: const Key('companion_add_friend_btn'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: tokens.accent,
-                          foregroundColor: Colors.white,
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 13,
-                            vertical: 9,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                        ),
-                        onPressed: () => _openAddFriendSheet(
-                          context,
-                          allCharacters,
-                          dirState,
-                        ),
-                        icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
-                        label: const Text('加好友'),
+                        ],
                       ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ),
 
@@ -725,15 +773,25 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
                             ),
                           ),
                           if (_query.isNotEmpty)
-                            GestureDetector(
-                              onTap: () {
-                                _searchCtrl.clear();
-                                setState(() => _query = '');
-                              },
-                              child: Icon(
-                                Icons.close_rounded,
-                                size: 17,
-                                color: tokens.secondaryText,
+                            Tooltip(
+                              message: '清空搜索',
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () {
+                                    _searchCtrl.clear();
+                                    setState(() => _query = '');
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(4),
+                                    child: Icon(
+                                      Icons.close_rounded,
+                                      size: 17,
+                                      color: tokens.secondaryText,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                         ],
@@ -743,7 +801,7 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
                 ),
               ),
 
-              // 3. 好友列表项
+              // 3. 好友列表项（含搜索无结果空状态引导）
               if (filtered.isNotEmpty)
                 SliverPadding(
                   padding: EdgeInsets.symmetric(horizontal: hPad),
@@ -767,6 +825,56 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
                             .removeFriend(friend.characterId),
                       );
                     },
+                  ),
+                )
+              else if (q.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 6),
+                    child: GlassSurface(
+                      blur: 12,
+                      borderRadius: BorderRadius.circular(18),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 20,
+                      ),
+                      child: Column(
+                        children: [
+                          Icon(
+                            Icons.search_off_rounded,
+                            size: 28,
+                            color: tokens.secondaryText.withOpacityCompat(0.75),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            '未找到匹配「$_query」的好友',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.8,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.primaryText,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              side: BorderSide(color: tokens.glassBorder),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                            ),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _query = '');
+                            },
+                            icon: const Icon(Icons.refresh_rounded, size: 15),
+                            label: const Text('清空搜索条件'),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
 
@@ -934,87 +1042,146 @@ class _CompanionFriendTile extends StatelessWidget {
               ),
               const SizedBox(width: 13),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+                child: Builder(
+                  builder: (tileCtx) {
+                    final compactTile =
+                        MediaQuery.sizeOf(tileCtx).width < 430;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Flexible(
-                          child: Text(
-                            friend.displayName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 15.8,
-                              fontWeight: FontWeight.w800,
-                              color: tokens.primaryText,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          friend.moodEmoji,
-                          style: const TextStyle(fontSize: 13.5),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          '在一起 ${friend.daysTogether} 天',
-                          style: TextStyle(
-                            fontSize: 11.8,
-                            fontWeight: FontWeight.w600,
-                            color: tokens.secondaryText,
-                          ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          formatCompanionRelativeTime(friend.lastMessageAt),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: tokens.secondaryText.withOpacityCompat(0.85),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            friend.lastMessagePreview.isNotEmpty
-                                ? friend.lastMessagePreview
-                                : friend.statusText,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13.0,
-                              color: tokens.secondaryText,
-                            ),
-                          ),
-                        ),
-                        if (friend.hasTavernMemory) ...[
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6.5,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: friend.accentColor.withOpacityCompat(0.14),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              '剧情记忆互通',
-                              style: TextStyle(
-                                fontSize: 10.2,
-                                fontWeight: FontWeight.w700,
-                                color: friend.accentColor,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      friend.displayName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: compactTile ? 14.8 : 15.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    friend.moodEmoji,
+                                    style: const TextStyle(fontSize: 12.8),
+                                  ),
+                                  if (!compactTile && !manageMode) ...[
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      '在一起 ${friend.daysTogether} 天',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: TextStyle(
+                                        fontSize: 11.4,
+                                        fontWeight: FontWeight.w600,
+                                        color: tokens.secondaryText,
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ),
+                            const SizedBox(width: 6),
+                            Text(
+                              formatCompanionRelativeTime(friend.lastMessageAt),
+                              maxLines: 1,
+                              softWrap: false,
+                              style: TextStyle(
+                                fontSize: 11.2,
+                                color: tokens.secondaryText
+                                    .withOpacityCompat(0.85),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                friend.lastMessagePreview.isNotEmpty
+                                    ? friend.lastMessagePreview
+                                    : friend.statusText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.8,
+                                  color: tokens.secondaryText,
+                                ),
+                              ),
+                            ),
+                            if (!compactTile && friend.hasTavernMemory) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6.5,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color:
+                                      friend.accentColor.withOpacityCompat(0.14),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '剧情记忆互通',
+                                  style: TextStyle(
+                                    fontSize: 10.2,
+                                    fontWeight: FontWeight.w700,
+                                    color: friend.accentColor,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        if (compactTile) ...[
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                '在一起 ${friend.daysTogether} 天',
+                                style: TextStyle(
+                                  fontSize: 10.8,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.secondaryText
+                                      .withOpacityCompat(0.88),
+                                ),
+                              ),
+                              if (friend.hasTavernMemory)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: friend.accentColor
+                                        .withOpacityCompat(0.14),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    '剧情记忆互通',
+                                    style: TextStyle(
+                                      fontSize: 10.0,
+                                      fontWeight: FontWeight.w700,
+                                      color: friend.accentColor,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ],
                       ],
-                    ),
-                  ],
+                    );
+                  },
                 ),
               ),
               const SizedBox(width: 8),

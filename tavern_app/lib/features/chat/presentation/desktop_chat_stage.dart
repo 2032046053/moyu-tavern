@@ -1299,76 +1299,75 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                             12,
                                           ),
                                           child: Center(
-                                            child: InkWell(
-                                              borderRadius:
-                                                  BorderRadius.circular(999),
-                                              onTap: session.isLoadingMore
-                                                  ? null
-                                                  : () => _scrollAnchor
-                                                      .preserveOffsetWhileLoadingOlder(
-                                                        controller
-                                                            .loadOlderMessages,
-                                                      ),
-                                              child: Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                  horizontal: 14,
-                                                  vertical: 7,
+                                            child: Material(
+                                              color: tokens.surfaceElevated
+                                                  .withOpacityCompat(0.90),
+                                              shape: StadiumBorder(
+                                                side: BorderSide(
+                                                  color: tokens.glassBorder,
                                                 ),
-                                                decoration: BoxDecoration(
-                                                  color: tokens.surfaceElevated
-                                                      .withOpacityCompat(0.90),
-                                                  borderRadius:
-                                                      BorderRadius.circular(999),
-                                                  border: Border.all(
-                                                    color: tokens.glassBorder,
+                                              ),
+                                              clipBehavior: Clip.antiAlias,
+                                              child: InkWell(
+                                                onTap: session.isLoadingMore
+                                                    ? null
+                                                    : () => _scrollAnchor
+                                                        .preserveOffsetWhileLoadingOlder(
+                                                          controller
+                                                              .loadOlderMessages,
+                                                        ),
+                                                child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                    horizontal: 14,
+                                                    vertical: 7,
                                                   ),
-                                                ),
-                                                child: Row(
-                                                  mainAxisSize:
-                                                      MainAxisSize.min,
-                                                  children: [
-                                                    if (session
-                                                        .isLoadingMore) ...[
-                                                      SizedBox(
-                                                        width: 12,
-                                                        height: 12,
-                                                        child:
-                                                            CircularProgressIndicator(
-                                                          strokeWidth: 1.8,
+                                                  child: Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      if (session
+                                                          .isLoadingMore) ...[
+                                                        SizedBox(
+                                                          width: 12,
+                                                          height: 12,
+                                                          child:
+                                                              CircularProgressIndicator(
+                                                            strokeWidth: 1.8,
+                                                            color: activeChar
+                                                                .accentColor,
+                                                          ),
+                                                        ),
+                                                        const SizedBox(width: 7),
+                                                        Text(
+                                                          '正在加载更早记录…',
+                                                          style: TextStyle(
+                                                            fontSize: 12,
+                                                            color: tokens
+                                                                .secondaryText,
+                                                          ),
+                                                        ),
+                                                      ] else ...[
+                                                        Icon(
+                                                          Icons.history_rounded,
+                                                          size: 14,
                                                           color: activeChar
                                                               .accentColor,
                                                         ),
-                                                      ),
-                                                      const SizedBox(width: 7),
-                                                      Text(
-                                                        '正在加载更早记录…',
-                                                        style: TextStyle(
-                                                          fontSize: 12,
-                                                          color: tokens
-                                                              .secondaryText,
+                                                        const SizedBox(width: 5),
+                                                        Text(
+                                                          '加载更早的对话记录',
+                                                          style: TextStyle(
+                                                            fontSize: 12,
+                                                            fontWeight:
+                                                                FontWeight.w600,
+                                                            color: tokens
+                                                                .primaryText,
+                                                          ),
                                                         ),
-                                                      ),
-                                                    ] else ...[
-                                                      Icon(
-                                                        Icons.history_rounded,
-                                                        size: 14,
-                                                        color: activeChar
-                                                            .accentColor,
-                                                      ),
-                                                      const SizedBox(width: 5),
-                                                      Text(
-                                                        '加载更早的对话记录',
-                                                        style: TextStyle(
-                                                          fontSize: 12,
-                                                          fontWeight:
-                                                              FontWeight.w600,
-                                                          color: tokens
-                                                              .primaryText,
-                                                        ),
-                                                      ),
+                                                      ],
                                                     ],
-                                                  ],
+                                                  ),
                                                 ),
                                               ),
                                             ),

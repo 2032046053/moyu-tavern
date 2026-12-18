@@ -1248,37 +1248,59 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
           SafeArea(
             child: Column(
               children: [
-                // 顶栏（精准复刻截图 1 & 3）
+                // 顶栏（精准复刻截图 1 & 3，左右图标加柔和暗底圆囊护航，确保亮色立绘下依然清晰）
                 Padding(
                   padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
                   child: Row(
                     children: [
-                      IconButton(
-                        key: const Key('companion_back_btn'),
-                        tooltip: '返回好友列表',
-                        onPressed: () {
-                          if (context.canPop()) {
-                            context.pop();
-                          } else {
-                            context.go('/');
-                          }
-                        },
-                        icon: const Icon(
-                          Icons.arrow_back_ios_new_rounded,
-                          size: 20,
-                          color: Colors.white,
+                      Material(
+                        color: Colors.black.withOpacityCompat(0.36),
+                        shape: CircleBorder(
+                          side: BorderSide(
+                            color: Colors.white.withOpacityCompat(0.20),
+                            width: 0.85,
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: IconButton(
+                          key: const Key('companion_back_btn'),
+                          tooltip: '返回好友列表',
+                          visualDensity: VisualDensity.compact,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 36,
+                            height: 36,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: () {
+                            if (context.canPop()) {
+                              context.pop();
+                            } else {
+                              context.go('/');
+                            }
+                          },
+                          icon: const Icon(
+                            Icons.arrow_back_ios_new_rounded,
+                            size: 17,
+                            color: Colors.white,
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Flexible(
                         child: Container(
                           padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacityCompat(0.86),
+                            color: Colors.white.withOpacityCompat(0.90),
                             borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: Colors.white.withOpacityCompat(0.65),
+                              width: 0.9,
+                            ),
                             boxShadow: [
                               BoxShadow(
-                                color: Colors.black.withOpacityCompat(0.14),
+                                color: Colors.black.withOpacityCompat(0.16),
                                 blurRadius: 12,
+                                offset: const Offset(0, 3),
                               ),
                             ],
                           ),
@@ -1372,92 +1394,185 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      PopupMenuButton<String>(
-                        tooltip: '更多好友操作',
-                        icon: const Icon(
-                          Icons.more_horiz_rounded,
-                          color: Colors.white,
+                      const SizedBox(width: 6),
+                      Material(
+                        color: Colors.black.withOpacityCompat(0.36),
+                        shape: CircleBorder(
+                          side: BorderSide(
+                            color: Colors.white.withOpacityCompat(0.20),
+                            width: 0.85,
+                          ),
                         ),
-                        onSelected: (v) async {
-                          if (v == 'char_model_preset') {
-                            final companion = ref
-                                .read(companionChatProvider(widget.characterId))
-                                .companion;
-                            final saved = await showCharacterModelPresetSheet(
-                              context,
-                              characterId: activeChar.id,
-                              characterName: activeChar.name,
-                              initialPresetId: companion?.presetId ?? '',
-                              initialLlmConfig:
-                                  companion?.llmConfig ??
-                                  const <String, dynamic>{},
-                              initialVoiceId: companion?.voiceId ?? '',
-                              initialVoiceReplyMode:
-                                  companion?.voiceReplyMode ?? 'occasional',
-                            );
-                            if (saved && context.mounted) {
+                        clipBehavior: Clip.antiAlias,
+                        child: PopupMenuButton<String>(
+                          tooltip: '更多好友操作',
+                          padding: EdgeInsets.zero,
+                          offset: const Offset(0, 42),
+                          color: Color.alphaBlend(
+                            activeChar.accentColor.withOpacityCompat(
+                              tokens.isDark ? 0.12 : 0.05,
+                            ),
+                            tokens.surfaceElevated,
+                          ).withOpacityCompat(tokens.isDark ? 0.94 : 0.97),
+                          surfaceTintColor: Colors.transparent,
+                          elevation: 16,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                            side: BorderSide(
+                              color: activeChar.accentColor.withOpacityCompat(
+                                tokens.isDark ? 0.42 : 0.28,
+                              ),
+                            ),
+                          ),
+                          constraints: const BoxConstraints(minWidth: 210),
+                          icon: const SizedBox(
+                            width: 36,
+                            height: 36,
+                            child: Icon(
+                              Icons.more_horiz_rounded,
+                              size: 20,
+                              color: Colors.white,
+                            ),
+                          ),
+                          onSelected: (v) async {
+                            if (v == 'char_model_preset') {
+                              final companion = ref
+                                  .read(companionChatProvider(widget.characterId))
+                                  .companion;
+                              final saved = await showCharacterModelPresetSheet(
+                                context,
+                                characterId: activeChar.id,
+                                characterName: activeChar.name,
+                                initialPresetId: companion?.presetId ?? '',
+                                initialLlmConfig:
+                                    companion?.llmConfig ??
+                                    const <String, dynamic>{},
+                                initialVoiceId: companion?.voiceId ?? '',
+                                initialVoiceReplyMode:
+                                    companion?.voiceReplyMode ?? 'occasional',
+                              );
+                              if (saved && context.mounted) {
+                                await ref
+                                    .read(
+                                      companionChatProvider(widget.characterId)
+                                          .notifier,
+                                    )
+                                    .load();
+                                await ref
+                                    .read(companionDirectoryProvider.notifier)
+                                    .refresh();
+                              }
+                            } else if (v == 'companion_settings') {
+                              await showChatBubbleStyleStudio(
+                                context,
+                                companionMode: true,
+                                accentColor: activeChar.accentColor,
+                                previewPortraitSource: portraitSource,
+                              );
+                            } else if (v == 'tavern') {
+                              context.push('/chat/${activeChar.id}');
+                            } else if (v == 'clear') {
                               await ref
                                   .read(
                                     companionChatProvider(widget.characterId)
                                         .notifier,
                                   )
-                                  .load();
+                                  .clearMessages();
+                            } else if (v == 'remove') {
                               await ref
                                   .read(companionDirectoryProvider.notifier)
-                                  .refresh();
-                            }
-                          } else if (v == 'companion_settings') {
-                            await showChatBubbleStyleStudio(
-                              context,
-                              companionMode: true,
-                              accentColor: activeChar.accentColor,
-                              previewPortraitSource: portraitSource,
-                            );
-                          } else if (v == 'tavern') {
-                            context.push('/chat/${activeChar.id}');
-                          } else if (v == 'clear') {
-                            await ref
-                                .read(
-                                  companionChatProvider(widget.characterId)
-                                      .notifier,
-                                )
-                                .clearMessages();
-                          } else if (v == 'remove') {
-                            await ref
-                                .read(companionDirectoryProvider.notifier)
-                                .removeFriend(widget.characterId);
-                            if (context.mounted) {
-                              if (context.canPop()) {
-                                context.pop();
-                              } else {
-                                context.go('/');
+                                  .removeFriend(widget.characterId);
+                              if (context.mounted) {
+                                if (context.canPop()) {
+                                  context.pop();
+                                } else {
+                                  context.go('/');
+                                }
                               }
                             }
-                          }
-                        },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'char_model_preset',
-                            child: Text('🎛️ TA 的专属模型与预设'),
-                          ),
-                          PopupMenuItem(
-                            value: 'companion_settings',
-                            child: Text('伴侣设置 · 模型与聊天外观'),
-                          ),
-                          PopupMenuItem(
-                            value: 'tavern',
-                            child: Text('🚪 进入酒馆正式剧情'),
-                          ),
-                          PopupMenuItem(
-                            value: 'clear',
-                            child: Text('🧹 清空日常私聊记录'),
-                          ),
-                          PopupMenuItem(
-                            value: 'remove',
-                            child: Text('移出好友列表（保留角色卡）'),
-                          ),
-                        ],
+                          },
+                          itemBuilder: (_) {
+                            PopupMenuItem<String> buildMenuItem({
+                              required String value,
+                              required IconData icon,
+                              required String label,
+                              Color? tint,
+                              bool isDanger = false,
+                            }) {
+                              final tone =
+                                  isDanger ? Colors.redAccent : (tint ?? activeChar.accentColor);
+                              return PopupMenuItem<String>(
+                                value: value,
+                                height: 42,
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 26,
+                                      height: 26,
+                                      decoration: BoxDecoration(
+                                        color: tone.withOpacityCompat(
+                                          tokens.isDark ? 0.18 : 0.12,
+                                        ),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Icon(icon, size: 15, color: tone),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Flexible(
+                                      child: Text(
+                                        label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13.4,
+                                          fontWeight: FontWeight.w500,
+                                          color: isDanger
+                                              ? Colors.redAccent
+                                              : tokens.primaryText,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }
+
+                            return [
+                              buildMenuItem(
+                                value: 'char_model_preset',
+                                icon: Icons.tune_rounded,
+                                label: 'TA 的专属模型与预设',
+                                tint: const Color(0xFF38BDF8),
+                              ),
+                              buildMenuItem(
+                                value: 'companion_settings',
+                                icon: Icons.palette_outlined,
+                                label: '伴侣设置 · 模型与聊天外观',
+                              ),
+                              buildMenuItem(
+                                value: 'tavern',
+                                icon: Icons.local_bar_rounded,
+                                label: '进入酒馆正式剧情',
+                                tint: const Color(0xFF10B981),
+                              ),
+                              const PopupMenuDivider(height: 8),
+                              buildMenuItem(
+                                value: 'clear',
+                                icon: Icons.cleaning_services_outlined,
+                                label: '清空日常私聊记录',
+                                tint: const Color(0xFFF59E0B),
+                              ),
+                              buildMenuItem(
+                                value: 'remove',
+                                icon: Icons.person_remove_outlined,
+                                label: '移出好友列表（保留角色卡）',
+                                isDanger: true,
+                              ),
+                            ];
+                          },
+                        ),
                       ),
                     ],
                   ),
@@ -1619,20 +1734,36 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
-                        vertical: 7,
+                        vertical: 8,
                       ),
                       decoration: BoxDecoration(
-                        color: Colors.black.withOpacityCompat(0.68),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        chatError,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.white,
+                        color: const Color(0xDC1C141A),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: Colors.redAccent.withOpacityCompat(0.55),
                         ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.error_outline_rounded,
+                            size: 16,
+                            color: Color(0xFFFCA5A5),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              chatError,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.2,
+                                color: Colors.white,
+                                height: 1.35,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -1660,12 +1791,18 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                               style: const TextStyle(color: Colors.white, fontSize: 12.5),
                             ),
                           ),
-                          GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () => setState(() => _replyingTo = null),
-                            child: const Padding(
-                              padding: EdgeInsets.all(2),
-                              child: Icon(Icons.close_rounded, size: 16, color: Colors.white70),
+                          Tooltip(
+                            message: '取消引用',
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => setState(() => _replyingTo = null),
+                                child: const Padding(
+                                  padding: EdgeInsets.all(2),
+                                  child: Icon(Icons.close_rounded, size: 16, color: Colors.white70),
+                                ),
+                              ),
                             ),
                           ),
                         ],
@@ -1705,9 +1842,9 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                       .sendMessage(msgType: 'poke');
                                   if (ok && mounted) _scrollToBottom();
                                 },
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.call_outlined,
-                            color: Colors.white,
+                            color: isSending ? Colors.white38 : Colors.white,
                             size: 21,
                           ),
                         ),
@@ -1743,24 +1880,12 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                           ),
                         ),
                         IconButton(
-                          key: const Key('companion_send_btn'),
-                          tooltip: '发送消息',
-                          onPressed: isSending ? null : _submitText,
-                          icon: Icon(
-                            Icons.send_rounded,
-                            color: isSending
-                                ? Colors.white38
-                                : Colors.white,
-                            size: 20,
-                          ),
-                        ),
-                        IconButton(
                           key: const Key('companion_sticker_btn'),
                           tooltip: '发送表情贴纸',
                           onPressed: isSending ? null : _openStickerSheet,
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.emoji_emotions_outlined,
-                            color: Colors.white,
+                            color: isSending ? Colors.white38 : Colors.white,
                             size: 22,
                           ),
                         ),
@@ -1776,7 +1901,31 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                 ? Icons.cancel_outlined
                                 : Icons.add_circle_outline_rounded,
                             color: Colors.white,
-                            size: 24,
+                            size: 23,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Material(
+                          color: isSending
+                              ? Colors.white.withOpacityCompat(0.16)
+                              : activeChar.accentColor,
+                          shape: const CircleBorder(),
+                          clipBehavior: Clip.antiAlias,
+                          child: IconButton(
+                            key: const Key('companion_send_btn'),
+                            tooltip: '发送消息',
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints.tightFor(
+                              width: 36,
+                              height: 36,
+                            ),
+                            padding: EdgeInsets.zero,
+                            onPressed: isSending ? null : _submitText,
+                            icon: Icon(
+                              Icons.arrow_upward_rounded,
+                              color: isSending ? Colors.white38 : Colors.white,
+                              size: 19,
+                            ),
                           ),
                         ),
                       ],
@@ -1784,23 +1933,24 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                   ),
                 ),
 
-                // 5. 展开式 8 宫格高定互动面板（精准复刻截图 3！）
+                // 5. 展开式 8 宫格高定互动面板（Material 承托以完整呈现水波纹反馈）
                 AnimatedSize(
                   duration: const Duration(milliseconds: 220),
                   curve: Curves.easeOutCubic,
                   child: _showPlusTray
-                      ? Container(
+                      ? Material(
                           key: const Key('companion_plus_tray_grid'),
-                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withOpacityCompat(0.54),
-                            border: Border(
-                              top: BorderSide(
-                                color: Colors.white.withOpacityCompat(0.14),
+                          color: Colors.black.withOpacityCompat(0.58),
+                          child: Container(
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                            decoration: BoxDecoration(
+                              border: Border(
+                                top: BorderSide(
+                                  color: Colors.white.withOpacityCompat(0.14),
+                                ),
                               ),
                             ),
-                          ),
-                          child: GridView.count(
+                            child: GridView.count(
                             crossAxisCount: 4,
                             shrinkWrap: true,
                             physics: const NeverScrollableScrollPhysics(),
@@ -1864,14 +2014,15 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                   if (ok && mounted) _scrollToBottom();
                                 },
                               ),
-                              _TrayActionCell(
-                                emoji: '🚪',
-                                label: '进入酒馆',
-                                bg: const Color(0xFF10B981),
-                                onTap: () =>
-                                    context.push('/chat/${activeChar.id}'),
-                              ),
-                            ],
+                                _TrayActionCell(
+                                  emoji: '🚪',
+                                  label: '进入酒馆',
+                                  bg: const Color(0xFF10B981),
+                                  onTap: () =>
+                                      context.push('/chat/${activeChar.id}'),
+                                ),
+                              ],
+                            ),
                           ),
                         )
                       : const SizedBox.shrink(),
@@ -2118,20 +2269,28 @@ class _CompanionMessageBubble extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                GestureDetector(
-                  onTap: onPlayVoice,
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 4),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 3.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isVoicePlaying
-                          ? accentColor.withOpacityCompat(0.92)
-                          : Colors.white.withOpacityCompat(0.84),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: onPlayVoice,
+                    child: Container(
+                      margin: const EdgeInsets.only(bottom: 4),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 3.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isVoicePlaying
+                            ? accentColor.withOpacityCompat(0.92)
+                            : Colors.white.withOpacityCompat(0.88),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: isVoicePlaying
+                              ? Colors.white.withOpacityCompat(0.35)
+                              : Colors.black.withOpacityCompat(0.08),
+                          width: 0.75,
+                        ),
+                      ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -2156,6 +2315,7 @@ class _CompanionMessageBubble extends StatelessWidget {
                           ),
                         ),
                       ],
+                    ),
                     ),
                   ),
                 ),
@@ -2191,6 +2351,9 @@ class _CompanionMessageBubble extends StatelessWidget {
               ),
             GestureDetector(
               onLongPress: onLongPress,
+              onSecondaryTapUp: onLongPress == null
+                  ? null
+                  : (_) => onLongPress!(),
               child: contentWidget,
             ),
             if (isUser && message.isRead)
@@ -2442,10 +2605,12 @@ class _TrayActionCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: onTap,
-      child: Column(
+    return TavernPressScale(
+      pressedScale: 0.94,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
@@ -2484,6 +2649,7 @@ class _TrayActionCell extends StatelessWidget {
             ),
           ),
         ],
+      ),
       ),
     );
   }

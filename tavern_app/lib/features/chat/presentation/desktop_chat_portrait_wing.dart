@@ -672,94 +672,124 @@ class _DesktopPortraitTheaterWingState
                 ),
                 const Spacer(),
                 if (allCharacters.length > 1)
-                  PopupMenuButton<String>(
-                    tooltip: '切换同书架其他角色',
-                    onSelected: onSwitchCharacter,
-                    itemBuilder: (_) => allCharacters.map((c) {
-                      final isCurrent = c.id == character.id;
-                      final badge = c.dynamicBadgeLabel;
-                      return PopupMenuItem<String>(
-                        value: c.id,
-                        child: Row(
-                          children: [
-                            TavernUserAvatar(
-                              source: c.avatarMediaSource,
-                              portraitType: c.effectivePortraitType,
-                              portraitMeta: c.portraitMeta,
-                              fallbackText: c.name,
-                              accentColor: c.accentColor,
-                              radius: 14,
-                              enableDynamicMedia: true,
-                              useDefaultUserAvatarFallback: false,
-                            ),
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Text(
-                                c.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontWeight: isCurrent
-                                      ? FontWeight.w800
-                                      : FontWeight.w500,
-                                ),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: PopupMenuButton<String>(
+                      tooltip: '切换同书架其他角色',
+                      offset: const Offset(0, 38),
+                      color: Color.alphaBlend(
+                        character.accentColor
+                            .withOpacityCompat(tokens.isDark ? 0.11 : 0.04),
+                        tokens.surfaceElevated,
+                      ).withOpacityCompat(tokens.isDark ? 0.94 : 0.97),
+                      surfaceTintColor: Colors.transparent,
+                      elevation: 16,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(
+                          color: character.accentColor.withOpacityCompat(
+                            tokens.isDark ? 0.40 : 0.28,
+                          ),
+                        ),
+                      ),
+                      onSelected: onSwitchCharacter,
+                      itemBuilder: (_) => allCharacters.map((c) {
+                        final isCurrent = c.id == character.id;
+                        final badge = c.dynamicBadgeLabel;
+                        return PopupMenuItem<String>(
+                          value: c.id,
+                          child: Row(
+                            children: [
+                              TavernUserAvatar(
+                                source: c.avatarMediaSource,
+                                portraitType: c.effectivePortraitType,
+                                portraitMeta: c.portraitMeta,
+                                fallbackText: c.name,
+                                accentColor: c.accentColor,
+                                radius: 14,
+                                enableDynamicMedia: true,
+                                useDefaultUserAvatarFallback: false,
                               ),
-                            ),
-                            if (badge != null) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 5.5,
-                                  vertical: 1.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: c.accentColor.withOpacityCompat(0.16),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
+                              const SizedBox(width: 9),
+                              Expanded(
                                 child: Text(
-                                  badge,
+                                  c.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 11.2,
-                                    fontWeight: FontWeight.w700,
-                                    color: c.accentColor,
+                                    fontWeight: isCurrent
+                                        ? FontWeight.w800
+                                        : FontWeight.w500,
+                                    color: isCurrent
+                                        ? c.accentColor
+                                        : tokens.primaryText,
                                   ),
                                 ),
                               ),
+                              if (badge != null) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5.5,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: c.accentColor.withOpacityCompat(0.16),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    badge,
+                                    style: TextStyle(
+                                      fontSize: 11.2,
+                                      fontWeight: FontWeight.w700,
+                                      color: c.accentColor,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (isCurrent) ...[
+                                const SizedBox(width: 6),
+                                Icon(
+                                  Icons.check_rounded,
+                                  size: 16,
+                                  color: c.accentColor,
+                                ),
+                              ],
                             ],
+                          ),
+                        );
+                      }).toList(),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacityCompat(0.48),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: Colors.white.withOpacityCompat(0.24),
+                          ),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.swap_horiz_rounded,
+                              size: 14,
+                              color: Colors.white,
+                            ),
+                            SizedBox(width: 3),
+                            Text(
+                              '换角色',
+                              style: TextStyle(
+                                fontSize: 12.4,
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                           ],
                         ),
-                      );
-                    }).toList(),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withOpacityCompat(0.48),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: Colors.white.withOpacityCompat(0.24),
-                        ),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.swap_horiz_rounded,
-                            size: 14,
-                            color: Colors.white,
-                          ),
-                          SizedBox(width: 3),
-                          Text(
-                            '换角色',
-                            style: TextStyle(
-                              fontSize: 12.4,
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
                       ),
                     ),
                   ),

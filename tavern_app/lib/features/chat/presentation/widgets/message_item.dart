@@ -151,112 +151,125 @@ class ChatMessageItem extends StatelessWidget {
     final overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
+    final tokens = context.tavernTokens;
+    final tone = _effectiveSpeakerAccent;
+
+    PopupMenuItem<String> buildMenuItem({
+      required String value,
+      required IconData icon,
+      required String label,
+      Color? iconTint,
+      bool isDanger = false,
+    }) {
+      final resolvedTint = isDanger ? Colors.redAccent : (iconTint ?? tone);
+      return PopupMenuItem<String>(
+        value: value,
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 24,
+              height: 24,
+              decoration: BoxDecoration(
+                color: resolvedTint.withOpacityCompat(
+                  tokens.isDark ? 0.16 : 0.11,
+                ),
+                borderRadius: BorderRadius.circular(7),
+              ),
+              alignment: Alignment.center,
+              child: Icon(icon, size: 15, color: resolvedTint),
+            ),
+            const SizedBox(width: 9),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13.2,
+                fontWeight: FontWeight.w500,
+                color: isDanger ? Colors.redAccent : tokens.primaryText,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     final selected = await showMenu<String>(
       context: context,
       position: RelativeRect.fromRect(
         Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
         Offset.zero & overlay.size,
       ),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      color: Color.alphaBlend(
+        tone.withOpacityCompat(tokens.isDark ? 0.11 : 0.04),
+        tokens.surfaceElevated,
+      ).withOpacityCompat(tokens.isDark ? 0.94 : 0.97),
+      surfaceTintColor: Colors.transparent,
+      elevation: 16,
+      shadowColor: Colors.black.withOpacityCompat(tokens.isDark ? 0.52 : 0.14),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: tone.withOpacityCompat(tokens.isDark ? 0.38 : 0.26),
+        ),
+      ),
       items: [
-        const PopupMenuItem<String>(
+        buildMenuItem(
           value: 'copy',
-          child: Row(
-            children: [
-              Icon(Icons.content_copy_rounded, size: 17),
-              SizedBox(width: 8),
-              Text('复制此段正文'),
-            ],
-          ),
+          icon: Icons.content_copy_rounded,
+          label: '复制此段正文',
         ),
         if (onPlayVoice != null)
-          PopupMenuItem<String>(
+          buildMenuItem(
             value: 'voice',
-            child: Row(
-              children: [
-                Icon(
-                  isVoicePlaying
-                      ? Icons.stop_circle_outlined
-                      : Icons.record_voice_over_rounded,
-                  size: 17,
-                ),
-                const SizedBox(width: 8),
-                Text(isVoicePlaying ? '停止朗读此段' : '朗读此段台词'),
-              ],
-            ),
+            icon: isVoicePlaying
+                ? Icons.stop_circle_outlined
+                : Icons.record_voice_over_rounded,
+            label: isVoicePlaying ? '停止朗读此段' : '朗读此段台词',
           ),
         if (onToggleBookmark != null)
-          PopupMenuItem<String>(
+          buildMenuItem(
             value: 'bookmark',
-            child: Row(
-              children: [
-                Icon(
-                  isBookmarked
-                      ? Icons.bookmark_remove_rounded
-                      : Icons.bookmark_add_outlined,
-                  size: 17,
-                ),
-                const SizedBox(width: 8),
-                Text(isBookmarked ? '取消金句收藏' : '收藏到金句书签'),
-              ],
-            ),
+            icon: isBookmarked
+                ? Icons.bookmark_remove_rounded
+                : Icons.bookmark_add_outlined,
+            label: isBookmarked ? '取消金句收藏' : '收藏到金句书签',
+            iconTint: const Color(0xFFF59E0B),
           ),
         if (onCreateCheckpoint != null && !isGenerating)
-          const PopupMenuItem<String>(
+          buildMenuItem(
             value: 'checkpoint',
-            child: Row(
-              children: [
-                Icon(Icons.flag_outlined, size: 17),
-                SizedBox(width: 8),
-                Text('在此楼层创建剧情存档'),
-              ],
-            ),
+            icon: Icons.flag_outlined,
+            label: '在此楼层创建剧情存档',
+            iconTint: const Color(0xFF10B981),
           ),
         if (onForkWorldline != null && !isGenerating)
-          const PopupMenuItem<String>(
+          buildMenuItem(
             value: 'fork_worldline',
-            child: Row(
-              children: [
-                Icon(Icons.call_split_rounded, size: 17),
-                SizedBox(width: 8),
-                Text('从此楼层分叉平行世界线'),
-              ],
-            ),
+            icon: Icons.call_split_rounded,
+            label: '从此楼层分叉平行世界线',
+            iconTint: const Color(0xFF38BDF8),
           ),
         if (!isGenerating)
-          const PopupMenuItem<String>(
+          buildMenuItem(
             value: 'edit',
-            child: Row(
-              children: [
-                Icon(Icons.edit_outlined, size: 17),
-                SizedBox(width: 8),
-                Text('编辑此条消息'),
-              ],
-            ),
+            icon: Icons.edit_outlined,
+            label: '编辑此条消息',
           ),
         if (isLatestAssistant && !isGenerating)
-          const PopupMenuItem<String>(
+          buildMenuItem(
             value: 'regen',
-            child: Row(
-              children: [
-                Icon(Icons.refresh_rounded, size: 17),
-                SizedBox(width: 8),
-                Text('重新生成回复'),
-              ],
-            ),
+            icon: Icons.refresh_rounded,
+            label: '重新生成回复',
+            iconTint: const Color(0xFFA855F7),
           ),
         if (!isGenerating) ...[
-          const PopupMenuDivider(height: 6),
-          const PopupMenuItem<String>(
+          const PopupMenuDivider(height: 8),
+          buildMenuItem(
             value: 'delete',
-            child: Row(
-              children: [
-                Icon(Icons.delete_outline_rounded,
-                    size: 17, color: Colors.redAccent),
-                SizedBox(width: 8),
-                Text('删除此条消息', style: TextStyle(color: Colors.redAccent)),
-              ],
-            ),
+            icon: Icons.delete_outline_rounded,
+            label: '删除此条消息',
+            isDanger: true,
           ),
         ],
       ],

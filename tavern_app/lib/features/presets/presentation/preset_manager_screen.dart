@@ -1513,6 +1513,12 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                   ? current.id
                                   : presets.first.id,
                               isExpanded: true,
+                              dropdownColor: tokens.surfaceElevated,
+                              borderRadius: BorderRadius.circular(14),
+                              style: TextStyle(
+                                color: tokens.primaryText,
+                                fontSize: 13.8,
+                              ),
                               decoration: InputDecoration(
                                 labelText: '当前编辑预设',
                                 isDense: true,

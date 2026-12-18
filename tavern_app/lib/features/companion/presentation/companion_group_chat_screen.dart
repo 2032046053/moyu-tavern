@@ -688,6 +688,24 @@ class _CompanionGroupChatScreenState
                         ),
                       ),
                       PopupMenuButton<String>(
+                        tooltip: '更多群聊操作',
+                        offset: const Offset(0, 42),
+                        color: Color.alphaBlend(
+                          tokens.accent.withOpacityCompat(
+                            tokens.isDark ? 0.10 : 0.04,
+                          ),
+                          tokens.surfaceElevated,
+                        ).withOpacityCompat(tokens.isDark ? 0.94 : 0.97),
+                        surfaceTintColor: Colors.transparent,
+                        elevation: 16,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          side: BorderSide(
+                            color: tokens.accent.withOpacityCompat(
+                              tokens.isDark ? 0.40 : 0.28,
+                            ),
+                          ),
+                        ),
                         icon: Icon(
                           Icons.more_horiz_rounded,
                           color: tokens.primaryText,
@@ -721,24 +739,81 @@ class _CompanionGroupChatScreenState
                             }
                           }
                         },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'member_models',
-                            child: Text('🎛️ 成员模型与预设'),
-                          ),
-                          PopupMenuItem(
-                            value: 'style',
-                            child: Text('🎨 群聊背景与气泡'),
-                          ),
-                          PopupMenuItem(
-                            value: 'clear',
-                            child: Text('🧹 清空群聊记录'),
-                          ),
-                          PopupMenuItem(
-                            value: 'delete',
-                            child: Text('解散该群聊'),
-                          ),
-                        ],
+                        itemBuilder: (_) {
+                          PopupMenuItem<String> buildMenuItem({
+                            required String value,
+                            required IconData icon,
+                            required String label,
+                            Color? tint,
+                            bool isDanger = false,
+                          }) {
+                            final tone =
+                                isDanger ? Colors.redAccent : (tint ?? tokens.accent);
+                            return PopupMenuItem<String>(
+                              value: value,
+                              height: 42,
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 26,
+                                    height: 26,
+                                    decoration: BoxDecoration(
+                                      color: tone.withOpacityCompat(
+                                        tokens.isDark ? 0.18 : 0.12,
+                                      ),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: Icon(icon, size: 15, color: tone),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Flexible(
+                                    child: Text(
+                                      label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.4,
+                                        fontWeight: FontWeight.w500,
+                                        color: isDanger
+                                            ? Colors.redAccent
+                                            : tokens.primaryText,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }
+
+                          return [
+                            buildMenuItem(
+                              value: 'member_models',
+                              icon: Icons.tune_rounded,
+                              label: '成员模型与预设',
+                              tint: const Color(0xFF38BDF8),
+                            ),
+                            buildMenuItem(
+                              value: 'style',
+                              icon: Icons.palette_outlined,
+                              label: '群聊背景与气泡',
+                            ),
+                            const PopupMenuDivider(height: 8),
+                            buildMenuItem(
+                              value: 'clear',
+                              icon: Icons.cleaning_services_outlined,
+                              label: '清空群聊记录',
+                              tint: const Color(0xFFF59E0B),
+                            ),
+                            buildMenuItem(
+                              value: 'delete',
+                              icon: Icons.delete_outline_rounded,
+                              label: '解散该群聊',
+                              isDanger: true,
+                            ),
+                          ];
+                        },
                       ),
                     ],
                   ),
@@ -770,14 +845,36 @@ class _CompanionGroupChatScreenState
 
               if (state.error != null && state.error!.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
-                  child: Text(
-                    state.error!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.error,
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                  child: GlassSurface(
+                    borderRadius: BorderRadius.circular(14),
+                    color: tokens.surfaceElevated.withOpacityCompat(0.92),
+                    borderColor: Colors.redAccent.withOpacityCompat(0.55),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.error_outline_rounded,
+                          size: 16,
+                          color: Colors.redAccent,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            state.error!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.2,
+                              color: tokens.primaryText,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -849,15 +946,21 @@ class _CompanionGroupChatScreenState
                             ),
                           ),
                         ),
-                        GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => setState(() => _replyingTo = null),
-                          child: Padding(
-                            padding: const EdgeInsets.all(2),
-                            child: Icon(
-                              Icons.close_rounded,
-                              size: 16,
-                              color: tokens.secondaryText,
+                        Tooltip(
+                          message: '取消引用',
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => setState(() => _replyingTo = null),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 16,
+                                  color: tokens.secondaryText,
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -1151,29 +1254,36 @@ class _NudgePill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    return GestureDetector(
-      onTap: disabled ? null : onTap,
-      child: GlassSurface(
-        borderRadius: BorderRadius.circular(999),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.auto_awesome_rounded,
-              size: 14,
-              color: disabled ? tokens.secondaryText : tokens.secondaryAccent,
+    return MouseRegion(
+      cursor: disabled ? SystemMouseCursors.basic : SystemMouseCursors.click,
+      child: TavernPressScale(
+        enabled: !disabled,
+        pressedScale: 0.95,
+        child: GestureDetector(
+          onTap: disabled ? null : onTap,
+          child: GlassSurface(
+            borderRadius: BorderRadius.circular(999),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 14,
+                  color: disabled ? tokens.secondaryText : tokens.secondaryAccent,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  '让TA们继续聊',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: disabled ? tokens.secondaryText : tokens.primaryText,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 4),
-            Text(
-              '让TA们继续聊',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: disabled ? tokens.secondaryText : tokens.primaryText,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -1196,34 +1306,40 @@ class _MentionMemberPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final tint = member.accentColor;
-    return GestureDetector(
-      onTap: onTap,
-      child: GlassSurface(
-        borderRadius: BorderRadius.circular(999),
-        color: selected ? tint.withOpacityCompat(0.24) : null,
-        borderColor: selected ? tint : tokens.glassBorder,
-        padding: const EdgeInsets.fromLTRB(5, 4, 10, 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TavernUserAvatar(
-              source: member.portraitUrl,
-              fallbackText: member.name,
-              accentColor: tint,
-              radius: 9,
-              enableDynamicMedia: false,
-              useDefaultUserAvatarFallback: false,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: TavernPressScale(
+        pressedScale: 0.95,
+        child: GestureDetector(
+          onTap: onTap,
+          child: GlassSurface(
+            borderRadius: BorderRadius.circular(999),
+            color: selected ? tint.withOpacityCompat(0.24) : null,
+            borderColor: selected ? tint : tokens.glassBorder,
+            padding: const EdgeInsets.fromLTRB(5, 4, 10, 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TavernUserAvatar(
+                  source: member.portraitUrl,
+                  fallbackText: member.name,
+                  accentColor: tint,
+                  radius: 9,
+                  enableDynamicMedia: false,
+                  useDefaultUserAvatarFallback: false,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  '@${member.name}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                    color: selected ? tint : tokens.primaryText,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 5),
-            Text(
-              '@${member.name}',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                color: selected ? tint : tokens.primaryText,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -1359,13 +1475,54 @@ class _GroupMessageBubble extends StatelessWidget {
                     if (!isUser)
                       Padding(
                         padding: const EdgeInsets.only(left: 2, bottom: 4),
-                        child: Text(
-                          speakerName,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: tokens.secondaryText,
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                color: accent,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: accent.withOpacityCompat(0.55),
+                                    blurRadius: 4,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                speakerName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.6,
+                                  fontWeight: FontWeight.w700,
+                                  color: tokens.isDark
+                                      ? Colors.white.withOpacityCompat(0.95)
+                                      : tokens.primaryText,
+                                  shadows: tokens.isDark
+                                      ? const [
+                                          Shadow(
+                                            blurRadius: 6,
+                                            color: Color(0xCC000000),
+                                            offset: Offset(0, 1),
+                                          ),
+                                        ]
+                                      : [
+                                          Shadow(
+                                            blurRadius: 6,
+                                            color: tokens.scaffoldBg
+                                                .withOpacityCompat(0.95),
+                                          ),
+                                        ],
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     if (replyTo != null &&
@@ -1394,6 +1551,9 @@ class _GroupMessageBubble extends StatelessWidget {
                       ),
                     GestureDetector(
                       onLongPress: onLongPress,
+                      onSecondaryTapUp: onLongPress == null
+                          ? null
+                          : (_) => onLongPress!(),
                       child: content,
                     ),
                   ],

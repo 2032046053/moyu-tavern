@@ -634,101 +634,104 @@ class SessionControlDrawer extends ConsumerWidget {
                   final effVoice = character.effectiveVoiceConfig;
                   final presetLabel =
                       VoicePresetOption.byId(effVoice.voicePresetId).label;
-                  return Container(
+                  return Material(
                     key: const Key('drawer_character_voice_card'),
-                    padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-                    decoration: BoxDecoration(
-                      color: tokens.surfaceGlass,
+                    color: tokens.surfaceGlass,
+                    shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(13),
-                      border: Border.all(
+                      side: BorderSide(
                         color: voiceState.autoSpeakReplies
                             ? character.accentColor.withOpacityCompat(0.55)
                             : tokens.glassBorder,
                       ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        InkWell(
-                          borderRadius: BorderRadius.circular(10),
-                          onTap: () {
-                            if (!embedded) Navigator.pop(context);
-                            showCharacterVoiceStudioSheet(
-                              context,
-                              innerRef,
-                              character: character,
-                            );
-                          },
-                          child: Row(
+                    clipBehavior: Clip.antiAlias,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () {
+                              if (!embedded) Navigator.pop(context);
+                              showCharacterVoiceStudioSheet(
+                                context,
+                                innerRef,
+                                character: character,
+                              );
+                            },
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.record_voice_over_rounded,
+                                  size: 18,
+                                  color: character.accentColor,
+                                ),
+                                const SizedBox(width: 9),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '角色情感配音与声线',
+                                        style: TextStyle(
+                                          fontSize: 13.2,
+                                          fontWeight: FontWeight.w600,
+                                          color: tokens.primaryText,
+                                        ),
+                                      ),
+                                      Text(
+                                        '$presetLabel · ${voiceState.preferredReadMode.shortLabel}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12.2,
+                                          color: tokens.secondaryText,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 18,
+                                  color: tokens.secondaryText,
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Divider(
+                            height: 1,
+                            color: tokens.glassBorder.withOpacityCompat(0.65),
+                          ),
+                          const SizedBox(height: 2),
+                          Row(
                             children: [
-                              Icon(
-                                Icons.record_voice_over_rounded,
-                                size: 18,
-                                color: character.accentColor,
-                              ),
-                              const SizedBox(width: 9),
                               Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      '角色情感配音与声线',
-                                      style: TextStyle(
-                                        fontSize: 13.2,
-                                        fontWeight: FontWeight.w600,
-                                        color: tokens.primaryText,
-                                      ),
-                                    ),
-                                    Text(
-                                      '$presetLabel · ${voiceState.preferredReadMode.shortLabel}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12.2,
-                                        color: tokens.secondaryText,
-                                      ),
-                                    ),
-                                  ],
+                                child: Text(
+                                  '回复完自动朗读台词',
+                                  style: TextStyle(
+                                    fontSize: 12.6,
+                                    fontWeight: FontWeight.w600,
+                                    color: tokens.secondaryText,
+                                  ),
                                 ),
                               ),
-                              Icon(
-                                Icons.chevron_right_rounded,
-                                size: 18,
-                                color: tokens.secondaryText,
+                              Transform.scale(
+                                scale: 0.82,
+                                alignment: Alignment.centerRight,
+                                child: Switch.adaptive(
+                                  value: voiceState.autoSpeakReplies,
+                                  activeThumbColor: character.accentColor,
+                                  onChanged: voiceCtrl.setAutoSpeakReplies,
+                                ),
                               ),
                             ],
                           ),
-                        ),
-                        const SizedBox(height: 6),
-                        Divider(
-                          height: 1,
-                          color: tokens.glassBorder.withOpacityCompat(0.65),
-                        ),
-                        const SizedBox(height: 2),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '回复完自动朗读台词',
-                                style: TextStyle(
-                                  fontSize: 12.6,
-                                  fontWeight: FontWeight.w600,
-                                  color: tokens.secondaryText,
-                                ),
-                              ),
-                            ),
-                            Transform.scale(
-                              scale: 0.82,
-                              alignment: Alignment.centerRight,
-                              child: Switch.adaptive(
-                                value: voiceState.autoSpeakReplies,
-                                activeThumbColor: character.accentColor,
-                                onChanged: voiceCtrl.setAutoSpeakReplies,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   );
                 },

@@ -67,11 +67,22 @@ class _CinematicGeneratingOverlayState extends State<CinematicGeneratingOverlay>
           child: AnimatedBuilder(
             animation: _pulseCtrl,
             builder: (context, child) {
-              final glow = reduceMotion ? 0.45 : (0.28 + _pulseCtrl.value * 0.42);
+              final glow = reduceMotion ? 0.48 : (0.30 + _pulseCtrl.value * 0.42);
+              final tintedDark = Color.alphaBlend(
+                widget.accentColor.withOpacityCompat(0.16),
+                const Color(0xCC121420),
+              );
               return Container(
                 key: const Key('cinematic_generating_overlay'),
                 decoration: BoxDecoration(
-                  color: Colors.black.withOpacityCompat(0.54),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color.lerp(tintedDark, Colors.white, 0.06)!,
+                      tintedDark,
+                    ],
+                  ),
                   borderRadius: BorderRadius.circular(999),
                   border: Border.all(
                     color: widget.accentColor.withOpacityCompat(glow),
@@ -79,9 +90,14 @@ class _CinematicGeneratingOverlayState extends State<CinematicGeneratingOverlay>
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: widget.accentColor.withOpacityCompat(glow * 0.45),
+                      color: widget.accentColor.withOpacityCompat(glow * 0.42),
                       blurRadius: 22,
-                      spreadRadius: 1,
+                      spreadRadius: 0.5,
+                    ),
+                    BoxShadow(
+                      color: Colors.black.withOpacityCompat(0.32),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
                     ),
                   ],
                 ),

@@ -764,71 +764,80 @@ class _ChatBubbleStyleStudioModalState
                             sideStyle.colorValue == sw.colorValue &&
                                 sideStyle.gradientEndColorValue ==
                                     sw.gradientEndColorValue;
-                        return InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            updateSide(
-                              sideStyle.copyWith(
-                                colorValue: sw.colorValue,
-                                clearColor: sw.colorValue == null,
-                                gradientEndColorValue: sw.gradientEndColorValue,
-                                clearGradientEnd:
-                                    sw.gradientEndColorValue == null,
-                              ),
-                            );
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 6,
+                        return Material(
+                          color: isSelected
+                              ? accent.withOpacityCompat(0.15)
+                              : tokens.surfaceGlass.withOpacityCompat(0.75),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: BorderSide(
+                              color: isSelected ? accent : tokens.glassBorder,
+                              width: isSelected ? 1.5 : 1.0,
                             ),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? accent.withOpacityCompat(0.15)
-                                  : tokens.surfaceGlass.withOpacityCompat(0.75),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: isSelected ? accent : tokens.glassBorder,
-                                width: isSelected ? 1.5 : 1.0,
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              updateSide(
+                                sideStyle.copyWith(
+                                  colorValue: sw.colorValue,
+                                  clearColor: sw.colorValue == null,
+                                  gradientEndColorValue:
+                                      sw.gradientEndColorValue,
+                                  clearGradientEnd:
+                                      sw.gradientEndColorValue == null,
+                                ),
+                              );
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 6,
                               ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 16,
-                                  height: 16,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: sw.gradientEndColorValue == null
-                                        ? sw.previewColor
-                                        : null,
-                                    gradient: sw.gradientEndColorValue != null
-                                        ? LinearGradient(
-                                            colors: [
-                                              Color(sw.colorValue!),
-                                              Color(sw.gradientEndColorValue!),
-                                            ],
-                                          )
-                                        : null,
-                                    border: Border.all(
-                                      color: Colors.black.withOpacityCompat(0.22),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 16,
+                                    height: 16,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: sw.gradientEndColorValue == null
+                                          ? sw.previewColor
+                                          : null,
+                                      gradient: sw.gradientEndColorValue != null
+                                          ? LinearGradient(
+                                              colors: [
+                                                Color(sw.colorValue!),
+                                                Color(
+                                                  sw.gradientEndColorValue!,
+                                                ),
+                                              ],
+                                            )
+                                          : null,
+                                      border: Border.all(
+                                        color: tokens.isDark
+                                            ? Colors.white
+                                                .withOpacityCompat(0.28)
+                                            : Colors.black
+                                                .withOpacityCompat(0.22),
+                                      ),
                                     ),
                                   ),
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  sw.label,
-                                  style: TextStyle(
-                                    fontSize: 11.8,
-                                    fontWeight: isSelected
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                    color: tokens.primaryText,
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    sw.label,
+                                    style: TextStyle(
+                                      fontSize: 11.8,
+                                      fontWeight: isSelected
+                                          ? FontWeight.w700
+                                          : FontWeight.w500,
+                                      color: tokens.primaryText,
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         );

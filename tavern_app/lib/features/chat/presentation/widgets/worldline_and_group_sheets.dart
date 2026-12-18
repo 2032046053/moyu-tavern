@@ -987,6 +987,7 @@ class _WorldlineDialogState extends State<_WorldlineDialog>
   ) {
     final selectedValue =
         nodes.any((node) => node.id == value) ? value : null;
+    final tokens = context.tavernTokens;
 
     return InputDecorator(
       isEmpty: selectedValue == null,
@@ -1008,6 +1009,8 @@ class _WorldlineDialogState extends State<_WorldlineDialog>
           value: selectedValue,
           isExpanded: true,
           isDense: true,
+          dropdownColor: tokens.surfaceElevated,
+          style: TextStyle(color: tokens.primaryText, fontSize: 13.5),
           alignment: AlignmentDirectional.centerStart,
           menuMaxHeight: 360,
           borderRadius: BorderRadius.circular(14),

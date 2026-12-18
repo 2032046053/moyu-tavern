@@ -588,45 +588,115 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 );
                               }
                             },
-                            itemBuilder: (_) => [
-                              const PopupMenuItem(
-                                value: 'companion_chat',
-                                child: Text('💌 切到日常好友私聊（共享记忆）'),
-                              ),
-                              PopupMenuItem(
-                                value: 'group_theater',
-                                child: Text(
-                                  session.groupConfig.isGroupActive
-                                      ? '🎭 多角色群聊 (${session.groupConfig.members.length}人)'
-                                      : '🎭 多角色群聊剧场',
+                            itemBuilder: (_) {
+                              PopupMenuItem<String> buildToolItem({
+                                required String value,
+                                required IconData icon,
+                                required String label,
+                                Color? tint,
+                              }) {
+                                final tone = tint ?? activeChar.accentColor;
+                                return PopupMenuItem<String>(
+                                  value: value,
+                                  height: 42,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 26,
+                                        height: 26,
+                                        decoration: BoxDecoration(
+                                          color: tone.withOpacityCompat(
+                                            tokens.isDark ? 0.18 : 0.12,
+                                          ),
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: Icon(
+                                          icon,
+                                          size: 15,
+                                          color: tone,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Flexible(
+                                        child: Text(
+                                          label,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13.4,
+                                            fontWeight: FontWeight.w500,
+                                            color: tokens.primaryText,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }
+
+                              return [
+                                buildToolItem(
+                                  value: 'companion_chat',
+                                  icon: Icons.favorite_rounded,
+                                  label: '切到日常好友私聊（共享记忆）',
+                                  tint: const Color(0xFFFB7299),
                                 ),
-                              ),
-                              const PopupMenuItem(
-                                value: 'worldline_tree',
-                                child: Text('🌿 世界线分支树与对比'),
-                              ),
-                              const PopupMenuItem(
-                                value: 'context_compiler',
-                                child: Text('🧩 上下文编译器与预算'),
-                              ),
-                              const PopupMenuItem(
-                                value: 'story_state',
-                                child: Text('📊 剧情状态与关系变量'),
-                              ),
-                              const PopupMenuDivider(height: 8),
-                              const PopupMenuItem(
-                                  value: 'search', child: Text('🔍 搜剧情关键词')),
-                              PopupMenuItem(
-                                value: 'bookmarks',
-                                child: Text('🔖 金句书签 (${_bookmarkedIds.length})'),
-                              ),
-                              const PopupMenuItem(
+                                buildToolItem(
+                                  value: 'group_theater',
+                                  icon: Icons.groups_rounded,
+                                  label: session.groupConfig.isGroupActive
+                                      ? '多角色群聊 (${session.groupConfig.members.length}人)'
+                                      : '多角色群聊剧场',
+                                  tint: const Color(0xFFA855F7),
+                                ),
+                                buildToolItem(
+                                  value: 'worldline_tree',
+                                  icon: Icons.account_tree_rounded,
+                                  label: '世界线分支树与对比',
+                                  tint: const Color(0xFF10B981),
+                                ),
+                                buildToolItem(
+                                  value: 'context_compiler',
+                                  icon: Icons.memory_rounded,
+                                  label: '上下文编译器与预算',
+                                  tint: const Color(0xFF38BDF8),
+                                ),
+                                buildToolItem(
+                                  value: 'story_state',
+                                  icon: Icons.analytics_outlined,
+                                  label: '剧情状态与关系变量',
+                                  tint: const Color(0xFFF59E0B),
+                                ),
+                                const PopupMenuDivider(height: 8),
+                                buildToolItem(
+                                  value: 'search',
+                                  icon: Icons.search_rounded,
+                                  label: '搜剧情关键词',
+                                ),
+                                buildToolItem(
+                                  value: 'bookmarks',
+                                  icon: Icons.bookmark_outline_rounded,
+                                  label: '金句书签 (${_bookmarkedIds.length})',
+                                  tint: const Color(0xFFF59E0B),
+                                ),
+                                buildToolItem(
                                   value: 'checkpoints',
-                                  child: Text('🚩 剧情存档 / 多世界线')),
-                              const PopupMenuItem(
+                                  icon: Icons.flag_outlined,
+                                  label: '剧情存档 / 多世界线',
+                                  tint: const Color(0xFF10B981),
+                                ),
+                                buildToolItem(
                                   value: 'export_novel',
-                                  child: Text('📖 导出轻小说电子书')),
-                            ],
+                                  icon: Icons.menu_book_rounded,
+                                  label: '导出轻小说电子书',
+                                ),
+                              ];
+                            },
                           ),
                           Builder(
                             builder: (scaffoldCtx) => IconButton(
@@ -737,65 +807,65 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       return Padding(
                         padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
                         child: Center(
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(999),
-                            onTap: session.isLoadingMore
-                                ? null
-                                : () => _scrollAnchor
-                                    .preserveOffsetWhileLoadingOlder(
-                                      controller.loadOlderMessages,
-                                    ),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 7,
+                          child: Material(
+                            color: tokens.surfaceElevated.withOpacityCompat(0.88),
+                            shape: StadiumBorder(
+                              side: BorderSide(
+                                color: tokens.glassBorder,
+                                width: 0.9,
                               ),
-                              decoration: BoxDecoration(
-                                color: tokens.surfaceElevated
-                                    .withOpacityCompat(0.88),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: tokens.glassBorder,
-                                  width: 0.9,
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              onTap: session.isLoadingMore
+                                  ? null
+                                  : () => _scrollAnchor
+                                      .preserveOffsetWhileLoadingOlder(
+                                        controller.loadOlderMessages,
+                                      ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 7,
                                 ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (session.isLoadingMore) ...[
-                                    SizedBox(
-                                      width: 12,
-                                      height: 12,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 1.8,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (session.isLoadingMore) ...[
+                                      SizedBox(
+                                        width: 12,
+                                        height: 12,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 1.8,
+                                          color: activeChar.accentColor,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 7),
+                                      Text(
+                                        '正在加载更早记录…',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: tokens.secondaryText,
+                                        ),
+                                      ),
+                                    ] else ...[
+                                      Icon(
+                                        Icons.history_rounded,
+                                        size: 14,
                                         color: activeChar.accentColor,
                                       ),
-                                    ),
-                                    const SizedBox(width: 7),
-                                    Text(
-                                      '正在加载更早记录…',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: tokens.secondaryText,
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        '加载更早的对话记录',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: tokens.primaryText,
+                                        ),
                                       ),
-                                    ),
-                                  ] else ...[
-                                    Icon(
-                                      Icons.history_rounded,
-                                      size: 14,
-                                      color: activeChar.accentColor,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      '加载更早的对话记录',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: tokens.primaryText,
-                                      ),
-                                    ),
+                                    ],
                                   ],
-                                ],
+                                ),
                               ),
                             ),
                           ),

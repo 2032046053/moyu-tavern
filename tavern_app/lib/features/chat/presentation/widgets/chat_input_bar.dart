@@ -775,17 +775,24 @@ class _ChatInputBarState extends State<ChatInputBar> {
                         ),
                       ),
                       const SizedBox(width: 4),
-                      GestureDetector(
-                        onTap: () => setState(() {
-                          _showQuickSymbols = false;
-                          _forceQuickSymbolsInCompact = false;
-                        }),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            Icons.keyboard_arrow_down_rounded,
-                            size: 18,
-                            color: tokens.secondaryText,
+                      Tooltip(
+                        message: '收起 RP 快捷符号栏',
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => setState(() {
+                              _showQuickSymbols = false;
+                              _forceQuickSymbolsInCompact = false;
+                            }),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                size: 18,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -846,8 +853,10 @@ class _ChatInputBarState extends State<ChatInputBar> {
                   // 中间：按住说话胶囊 或 文本输入框
                   Expanded(
                     child: _isVoiceMode
-                        ? GestureDetector(
-                            key: const Key('hold_to_talk_button'),
+                        ? MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              key: const Key('hold_to_talk_button'),
                             onTap: () {
                               if (_isRecording) {
                                 _finishRecording(cancelled: false);
@@ -910,6 +919,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
                                   ),
                                 ],
                               ),
+                            ),
                             ),
                           )
                         : TextField(
@@ -990,68 +1000,84 @@ class _ChatInputBarState extends State<ChatInputBar> {
                             : (isPointerDesktop
                                 ? '发送消息 (Enter)'
                                 : '发送消息'),
-                        child: GestureDetector(
-                          key: const Key('chat_send_or_stop_btn'),
-                          onTap: widget.isGenerating
-                              ? _handleStopTap
-                              : _handleSubmit,
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
-                            curve: Curves.easeOutCubic,
-                            constraints: BoxConstraints(
-                              minWidth: actionExtent,
-                              minHeight: actionExtent,
-                            ),
-                            height: actionExtent,
-                            padding: (widget.isGenerating && _confirmStopArmed)
-                                ? const EdgeInsets.symmetric(horizontal: 11)
-                                : EdgeInsets.zero,
-                            decoration: BoxDecoration(
-                              borderRadius:
-                                  BorderRadius.circular(actionExtent / 2),
-                              color: widget.isGenerating
-                                  ? (_confirmStopArmed
-                                      ? const Color(0xFFDC2626)
-                                      : Colors.redAccent
-                                          .withOpacityCompat(0.78))
-                                  : widget.accentColor,
-                              border: (widget.isGenerating && _confirmStopArmed)
-                                  ? Border.all(
-                                      color: Colors.white
-                                          .withOpacityCompat(0.75),
-                                      width: 1.4,
-                                    )
-                                  : null,
-                            ),
-                            alignment: Alignment.center,
-                            child: (widget.isGenerating && _confirmStopArmed)
-                                ? const Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.stop_rounded,
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: TavernPressScale(
+                            pressedScale: 0.94,
+                            child: GestureDetector(
+                              key: const Key('chat_send_or_stop_btn'),
+                              onTap: widget.isGenerating
+                                  ? _handleStopTap
+                                  : _handleSubmit,
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 180),
+                                curve: Curves.easeOutCubic,
+                                constraints: BoxConstraints(
+                                  minWidth: actionExtent,
+                                  minHeight: actionExtent,
+                                ),
+                                height: actionExtent,
+                                padding: (widget.isGenerating && _confirmStopArmed)
+                                    ? const EdgeInsets.symmetric(horizontal: 11)
+                                    : EdgeInsets.zero,
+                                decoration: BoxDecoration(
+                                  borderRadius:
+                                      BorderRadius.circular(actionExtent / 2),
+                                  color: widget.isGenerating
+                                      ? (_confirmStopArmed
+                                          ? const Color(0xFFDC2626)
+                                          : Colors.redAccent
+                                              .withOpacityCompat(0.78))
+                                      : widget.accentColor,
+                                  border: (widget.isGenerating && _confirmStopArmed)
+                                      ? Border.all(
+                                          color: Colors.white
+                                              .withOpacityCompat(0.75),
+                                          width: 1.4,
+                                        )
+                                      : null,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: (widget.isGenerating
+                                              ? Colors.redAccent
+                                              : widget.accentColor)
+                                          .withOpacityCompat(0.32),
+                                      blurRadius: 10,
+                                      offset: const Offset(0, 3),
+                                    ),
+                                  ],
+                                ),
+                                alignment: Alignment.center,
+                                child: (widget.isGenerating && _confirmStopArmed)
+                                    ? const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.stop_rounded,
+                                            color: Colors.white,
+                                            size: 16,
+                                          ),
+                                          SizedBox(width: 3),
+                                          Text(
+                                            '确认停止',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11.8,
+                                              fontWeight: FontWeight.w800,
+                                              height: 1.0,
+                                            ),
+                                          ),
+                                        ],
+                                      )
+                                    : Icon(
+                                        widget.isGenerating
+                                            ? Icons.stop_rounded
+                                            : Icons.arrow_upward_rounded,
                                         color: Colors.white,
-                                        size: 16,
+                                        size: 20,
                                       ),
-                                      SizedBox(width: 3),
-                                      Text(
-                                        '确认停止',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 11.8,
-                                          fontWeight: FontWeight.w800,
-                                          height: 1.0,
-                                        ),
-                                      ),
-                                    ],
-                                  )
-                                : Icon(
-                                    widget.isGenerating
-                                        ? Icons.stop_rounded
-                                        : Icons.arrow_upward_rounded,
-                                    color: Colors.white,
-                                    size: 20,
-                                  ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -1079,21 +1105,27 @@ class _QuickSymbolChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final isDesktop = MediaQuery.sizeOf(context).width >= 960;
-    return GestureDetector(
-      onTap: onTap,
-      child: GlassSurface(
-        blur: 10,
-        borderRadius: BorderRadius.circular(999),
-        padding: EdgeInsets.symmetric(
-          horizontal: isDesktop ? 12 : 11,
-          vertical: isDesktop ? 5.5 : 5,
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: isDesktop ? 12.6 : 12.0,
-            fontWeight: FontWeight.w500,
-            color: tokens.primaryText.withOpacityCompat(0.92),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: TavernPressScale(
+        pressedScale: 0.94,
+        child: GestureDetector(
+          onTap: onTap,
+          child: GlassSurface(
+            blur: 10,
+            borderRadius: BorderRadius.circular(999),
+            padding: EdgeInsets.symmetric(
+              horizontal: isDesktop ? 12 : 11,
+              vertical: isDesktop ? 5.5 : 5,
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: isDesktop ? 12.6 : 12.0,
+                fontWeight: FontWeight.w500,
+                color: tokens.primaryText.withOpacityCompat(0.92),
+              ),
+            ),
           ),
         ),
       ),

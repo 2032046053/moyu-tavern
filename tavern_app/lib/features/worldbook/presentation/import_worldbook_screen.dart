@@ -394,6 +394,9 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
                 value: characters.any((c) => c.id == _selectedBindCharacterId)
                     ? _selectedBindCharacterId
                     : null,
+                dropdownColor: tokens.surfaceElevated,
+                borderRadius: BorderRadius.circular(14),
+                style: TextStyle(color: tokens.primaryText, fontSize: 13.8),
                 decoration: const InputDecoration(
                   labelText: '导入后立即绑定到角色（可选，之后可随时多选绑定）',
                   border: OutlineInputBorder(),

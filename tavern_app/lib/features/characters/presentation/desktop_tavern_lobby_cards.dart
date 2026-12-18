@@ -569,96 +569,116 @@ class _DesktopCharacterPosterCardState
       final overlay =
           Overlay.of(context).context.findRenderObject() as RenderBox?;
       if (overlay == null) return;
+      final menuTokens = context.tavernTokens;
+
+      PopupMenuItem<String> buildCardItem({
+        required String value,
+        required IconData icon,
+        required String label,
+        Color? tint,
+      }) {
+        final tone = tint ?? c.accentColor;
+        return PopupMenuItem<String>(
+          value: value,
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: tone.withOpacityCompat(
+                    menuTokens.isDark ? 0.16 : 0.11,
+                  ),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                alignment: Alignment.center,
+                child: Icon(icon, size: 15, color: tone),
+              ),
+              const SizedBox(width: 9),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13.2,
+                  fontWeight: FontWeight.w500,
+                  color: menuTokens.primaryText,
+                ),
+              ),
+            ],
+          ),
+        );
+      }
+
       final selected = await showMenu<String>(
         context: context,
         position: RelativeRect.fromRect(
           Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
           Offset.zero & overlay.size,
         ),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        items: [
-          const PopupMenuItem<String>(
-            value: 'chat',
-            child: Row(
-              children: [
-                Icon(Icons.chat_bubble_outline_rounded, size: 17),
-                SizedBox(width: 8),
-                Text('进入酒馆剧场对话'),
-              ],
+        color: Color.alphaBlend(
+          c.accentColor.withOpacityCompat(menuTokens.isDark ? 0.11 : 0.04),
+          menuTokens.surfaceElevated,
+        ).withOpacityCompat(menuTokens.isDark ? 0.94 : 0.97),
+        surfaceTintColor: Colors.transparent,
+        elevation: 16,
+        shadowColor: Colors.black.withOpacityCompat(
+          menuTokens.isDark ? 0.52 : 0.14,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(
+            color: c.accentColor.withOpacityCompat(
+              menuTokens.isDark ? 0.38 : 0.26,
             ),
+          ),
+        ),
+        items: [
+          buildCardItem(
+            value: 'chat',
+            icon: Icons.chat_bubble_outline_rounded,
+            label: '进入酒馆剧场对话',
           ),
           if (widget.onOpenCompanion != null)
-            const PopupMenuItem<String>(
+            buildCardItem(
               value: 'companion',
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.favorite_border_rounded,
-                    size: 17,
-                    color: Color(0xFFFB7299),
-                  ),
-                  SizedBox(width: 8),
-                  Text('日常伴侣私聊（记忆互通）'),
-                ],
-              ),
+              icon: Icons.favorite_border_rounded,
+              label: '日常伴侣私聊（记忆互通）',
+              tint: const Color(0xFFFB7299),
             ),
           if (widget.onTogglePin != null)
-            PopupMenuItem<String>(
+            buildCardItem(
               value: 'pin',
-              child: Row(
-                children: [
-                  Icon(
-                    widget.pinned
-                        ? Icons.star_border_rounded
-                        : Icons.star_rounded,
-                    size: 17,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(widget.pinned ? '取消大厅置顶' : '星标置顶到大厅前排'),
-                ],
-              ),
+              icon: widget.pinned
+                  ? Icons.star_border_rounded
+                  : Icons.star_rounded,
+              label: widget.pinned ? '取消大厅置顶' : '星标置顶到大厅前排',
+              tint: const Color(0xFFF59E0B),
             ),
           if (c.isCustom)
-            const PopupMenuItem<String>(
+            buildCardItem(
               value: 'edit',
-              child: Row(
-                children: [
-                  Icon(Icons.edit_outlined, size: 17),
-                  SizedBox(width: 8),
-                  Text('编辑角色设定'),
-                ],
-              ),
+              icon: Icons.edit_outlined,
+              label: '编辑角色设定',
+              tint: const Color(0xFF38BDF8),
             ),
-          const PopupMenuItem<String>(
+          buildCardItem(
             value: 'export_png',
-            child: Row(
-              children: [
-                Icon(Icons.download_for_offline_outlined, size: 17),
-                SizedBox(width: 8),
-                Text('导出标准 PNG 角色卡'),
-              ],
-            ),
+            icon: Icons.download_for_offline_outlined,
+            label: '导出标准 PNG 角色卡',
+            tint: const Color(0xFF10B981),
           ),
-          const PopupMenuItem<String>(
+          buildCardItem(
             value: 'copy_open',
-            child: Row(
-              children: [
-                Icon(Icons.content_copy_rounded, size: 17),
-                SizedBox(width: 8),
-                Text('复制开场白'),
-              ],
-            ),
+            icon: Icons.content_copy_rounded,
+            label: '复制开场白',
           ),
-          const PopupMenuDivider(height: 6),
-          const PopupMenuItem<String>(
+          const PopupMenuDivider(height: 8),
+          buildCardItem(
             value: 'more',
-            child: Row(
-              children: [
-                Icon(Icons.more_horiz_rounded, size: 17),
-                SizedBox(width: 8),
-                Text('更多操作 / 管理'),
-              ],
-            ),
+            icon: Icons.more_horiz_rounded,
+            label: '更多操作 / 管理',
+            tint: menuTokens.secondaryText,
           ),
         ],
       );

@@ -194,111 +194,138 @@ class _CompanionVoiceBubbleState extends State<CompanionVoiceBubble> {
     final barWidth = (118.0 + dur * 7.5).clamp(124.0, 226.0);
     final hasTranscript = widget.transcript.trim().isNotEmpty;
 
-    return Column(
-      crossAxisAlignment:
-          widget.isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: _togglePlay,
-            child: SizedBox(
-              width: barWidth,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_loading)
-                      SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: widget.accentColor,
-                        ),
-                      )
-                    else
-                      _VoiceWaveGlyph(
-                        activeFrame: _isPlaying ? _waveFrame : 2,
-                        isPlaying: _isPlaying,
-                        color: widget.textColor,
-                      ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '$dur"',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: widget.textColor,
-                      ),
-                    ),
-                    if (!_played && !widget.isUser) ...[
-                      const SizedBox(width: 6),
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFEF4444),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ],
-                    const Spacer(),
-                    if (hasTranscript)
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () =>
-                            setState(() => _showTranscript = !_showTranscript),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2.5,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final safeBarWidth = constraints.maxWidth.isFinite
+            ? barWidth.clamp(112.0, constraints.maxWidth.clamp(112.0, 240.0))
+            : barWidth;
+        return Column(
+          crossAxisAlignment:
+              widget.isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: _togglePlay,
+                child: SizedBox(
+                  width: safeBarWidth,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_loading)
+                          SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: widget.accentColor,
+                            ),
+                          )
+                        else
+                          _VoiceWaveGlyph(
+                            activeFrame: _isPlaying ? _waveFrame : 2,
+                            isPlaying: _isPlaying,
+                            color: widget.textColor,
                           ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '$dur"',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: widget.textColor,
+                          ),
+                        ),
+                        if (!_played && !widget.isUser) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFFEF4444),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ],
+                        const Spacer(),
+                        if (hasTranscript)
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => setState(
+                                () => _showTranscript = !_showTranscript,
+                              ),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7.5,
+                                  vertical: 2.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color:
+                                      widget.accentColor.withOpacityCompat(0.14),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: widget.accentColor
+                                        .withOpacityCompat(0.28),
+                                    width: 0.7,
+                                  ),
+                                ),
+                                child: Text(
+                                  _showTranscript ? '收起' : '转文字',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: widget.accentColor,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            ClipRect(
+              child: AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topLeft,
+                child: (_showTranscript && hasTranscript)
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Container(
+                          padding: const EdgeInsets.only(top: 6),
                           decoration: BoxDecoration(
-                            color: widget.accentColor.withOpacityCompat(0.14),
-                            borderRadius: BorderRadius.circular(999),
+                            border: Border(
+                              top: BorderSide(
+                                color:
+                                    tokens.glassBorder.withOpacityCompat(0.55),
+                              ),
+                            ),
                           ),
                           child: Text(
-                            _showTranscript ? '收起' : '转文字',
+                            widget.transcript,
                             style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: widget.accentColor,
+                              fontSize: 13.2,
+                              height: 1.48,
+                              color: widget.textColor.withOpacityCompat(0.92),
                             ),
                           ),
                         ),
-                      ),
-                  ],
-                ),
+                      )
+                    : const SizedBox.shrink(),
               ),
             ),
-          ),
-        ),
-        if (_showTranscript && hasTranscript) ...[
-          const SizedBox(height: 6),
-          Container(
-            padding: const EdgeInsets.only(top: 6),
-            decoration: BoxDecoration(
-              border: Border(
-                top: BorderSide(
-                  color: tokens.glassBorder.withOpacityCompat(0.55),
-                ),
-              ),
-            ),
-            child: Text(
-              widget.transcript,
-              style: TextStyle(
-                fontSize: 13.2,
-                height: 1.48,
-                color: widget.textColor.withOpacityCompat(0.92),
-              ),
-            ),
-          ),
-        ],
-      ],
+          ],
+        );
+      },
     );
   }
 }

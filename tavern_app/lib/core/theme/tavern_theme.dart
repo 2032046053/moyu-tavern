@@ -2044,10 +2044,10 @@ ThemeData buildTavernTheme(
     ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      elevation: 4,
+      elevation: 6,
       backgroundColor: tokens.isDark
-          ? const Color(0xEE1E2030)
-          : const Color(0xEE2B2230),
+          ? const Color(0xF01C1E2E)
+          : const Color(0xF028202E),
       contentTextStyle: TextStyle(
         fontFamily: primaryFamily,
         fontFamilyFallback: applyCustomTextTheme ? fallbackFamilies : null,
@@ -2057,8 +2057,76 @@ ThemeData buildTavernTheme(
       ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: tokens.accent.withOpacityCompat(tokens.isDark ? 0.35 : 0.28),
+          width: 0.9,
+        ),
       ),
       insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+    ),
+    tooltipTheme: TooltipThemeData(
+      waitDuration: const Duration(milliseconds: 420),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      textStyle: TextStyle(
+        fontFamily: primaryFamily,
+        fontFamilyFallback: applyCustomTextTheme ? fallbackFamilies : null,
+        fontSize: 12,
+        fontWeight: FontWeight.w500,
+        color: tokens.isDark ? Colors.white : const Color(0xFFFDFDFF),
+        height: 1.3,
+      ),
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(
+          tokens.accent.withOpacityCompat(0.10),
+          tokens.isDark ? const Color(0xF0181A28) : const Color(0xEC241E2B),
+        ),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: tokens.accent.withOpacityCompat(0.32),
+          width: 0.85,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacityCompat(0.26),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+    ),
+    scrollbarTheme: ScrollbarThemeData(
+      radius: const Radius.circular(999),
+      thickness: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.hovered) ||
+            states.contains(WidgetState.dragged)) {
+          return 7.0;
+        }
+        return 4.5;
+      }),
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.dragged)) {
+          return tokens.accent.withOpacityCompat(0.68);
+        }
+        if (states.contains(WidgetState.hovered)) {
+          return tokens.accent.withOpacityCompat(0.45);
+        }
+        return tokens.secondaryText.withOpacityCompat(
+          tokens.isDark ? 0.28 : 0.24,
+        );
+      }),
+      trackVisibility: const WidgetStatePropertyAll(false),
+    ),
+    dividerTheme: DividerThemeData(
+      color: tokens.glassBorder.withOpacityCompat(tokens.isDark ? 0.65 : 0.72),
+      thickness: 0.8,
+      space: 1,
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: tokens.surfaceElevated,
+      surfaceTintColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: tokens.surfaceElevated,
@@ -2323,45 +2391,48 @@ class TavernFilterPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final activeAccent = accent ?? tokens.accent;
-    return TavernPressScale(
-      pressedScale: 0.95,
-      child: GestureDetector(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          constraints: const BoxConstraints(minHeight: 30),
-          padding: const EdgeInsets.symmetric(horizontal: 12.5, vertical: 5),
-          decoration: BoxDecoration(
-            color: selected ? activeAccent : tokens.surfaceGlass,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: selected ? activeAccent : tokens.glassBorder,
-              width: 0.9,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: TavernPressScale(
+        pressedScale: 0.95,
+        child: GestureDetector(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            constraints: const BoxConstraints(minHeight: 30),
+            padding: const EdgeInsets.symmetric(horizontal: 12.5, vertical: 5),
+            decoration: BoxDecoration(
+              color: selected ? activeAccent : tokens.surfaceGlass,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: selected ? activeAccent : tokens.glassBorder,
+                width: 0.9,
+              ),
+              boxShadow: selected
+                  ? [
+                      BoxShadow(
+                        color: activeAccent.withOpacityCompat(0.24),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ]
+                  : null,
             ),
-            boxShadow: selected
-                ? [
-                    BoxShadow(
-                      color: activeAccent.withOpacityCompat(0.24),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : null,
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            label,
-            maxLines: 1,
-            softWrap: false,
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.15,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected ? Colors.white : tokens.primaryText,
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.15,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? Colors.white : tokens.primaryText,
+              ),
             ),
           ),
         ),

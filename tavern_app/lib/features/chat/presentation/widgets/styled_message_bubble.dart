@@ -106,7 +106,8 @@ class TavernStyledBubbleContainer extends StatelessWidget {
     final isTransparentFloat = style.opacity <= 0.24;
 
     if (companionMode) {
-      // 伴侣立绘直接位于气泡下方，半透时增加与字色相反的柔边。
+      // 伴侣立绘直接位于气泡下方，半透时增加与字色相反的柔边；
+      // 亮度阈值取 0.48，使樱花粉/落霞珊瑚等中明度彩泡稳用高质感白字，奶白/浅粉/冰蓝等浅泡稳用深炭字。
       final end = resolveGradientEndColor(
         style: style,
         isUser: isUser,
@@ -114,13 +115,13 @@ class TavernStyledBubbleContainer extends StatelessWidget {
         tokens: tokens,
       );
       final middle = Color.lerp(baseColor, end ?? baseColor, 0.5)!;
-      final light = middle.computeLuminance() > 0.20;
+      final light = middle.computeLuminance() > 0.48;
       final text = style.textColorValue != null
           ? Color(style.textColorValue!)
           : (light && !isTransparentFloat
-              ? const Color(0xFF141722)
+              ? const Color(0xFF1A1E2B)
               : Colors.white);
-      final darkText = text.computeLuminance() < 0.20;
+      final darkText = text.computeLuminance() < 0.25;
       return ResolvedBubbleTextLook(
         textColorOverride: text,
         textShadows: style.opacity >= 0.8 && darkText == light
