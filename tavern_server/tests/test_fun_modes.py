@@ -236,3 +236,14 @@ async def test_letters_polaroids_achievements_and_focus_room():
         # 清理拍立得与信件
         assert (await client.delete(f"/api/fun/polaroids/{pid}", headers=headers)).status_code == 200
         assert (await client.delete(f"/api/fun/letters/{reply_ltr['id']}", headers=headers)).status_code == 200
+
+
+def test_all_backend_files_compatible_with_python_311_syntax():
+    """防止在 Python 3.12 CI 环境下混入 Python 3.11 生产服不支持的语法（如 f-string 内含反斜杠）。"""
+    import ast
+    from pathlib import Path
+
+    app_dir = Path(__file__).resolve().parents[1] / "app"
+    for py_file in app_dir.rglob("*.py"):
+        src = py_file.read_text(encoding="utf-8")
+        ast.parse(src, filename=str(py_file), feature_version=(3, 11))

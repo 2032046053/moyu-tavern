@@ -471,10 +471,11 @@ async def play_crossover_arena(
     else:
         directive = "请直接开演一场精彩连贯的 3 轮同台斗嘴/飙戏，每句台词要有鲜明人设碰撞和互相接梗！"
 
+    hist_section = f"前情对话：\n{hist_lines}\n" if hist_lines else ""
     sys_prompt = (
         f"你是顶级二次元综艺/修罗场编剧。舞台主题：《{tpl['title']}》，议题：「{topic}」。\n"
         f"参演角色：\n{cast_lines}\n"
-        f"{'前情对话：\n' + hist_lines + '\n' if hist_lines else ''}"
+        f"{hist_section}"
         f"{directive}\n"
         "请严格返回 JSON，包含 3 条你来我往的精彩发言：\n"
         '{"lines":[{"speakerName":"参演角色之一的名字","emotionEmoji":"1个emoji","content":"25~80字爆笑或高能台词"}]}'
@@ -686,10 +687,16 @@ async def send_or_receive_letter(
         db.commit()
         db.refresh(user_letter_obj)
 
+    letter_context = (
+        f"旅人「{user_name}」刚刚郑重给你寄来一封手写信：【{body.title.strip() or '无题'}】\n"
+        f"{body.content.strip()[:600]}"
+        if user_letter_obj
+        else f"现在夜色温柔，你突发奇想提笔给旅人「{user_name}」写一封走心的惊喜手写长信。"
+    )
     sys_prompt = (
         f"你是角色「{ch.name}」（{ch.title}）。人设：{ch.system_persona[:600]}\n"
         f"你们的共同记忆：{str(memory.get('promptBlock') or '相识已久，彼此牵挂')[:500]}\n"
-        f"{'旅人「' + user_name + '」刚刚郑重给你寄来一封手写信：【' + (body.title.strip() or '无题') + '】\n' + body.content.strip()[:600] if user_letter_obj else '现在夜色温柔，你突发奇想提笔给旅人「' + user_name + '」写一封走心的惊喜手写长信。'}\n"
+        f"{letter_context}\n"
         "请用温柔、克制又深情的书信体写一封回信/来信（140~260字，不要用对话气泡口吻，要有落款与手写感），并附赠一件极具画面感的小信物。\n"
         "严格返回 JSON：\n"
         '{"title":"8~18字文艺信件标题","content":"书信正文（含称呼与温柔落款）",'
