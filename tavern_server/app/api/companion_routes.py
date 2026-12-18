@@ -97,7 +97,7 @@ _STICKER_ALIASES = {
     "shocked": "shocked_fox",
 }
 
-_VISIBLE_TYPES = {"text", "location", "sticker", "gift", "play", "voice"}
+_VISIBLE_TYPES = {"text", "location", "sticker", "gift", "play", "voice", "call"}
 
 
 class AddCompanionRequest(BaseModel):

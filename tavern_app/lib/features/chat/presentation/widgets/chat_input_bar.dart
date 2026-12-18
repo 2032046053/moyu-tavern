@@ -8,6 +8,7 @@ import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../domain/chat_message.dart';
+import '../../../play_modes/presentation/trpg_dice_and_event_sheet.dart';
 import 'chat_inspiration_and_lore_sheets.dart';
 
 /// 按账号和角色隔离的聊天草稿存储（内存即时同步 + SharedPreferences 300ms 防抖异步持久化）
@@ -141,7 +142,9 @@ class ChatInputBar extends StatefulWidget {
     required this.onSendVoice,
     required this.onStop,
     this.draftKey,
+    this.characterId,
     this.characterName,
+    this.recentContext = '',
     this.onFetchSuggestions,
     this.costEstimateListenable,
     this.onDraftChanged,
@@ -155,7 +158,9 @@ class ChatInputBar extends StatefulWidget {
   final void Function(int durationSec, String? filePath) onSendVoice;
   final VoidCallback onStop;
   final String? draftKey;
+  final String? characterId;
   final String? characterName;
+  final String recentContext;
   final Future<List<ReplySuggestionItem>> Function()? onFetchSuggestions;
   final ValueListenable<ChatCostEstimate?>? costEstimateListenable;
   final ValueChanged<String>? onDraftChanged;
@@ -760,6 +765,66 @@ class _ChatInputBarState extends State<ChatInputBar> {
                                   onTap: _openSuggestions,
                                 ),
                               ],
+                              const SizedBox(width: 7),
+                              _QuickSymbolChip(
+                                key: const Key('chat_quick_trpg_dice_chip'),
+                                label: '🎲 骰子',
+                                onTap: () => showTrpgDiceSheet(
+                                  context,
+                                  accentColor: widget.accentColor,
+                                  onInsertText: (snippet) {
+                                    final cur = _controller.text;
+                                    final joined = cur.trim().isEmpty
+                                        ? snippet
+                                        : '$cur\n$snippet';
+                                    _controller.value = TextEditingValue(
+                                      text: joined,
+                                      selection: TextSelection.collapsed(
+                                        offset: joined.length,
+                                      ),
+                                    );
+                                    _focusNode.requestFocus();
+                                  },
+                                  onSendText: (snippet) {
+                                    if (!widget.isGenerating) {
+                                      unawaited(
+                                        Future.sync(() => widget.onSend(snippet)),
+                                      );
+                                    }
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 7),
+                              _QuickSymbolChip(
+                                key: const Key('chat_quick_trpg_event_chip'),
+                                label: '🃏 事件卡',
+                                onTap: () => showTrpgEventCardSheet(
+                                  context,
+                                  characterId: widget.characterId,
+                                  recentContext: widget.recentContext,
+                                  accentColor: widget.accentColor,
+                                  onInsertText: (snippet) {
+                                    final cur = _controller.text;
+                                    final joined = cur.trim().isEmpty
+                                        ? snippet
+                                        : '$cur\n$snippet';
+                                    _controller.value = TextEditingValue(
+                                      text: joined,
+                                      selection: TextSelection.collapsed(
+                                        offset: joined.length,
+                                      ),
+                                    );
+                                    _focusNode.requestFocus();
+                                  },
+                                  onSendText: (snippet) {
+                                    if (!widget.isGenerating) {
+                                      unawaited(
+                                        Future.sync(() => widget.onSend(snippet)),
+                                      );
+                                    }
+                                  },
+                                ),
+                              ),
                               if (TavernApiClient.instance.hasToken)
                                 IconButton(
                                   icon: const Icon(
@@ -1094,6 +1159,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
 
 class _QuickSymbolChip extends StatelessWidget {
   const _QuickSymbolChip({
+    super.key,
     required this.label,
     required this.onTap,
   });

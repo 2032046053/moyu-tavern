@@ -383,6 +383,7 @@ class CompanionFriend(Base):
     is_pinned: Mapped[bool] = mapped_column(Boolean, default=False)
     last_message_preview: Mapped[str] = mapped_column(String(240), default="")
     last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_proactive_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -468,3 +469,57 @@ class CompanionGroupMessage(Base):
     content: Mapped[str] = mapped_column(Text, default="")
     payload_json: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class CompanionMoment(Base):
+    """墨屿朋友圈 / 角色动态圈（基于最新剧情与私聊记忆发布日常，支持点赞、评论与好友互串门吃醋）。"""
+
+    __tablename__ = "companion_moments"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("mom"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    character_id: Mapped[str] = mapped_column(String(48), ForeignKey("characters.id"), index=True, nullable=False)
+    content: Mapped[str] = mapped_column(Text, default="")
+    mood_emoji: Mapped[str] = mapped_column(String(16), default="✨")
+    location_tag: Mapped[str] = mapped_column(String(80), default="")
+    topic_tag: Mapped[str] = mapped_column(String(64), default="")
+    liked_by_user: Mapped[bool] = mapped_column(Boolean, default=False)
+    likes_json: Mapped[str] = mapped_column(Text, default="[]")
+    comments_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class CompanionDiaryEntry(Base):
+    """角色秘密日记本（第一人称记录对旅人的暗恋、在意细节与悄悄话）。"""
+
+    __tablename__ = "companion_diary_entries"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("dry"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    character_id: Mapped[str] = mapped_column(String(48), ForeignKey("characters.id"), index=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(120), default="今日心事")
+    content: Mapped[str] = mapped_column(Text, default="")
+    mood_emoji: Mapped[str] = mapped_column(String(16), default="🌙")
+    secret_whisper: Mapped[str] = mapped_column(String(280), default="")
+    intimacy_snapshot: Mapped[int] = mapped_column(Integer, default=60)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class MysteryGameSession(Base):
+    """单人 AI 剧本杀 / 密室推理剧场会话（隐藏身份隔离、公聊对质、小黑屋私聊、搜证线索板与指认结案）。"""
+
+    __tablename__ = "mystery_game_sessions"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("mys"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    scenario_id: Mapped[str] = mapped_column(String(64), default="custom")
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    synopsis: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(24), default="active")  # active | solved
+    suspects_json: Mapped[str] = mapped_column(Text, default="[]")
+    clues_json: Mapped[str] = mapped_column(Text, default="[]")
+    public_messages_json: Mapped[str] = mapped_column(Text, default="[]")
+    private_chats_json: Mapped[str] = mapped_column(Text, default="{}")
+    verdict_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)

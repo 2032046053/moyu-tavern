@@ -13,6 +13,7 @@ import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
 import '../../characters/domain/portrait_media.dart';
 import '../../companion/presentation/companion_controller.dart';
+import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
 import '../domain/chat_studio_models.dart';
@@ -23,6 +24,7 @@ import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
 import 'widgets/cinematic_reveal_widgets.dart';
 import 'widgets/context_compiler_and_state_sheets.dart';
+import 'widgets/galgame_theater_stage.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
 import 'widgets/worldline_and_group_sheets.dart';
@@ -493,7 +495,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           ),
                           const SizedBox(width: 2),
                           IconButton(
-                            tooltip: '切换沉浸/气泡模式',
+                            tooltip: switch (prefs.readingMode) {
+                              ReadingMode.immersive => '当前：沉浸小说（点击切气泡）',
+                              ReadingMode.bubble => '当前：现代气泡（点击切 Galgame）',
+                              ReadingMode.galgame => '当前：Galgame 剧场（点击切沉浸）',
+                            },
                             visualDensity: VisualDensity.compact,
                             constraints: BoxConstraints.tightFor(
                               width: headerBtnW,
@@ -501,17 +507,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             ),
                             padding: EdgeInsets.zero,
                             icon: Icon(
-                              prefs.readingMode == ReadingMode.immersive
-                                  ? Icons.auto_stories_rounded
-                                  : Icons.chat_bubble_outline_rounded,
+                              switch (prefs.readingMode) {
+                                ReadingMode.immersive => Icons.auto_stories_rounded,
+                                ReadingMode.bubble => Icons.chat_bubble_outline_rounded,
+                                ReadingMode.galgame => Icons.theater_comedy_rounded,
+                              },
                               size: 18,
-                              color: tokens.primaryText,
+                              color: prefs.readingMode == ReadingMode.galgame
+                                  ? activeChar.accentColor
+                                  : tokens.primaryText,
                             ),
                             onPressed: () {
-                              final next =
-                                  prefs.readingMode == ReadingMode.immersive
-                                      ? ReadingMode.bubble
-                                      : ReadingMode.immersive;
+                              final next = switch (prefs.readingMode) {
+                                ReadingMode.immersive => ReadingMode.bubble,
+                                ReadingMode.bubble => ReadingMode.galgame,
+                                ReadingMode.galgame => ReadingMode.immersive,
+                              };
                               ref
                                   .read(uiPreferencesProvider.notifier)
                                   .setReadingMode(next);
@@ -793,7 +804,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       ignoring: hideDialogueForPortrait,
                       child: GestureDetector(
                         onTap: () => FocusScope.of(context).unfocus(),
-                        child: ListView.builder(
+                        child: prefs.readingMode == ReadingMode.galgame
+                            ? GalgameTheaterStage(
+                                character: activeChar,
+                                messages: messages,
+                                isGenerating: session.isGenerating,
+                                onSelectChoice: (choiceText) {
+                                  unawaited(
+                                    controller.sendUserMessage(choiceText),
+                                  );
+                                },
+                                onSpeakLatest: (latestMsg) {
+                                  voiceCtrl.toggleSpeakMessage(
+                                    messageId: latestMsg.id,
+                                    rawText: latestMsg.content,
+                                    character: resolveVoiceCharacterFor(latestMsg),
+                                  );
+                                },
+                                onSwitchBranch: (latestMsg, delta) =>
+                                    controller.swipeBranch(latestMsg.id, delta),
+                                onRegenerate:
+                                    controller.regenerateLastAssistantMessage,
+                              )
+                            : ListView.builder(
                       controller: _chatScrollController,
                       reverse: true,
                       addAutomaticKeepAlives: false,
@@ -930,6 +963,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 messageId: msg.id,
                                 rawText: msg.content,
                                 character: resolveVoiceCharacterFor(msg),
+                              )
+                          : null,
+                      onPeekInnerThought: msg.role == MessageRole.assistant
+                          ? () => showInnerThoughtSheet(
+                                context,
+                                characterId: activeChar.id,
+                                characterName:
+                                    msg.speakerName?.trim().isNotEmpty == true
+                                        ? msg.speakerName!
+                                        : activeChar.name,
+                                accentColor: activeChar.accentColor,
+                                portraitUrl: activeChar.portraitAssetOrUrl,
+                                messageContent: msg.content,
+                                source: 'tavern',
                               )
                           : null,
                       isVoiceLoading: voiceState.isSynthesizingMessage(msg.id),
@@ -1102,7 +1149,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ChatInputBar(
               draftKey:
                   '${currentUser?.id ?? 'guest'}::${activeChar.id}${session.remoteChatId != null ? '::${session.remoteChatId}' : ''}',
+              characterId: activeChar.id,
               characterName: activeChar.name,
+              recentContext: messages.isNotEmpty ? messages.last.content : '',
               onFetchSuggestions: controller.fetchReplySuggestions,
               costEstimateListenable: controller.costEstimateNotifier,
               onDraftChanged: controller.scheduleCostEstimate,

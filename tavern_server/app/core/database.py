@@ -120,6 +120,9 @@ def run_lightweight_migrations() -> None:
                               "story_state_json": "TEXT NOT NULL DEFAULT '{}'",
                               "worldlines_json": "TEXT NOT NULL DEFAULT '{}'",
                               "group_config_json": "TEXT NOT NULL DEFAULT '{}'"},
+            "companion_friends": {
+                "last_proactive_at": "DATETIME",
+            },
         }
         for table, fields in additions.items():
             if table in tables:

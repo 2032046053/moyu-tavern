@@ -9,6 +9,9 @@ import '../../features/characters/presentation/create_tavern_screen.dart';
 import '../../features/chat/presentation/chat_screen.dart';
 import '../../features/companion/presentation/companion_chat_screen.dart';
 import '../../features/companion/presentation/companion_group_chat_screen.dart';
+import '../../features/play_modes/presentation/moments_screen.dart';
+import '../../features/play_modes/presentation/mystery_theater_screen.dart';
+import '../../features/play_modes/presentation/voice_call_screen.dart';
 import '../../features/presets/presentation/preset_manager_screen.dart';
 import '../../features/settings/presentation/app_settings_screen.dart';
 import '../../features/settings/presentation/model_hub_screen.dart';
@@ -204,6 +207,34 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             beginOffset: const Offset(0.05, 0),
           );
         },
+      ),
+      GoRoute(
+        path: '/moments',
+        name: 'moments',
+        pageBuilder: (context, state) => _smoothSlidePage(
+          key: state.pageKey,
+          child: const MomentsScreen(),
+        ),
+      ),
+      GoRoute(
+        path: '/companion/:characterId/call',
+        name: 'companionCall',
+        pageBuilder: (context, state) {
+          final characterId = state.pathParameters['characterId'] ?? '';
+          return _smoothSlidePage(
+            key: state.pageKey,
+            child: VoiceCallScreen(characterId: characterId),
+            beginOffset: const Offset(0, 0.06),
+          );
+        },
+      ),
+      GoRoute(
+        path: '/mystery',
+        name: 'mystery',
+        pageBuilder: (context, state) => _smoothSlidePage(
+          key: state.pageKey,
+          child: const MysteryTheaterScreen(),
+        ),
       ),
     ],
   );

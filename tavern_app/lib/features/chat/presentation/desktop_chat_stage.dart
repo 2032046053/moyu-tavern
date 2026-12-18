@@ -21,6 +21,7 @@ import '../../characters/domain/character_card_exporter.dart';
 import '../../characters/domain/portrait_media.dart';
 import '../../characters/presentation/widgets/portrait_import_sheet.dart';
 import '../../companion/presentation/companion_controller.dart';
+import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
@@ -32,6 +33,7 @@ import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
 import 'widgets/cinematic_reveal_widgets.dart';
 import 'widgets/context_compiler_and_state_sheets.dart';
+import 'widgets/galgame_theater_stage.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
 import 'widgets/worldline_and_group_sheets.dart';
@@ -1071,10 +1073,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                           saveImmediately: true,
                                         ),
                                         onToggleReadingMode: () {
-                                          final next = prefs.readingMode ==
-                                                  ReadingMode.immersive
-                                              ? ReadingMode.bubble
-                                              : ReadingMode.immersive;
+                                          final next = switch (prefs.readingMode) {
+                                            ReadingMode.immersive => ReadingMode.bubble,
+                                            ReadingMode.bubble => ReadingMode.galgame,
+                                            ReadingMode.galgame => ReadingMode.immersive,
+                                          };
                                           ref
                                               .read(
                                                 uiPreferencesProvider.notifier,
@@ -1275,7 +1278,44 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                           child: GestureDetector(
                                             onTap: () =>
                                                 FocusScope.of(context).unfocus(),
-                                            child: ListView.builder(
+                                            child: prefs.readingMode ==
+                                                    ReadingMode.galgame
+                                                ? GalgameTheaterStage(
+                                                    character: activeChar,
+                                                    messages: messages,
+                                                    isGenerating:
+                                                        session.isGenerating,
+                                                    onSelectChoice: (choiceText) {
+                                                      unawaited(
+                                                        controller
+                                                            .sendUserMessage(
+                                                          choiceText,
+                                                        ),
+                                                      );
+                                                    },
+                                                    onSpeakLatest: (latestMsg) {
+                                                      voiceCtrl
+                                                          .toggleSpeakMessage(
+                                                        messageId: latestMsg.id,
+                                                        rawText:
+                                                            latestMsg.content,
+                                                        character:
+                                                            resolveVoiceCharacterFor(
+                                                          latestMsg,
+                                                        ),
+                                                      );
+                                                    },
+                                                    onSwitchBranch:
+                                                        (latestMsg, delta) =>
+                                                            controller
+                                                                .swipeBranch(
+                                                      latestMsg.id,
+                                                      delta,
+                                                    ),
+                                                    onRegenerate: controller
+                                                        .regenerateLastAssistantMessage,
+                                                  )
+                                                : ListView.builder(
                                           controller: _chatScrollController,
                                           reverse: true,
                                     addAutomaticKeepAlives: false,
@@ -1445,6 +1485,25 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                       resolveVoiceCharacterFor(
                                                     msg,
                                                   ),
+                                                )
+                                            : null,
+                                        onPeekInnerThought: msg.role ==
+                                                MessageRole.assistant
+                                            ? () => showInnerThoughtSheet(
+                                                  context,
+                                                  characterId: activeChar.id,
+                                                  characterName: msg.speakerName
+                                                              ?.trim()
+                                                              .isNotEmpty ==
+                                                          true
+                                                      ? msg.speakerName!
+                                                      : activeChar.name,
+                                                  accentColor:
+                                                      activeChar.accentColor,
+                                                  portraitUrl: activeChar
+                                                      .portraitAssetOrUrl,
+                                                  messageContent: msg.content,
+                                                  source: 'tavern',
                                                 )
                                             : null,
                                         isVoiceLoading: voiceState
@@ -1654,7 +1713,10 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                               ChatInputBar(
                                 draftKey:
                                     '${currentUser?.id ?? 'guest'}::${activeChar.id}${session.remoteChatId != null ? '::${session.remoteChatId}' : ''}',
+                                characterId: activeChar.id,
                                 characterName: activeChar.name,
+                                recentContext:
+                                    messages.isNotEmpty ? messages.last.content : '',
                                 onFetchSuggestions:
                                     controller.fetchReplySuggestions,
                                 costEstimateListenable:

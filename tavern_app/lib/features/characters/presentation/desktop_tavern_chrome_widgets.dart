@@ -577,6 +577,26 @@ class _DesktopNavRail extends StatelessWidget {
                       ),
                     ),
                   _RailNavButton(
+                    key: const Key('desktop_rail_nav_moments'),
+                    glyph: TavernVectorGlyph.hall,
+                    customIcon: Icons.auto_awesome_rounded,
+                    iconKey: const Key('desktop_rail_icon_moments'),
+                    label: '墨屿朋友圈',
+                    selected: false,
+                    collapsed: collapsed,
+                    onTap: () => context.push('/moments'),
+                  ),
+                  _RailNavButton(
+                    key: const Key('desktop_rail_nav_mystery'),
+                    glyph: TavernVectorGlyph.hall,
+                    customIcon: Icons.travel_explore_rounded,
+                    iconKey: const Key('desktop_rail_icon_mystery'),
+                    label: 'AI 剧本杀',
+                    selected: false,
+                    collapsed: collapsed,
+                    onTap: () => context.push('/mystery'),
+                  ),
+                  _RailNavButton(
                     key: const Key('desktop_rail_nav_workshop'),
                     glyph: TavernVectorGlyph.workshop,
                     iconKey: const Key('desktop_rail_icon_workshop'),
@@ -844,6 +864,7 @@ class _RailNavButton extends StatefulWidget {
   const _RailNavButton({
     super.key,
     required this.glyph,
+    this.customIcon,
     this.iconKey,
     required this.label,
     required this.selected,
@@ -853,6 +874,7 @@ class _RailNavButton extends StatefulWidget {
   });
 
   final TavernVectorGlyph glyph;
+  final IconData? customIcon;
   final Key? iconKey;
   final String label;
   final bool selected;
@@ -929,14 +951,24 @@ class _RailNavButtonState extends State<_RailNavButton> {
                     ),
                   ),
                 ],
-                TavernVectorIcon(
-                  widget.glyph,
-                  key: widget.iconKey,
-                  size: 19,
-                  color: widget.selected || _hovered
-                      ? activeColor
-                      : tokens.secondaryText,
-                ),
+                if (widget.customIcon != null)
+                  Icon(
+                    widget.customIcon,
+                    key: widget.iconKey,
+                    size: 19,
+                    color: widget.selected || _hovered
+                        ? activeColor
+                        : tokens.secondaryText,
+                  )
+                else
+                  TavernVectorIcon(
+                    widget.glyph,
+                    key: widget.iconKey,
+                    size: 19,
+                    color: widget.selected || _hovered
+                        ? activeColor
+                        : tokens.secondaryText,
+                  ),
                 if (!widget.collapsed) ...[
                   const SizedBox(width: 10),
                   Expanded(

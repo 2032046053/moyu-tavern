@@ -635,9 +635,11 @@ class _DesktopChatHeaderBar extends StatelessWidget {
               ),
               const SizedBox(width: 4),
               IconButton(
-                tooltip: prefs.readingMode == ReadingMode.immersive
-                    ? '当前：沉浸小说模式（点击切气泡）'
-                    : '当前：现代气泡模式（点击切沉浸小说）',
+                tooltip: switch (prefs.readingMode) {
+                  ReadingMode.immersive => '当前：沉浸小说模式（点击切现代气泡）',
+                  ReadingMode.bubble => '当前：现代气泡模式（点击切 Galgame 视觉小说）',
+                  ReadingMode.galgame => '当前：Galgame 视觉小说模式（点击切沉浸小说）',
+                },
                 visualDensity: VisualDensity.compact,
                 constraints: BoxConstraints.tightFor(
                   width: btnExtent,
@@ -646,11 +648,15 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                 padding: EdgeInsets.zero,
                 onPressed: onToggleReadingMode,
                 icon: Icon(
-                  prefs.readingMode == ReadingMode.immersive
-                      ? Icons.auto_stories_rounded
-                      : Icons.chat_bubble_outline_rounded,
+                  switch (prefs.readingMode) {
+                    ReadingMode.immersive => Icons.auto_stories_rounded,
+                    ReadingMode.bubble => Icons.chat_bubble_outline_rounded,
+                    ReadingMode.galgame => Icons.theater_comedy_rounded,
+                  },
                   size: isTouchTablet ? 19.5 : 18,
-                  color: tokens.primaryText,
+                  color: prefs.readingMode == ReadingMode.galgame
+                      ? character.accentColor
+                      : tokens.primaryText,
                 ),
               ),
               const SizedBox(width: 2),

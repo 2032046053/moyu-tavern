@@ -606,16 +606,28 @@ class SessionControlDrawer extends ConsumerWidget {
               const _SectionTitle(title: '阅读排版模式'),
               const SizedBox(height: 8),
               SegmentedButton<ReadingMode>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  padding: WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                ),
                 segments: const [
                   ButtonSegment(
                     value: ReadingMode.immersive,
-                    label: Text('沉浸小说'),
-                    icon: Icon(Icons.auto_stories_outlined, size: 16),
+                    label: FittedBox(fit: BoxFit.scaleDown, child: Text('沉浸')),
+                    icon: Icon(Icons.auto_stories_outlined, size: 15),
                   ),
                   ButtonSegment(
                     value: ReadingMode.bubble,
-                    label: Text('气泡聊天'),
-                    icon: Icon(Icons.chat_bubble_outline_rounded, size: 16),
+                    label: FittedBox(fit: BoxFit.scaleDown, child: Text('气泡')),
+                    icon: Icon(Icons.chat_bubble_outline_rounded, size: 15),
+                  ),
+                  ButtonSegment(
+                    value: ReadingMode.galgame,
+                    label: FittedBox(fit: BoxFit.scaleDown, child: Text('Gal')),
+                    icon: Icon(Icons.theater_comedy_outlined, size: 15),
                   ),
                 ],
                 selected: {prefs.readingMode},

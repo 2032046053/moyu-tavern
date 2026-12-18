@@ -377,6 +377,73 @@ class NewPlayerGuideScreen extends ConsumerWidget {
       ],
     );
 
+    final sectionPlayModes = _GuideSectionCard(
+      icon: Icons.auto_awesome_rounded,
+      iconColor: const Color(0xFFF59E0B),
+      title: '七、6 大创新沉浸玩法',
+      blur: prefs.glassBlur,
+      children: [
+        const _GuideBullet(
+          badge: '1',
+          title: '墨屿朋友圈（角色动态圈 & 修罗场）',
+          body:
+              '角色结合酒馆剧情与日常私聊记忆发布朋友圈动态，支持点赞与实时回复评论，其他好友还会串门吐槽吃醋！',
+        ),
+        const SizedBox(height: 10),
+        const _GuideBullet(
+          badge: '2',
+          title: '深夜语音电话连麦',
+          body:
+              '在伴侣聊天页右上角点击「📞 语音电话」即可进入全屏立绘连麦模式，自动使用免费微软神经语音或自配 TTS 连续播报，挂断后自动生成通话记录卡写入私聊与共享记忆。',
+        ),
+        const SizedBox(height: 10),
+        const _GuideBullet(
+          badge: '3',
+          title: '偷看 TA 此刻心声 · 秘密日记本 · 按时段主动问候',
+          body:
+              '点击酒馆回复下方「🔮 心声」或长按伴侣消息可透视角色真实内心独白与心率；伴侣顶部可翻开「📔 秘密日记本」，通讯录支持按早午晚深夜接收伴侣主动关心问候。',
+        ),
+        const SizedBox(height: 10),
+        const _GuideBullet(
+          badge: '4',
+          title: 'Galgame 视觉小说剧场模式',
+          body:
+              '在酒馆顶栏或设置中切换到「Galgame」排版模式，全屏高清立绘零遮挡，底部日式琉璃台词框搭配 3 枚风格分支选项与历史 Log 回看。',
+        ),
+        const SizedBox(height: 10),
+        const _GuideBullet(
+          badge: '5',
+          title: 'TRPG 命运骰子检定 & 命运突发事件卡',
+          body:
+              '在酒馆输入框上方点击「🎲 骰子」可投掷 1D20 / 1D100 / 2D6 属性检定，大成功/大失败强制影响剧情走向；点击「🃏 事件卡」一键抽卡引爆剧情转折。',
+        ),
+        const SizedBox(height: 10),
+        const _GuideBullet(
+          badge: '6',
+          title: '单人 AI 剧本杀 / 密室推理剧场',
+          body:
+              '内置 3 套官方精品推理本，也支持挑选书架上任意 2~4 张角色卡自定义开局。真凶底牌严格隔离，支持大厅对质、拉嫌疑人进小黑屋 1v1 私聊套话、现场搜证与指认结案评级。',
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _QuickActionChip(
+              icon: Icons.auto_awesome_rounded,
+              label: '进入墨屿朋友圈',
+              onTap: () => context.push('/moments'),
+            ),
+            _QuickActionChip(
+              icon: Icons.travel_explore_rounded,
+              label: '开一局 AI 剧本杀',
+              onTap: () => context.push('/mystery'),
+            ),
+          ],
+        ),
+      ],
+    );
+
     if (isDesktop) {
       return Scaffold(
         backgroundColor: tokens.scaffoldBg,
@@ -403,6 +470,8 @@ class NewPlayerGuideScreen extends ConsumerWidget {
                         section3,
                         const SizedBox(height: 16),
                         section4,
+                        const SizedBox(height: 16),
+                        sectionPlayModes,
                       ],
                     ),
                   ),
@@ -464,6 +533,8 @@ class NewPlayerGuideScreen extends ConsumerWidget {
             section5,
             const SizedBox(height: 14),
             section6,
+            const SizedBox(height: 14),
+            sectionPlayModes,
           ],
         ),
       ),

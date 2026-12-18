@@ -1129,25 +1129,27 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           segments: const [
             ButtonSegment(
               value: ReadingMode.immersive,
-              label: Text(
-                '沉浸小说模式',
-                maxLines: 1,
-                softWrap: false,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('沉浸', style: TextStyle(fontSize: 12)),
               ),
               icon: Icon(Icons.auto_stories_outlined, size: 15),
             ),
             ButtonSegment(
               value: ReadingMode.bubble,
-              label: Text(
-                '现代气泡模式',
-                maxLines: 1,
-                softWrap: false,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('气泡', style: TextStyle(fontSize: 12)),
               ),
               icon: Icon(Icons.chat_bubble_outline_rounded, size: 15),
+            ),
+            ButtonSegment(
+              value: ReadingMode.galgame,
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('Gal', style: TextStyle(fontSize: 12)),
+              ),
+              icon: Icon(Icons.theater_comedy_outlined, size: 15),
             ),
           ],
           selected: {prefs.readingMode},

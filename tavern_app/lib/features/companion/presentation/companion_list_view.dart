@@ -7,6 +7,7 @@ import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
+import '../../play_modes/domain/play_mode_models.dart';
 import '../domain/companion_models.dart';
 import 'companion_controller.dart';
 import 'companion_group_controller.dart';
@@ -24,8 +25,38 @@ class CompanionListView extends ConsumerStatefulWidget {
 
 class _CompanionListViewState extends ConsumerState<CompanionListView> {
   bool _manageMode = false;
+  bool _checkingProactive = false;
+  ProactiveGreetingModel? _proactiveBanner;
   String _query = '';
   final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkProactiveGreetings(force: false);
+    });
+  }
+
+  Future<void> _checkProactiveGreetings({required bool force}) async {
+    if (_checkingProactive) return;
+    if (force) setState(() => _checkingProactive = true);
+    final list = await PlayModesApiService.instance
+        .checkProactiveGreetings(force: force);
+    if (!mounted) return;
+    if (list.isNotEmpty) {
+      setState(() {
+        _proactiveBanner = list.first;
+        _checkingProactive = false;
+      });
+      await ref.read(companionDirectoryProvider.notifier).refresh();
+    } else if (force) {
+      setState(() => _checkingProactive = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('请先添加至少 1 位伴侣好友后再接收主动问候哦')),
+      );
+    }
+  }
 
   @override
   void dispose() {
@@ -642,6 +673,213 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
                       ),
                     );
                   },
+                ),
+              ),
+
+              // 1.2 沉浸社交与创新玩法快捷入口（墨屿朋友圈 + 单人 AI 剧本杀 + 按时段主动问候）
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 12),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Material(
+                              color: tokens.surfaceGlass.withValues(alpha: 0.78),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                                side: BorderSide(
+                                  color: tokens.accent.withValues(alpha: 0.36),
+                                ),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                key: const Key('companion_open_moments_card'),
+                                onTap: () => context.push('/moments'),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 11,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Text('✨', style: TextStyle(fontSize: 20)),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              '墨屿朋友圈',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w800,
+                                                color: tokens.primaryText,
+                                              ),
+                                            ),
+                                            Text(
+                                              '好友动态 · 吃醋修罗场',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: tokens.secondaryText,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Material(
+                              color: tokens.surfaceGlass.withValues(alpha: 0.78),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                                side: BorderSide(
+                                  color: const Color(0xFFF59E0B)
+                                      .withValues(alpha: 0.42),
+                                ),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                key: const Key('companion_open_mystery_card'),
+                                onTap: () => context.push('/mystery'),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 11,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Text('🕵️', style: TextStyle(fontSize: 20)),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              'AI 剧本杀',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w800,
+                                                color: tokens.primaryText,
+                                              ),
+                                            ),
+                                            Text(
+                                              '小黑屋套话 · 搜证结案',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: tokens.secondaryText,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_proactiveBanner != null) ...[
+                        const SizedBox(height: 8),
+                        Material(
+                          color: _proactiveBanner!.accentColor
+                              .withValues(alpha: 0.14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: BorderSide(
+                              color: _proactiveBanner!.accentColor
+                                  .withValues(alpha: 0.45),
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () => context.push(
+                              '/companion/${_proactiveBanner!.characterId}',
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 9,
+                              ),
+                              child: Row(
+                                children: [
+                                  const Text('💌', style: TextStyle(fontSize: 16)),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '【${_proactiveBanner!.slotLabel}问候】${_proactiveBanner!.characterName}：${_proactiveBanner!.content}',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.2,
+                                        fontWeight: FontWeight.w600,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 18,
+                                    color: _proactiveBanner!.accentColor,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ] else if (dirState.companions.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: _checkingProactive
+                                ? null
+                                : () => _checkProactiveGreetings(force: true),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                            ),
+                            icon: _checkingProactive
+                                ? const SizedBox(
+                                    width: 12,
+                                    height: 12,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(
+                                    Icons.mark_chat_unread_outlined,
+                                    size: 15,
+                                  ),
+                            label: const Text(
+                              '接收一条此刻伴侣主动问候',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
               ),
 

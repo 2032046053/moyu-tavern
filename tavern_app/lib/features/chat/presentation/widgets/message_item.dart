@@ -37,6 +37,7 @@ class ChatMessageItem extends StatelessWidget {
     required this.onEdit,
     required this.onDelete,
     this.onPlayVoice,
+    this.onPeekInnerThought,
     this.isVoiceLoading = false,
     this.isVoicePlaying = false,
     this.voiceEmotionLabel = '',
@@ -66,6 +67,7 @@ class ChatMessageItem extends StatelessWidget {
   final ValueChanged<String> onEdit;
   final VoidCallback onDelete;
   final VoidCallback? onPlayVoice;
+  final VoidCallback? onPeekInnerThought;
   final bool isVoiceLoading;
   final bool isVoicePlaying;
   final String voiceEmotionLabel;
@@ -227,6 +229,12 @@ class ChatMessageItem extends StatelessWidget {
                 : Icons.record_voice_over_rounded,
             label: isVoicePlaying ? '停止朗读此段' : '朗读此段台词',
           ),
+        if (onPeekInnerThought != null && message.role == MessageRole.assistant)
+          buildMenuItem(
+            value: 'inner_thought',
+            icon: Icons.psychology_alt_rounded,
+            label: '🔮 偷看 TA 此刻心声',
+          ),
         if (onToggleBookmark != null)
           buildMenuItem(
             value: 'bookmark',
@@ -286,6 +294,9 @@ class ChatMessageItem extends StatelessWidget {
         break;
       case 'voice':
         onPlayVoice?.call();
+        break;
+      case 'inner_thought':
+        onPeekInnerThought?.call();
         break;
       case 'bookmark':
         onToggleBookmark?.call();
@@ -502,7 +513,8 @@ class ChatMessageItem extends StatelessWidget {
                       blur: prefs.glassBlur,
                     ),
                   if (!message.isStreaming &&
-                      (message.worldbookHits.isNotEmpty ||
+                      (onPeekInnerThought != null ||
+                          message.worldbookHits.isNotEmpty ||
                           message.memoryHits.isNotEmpty ||
                           message.storyStateDiff.isNotEmpty))
                     Padding(
@@ -510,7 +522,17 @@ class ChatMessageItem extends StatelessWidget {
                       child: Wrap(
                         spacing: 8,
                         runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
+                          if (!message.isVoice &&
+                              message.content.trim().isNotEmpty &&
+                              onPeekInnerThought != null)
+                            _InnerThoughtQuickPill(
+                              key: Key('message_inner_thought_${message.id}'),
+                              accentColor: accentColor,
+                              onTap: onPeekInnerThought!,
+                              compact: true,
+                            ),
                           if (message.worldbookHits.isNotEmpty)
                             WorldbookHitsBadge(
                               hits: message.worldbookHits,
@@ -733,6 +755,15 @@ class ChatMessageItem extends StatelessWidget {
                                     onTap: onPlayVoice!,
                                     compact: true,
                                   ),
+                                if (!message.isVoice &&
+                                    message.content.trim().isNotEmpty &&
+                                    onPeekInnerThought != null)
+                                  _InnerThoughtQuickPill(
+                                    key: Key('message_inner_thought_${message.id}'),
+                                    accentColor: accentColor,
+                                    onTap: onPeekInnerThought!,
+                                    compact: true,
+                                  ),
                                 if (message.worldbookHits.isNotEmpty)
                                   WorldbookHitsBadge(
                                     hits: message.worldbookHits,
@@ -838,6 +869,18 @@ class ChatMessageItem extends StatelessWidget {
                       onTap: () {
                         Navigator.pop(sheetCtx);
                         onPlayVoice!();
+                      },
+                    ),
+                  if (message.role == MessageRole.assistant &&
+                      !message.isStreaming &&
+                      !message.isVoice &&
+                      onPeekInnerThought != null)
+                    _ActionTile(
+                      icon: Icons.psychology_alt_rounded,
+                      label: '🔮 偷看 TA 此刻的真实心声',
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        onPeekInnerThought!();
                       },
                     ),
                   if (!message.isVoice)
@@ -1378,6 +1421,66 @@ class _ActionTile extends StatelessWidget {
       ),
       dense: true,
       onTap: onTap,
+    );
+  }
+}
+
+/// AI 回复下方微型「🔮 心声」偷看潜台词胶囊按钮
+class _InnerThoughtQuickPill extends StatelessWidget {
+  const _InnerThoughtQuickPill({
+    super.key,
+    required this.accentColor,
+    required this.onTap,
+    this.compact = false,
+  });
+
+  final Color accentColor;
+  final VoidCallback onTap;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return Tooltip(
+      message: '偷看 TA 此刻表面台词背后的真实心声',
+      child: Material(
+        color: accentColor.withValues(alpha: tokens.isDark ? 0.16 : 0.10),
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: accentColor.withValues(alpha: tokens.isDark ? 0.42 : 0.34),
+            width: 0.9,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 8 : 9,
+              vertical: compact ? 3.5 : 4.5,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.psychology_alt_rounded,
+                  size: compact ? 13 : 14,
+                  color: accentColor,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  '心声',
+                  style: TextStyle(
+                    fontSize: compact ? 11 : 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -52,6 +52,7 @@ extension AppIconStyleMeta on AppIconStyle {
 enum ReadingMode {
   immersive, // 沉浸小说模式（全宽排版、对话高亮）
   bubble, // 现代气泡模式（头像 + 气泡）
+  galgame, // Galgame 视觉小说剧场模式（全屏立绘 + 底部台词框 + 3 分支选项）
 }
 
 /// 头像挂件样式枚举（对标 B站个性装扮头像框）

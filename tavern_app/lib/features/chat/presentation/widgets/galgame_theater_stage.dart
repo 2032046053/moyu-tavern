@@ -1,0 +1,657 @@
+import 'dart:ui';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../../../core/theme/tavern_theme.dart';
+import '../../../characters/domain/character.dart';
+import '../../../play_modes/domain/play_mode_models.dart';
+import '../../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
+import '../../domain/chat_message.dart';
+
+/// Galgame 视觉小说剧场模式主舞台：
+/// 上半区 100% 留白清晰欣赏动态/静态背景立绘；
+/// 下半区悬浮 3 枚风格化剧情分支选项胶囊 + 经典日式琉璃角色铭牌台词框（支持念台词、偷看心声、分支切换与历史 Log 回看）。
+class GalgameTheaterStage extends StatefulWidget {
+  const GalgameTheaterStage({
+    super.key,
+    required this.character,
+    required this.messages,
+    required this.isGenerating,
+    required this.onSelectChoice,
+    this.onSpeakLatest,
+    this.onSwitchBranch,
+    this.onRegenerate,
+  });
+
+  final CharacterCardModel character;
+  final List<ChatMessage> messages;
+  final bool isGenerating;
+  final ValueChanged<String> onSelectChoice;
+  final ValueChanged<ChatMessage>? onSpeakLatest;
+  final void Function(ChatMessage message, int delta)? onSwitchBranch;
+  final VoidCallback? onRegenerate;
+
+  @override
+  State<GalgameTheaterStage> createState() => _GalgameTheaterStageState();
+}
+
+class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
+  List<GalgameChoiceOption> _choices = const <GalgameChoiceOption>[];
+  bool _loadingChoices = false;
+  bool _choicesExpanded = true;
+  String _lastSeedMessageId = '';
+
+  ChatMessage? get _latestAssistant {
+    for (var i = widget.messages.length - 1; i >= 0; i--) {
+      if (widget.messages[i].role == MessageRole.assistant) {
+        return widget.messages[i];
+      }
+    }
+    return null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _seedFallbackChoices();
+  }
+
+  @override
+  void didUpdateWidget(covariant GalgameTheaterStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final latest = _latestAssistant;
+    if (latest != null &&
+        latest.id != _lastSeedMessageId &&
+        !widget.isGenerating &&
+        !latest.isStreaming) {
+      _lastSeedMessageId = latest.id;
+      if (_choices.isEmpty) {
+        _seedFallbackChoices();
+      }
+    }
+  }
+
+  void _seedFallbackChoices() {
+    final name = widget.character.name;
+    _choices = [
+      GalgameChoiceOption(
+        style: '温柔共情',
+        emoji: '🌸',
+        tone: 'warm',
+        label: '轻声回应，顺势拉近距离',
+        content: '*轻轻向前走近半步，语气温柔地看着$name* 「别想太多，有我在你身边呢。」',
+      ),
+      GalgameChoiceOption(
+        style: '主动推进',
+        emoji: '⚡',
+        tone: 'bold',
+        label: '直球追问，推动主线发展',
+        content: '*直视着$name的眼睛，微微扬眉* 「既然说到这里了，不如把你真正想说的事告诉我？」',
+      ),
+      GalgameChoiceOption(
+        style: '反差整活',
+        emoji: '✨',
+        tone: 'playful',
+        label: '故意打趣，逗出反差反应',
+        content: '*故意拖长尾音笑了笑，顺手递过一杯热饮* 「怎么感觉某人嘴上很镇定，耳朵却悄悄红了？」',
+      ),
+    ];
+  }
+
+  Future<void> _refreshChoices() async {
+    if (_loadingChoices || widget.isGenerating) return;
+    HapticFeedback.selectionClick();
+    setState(() => _loadingChoices = true);
+    final latestText = _latestAssistant?.content ?? widget.character.openingMessage;
+    final list = await PlayModesApiService.instance.fetchGalgameChoices(
+      characterId: widget.character.id,
+      characterName: widget.character.name,
+      latestAssistantText: latestText,
+    );
+    if (!mounted) return;
+    setState(() {
+      _choices = list;
+      _choicesExpanded = true;
+      _loadingChoices = false;
+    });
+  }
+
+  void _openHistoryLogSheet(BuildContext context) {
+    final tokens = Theme.of(context).extension<TavernThemeTokens>()!;
+    final accent = widget.character.accentColor;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 640,
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.82,
+            ),
+            child: Container(
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              decoration: BoxDecoration(
+                color: tokens.surfaceElevated.withValues(alpha: 0.96),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: accent.withValues(alpha: 0.35)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 14, 12, 10),
+                    child: Row(
+                      children: [
+                        Icon(Icons.history_edu_rounded, color: accent, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '📜 视觉小说 · 剧情对话 Log (${widget.messages.length} 条)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w800,
+                              color: tokens.primaryText,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          icon: Icon(Icons.close_rounded, color: tokens.secondaryText),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, color: tokens.glassBorder),
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.all(16),
+                      itemCount: widget.messages.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (_, idx) {
+                        final msg = widget.messages[idx];
+                        final isUser = msg.role == MessageRole.user;
+                        final speaker = isUser
+                            ? '你'
+                            : (msg.speakerName?.trim().isNotEmpty == true
+                                ? msg.speakerName!
+                                : widget.character.name);
+                        return Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: tokens.surfaceGlass.withValues(alpha: 0.65),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: isUser
+                                  ? tokens.glassBorder
+                                  : accent.withValues(alpha: 0.28),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                speaker,
+                                style: TextStyle(
+                                  fontSize: 12.2,
+                                  fontWeight: FontWeight.w800,
+                                  color: isUser ? tokens.accent : accent,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                msg.content,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  height: 1.6,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = Theme.of(context).extension<TavernThemeTokens>()!;
+    final accent = widget.character.accentColor;
+    final latest = _latestAssistant;
+    final displayText = latest?.content.trim().isNotEmpty == true
+        ? latest!.content.trim()
+        : widget.character.openingMessage.trim();
+    final speaker = (latest?.speakerName?.trim().isNotEmpty == true)
+        ? latest!.speakerName!
+        : widget.character.name;
+    final isNarrow = MediaQuery.sizeOf(context).width < 540;
+
+    return Padding(
+      key: const Key('galgame_theater_stage'),
+      padding: EdgeInsets.fromLTRB(isNarrow ? 10 : 20, 6, isNarrow ? 10 : 20, 10),
+      child: Column(
+        children: [
+          // 上半区域故意留白透明，让玩家零遮挡观赏全屏动态/静态立绘！
+          const Spacer(),
+
+          // 分支选项胶囊区
+          if (!widget.isGenerating && _choices.isNotEmpty) ...[
+            Row(
+              children: [
+                InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: () =>
+                      setState(() => _choicesExpanded = !_choicesExpanded),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.52),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: accent.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _choicesExpanded
+                              ? Icons.keyboard_arrow_down_rounded
+                              : Icons.keyboard_arrow_up_rounded,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                        const SizedBox(width: 3),
+                        const Text(
+                          '剧情分支选项',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                InkWell(
+                  key: const Key('galgame_refresh_choices_btn'),
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: _loadingChoices ? null : _refreshChoices,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.28),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: accent.withValues(alpha: 0.6)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_loadingChoices)
+                          const SizedBox(
+                            width: 11,
+                            height: 11,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: Colors.white,
+                            ),
+                          )
+                        else
+                          const Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 13,
+                            color: Colors.white,
+                          ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _loadingChoices ? '编剧构思中…' : 'AI 定制 3 个分支',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_choicesExpanded) ...[
+              const SizedBox(height: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 680),
+                child: Column(
+                  children: [
+                    for (var i = 0; i < _choices.length; i++) ...[
+                      _GalgameChoicePill(
+                        key: Key('galgame_choice_btn_$i'),
+                        option: _choices[i],
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          widget.onSelectChoice(_choices[i].content);
+                        },
+                      ),
+                      if (i != _choices.length - 1) const SizedBox(height: 6),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+          ],
+
+          // 底部经典日式 Galgame 琉璃角色台词框
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 780),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                    child: Container(
+                      width: double.infinity,
+                      constraints: BoxConstraints(
+                        minHeight: 118,
+                        maxHeight: isNarrow ? 210 : 240,
+                      ),
+                      padding: const EdgeInsets.fromLTRB(18, 22, 16, 12),
+                      decoration: BoxDecoration(
+                        color: tokens.isDark
+                            ? const Color(0xFF0E1324).withValues(alpha: 0.80)
+                            : Colors.white.withValues(alpha: 0.86),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: accent.withValues(alpha: 0.55),
+                          width: 1.3,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: accent.withValues(alpha: 0.18),
+                            blurRadius: 24,
+                            offset: const Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Flexible(
+                            child: SingleChildScrollView(
+                              child: widget.isGenerating
+                                  ? Row(
+                                      children: [
+                                        SizedBox(
+                                          width: 15,
+                                          height: 15,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: accent,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 9),
+                                        Text(
+                                          '$speaker 正在酝酿下一段台词…',
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            color: tokens.secondaryText,
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Text(
+                                      displayText.isNotEmpty
+                                          ? displayText
+                                          : '……（点击上方分支或直接在下方输入开启故事）',
+                                      style: TextStyle(
+                                        fontSize: isNarrow ? 14.5 : 15.6,
+                                        height: 1.72,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          // 底部快捷工具条（Wrap 防 360px 溢出）
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (latest != null && widget.onSpeakLatest != null)
+                                _GalgameMiniAction(
+                                  icon: Icons.volume_up_rounded,
+                                  label: '念台词',
+                                  accent: accent,
+                                  onTap: () => widget.onSpeakLatest!(latest),
+                                ),
+                              if (latest != null)
+                                _GalgameMiniAction(
+                                  icon: Icons.psychology_alt_rounded,
+                                  label: '心声',
+                                  accent: accent,
+                                  onTap: () => showInnerThoughtSheet(
+                                    context,
+                                    characterId: widget.character.id,
+                                    characterName: speaker,
+                                    accentColor: accent,
+                                    portraitUrl: widget.character.portraitAssetOrUrl,
+                                    messageContent: latest.content,
+                                    source: 'tavern',
+                                  ),
+                                ),
+                              _GalgameMiniAction(
+                                icon: Icons.history_edu_rounded,
+                                label: 'Log',
+                                accent: accent,
+                                onTap: () => _openHistoryLogSheet(context),
+                              ),
+                              if (latest != null &&
+                                  latest.branches.length > 1 &&
+                                  widget.onSwitchBranch != null)
+                                _GalgameMiniAction(
+                                  icon: Icons.swap_horiz_rounded,
+                                  label:
+                                      '${latest.activeBranchIndex + 1}/${latest.branches.length}',
+                                  accent: accent,
+                                  onTap: () => widget.onSwitchBranch!(latest, 1),
+                                ),
+                              if (widget.onRegenerate != null && !widget.isGenerating)
+                                _GalgameMiniAction(
+                                  icon: Icons.refresh_rounded,
+                                  label: '重演',
+                                  accent: accent,
+                                  onTap: widget.onRegenerate!,
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                // 左上角悬浮角色铭牌
+                Positioned(
+                  top: -15,
+                  left: 16,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [accent, tokens.secondaryAccent],
+                      ),
+                      borderRadius: BorderRadius.circular(999),
+                      boxShadow: [
+                        BoxShadow(
+                          color: accent.withValues(alpha: 0.4),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      '✦ $speaker',
+                      style: const TextStyle(
+                        fontSize: 12.6,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _GalgameChoicePill extends StatelessWidget {
+  const _GalgameChoicePill({
+    super.key,
+    required this.option,
+    required this.onTap,
+  });
+
+  final GalgameChoiceOption option;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final toneColor = option.toneColor;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0E1324).withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: toneColor.withValues(alpha: 0.58),
+              width: 1.1,
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: toneColor.withValues(alpha: 0.22),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '${option.emoji} ${option.style}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: toneColor,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  option.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.2,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: toneColor,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GalgameMiniAction extends StatelessWidget {
+  const _GalgameMiniAction({
+    required this.icon,
+    required this.label,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = Theme.of(context).extension<TavernThemeTokens>()!;
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: accent.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13.5, color: accent),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: tokens.primaryText,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

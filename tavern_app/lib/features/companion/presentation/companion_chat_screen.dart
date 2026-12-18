@@ -11,6 +11,7 @@ import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
 import '../../chat/presentation/widgets/cinematic_reveal_widgets.dart';
 import '../../chat/presentation/widgets/styled_message_bubble.dart';
+import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../settings/presentation/widgets/bubble_style_studio_sheet.dart';
 import '../domain/companion_models.dart';
 import 'companion_controller.dart';
@@ -194,6 +195,26 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                       characterId: widget.characterId,
                       text: msg.content,
                       voiceId: comp?.voiceId ?? '',
+                    );
+                  },
+                ),
+              if (!msg.isUser && msg.content.trim().isNotEmpty)
+                ListTile(
+                  leading: Icon(Icons.psychology_alt_rounded, color: tokens.accent),
+                  title: Text('🔮 偷看 TA 此刻心声', style: TextStyle(color: tokens.primaryText)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    final comp = ref
+                        .read(companionChatProvider(widget.characterId))
+                        .companion;
+                    showInnerThoughtSheet(
+                      context,
+                      characterId: widget.characterId,
+                      characterName: comp?.displayName ?? 'TA',
+                      accentColor: comp?.accentColor ?? tokens.accent,
+                      portraitUrl: comp?.portraitUrl,
+                      messageContent: msg.content,
+                      source: 'companion',
                     );
                   },
                 ),
@@ -1285,77 +1306,109 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Container(
-                          padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withOpacityCompat(0.90),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: Colors.white.withOpacityCompat(0.65),
-                              width: 0.9,
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Container(
+                            padding: const EdgeInsets.fromLTRB(4, 4, 10, 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacityCompat(0.90),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: Colors.white.withOpacityCompat(0.65),
+                                width: 0.9,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withOpacityCompat(0.16),
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 3),
+                                ),
+                              ],
                             ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withOpacityCompat(0.16),
-                                blurRadius: 12,
-                                offset: const Offset(0, 3),
-                              ),
-                            ],
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              TavernUserAvatar(
-                                source: activeChar.avatarMediaSource,
-                                fallbackText: activeChar.name,
-                                accentColor: activeChar.accentColor,
-                                radius: 15,
-                                enableDynamicMedia: false,
-                                useDefaultUserAvatarFallback: false,
-                              ),
-                              const SizedBox(width: 8),
-                              Flexible(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      headerMeta.displayName ??
-                                          activeChar.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w800,
-                                        color: Color(0xFF1F2329),
-                                      ),
-                                    ),
-                                    if (isSending)
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TavernUserAvatar(
+                                  source: activeChar.avatarMediaSource,
+                                  fallbackText: activeChar.name,
+                                  accentColor: activeChar.accentColor,
+                                  radius: 15,
+                                  enableDynamicMedia: false,
+                                  useDefaultUserAvatarFallback: false,
+                                ),
+                                const SizedBox(width: 7),
+                                Flexible(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
                                       Text(
-                                        '对方正在输入…',
+                                        headerMeta.displayName ??
+                                            activeChar.name,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: activeChar.accentColor,
+                                        style: const TextStyle(
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFF1F2329),
                                         ),
                                       ),
-                                  ],
+                                      if (isSending)
+                                        Text(
+                                          '对方正在输入…',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: activeChar.accentColor,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                headerMeta.moodEmoji ?? '🌸',
-                                style: const TextStyle(fontSize: 15),
-                              ),
-                            ],
+                                const SizedBox(width: 5),
+                                Text(
+                                  headerMeta.moodEmoji ?? '🌸',
+                                  style: const TextStyle(fontSize: 14.5),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                      const Spacer(),
+                      const SizedBox(width: 6),
+                      // 深夜语音电话快捷入口
+                      Tooltip(
+                        message: '打给 TA · 深夜语音连麦',
+                        child: Material(
+                          color: Colors.black.withOpacityCompat(0.38),
+                          shape: CircleBorder(
+                            side: BorderSide(
+                              color: Colors.white.withOpacityCompat(0.20),
+                              width: 0.85,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            key: const Key('companion_voice_call_btn'),
+                            onTap: () =>
+                                context.push('/companion/${activeChar.id}/call'),
+                            child: Padding(
+                              padding: const EdgeInsets.all(7),
+                              child: Icon(
+                                Icons.phone_in_talk_rounded,
+                                size: 16.5,
+                                color: activeChar.accentColor,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 5),
                       // 右上角一键推门进酒馆剧情按钮
                       Tooltip(
                         message: '推门进入酒馆正式剧情（记忆自动共享）',
@@ -1578,30 +1631,47 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                   ),
                 ),
 
-                // 第二排悬浮轻胶囊：「记忆」与「TA 的手机」（还原图 1 & 3）
+                // 第二排悬浮轻胶囊：「记忆」「TA 的手机」与「秘密日记」（横向可滚防 360px 窄屏溢出）
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Row(
-                    children: [
-                      _TopGlassPill(
-                        key: const Key('companion_memory_pill'),
-                        emoji: '🏺',
-                        label: headerMeta.hasTavernMemory
-                            ? '记忆 · 已同步剧情'
-                            : '记忆',
-                        onTap: () => _openSharedMemorySheet(
-                          activeChar,
-                          ref.read(companionChatProvider(widget.characterId)),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _TopGlassPill(
+                          key: const Key('companion_memory_pill'),
+                          emoji: '🏺',
+                          label: headerMeta.hasTavernMemory
+                              ? '记忆 · 已同步剧情'
+                              : '记忆',
+                          onTap: () => _openSharedMemorySheet(
+                            activeChar,
+                            ref.read(companionChatProvider(widget.characterId)),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      _TopGlassPill(
-                        key: const Key('companion_phone_pill'),
-                        emoji: '📱',
-                        label: 'TA 的手机',
-                        onTap: () => _openPhoneSheet(activeChar),
-                      ),
-                    ],
+                        const SizedBox(width: 8),
+                        _TopGlassPill(
+                          key: const Key('companion_phone_pill'),
+                          emoji: '📱',
+                          label: 'TA 的手机',
+                          onTap: () => _openPhoneSheet(activeChar),
+                        ),
+                        const SizedBox(width: 8),
+                        _TopGlassPill(
+                          key: const Key('companion_diary_pill'),
+                          emoji: '📔',
+                          label: '秘密日记',
+                          onTap: () => showCompanionDiarySheet(
+                            context,
+                            characterId: activeChar.id,
+                            characterName:
+                                headerMeta.displayName ?? activeChar.name,
+                            accentColor: activeChar.accentColor,
+                            portraitUrl: activeChar.portraitAssetOrUrl,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
 
@@ -2198,6 +2268,80 @@ class _CompanionMessageBubble extends StatelessWidget {
             note: note,
             accentColor: accentColor,
             maxWidth: maxW,
+          );
+        } else if (message.msgType == 'call') {
+          final tokens = context.tavernTokens;
+          final durLabel =
+              (message.payload['durationLabel'] ?? '00:01').toString();
+          final summary =
+              (message.payload['summary'] ?? message.content).toString();
+          contentWidget = ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxW),
+            child: Material(
+              color: tokens.surfaceElevated.withValues(alpha: 0.88),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(
+                  color: accentColor.withValues(alpha: 0.45),
+                  width: 1.1,
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () => context.push('/companion/$characterId/call'),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 13,
+                    vertical: 11,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: accentColor.withValues(alpha: 0.18),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.phone_in_talk_rounded,
+                          size: 18,
+                          color: accentColor,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '📞 深夜语音通话 · $durLabel',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              summary,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.8,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           );
         } else if (message.msgType == 'voice') {
           final tokens = context.tavernTokens;

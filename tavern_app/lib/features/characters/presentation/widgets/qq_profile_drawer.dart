@@ -451,6 +451,26 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     },
                   ),
                   _DrawerMenuItem(
+                    icon: Icons.auto_awesome_rounded,
+                    iconColor: const Color(0xFFFB7299),
+                    title: '墨屿朋友圈',
+                    subtitle: '角色日常动态 · 好友串门吃醋修罗场',
+                    onTap: () {
+                      Navigator.pop(context);
+                      context.push('/moments');
+                    },
+                  ),
+                  _DrawerMenuItem(
+                    icon: Icons.travel_explore_rounded,
+                    iconColor: const Color(0xFFF59E0B),
+                    title: '单人 AI 剧本杀剧场',
+                    subtitle: '密室推理 · 小黑屋 1v1 私聊套话 · 搜证结案',
+                    onTap: () {
+                      Navigator.pop(context);
+                      context.push('/mystery');
+                    },
+                  ),
+                  _DrawerMenuItem(
                     icon: Icons.auto_stories_rounded,
                     iconColor: const Color(0xFF8B5CF6),
                     title: '世界书库',
