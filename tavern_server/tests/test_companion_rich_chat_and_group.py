@@ -765,3 +765,14 @@ async def test_companion_voice_messages_private_group_and_audio_stream(monkeypat
         assert gmsgs[0]["speakerCharacterId"] == c2_id
         assert gmsgs[0]["payload"]["audioUrl"] == f"/api/companion/voice/{fake_mp3.name}"
         assert gmsgs[0]["payload"]["transcript"] == "哼，过来喝一杯红茶吧。"
+
+        # 5. 验证伴侣私聊「重新生成回复」同样尊重 voiceReplyMode=always 并合成语音气泡
+        regen = await client.post(
+            f"/api/companions/{c1_id}/regenerate",
+            headers=headers,
+        )
+        assert regen.status_code == 200, regen.text
+        regen_msgs = regen.json()["assistantMessages"]
+        assert any(m["msgType"] == "voice" for m in regen_msgs), regen_msgs
+        first_regen_voice = next(m for m in regen_msgs if m["msgType"] == "voice")
+        assert first_regen_voice["payload"]["audioUrl"] == f"/api/companion/voice/{fake_mp3.name}"

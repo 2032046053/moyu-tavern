@@ -93,6 +93,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   bool _peekDuringGeneration = false;
   String? _justRevealedMessageId;
   int _revealNonce = 0;
+  // Esc 停止生成防误触（优先关闭搜索条/纯赏画，停止生成需 2.5 秒内双击 Esc 确认）
+  bool _escapeStopArmed = false;
+  Timer? _escapeStopResetTimer;
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -135,20 +138,50 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     }
   }
 
+  void _disarmEscapeStop() {
+    _escapeStopResetTimer?.cancel();
+    _escapeStopResetTimer = null;
+    _escapeStopArmed = false;
+  }
+
   bool _handleStageEscape() {
     if (!mounted) return false;
-    final session = ref.read(chatSessionProvider(widget.character.id));
-    if (session.isGenerating) {
-      ref.read(chatSessionProvider(widget.character.id).notifier).stopGeneration();
-      return true;
-    }
+    // 优先关闭搜索条与纯享立绘写真，避免关闭浮层或输入法选词时误杀正在进行的生成
     if (_showSearchBar) {
       _closeSearchBar();
       return true;
     }
-    if (!_purePortraitShowcase) return false;
-    _exitPurePortraitIfActive();
-    return true;
+    if (_purePortraitShowcase) {
+      _exitPurePortraitIfActive();
+      return true;
+    }
+    final session = ref.read(chatSessionProvider(widget.character.id));
+    if (session.isGenerating) {
+      if (_escapeStopArmed) {
+        _disarmEscapeStop();
+        ref
+            .read(chatSessionProvider(widget.character.id).notifier)
+            .stopGeneration();
+        return true;
+      }
+      _escapeStopArmed = true;
+      _escapeStopResetTimer?.cancel();
+      _escapeStopResetTimer = Timer(const Duration(milliseconds: 2500), () {
+        _escapeStopResetTimer = null;
+        _escapeStopArmed = false;
+      });
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('正在生成对话，2.5 秒内再按一次 Esc 确认停止'),
+            duration: Duration(milliseconds: 2200),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      return true;
+    }
+    return false;
   }
 
   Future<void> _loadBookmarks() async {
@@ -248,6 +281,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     if (identical(desktopEscapeInterceptor, _handleStageEscape)) {
       desktopEscapeInterceptor = null;
     }
+    _disarmEscapeStop();
     _chatScrollController.removeListener(_onChatScroll);
     _chatScrollController.dispose();
     _searchCtrl.dispose();
@@ -380,6 +414,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
         setState(() => _peekDuringGeneration = false);
       }
       if (prev?.isGenerating == true && !next.isGenerating) {
+        _disarmEscapeStop();
         final msgs = next.messages;
         if (mounted) {
           setState(() {
@@ -651,14 +686,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             _togglePurePortraitShowcase,
         const SingleActivator(LogicalKeyboardKey.keyT, alt: true):
             _toggleCrystalBackdropMode,
-        if (session.isGenerating)
-          const SingleActivator(LogicalKeyboardKey.escape):
-              controller.stopGeneration
-        else if (_showSearchBar)
-          const SingleActivator(LogicalKeyboardKey.escape): _closeSearchBar
-        else if (_purePortraitShowcase)
-          const SingleActivator(LogicalKeyboardKey.escape):
-              _exitPurePortraitIfActive,
+        if (_showSearchBar || _purePortraitShowcase || session.isGenerating)
+          const SingleActivator(LogicalKeyboardKey.escape): _handleStageEscape,
       },
       child: Focus(
         autofocus: true,

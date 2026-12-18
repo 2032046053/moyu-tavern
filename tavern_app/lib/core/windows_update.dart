@@ -106,6 +106,7 @@ enum WindowsUpdateStage {
   idle,
   checking,
   downloading,
+  retrying,
   readyToInstall,
   failed,
 }
@@ -117,6 +118,9 @@ class WindowsUpdateProgress {
     this.downloadedBytes = 0,
     this.totalBytes = 0,
     this.bytesPerSecond = 0,
+    this.retryAttempt = 0,
+    this.maxRetries = 4,
+    this.resumable = false,
     this.installerPath,
     this.errorMessage,
   });
@@ -126,15 +130,24 @@ class WindowsUpdateProgress {
   final int downloadedBytes;
   final int totalBytes;
   final int bytesPerSecond;
+  final int retryAttempt;
+  final int maxRetries;
+  final bool resumable;
   final String? installerPath;
   final String? errorMessage;
 
   bool get isBusy =>
       stage == WindowsUpdateStage.checking ||
-      stage == WindowsUpdateStage.downloading;
+      stage == WindowsUpdateStage.downloading ||
+      stage == WindowsUpdateStage.retrying;
 
   double? get fraction {
-    if (stage != WindowsUpdateStage.downloading || totalBytes <= 0) return null;
+    final showBar = stage == WindowsUpdateStage.downloading ||
+        stage == WindowsUpdateStage.retrying ||
+        (stage == WindowsUpdateStage.failed && downloadedBytes > 0);
+    if (!showBar || totalBytes <= 0) {
+      return null;
+    }
     return (downloadedBytes / totalBytes).clamp(0.0, 1.0);
   }
 
@@ -144,9 +157,13 @@ class WindowsUpdateProgress {
       WindowsUpdateStage.checking => '正在检查桌面端新版本…',
       WindowsUpdateStage.downloading =>
         '后台下载中 ${formatApkSizeMb(downloadedBytes)} / ${formatApkSizeMb(total)} · ${formatApkDownloadSpeed(bytesPerSecond)}',
+      WindowsUpdateStage.retrying =>
+        '网络波动，已保留 ${formatApkSizeMb(downloadedBytes)} / ${formatApkSizeMb(total)}，正在自动断点续传 (${retryAttempt > 0 ? retryAttempt : 1}/$maxRetries)…',
       WindowsUpdateStage.readyToInstall =>
         '新版 Build #${release?.build ?? ''} 已就绪，点击立即安装升级',
-      WindowsUpdateStage.failed => errorMessage ?? '桌面端更新检查失败',
+      WindowsUpdateStage.failed => resumable && downloadedBytes > 0
+          ? '已保存 ${formatApkSizeMb(downloadedBytes)} / ${formatApkSizeMb(total)} · 传输中断，点击继续续传'
+          : (errorMessage ?? '桌面端更新检查失败'),
       WindowsUpdateStage.idle => kWindowsBuildNumber > 0
           ? '当前版本 Build #$kWindowsBuildNumber · 点击检查更新'
           : '开发调试版 · 点击检查正式版更新',
@@ -159,12 +176,19 @@ final ValueNotifier<WindowsUpdateProgress> windowsUpdateProgress =
 
 bool _winAutoChecked = false;
 bool _winDialogOpen = false;
+WindowsDownloadCancelToken? _activeWinCancelToken;
 
 @visibleForTesting
 void debugResetWindowsUpdateState() {
+  _activeWinCancelToken?.cancel();
+  _activeWinCancelToken = null;
   _winAutoChecked = false;
   _winDialogOpen = false;
   windowsUpdateProgress.value = const WindowsUpdateProgress();
+}
+
+void cancelWindowsBackgroundDownload() {
+  _activeWinCancelToken?.cancel();
 }
 
 String _resolveFullUrl(String raw) {
@@ -239,57 +263,109 @@ Future<void> checkWindowsUpdate({bool manual = false}) async {
 }
 
 Future<void> startWindowsBackgroundDownload(WindowsReleaseInfo release) async {
-  if (windowsUpdateProgress.value.stage == WindowsUpdateStage.downloading) {
+  final cur = windowsUpdateProgress.value;
+  if (cur.stage == WindowsUpdateStage.downloading ||
+      cur.stage == WindowsUpdateStage.retrying) {
     return;
   }
+
+  var initialBytes = (cur.release?.build == release.build &&
+          cur.release?.installerSha256 == release.installerSha256 &&
+          cur.downloadedBytes > 0 &&
+          cur.downloadedBytes < release.installerSize)
+      ? cur.downloadedBytes
+      : 0;
+  if (initialBytes == 0) {
+    final diskBytes = await getPartialWindowsInstallerBytes(
+      build: release.build,
+      expectedSize: release.installerSize,
+      expectedSha256: release.installerSha256,
+    );
+    if (diskBytes > 0 && diskBytes < release.installerSize) {
+      initialBytes = diskBytes;
+    }
+  }
+
+  final cancelToken = WindowsDownloadCancelToken();
+  _activeWinCancelToken = cancelToken;
+
   windowsUpdateProgress.value = WindowsUpdateProgress(
     stage: WindowsUpdateStage.downloading,
     release: release,
+    downloadedBytes: initialBytes,
     totalBytes: release.installerSize,
+    resumable: initialBytes > 0,
   );
-  _showSnack('已开始后台下载 Windows 新版（Build #${release.build}），不影响正常游玩');
+  _showSnack(
+    initialBytes > 0
+        ? '正在从断点（${formatApkSizeMb(initialBytes)} / ${formatApkSizeMb(release.installerSize)}）继续后台下载 Windows 新版 Build #${release.build}'
+        : '已开始后台下载 Windows 新版（Build #${release.build}，支持断点续传），不影响正常游玩',
+  );
 
-  final primaryUrl = _resolveFullUrl(release.installerUrl);
-  String? savedPath = await downloadWindowsInstallerToTemp(
-    url: primaryUrl,
+  final urls = <String>[
+    _resolveFullUrl(release.installerUrl),
+    if (release.githubInstallerUrl.trim().isNotEmpty)
+      release.githubInstallerUrl.trim(),
+  ];
+
+  final outcome = await downloadWindowsInstallerToTemp(
+    urls: urls,
     build: release.build,
     expectedSize: release.installerSize,
+    expectedSha256: release.installerSha256,
+    cancelToken: cancelToken,
     onProgress: (dl, total, bps) {
       windowsUpdateProgress.value = WindowsUpdateProgress(
         stage: WindowsUpdateStage.downloading,
         release: release,
         downloadedBytes: dl,
-        totalBytes: total,
+        totalBytes: total > 0 ? total : release.installerSize,
         bytesPerSecond: bps,
+        resumable: dl > 0 && dl < (total > 0 ? total : release.installerSize),
+      );
+    },
+    onRetry: (attempt, maxRetries, dl, total) {
+      windowsUpdateProgress.value = WindowsUpdateProgress(
+        stage: WindowsUpdateStage.retrying,
+        release: release,
+        downloadedBytes: dl,
+        totalBytes: total > 0 ? total : release.installerSize,
+        bytesPerSecond: 0,
+        retryAttempt: attempt,
+        maxRetries: maxRetries,
+        resumable: dl > 0,
       );
     },
   );
-
-  // 若直链下载失败且存在 GitHub 备用链，自动回退重试一次
-  if (savedPath == null && release.githubInstallerUrl.isNotEmpty) {
-    savedPath = await downloadWindowsInstallerToTemp(
-      url: release.githubInstallerUrl,
-      build: release.build,
-      expectedSize: release.installerSize,
-      onProgress: (dl, total, bps) {
-        windowsUpdateProgress.value = WindowsUpdateProgress(
-          stage: WindowsUpdateStage.downloading,
-          release: release,
-          downloadedBytes: dl,
-          totalBytes: total,
-          bytesPerSecond: bps,
-        );
-      },
-    );
+  if (identical(_activeWinCancelToken, cancelToken)) {
+    _activeWinCancelToken = null;
   }
 
-  if (savedPath == null) {
+  if (!outcome.isSuccess) {
+    final savedBytes = outcome.downloadedBytes;
+    final canResume = outcome.resumable && savedBytes > 0;
     windowsUpdateProgress.value = WindowsUpdateProgress(
       stage: WindowsUpdateStage.failed,
       release: release,
-      errorMessage: '安装包下载失败，请重试或手动下载',
+      downloadedBytes: savedBytes,
+      totalBytes: outcome.totalBytes > 0
+          ? outcome.totalBytes
+          : release.installerSize,
+      resumable: canResume,
+      errorMessage: outcome.errorMessage ??
+          (canResume
+              ? '传输中断（已保存 ${formatApkSizeMb(savedBytes)}），点击继续续传'
+              : '安装包下载失败，请重试或手动下载'),
     );
-    _showSnack('Windows 新版下载失败，请在设置中重试');
+    _showWindowsFailureSnack(
+      canResume
+          ? 'Windows 更新传输中断，已保存 ${formatApkSizeMb(savedBytes)} 进度'
+          : (outcome.cancelled
+              ? '已暂停 Windows 新版下载'
+              : 'Windows 新版下载失败，请在设置中重试'),
+      release,
+      canResume: canResume,
+    );
     return;
   }
 
@@ -298,9 +374,32 @@ Future<void> startWindowsBackgroundDownload(WindowsReleaseInfo release) async {
     release: release,
     downloadedBytes: release.installerSize,
     totalBytes: release.installerSize,
-    installerPath: savedPath,
+    installerPath: outcome.savedPath,
   );
   _promptInstallReadyWindowsUpdate();
+}
+
+void _showWindowsFailureSnack(
+  String text,
+  WindowsReleaseInfo release, {
+  required bool canResume,
+}) {
+  final ctx = updateNavigatorKey.currentContext;
+  if (ctx == null) return;
+  ScaffoldMessenger.maybeOf(ctx)
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text(text),
+        behavior: SnackBarBehavior.floating,
+        action: SnackBarAction(
+          label: canResume ? '继续下载' : '重试',
+          onPressed: () {
+            unawaited(startWindowsBackgroundDownload(release));
+          },
+        ),
+      ),
+    );
 }
 
 Future<void> promptInstallDownloadedWindowsUpdate() async {

@@ -3,7 +3,7 @@ import uuid
 import pytest
 import httpx
 
-from app.core.database import Base, SessionLocal, engine
+from app.core.database import Base, SessionLocal, engine, run_lightweight_migrations
 from app.main import app
 from app.models.entities import Character, ChatMessageEntity, ChatSession
 
@@ -11,6 +11,7 @@ from app.models.entities import Character, ChatMessageEntity, ChatSession
 @pytest.mark.asyncio
 async def test_companion_friend_chat_and_cross_mode_tavern_memory_roundtrip():
     Base.metadata.create_all(bind=engine)
+    run_lightweight_migrations()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         # 1. 注册测试账号

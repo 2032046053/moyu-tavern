@@ -65,6 +65,22 @@ class _CompanionVoiceBubbleState extends State<CompanionVoiceBubble> {
   }
 
   @override
+  void didUpdateWidget(covariant CompanionVoiceBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.messageId != widget.messageId) {
+      _played = false;
+      _loading = false;
+      _showTranscript = false;
+      _resolvedAudioUrl =
+          widget.audioUrl.trim().isNotEmpty ? widget.audioUrl.trim() : null;
+      _onActiveChanged();
+    } else if (oldWidget.audioUrl != widget.audioUrl &&
+        widget.audioUrl.trim().isNotEmpty) {
+      _resolvedAudioUrl = widget.audioUrl.trim();
+    }
+  }
+
+  @override
   void dispose() {
     _waveTimer?.cancel();
     CompanionVoiceBubble.activeIdNotifier.removeListener(_onActiveChanged);
@@ -183,76 +199,80 @@ class _CompanionVoiceBubbleState extends State<CompanionVoiceBubble> {
           widget.isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: _togglePlay,
-          child: SizedBox(
-            width: barWidth,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_loading)
-                    SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: widget.accentColor,
+        Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: _togglePlay,
+            child: SizedBox(
+              width: barWidth,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_loading)
+                      SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: widget.accentColor,
+                        ),
+                      )
+                    else
+                      _VoiceWaveGlyph(
+                        activeFrame: _isPlaying ? _waveFrame : 2,
+                        isPlaying: _isPlaying,
+                        color: widget.textColor,
                       ),
-                    )
-                  else
-                    _VoiceWaveGlyph(
-                      activeFrame: _isPlaying ? _waveFrame : 2,
-                      isPlaying: _isPlaying,
-                      color: widget.textColor,
-                    ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '$dur"',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: widget.textColor,
-                    ),
-                  ),
-                  if (!_played && !widget.isUser) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFEF4444),
-                        shape: BoxShape.circle,
+                    const SizedBox(width: 8),
+                    Text(
+                      '$dur"',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: widget.textColor,
                       ),
                     ),
-                  ],
-                  const Spacer(),
-                  if (hasTranscript)
-                    GestureDetector(
-                      onTap: () =>
-                          setState(() => _showTranscript = !_showTranscript),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2.5,
+                    if (!_played && !widget.isUser) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFEF4444),
+                          shape: BoxShape.circle,
                         ),
-                        decoration: BoxDecoration(
-                          color: widget.accentColor.withOpacityCompat(0.14),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          _showTranscript ? '收起' : '转文字',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            color: widget.accentColor,
+                      ),
+                    ],
+                    const Spacer(),
+                    if (hasTranscript)
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () =>
+                            setState(() => _showTranscript = !_showTranscript),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: widget.accentColor.withOpacityCompat(0.14),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            _showTranscript ? '收起' : '转文字',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: widget.accentColor,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -326,6 +346,12 @@ class _VoiceWaveGlyph extends StatelessWidget {
   }
 }
 
+/// 离开伴侣私聊/群聊页面时统一停止所有伴侣语音气泡与文本转语音播放。
+void stopCompanionVoicePlayback() {
+  CompanionVoiceBubble.activeIdNotifier.value = null;
+  unawaited(TtsAudioPlayer.instance.stop());
+}
+
 /// 按需将任意角色文本气泡合成为语音并直接播放。
 Future<void> playCompanionTextAsVoice(
   BuildContext context, {
@@ -335,6 +361,7 @@ Future<void> playCompanionTextAsVoice(
 }) async {
   final clean = text.trim();
   if (clean.isEmpty) return;
+  CompanionVoiceBubble.activeIdNotifier.value = null;
   try {
     final res = await TavernApiClient.instance.postJson(
       '/api/companion/voice/synthesize',

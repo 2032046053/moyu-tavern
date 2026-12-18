@@ -50,6 +50,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
   @override
   void dispose() {
     _voiceCtrl?.stopOnLeaveRoom();
+    stopCompanionVoicePlayback();
     _inputCtrl.dispose();
     _inputFocus.dispose();
     _scrollCtrl.dispose();
@@ -80,6 +81,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
   Future<void> _submitText([String? overrideText]) async {
     final text = (overrideText ?? _inputCtrl.text).trim();
     if (text.isEmpty) return;
+    if (ref.read(companionChatProvider(widget.characterId)).isSending) return;
     if (overrideText == null) _inputCtrl.clear();
     final replyTarget = _replyingTo;
     setState(() {
@@ -117,6 +119,21 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
     });
   }
 
+  bool _guardCanSend() {
+    final isSending = ref.read(companionChatProvider(widget.characterId)).isSending;
+    if (!isSending) return true;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('正在等待 TA 回复，请稍后再发送～'),
+          duration: Duration(seconds: 2),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    return false;
+  }
+
   Future<void> _openMessageActions(
     CompanionMessageModel msg, {
     required bool canRegenerate,
@@ -126,101 +143,105 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
     await showTavernAdaptiveModal<void>(
       context: context,
       desktopMaxWidth: 380,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: tokens.surfaceElevated,
+      builder: (ctx) => Material(
+        color: tokens.surfaceElevated,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: tokens.glassBorder),
+          side: BorderSide(color: tokens.glassBorder),
         ),
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(Icons.copy_rounded, color: tokens.primaryText),
-              title: Text('复制消息', style: TextStyle(color: tokens.primaryText)),
-              onTap: () {
-                Clipboard.setData(ClipboardData(text: msg.content));
-                Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('已复制到剪贴板'),
-                    behavior: SnackBarBehavior.floating,
-                  ),
-                );
-              },
-            ),
-            ListTile(
-              leading: Icon(Icons.reply_rounded, color: tokens.primaryText),
-              title: Text('引用回复', style: TextStyle(color: tokens.primaryText)),
-              onTap: () {
-                Navigator.pop(ctx);
-                setState(() => _replyingTo = msg);
-                _inputFocus.requestFocus();
-              },
-            ),
-            if (!msg.isUser &&
-                msg.msgType == 'text' &&
-                msg.content.trim().isNotEmpty)
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               ListTile(
-                leading: Icon(Icons.volume_up_rounded, color: tokens.accent),
-                title: Text('🔊 转语音朗读', style: TextStyle(color: tokens.primaryText)),
+                leading: Icon(Icons.copy_rounded, color: tokens.primaryText),
+                title: Text('复制消息', style: TextStyle(color: tokens.primaryText)),
                 onTap: () {
+                  Clipboard.setData(ClipboardData(text: msg.content));
                   Navigator.pop(ctx);
-                  final comp = ref
-                      .read(companionChatProvider(widget.characterId))
-                      .companion;
-                  playCompanionTextAsVoice(
-                    context,
-                    characterId: widget.characterId,
-                    text: msg.content,
-                    voiceId: comp?.voiceId ?? '',
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('已复制到剪贴板'),
+                      behavior: SnackBarBehavior.floating,
+                    ),
                   );
                 },
               ),
-            if (msg.content.trim().isNotEmpty)
               ListTile(
-                leading: Icon(Icons.bookmark_add_outlined, color: tokens.accent),
-                title: Text('记住这句', style: TextStyle(color: tokens.primaryText)),
-                onTap: () async {
+                leading: Icon(Icons.reply_rounded, color: tokens.primaryText),
+                title: Text('引用回复', style: TextStyle(color: tokens.primaryText)),
+                onTap: () {
                   Navigator.pop(ctx);
-                  final ok = await notifier.pinMessageToMemory(msg.content);
-                  if (mounted && ok) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('已写入伴侣日常记忆'),
-                        behavior: SnackBarBehavior.floating,
-                      ),
+                  setState(() => _replyingTo = msg);
+                  _inputFocus.requestFocus();
+                },
+              ),
+              if (!msg.isUser &&
+                  msg.msgType == 'text' &&
+                  msg.content.trim().isNotEmpty)
+                ListTile(
+                  leading: Icon(Icons.volume_up_rounded, color: tokens.accent),
+                  title: Text('🔊 转语音朗读', style: TextStyle(color: tokens.primaryText)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    final comp = ref
+                        .read(companionChatProvider(widget.characterId))
+                        .companion;
+                    playCompanionTextAsVoice(
+                      context,
+                      characterId: widget.characterId,
+                      text: msg.content,
+                      voiceId: comp?.voiceId ?? '',
                     );
-                  }
-                },
-              ),
-            if (canRegenerate)
+                  },
+                ),
+              if (msg.content.trim().isNotEmpty)
+                ListTile(
+                  leading: Icon(Icons.bookmark_add_outlined, color: tokens.accent),
+                  title: Text('记住这句', style: TextStyle(color: tokens.primaryText)),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final ok = await notifier.pinMessageToMemory(msg.content);
+                    if (mounted && ok) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('已写入伴侣日常记忆'),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    }
+                  },
+                ),
+              if (canRegenerate)
+                ListTile(
+                  leading: Icon(Icons.refresh_rounded, color: tokens.secondaryAccent),
+                  title: Text('重新生成回复', style: TextStyle(color: tokens.primaryText)),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    setState(() => _peekDuringGeneration = false);
+                    final ok = await notifier.regenerateLastReply();
+                    if (ok && mounted) _scrollToBottom();
+                  },
+                ),
               ListTile(
-                leading: Icon(Icons.refresh_rounded, color: tokens.secondaryAccent),
-                title: Text('重新生成回复', style: TextStyle(color: tokens.primaryText)),
+                leading: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
+                title: Text('删除消息', style: TextStyle(color: Theme.of(context).colorScheme.error)),
                 onTap: () async {
                   Navigator.pop(ctx);
-                  setState(() => _peekDuringGeneration = false);
-                  final ok = await notifier.regenerateLastReply();
-                  if (ok && mounted) _scrollToBottom();
+                  await notifier.deleteMessage(msg.id);
                 },
               ),
-            ListTile(
-              leading: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
-              title: Text('删除消息', style: TextStyle(color: Theme.of(context).colorScheme.error)),
-              onTap: () async {
-                Navigator.pop(ctx);
-                await notifier.deleteMessage(msg.id);
-              },
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
   Future<void> _openLocationSheet() async {
+    if (!_guardCanSend()) return;
     final tokens = context.tavernTokens;
     const presets = <String>[
       '猫咖角落窗边',
@@ -323,80 +344,112 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
   }
 
   Future<void> _openStickerSheet() async {
+    if (!_guardCanSend()) return;
     final tokens = context.tavernTokens;
+    var pickedOnce = false;
     final picked = await showTavernAdaptiveModal<CompanionStickerOption>(
       context: context,
       desktopMaxWidth: 460,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: tokens.surfaceElevated,
+      builder: (ctx) => Material(
+        color: tokens.surfaceElevated,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: tokens.glassBorder),
+          side: BorderSide(color: tokens.glassBorder),
         ),
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                const Text('🦊', style: TextStyle(fontSize: 20)),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '萌宠表情贴纸',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: tokens.primaryText,
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  const Text('🦊', style: TextStyle(fontSize: 20)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '萌宠表情贴纸',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: tokens.primaryText,
+                      ),
                     ),
                   ),
-                ),
-                IconButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  icon: Icon(Icons.close_rounded, color: tokens.secondaryText),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              height: 290,
-              child: GridView.builder(
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 4,
-                  mainAxisSpacing: 10,
-                  crossAxisSpacing: 10,
-                ),
-                itemCount: CompanionStickerOption.catalog.length,
-                itemBuilder: (_, idx) {
-                  final st = CompanionStickerOption.catalog[idx];
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(18),
-                    onTap: () => Navigator.pop(ctx, st),
-                    child: CompanionStickerArt(stickerId: st.id, size: 74),
-                  );
-                },
+                  IconButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    icon: Icon(Icons.close_rounded, color: tokens.secondaryText),
+                  ),
+                ],
               ),
-            ),
-          ],
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 290,
+                child: GridView.builder(
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 4,
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 10,
+                  ),
+                  itemCount: CompanionStickerOption.catalog.length,
+                  itemBuilder: (_, idx) {
+                    final st = CompanionStickerOption.catalog[idx];
+                    return Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        key: Key('companion_sticker_item_${st.id}'),
+                        borderRadius: BorderRadius.circular(18),
+                        onTap: () {
+                          if (pickedOnce) return;
+                          pickedOnce = true;
+                          Navigator.pop(ctx, st);
+                        },
+                        child: Center(
+                          child: CompanionStickerArt(
+                            stickerId: st.id,
+                            size: 74,
+                            enableSelfBounce: false,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
     if (picked == null || !mounted) return;
+    final replyTarget = _replyingTo;
     setState(() {
       _showPlusTray = false;
       _peekDuringGeneration = false;
+      _replyingTo = null;
     });
+    final payload = <String, dynamic>{
+      'stickerId': picked.id,
+      'label': picked.label,
+      if (replyTarget != null)
+        'replyTo': {
+          'id': replyTarget.id,
+          'role': replyTarget.role,
+          'content': replyTarget.content,
+        },
+    };
     final ok = await ref
         .read(companionChatProvider(widget.characterId).notifier)
         .sendMessage(
       msgType: 'sticker',
       content: '[${picked.label}]',
-      payload: {'stickerId': picked.id, 'label': picked.label},
+      payload: payload,
     );
     if (ok && mounted) _scrollToBottom();
   }
 
   Future<void> _openGiftSheet() async {
+    if (!_guardCanSend()) return;
     final tokens = context.tavernTokens;
     final picked = await showTavernAdaptiveModal<CompanionGiftOption>(
       context: context,
@@ -995,6 +1048,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
   }
 
   Future<void> _openPlayTogetherSheet() async {
+    if (!_guardCanSend()) return;
     final tokens = context.tavernTokens;
     const games = <({String emoji, String title, String desc})>[
       (emoji: '🎮', title: '组队开黑排位', desc: '喊 TA 上号双排，顺便听 TA 碎碎念'),
@@ -1606,9 +1660,13 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                               style: const TextStyle(color: Colors.white, fontSize: 12.5),
                             ),
                           ),
-                          InkWell(
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
                             onTap: () => setState(() => _replyingTo = null),
-                            child: const Icon(Icons.close_rounded, size: 16, color: Colors.white70),
+                            child: const Padding(
+                              padding: EdgeInsets.all(2),
+                              child: Icon(Icons.close_rounded, size: 16, color: Colors.white70),
+                            ),
                           ),
                         ],
                       ),
@@ -1791,6 +1849,7 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                                 label: 'TA 现在',
                                 bg: const Color(0xFFF472B6),
                                 onTap: () async {
+                                  if (!_guardCanSend()) return;
                                   setState(() {
                                     _showPlusTray = false;
                                     _peekDuringGeneration = false;

@@ -146,11 +146,19 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
             builder: (context, progress, _) {
               final isDownloading = progress.isActiveDownload;
               final isReady = progress.stage == ApkUpdateStage.readyToInstall;
+              final isFailedResume =
+                  progress.stage == ApkUpdateStage.failed &&
+                      progress.release != null;
+              final canResume = isFailedResume && progress.downloadedBytes > 0;
               final titleText = isReady
                   ? '新版本 Build #${progress.release?.build ?? ''} 已就绪'
                   : (isDownloading
-                      ? '后台下载更新中 · Build #${progress.release?.build ?? ''}'
-                      : '检查应用更新');
+                      ? (progress.stage == ApkUpdateStage.retrying
+                          ? '正在重连续传 · Build #${progress.release?.build ?? ''}'
+                          : '后台下载更新中 · Build #${progress.release?.build ?? ''}')
+                      : (canResume
+                          ? '更新已暂停 · Build #${progress.release?.build ?? ''}'
+                          : '检查应用更新'));
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -162,7 +170,9 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                           ? Icons.install_mobile_rounded
                           : (isDownloading
                               ? Icons.downloading_rounded
-                              : Icons.system_update_rounded),
+                              : (canResume
+                                  ? Icons.play_circle_outline_rounded
+                                  : Icons.system_update_rounded)),
                       color: tokens.accent,
                     ),
                     title: Text(
@@ -170,7 +180,9 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
-                        color: isReady ? tokens.accent : tokens.primaryText,
+                        color: (isReady || canResume)
+                            ? tokens.accent
+                            : tokens.primaryText,
                       ),
                     ),
                     subtitle: Text(
@@ -180,7 +192,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                         color: tokens.secondaryText,
                       ),
                     ),
-                    trailing: isReady
+                    trailing: (isReady || isFailedResume)
                         ? Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 10,
@@ -190,9 +202,11 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                               color: tokens.accent,
                               borderRadius: BorderRadius.circular(999),
                             ),
-                            child: const Text(
-                              '安装',
-                              style: TextStyle(
+                            child: Text(
+                              isReady
+                                  ? '安装'
+                                  : (canResume ? '继续下载' : '重试'),
+                              style: const TextStyle(
                                 fontSize: 12.6,
                                 fontWeight: FontWeight.w700,
                                 color: Colors.white,
@@ -205,9 +219,14 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                           ),
                     onTap: isReady
                         ? promptInstallDownloadedApk
-                        : () => checkApkUpdate(manual: true),
+                        : (isFailedResume
+                            ? () => startBackgroundApkUpdate(
+                                  progress.release!,
+                                  installedBuild: progress.installedBuild,
+                                )
+                            : () => checkApkUpdate(manual: true)),
                   ),
-                  if (isDownloading)
+                  if (isDownloading || canResume)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 6),
                       child: ClipRRect(
@@ -233,14 +252,23 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
             valueListenable: windowsUpdateProgress,
             builder: (context, progress, _) {
               final isDownloading =
-                  progress.stage == WindowsUpdateStage.downloading;
+                  progress.stage == WindowsUpdateStage.downloading ||
+                      progress.stage == WindowsUpdateStage.retrying;
               final isReady =
                   progress.stage == WindowsUpdateStage.readyToInstall;
+              final isFailedResume =
+                  progress.stage == WindowsUpdateStage.failed &&
+                      progress.release != null;
+              final canResume = isFailedResume && progress.downloadedBytes > 0;
               final titleText = isReady
                   ? '桌面端新版 Build #${progress.release?.build ?? ''} 已就绪'
                   : (isDownloading
-                      ? '后台下载桌面端新版 · Build #${progress.release?.build ?? ''}'
-                      : '检查 Windows 桌面端更新');
+                      ? (progress.stage == WindowsUpdateStage.retrying
+                          ? '桌面端更新重连续传中 · Build #${progress.release?.build ?? ''}'
+                          : '后台下载桌面端新版 · Build #${progress.release?.build ?? ''}')
+                      : (canResume
+                          ? '桌面端更新已暂停 · Build #${progress.release?.build ?? ''}'
+                          : '检查 Windows 桌面端更新'));
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -253,7 +281,9 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                           ? Icons.system_update_alt_rounded
                           : (isDownloading
                               ? Icons.downloading_rounded
-                              : Icons.desktop_windows_rounded),
+                              : (canResume
+                                  ? Icons.play_circle_outline_rounded
+                                  : Icons.desktop_windows_rounded)),
                       color: tokens.accent,
                     ),
                     title: Text(
@@ -261,7 +291,9 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
-                        color: isReady ? tokens.accent : tokens.primaryText,
+                        color: (isReady || canResume)
+                            ? tokens.accent
+                            : tokens.primaryText,
                       ),
                     ),
                     subtitle: Text(
@@ -271,7 +303,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                         color: tokens.secondaryText,
                       ),
                     ),
-                    trailing: isReady
+                    trailing: (isReady || isFailedResume)
                         ? Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 10,
@@ -281,9 +313,11 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                               color: tokens.accent,
                               borderRadius: BorderRadius.circular(999),
                             ),
-                            child: const Text(
-                              '安装',
-                              style: TextStyle(
+                            child: Text(
+                              isReady
+                                  ? '安装'
+                                  : (canResume ? '继续下载' : '重试'),
+                              style: const TextStyle(
                                 fontSize: 12.6,
                                 fontWeight: FontWeight.w700,
                                 color: Colors.white,
@@ -296,9 +330,13 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                           ),
                     onTap: isReady
                         ? promptInstallDownloadedWindowsUpdate
-                        : () => checkWindowsUpdate(manual: true),
+                        : (isFailedResume
+                            ? () => startWindowsBackgroundDownload(
+                                  progress.release!,
+                                )
+                            : () => checkWindowsUpdate(manual: true)),
                   ),
-                  if (isDownloading)
+                  if (isDownloading || canResume)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 6),
                       child: ClipRRect(

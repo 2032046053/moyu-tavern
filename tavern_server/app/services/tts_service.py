@@ -49,6 +49,7 @@ class VoicePreset:
     openai_voice: str
     edge_voice: str
     edge_pitch_offset: int = 0
+    edge_rate_offset: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -65,7 +66,44 @@ class VoicePreset:
         }
 
 
+# 微软免费 Edge-TTS 端点已下线/转付费的旧版中文神经语音自动映射表，防止历史角色自定义音色哑火
+LEGACY_EDGE_VOICE_REMAP: Dict[str, str] = {
+    "zh-CN-XiaoshuangNeural": "zh-TW-HsiaoChenNeural",
+    "zh-CN-XiaohanNeural": "zh-TW-HsiaoYuNeural",
+    "zh-CN-XiaomengNeural": "en-US-AvaMultilingualNeural",
+    "zh-CN-XiaoruiNeural": "en-US-EmmaMultilingualNeural",
+    "zh-CN-XiaomoNeural": "zh-CN-XiaoxiaoNeural",
+    "zh-CN-XiaochenNeural": "zh-TW-HsiaoChenNeural",
+    "zh-CN-XiaoqiuNeural": "zh-TW-HsiaoYuNeural",
+    "zh-CN-XiaoxuanNeural": "zh-CN-XiaoxiaoNeural",
+    "zh-CN-XiaoyanNeural": "en-US-AvaMultilingualNeural",
+    "zh-CN-XiaoyouNeural": "zh-CN-XiaoyiNeural",
+    "zh-CN-XiaozhenNeural": "en-US-EmmaMultilingualNeural",
+    "zh-CN-YunzeNeural": "zh-CN-YunjianNeural",
+    "zh-CN-YunyeNeural": "zh-CN-YunxiNeural",
+    "zh-CN-YunfengNeural": "zh-CN-YunjianNeural",
+    "zh-CN-YunhaoNeural": "zh-CN-YunyangNeural",
+}
+
+# 经过微软 Edge-TTS 免费端点实测可用的性别兜底音色链
+EDGE_FALLBACK_VOICES_BY_GENDER: Dict[str, Tuple[str, ...]] = {
+    "female": (
+        "zh-CN-XiaoxiaoNeural",
+        "zh-CN-XiaoyiNeural",
+        "zh-TW-HsiaoChenNeural",
+        "zh-TW-HsiaoYuNeural",
+    ),
+    "male": (
+        "zh-CN-YunxiNeural",
+        "zh-CN-YunyangNeural",
+        "zh-CN-YunjianNeural",
+        "zh-CN-YunxiaNeural",
+    ),
+}
+
+
 # 10 大精选二次元角色声线原型（覆盖少女/御姐/清冷/甜娇/治愈/魅惑 + 古风公子/低沉公爵/阳光少年/腹黑公子）
+# 所有 edge_voice 均选用微软免费 Edge-TTS 公开端点实测可用的神经语音（6 女 + 4 男独立声线，无已下线 Azure 付费独占音色）
 VOICE_PRESETS: List[VoicePreset] = [
     VoicePreset(
         id="sakura_genki",
@@ -79,6 +117,7 @@ VOICE_PRESETS: List[VoicePreset] = [
         openai_voice="nova",
         edge_voice="zh-CN-XiaoyiNeural",
         edge_pitch_offset=4,
+        edge_rate_offset=4,
     ),
     VoicePreset(
         id="velvet_queen",
@@ -91,7 +130,8 @@ VOICE_PRESETS: List[VoicePreset] = [
         gemini_voice="Kore",
         openai_voice="shimmer",
         edge_voice="zh-CN-XiaoxiaoNeural",
-        edge_pitch_offset=-2,
+        edge_pitch_offset=-4,
+        edge_rate_offset=-4,
     ),
     VoicePreset(
         id="sweet_tsundere",
@@ -103,8 +143,9 @@ VOICE_PRESETS: List[VoicePreset] = [
         style_prompt="youthful expressive tsundere anime girl voice, quick playful shifts between feisty and shy",
         gemini_voice="Leda",
         openai_voice="coral",
-        edge_voice="zh-CN-XiaoshuangNeural",
+        edge_voice="zh-TW-HsiaoChenNeural",
         edge_pitch_offset=5,
+        edge_rate_offset=6,
     ),
     VoicePreset(
         id="cool_ice_maiden",
@@ -116,8 +157,9 @@ VOICE_PRESETS: List[VoicePreset] = [
         style_prompt="cool poised serene young woman voice, crystal clear diction, understated tender warmth",
         gemini_voice="Vindemiatrix",
         openai_voice="sage",
-        edge_voice="zh-CN-XiaohanNeural",
-        edge_pitch_offset=-1,
+        edge_voice="zh-TW-HsiaoYuNeural",
+        edge_pitch_offset=-3,
+        edge_rate_offset=-4,
     ),
     VoicePreset(
         id="gentle_healer",
@@ -129,8 +171,9 @@ VOICE_PRESETS: List[VoicePreset] = [
         style_prompt="warm gentle soothing older-sister anime voice, affectionate and comforting",
         gemini_voice="Achernar",
         openai_voice="alloy",
-        edge_voice="zh-CN-XiaomengNeural",
-        edge_pitch_offset=0,
+        edge_voice="en-US-AvaMultilingualNeural",
+        edge_pitch_offset=-1,
+        edge_rate_offset=-4,
     ),
     VoicePreset(
         id="mysterious_whisper",
@@ -142,8 +185,9 @@ VOICE_PRESETS: List[VoicePreset] = [
         style_prompt="ethereal breathy mysterious young woman voice, intimate hushed drama",
         gemini_voice="Despina",
         openai_voice="shimmer",
-        edge_voice="zh-CN-XiaoruiNeural",
-        edge_pitch_offset=1,
+        edge_voice="en-US-EmmaMultilingualNeural",
+        edge_pitch_offset=-4,
+        edge_rate_offset=-6,
     ),
     VoicePreset(
         id="ancient_noble_male",
@@ -157,6 +201,7 @@ VOICE_PRESETS: List[VoicePreset] = [
         openai_voice="echo",
         edge_voice="zh-CN-YunxiNeural",
         edge_pitch_offset=-1,
+        edge_rate_offset=-2,
     ),
     VoicePreset(
         id="deep_duke_male",
@@ -170,6 +215,7 @@ VOICE_PRESETS: List[VoicePreset] = [
         openai_voice="onyx",
         edge_voice="zh-CN-YunjianNeural",
         edge_pitch_offset=-5,
+        edge_rate_offset=-5,
     ),
     VoicePreset(
         id="sunny_boy_male",
@@ -182,7 +228,8 @@ VOICE_PRESETS: List[VoicePreset] = [
         gemini_voice="Puck",
         openai_voice="ash",
         edge_voice="zh-CN-YunyangNeural",
-        edge_pitch_offset=2,
+        edge_pitch_offset=3,
+        edge_rate_offset=4,
     ),
     VoicePreset(
         id="playful_rogue_male",
@@ -196,6 +243,7 @@ VOICE_PRESETS: List[VoicePreset] = [
         openai_voice="fable",
         edge_voice="zh-CN-YunxiaNeural",
         edge_pitch_offset=-2,
+        edge_rate_offset=2,
     ),
 ]
 
@@ -671,21 +719,55 @@ async def _synthesize_fish_audio_tts(
     return resp.content, "audio/mpeg"
 
 
+def _resolve_edge_voice_name(preset: VoicePreset, voice_cfg: Dict[str, Any]) -> str:
+    custom_v = str(voice_cfg.get("customVoiceId") or "").strip()
+    raw_voice = custom_v if custom_v.endswith("Neural") else preset.edge_voice
+    return LEGACY_EDGE_VOICE_REMAP.get(raw_voice, raw_voice)
+
+
+async def _run_edge_tts_stream(
+    edge_tts_mod: Any,
+    grouped: List[Tuple[str, int, int]],
+    voice_name: str,
+    *,
+    neutral_prosody: bool = False,
+) -> bytes:
+    audio_chunks: List[bytes] = []
+    for text_part, rate_val, pitch_val in grouped:
+        rate_str = "+0%" if neutral_prosody else f"{rate_val:+d}%"
+        pitch_str = "+0Hz" if neutral_prosody else f"{pitch_val:+d}Hz"
+        comm = edge_tts_mod.Communicate(
+            text=text_part,
+            voice=voice_name,
+            rate=rate_str,
+            pitch=pitch_str,
+        )
+        part_buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio":
+                part_buf.extend(chunk.get("data") or b"")
+        if part_buf:
+            audio_chunks.append(bytes(part_buf))
+    merged = b"".join(audio_chunks)
+    if len(merged) < 128:
+        raise RuntimeError(f"Edge-TTS 音色 {voice_name} 未返回有效音频")
+    return merged
+
+
 async def _synthesize_edge_tts(
     script: SpeechScript,
     preset: VoicePreset,
     voice_cfg: Dict[str, Any],
 ) -> Tuple[bytes, str]:
-    """免费开箱保底：调用微软神经网络 Edge-TTS，按情绪分镜动态调节语速与音调并拼接 MP3。"""
+    """免费开箱保底：调用微软神经网络 Edge-TTS，按情绪分镜动态调节语速与音调，并内置参数与音色双层容错。"""
     try:
         import edge_tts  # type: ignore
     except ImportError as exc:
         raise RuntimeError("服务器未安装 edge-tts 依赖，请联系站长安装或配置云端 TTS 密钥") from exc
 
-    custom_v = str(voice_cfg.get("customVoiceId") or "").strip()
-    voice_name = custom_v if custom_v.endswith("Neural") else preset.edge_voice
+    primary_voice = _resolve_edge_voice_name(preset, voice_cfg)
     base_speed = float(voice_cfg.get("speed") or 1.0)
-    base_rate_pct = int(round((base_speed - 1.0) * 100))
+    base_rate_pct = int(round((base_speed - 1.0) * 100)) + preset.edge_rate_offset
 
     # 合并相邻同情绪段落以降低往返次数并保持断句自然（最多 4 段合成，延迟极低）
     grouped: List[Tuple[str, int, int]] = []
@@ -701,27 +783,30 @@ async def _synthesize_edge_tts(
         else:
             grouped.append((seg.text, rate_val, pitch_val))
 
-    audio_chunks: List[bytes] = []
-    for text_part, rate_val, pitch_val in grouped:
-        rate_str = f"{rate_val:+d}%"
-        pitch_str = f"{pitch_val:+d}Hz"
-        comm = edge_tts.Communicate(
-            text=text_part,
-            voice=voice_name,
-            rate=rate_str,
-            pitch=pitch_str,
-        )
-        part_buf = bytearray()
-        async for chunk in comm.stream():
-            if chunk.get("type") == "audio":
-                part_buf.extend(chunk.get("data") or b"")
-        if part_buf:
-            audio_chunks.append(bytes(part_buf))
+    # 1. 首选目标音色（带动态情感语速/音高 -> 失败时自动回退中性语调重试）
+    last_err: Optional[Exception] = None
+    attempts: List[Tuple[str, bool]] = [(primary_voice, False), (primary_voice, True)]
+    fallback_chain = EDGE_FALLBACK_VOICES_BY_GENDER.get(
+        preset.gender, EDGE_FALLBACK_VOICES_BY_GENDER["female"]
+    )
+    for fb_voice in fallback_chain:
+        if fb_voice != primary_voice:
+            attempts.append((fb_voice, False))
+            attempts.append((fb_voice, True))
 
-    merged = b"".join(audio_chunks)
-    if len(merged) < 128:
-        raise RuntimeError("微软神经语音未能生成有效音频，请检查网络或切换其他 TTS 引擎")
-    return merged, "audio/mpeg"
+    for voice_name, neutral in attempts:
+        try:
+            merged = await _run_edge_tts_stream(
+                edge_tts, grouped, voice_name, neutral_prosody=neutral
+            )
+            return merged, "audio/mpeg"
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    raise RuntimeError(
+        f"微软神经语音未能生成有效音频，请检查网络或切换其他 TTS 引擎（{last_err}）"
+    ) from last_err
 
 
 def _concat_audio_segments(parts: List[Tuple[bytes, str]]) -> Tuple[bytes, str]:
@@ -821,10 +906,11 @@ async def synthesize_character_speech(
 
     cache_key = _build_cache_key(
         {
-            "v": 2,
+            "v": 3,
             "provider": requested_provider,
             "model": provider_cfg.get("model", ""),
             "voicePresetId": preset.id,
+            "edgeVoice": _resolve_edge_voice_name(preset, norm_voice) if requested_provider == "edge" else "",
             "travelerVoicePresetId": traveler_preset.id if has_traveler_lines else "",
             "customVoiceId": norm_voice["customVoiceId"],
             "actingStyle": norm_voice["actingStyle"],

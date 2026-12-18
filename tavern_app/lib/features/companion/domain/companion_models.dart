@@ -594,11 +594,15 @@ class CompanionStickerArt extends StatefulWidget {
     required this.stickerId,
     this.size = 104,
     this.onTap,
+    this.enableSelfBounce = true,
   });
 
   final String stickerId;
   final double size;
   final VoidCallback? onTap;
+  /// 是否允许在未传 [onTap] 时挂载自身轻点弹跳手势；
+  /// 作为弹窗/网格内子项被外层 [InkWell] 包裹时应置为 `false`，避免抢占父级点击手势。
+  final bool enableSelfBounce;
 
   @override
   State<CompanionStickerArt> createState() => _CompanionStickerArtState();
@@ -625,67 +629,65 @@ class _CompanionStickerArtState extends State<CompanionStickerArt> {
       duration: const Duration(milliseconds: 160),
       curve: Curves.elasticOut,
       child: Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [opt.bgStart, opt.bgEnd],
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [opt.bgStart, opt.bgEnd],
+          ),
+          borderRadius: BorderRadius.circular(size * 0.28),
+          border: Border.all(color: Colors.white, width: 3.0),
+          boxShadow: [
+            BoxShadow(
+              color: opt.ringColor.withOpacityCompat(0.28),
+              blurRadius: 14,
+              offset: const Offset(0, 6),
+            ),
+          ],
         ),
-        borderRadius: BorderRadius.circular(size * 0.28),
-        border: Border.all(color: Colors.white, width: 3.0),
-        boxShadow: [
-          BoxShadow(
-            color: opt.ringColor.withOpacityCompat(0.28),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Positioned(
-            top: size * 0.10,
-            child: Text(
-              opt.emoji,
-              style: TextStyle(fontSize: size * 0.44, height: 1.05),
-            ),
-          ),
-          Positioned(
-            bottom: size * 0.10,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-              decoration: BoxDecoration(
-                color: Colors.white.withOpacityCompat(0.92),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: opt.ringColor.withOpacityCompat(0.55),
-                  width: 1.1,
-                ),
-              ),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned(
+              top: size * 0.10,
               child: Text(
-                opt.badgeText,
-                style: TextStyle(
-                  fontSize: (size * 0.125).clamp(10.0, 14.0),
-                  fontWeight: FontWeight.w800,
-                  color: opt.ringColor,
+                opt.emoji,
+                style: TextStyle(fontSize: size * 0.44, height: 1.05),
+              ),
+            ),
+            Positioned(
+              bottom: size * 0.10,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacityCompat(0.92),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: opt.ringColor.withOpacityCompat(0.55),
+                    width: 1.1,
+                  ),
+                ),
+                child: Text(
+                  opt.badgeText,
+                  style: TextStyle(
+                    fontSize: (size * 0.125).clamp(10.0, 14.0),
+                    fontWeight: FontWeight.w800,
+                    color: opt.ringColor,
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
-      ),
+          ],
+        ),
       ),
     );
-    if (widget.onTap == null) {
-      return GestureDetector(
-        onTap: _triggerBounce,
-        child: art,
-      );
+    if (widget.onTap == null && !widget.enableSelfBounce) {
+      return art;
     }
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: _triggerBounce,
       child: art,
     );

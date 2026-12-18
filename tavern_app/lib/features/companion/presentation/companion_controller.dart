@@ -713,6 +713,59 @@ class CompanionChatController
         ),
       ];
     }
+    if (msgType == 'sticker') {
+      final label = (payload['label'] ?? content).toString().trim();
+      final displayLabel = label.isEmpty ? '表情' : label;
+      return [
+        CompanionMessageModel(
+          id: 'st_a1_${now.microsecondsSinceEpoch}',
+          seq: seqStart,
+          role: 'assistant',
+          content: '哈哈哈哈你突然给我发「$displayLabel」干嘛呀～',
+          payload: const {'voiceSec': 3},
+          createdAt: now,
+        ),
+        CompanionMessageModel(
+          id: 'st_a2_${now.microsecondsSinceEpoch}',
+          seq: seqStart + 1,
+          role: 'assistant',
+          msgType: 'sticker',
+          content: '[脸红猫猫]',
+          payload: const {'stickerId': 'shy_cat'},
+          createdAt: now,
+        ),
+        CompanionMessageModel(
+          id: 'st_a3_${now.microsecondsSinceEpoch}',
+          seq: seqStart + 2,
+          role: 'assistant',
+          content: '那我也回你一个贴纸，今天心情不错嘛！',
+          createdAt: now,
+        ),
+      ];
+    }
+    if (msgType == 'play') {
+      final game = (payload['gameName'] ?? content).toString().trim();
+      final displayGame = game.isEmpty ? '小游戏' : game;
+      return [
+        CompanionMessageModel(
+          id: 'play_a1_${now.microsecondsSinceEpoch}',
+          seq: seqStart,
+          role: 'assistant',
+          content: '好呀！玩「$displayGame」我可不会手下留情哦～',
+          payload: const {'voiceSec': 3},
+          createdAt: now,
+        ),
+        CompanionMessageModel(
+          id: 'play_a2_${now.microsecondsSinceEpoch}',
+          seq: seqStart + 1,
+          role: 'assistant',
+          msgType: 'sticker',
+          content: '[星星眼夸夸]',
+          payload: const {'stickerId': 'cheer_star'},
+          createdAt: now,
+        ),
+      ];
+    }
     if (msgType == 'poke') {
       return [
         CompanionMessageModel(

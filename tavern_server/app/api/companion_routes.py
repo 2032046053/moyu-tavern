@@ -1005,12 +1005,15 @@ async def synthesize_companion_voice_endpoint(
     voice_id = body.voiceId.strip() or (
         _effective_companion_voice_id(friend, char) if char is not None else "sakura_genki"
     )
+    char_name = char.name if char is not None else "角色"
+    char_persona = (char.system_persona or char.tagline) if char is not None else ""
     official_tts_cfg = get_official_tts_config(db)
     user_tts_cfg = _get_user_tts_config(user)
+    db.close()
     res = await synthesize_companion_voice_bubble(
         body.text,
-        character_name=char.name if char is not None else "角色",
-        character_persona=(char.system_persona or char.tagline) if char is not None else "",
+        character_name=char_name,
+        character_persona=char_persona,
         voice_id=voice_id,
         official_tts_cfg=official_tts_cfg,
         user_tts_cfg=user_tts_cfg,
@@ -1644,6 +1647,15 @@ async def regenerate_companion_reply(
 
     memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
     cfg, effective_preset_id = _resolve_companion_config_for_character(db, user, character, friend)
+    voice_opts: Dict[str, Any] = {
+        "voice_id": _effective_companion_voice_id(friend, character),
+        "voice_reply_mode": (getattr(friend, "voice_reply_mode", "") or "occasional").strip() or "occasional",
+        "character_name": character.name,
+        "character_persona": (character.system_persona or character.tagline or ""),
+        "user_asked_voice": _user_requested_voice(target_user_msg.content),
+        "official_tts_cfg": get_official_tts_config(db),
+        "user_tts_cfg": _get_user_tts_config(user),
+    }
     preset_cfg = _resolve_companion_preset(db, user, effective_preset_id)
     preset_block = (
         f"\n【参考文风预设（仅作语气参考，仍需严格遵守短气泡私聊规则）】\n{preset_cfg['stylePrompt']}\n"
@@ -1659,7 +1671,8 @@ async def regenerate_companion_reply(
         "【日常手机私聊风格要求】\n"
         "1. 像真人发微信一样口语化、有情绪、有生活气息，严禁写长篇小说动作旁白（不要用大段 *动作* 或 <status> 标签）。\n"
         "2. 请把你的回复自然拆成 2 到 4 条短消息，用 `|||` 分隔，每条 5~45 字，还原真实连发消息的节奏。\n"
-        "3. 如果情绪到位，可以在某条消息里附带一个贴纸标签（可选：[sticker:shocked_fox]、[sticker:shy_cat]、[sticker:angry_bun]、[sticker:heart_spark]、[sticker:laugh_cry]、[sticker:sleepy_bear]、[sticker:coffee_chill]、[sticker:cheer_star]、[sticker:pat_head]、[sticker:hmpf_cat]、[sticker:goodnight_moon]、[sticker:hug_warm]、[sticker:hug_cat]、[sticker:blush_shy]、[sticker:cheers_milk_tea]、[sticker:sleepy_yawn]、[sticker:sparkle_star]、[sticker:cry_tears]、[sticker:love_heart]、[sticker:peek_curious]），也可在末尾附带 [status:此刻在做什么] 更新状态。"
+        "3. 如果情绪到位，可以在某条消息里附带一个贴纸标签（可选：[sticker:shocked_fox]、[sticker:shy_cat]、[sticker:angry_bun]、[sticker:heart_spark]、[sticker:laugh_cry]、[sticker:sleepy_bear]、[sticker:coffee_chill]、[sticker:cheer_star]、[sticker:pat_head]、[sticker:hmpf_cat]、[sticker:goodnight_moon]、[sticker:hug_warm]、[sticker:hug_cat]、[sticker:blush_shy]、[sticker:cheers_milk_tea]、[sticker:sleepy_yawn]、[sticker:sparkle_star]、[sticker:cry_tears]、[sticker:love_heart]、[sticker:peek_curious]），也可在末尾附带 [status:此刻在做什么] 更新状态。\n"
+        "4. 如想发语音消息（或对方要求听语音），可在该条短消息开头加 `[voice]` 标签（每轮最多 1 条语音）。"
     )
     target_payload = _json_load(target_user_msg.payload_json, {})
     user_prompt = _describe_user_event_for_prompt(
@@ -1695,7 +1708,7 @@ async def regenerate_companion_reply(
             )
             or 0
         )
-        _apply_voice_synth_to_bubbles(parsed["bubbles"], None)
+        _apply_voice_synth_to_bubbles(parsed["bubbles"], voice_opts)
         assistant_messages: List[CompanionMessage] = []
         for bubble in parsed["bubbles"]:
             seq_cursor += 1
@@ -1742,6 +1755,6 @@ async def regenerate_companion_reply(
         db, user, llm_messages, friend_id=friend.id, request_key=request_key,
         fingerprint=_request_fingerprint("regen", {"targetId": target_user_msg.id, "trailing": trailing_ids}),
         save_result=save_regen, temperature=preset_cfg["temperature"], max_tokens=preset_cfg["maxTokens"],
-        config_override=cfg,
+        config_override=cfg, voice_opts=voice_opts,
     )
     return {**result, "sharedMemory": memory}

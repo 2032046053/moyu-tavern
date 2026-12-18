@@ -3,7 +3,7 @@ import gzip
 import mimetypes
 from pathlib import Path
 import re
-from fastapi import Depends, FastAPI, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -147,11 +147,14 @@ class _SafeGZipMiddleware:
             return
 
         path = scope.get("path") or ""
-        # SSE 流式订阅与二进制媒体目录直通，零额外内存缓冲
+        # SSE 流式订阅、安装包断点续传直链与二进制媒体目录直通，零额外内存缓冲
         if (
             path.startswith("/api/tasks/")
             or path.startswith("/api/tts/audio/")
             or path.startswith("/api/fonts/")
+            or path.startswith("/downloads/")
+            or path.startswith("/api/app/android/releases/")
+            or path.startswith("/api/app/windows/releases/")
             or path.startswith("/uploads/")
             or path.startswith("/official-media/")
             or path.startswith("/admin/themes/")
@@ -183,7 +186,7 @@ class _SafeGZipMiddleware:
                 should_buffer = (
                     not already_encoded
                     and 200 <= status_code < 300
-                    and status_code != 204
+                    and status_code not in (204, 206)
                     and content_type != "text/event-stream"
                     and any(content_type.startswith(p) for p in _COMPRESSIBLE_MIME_PREFIXES)
                 )
@@ -689,6 +692,9 @@ def create_app() -> FastAPI:
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str):
+            normalized = full_path.lstrip("/")
+            if normalized == "api" or normalized.startswith("api/"):
+                raise HTTPException(status_code=404, detail="Not Found")
             ver = _web_build_version()
             if full_path == "flutter_bootstrap.js" and (web_dist / "flutter_bootstrap.js").is_file():
                 boot_file = web_dist / "flutter_bootstrap.js"

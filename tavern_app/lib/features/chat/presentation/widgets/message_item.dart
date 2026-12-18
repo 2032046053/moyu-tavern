@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -263,7 +264,7 @@ class ChatMessageItem extends StatelessWidget {
     if (!context.mounted || selected == null) return;
     switch (selected) {
       case 'copy':
-        await Clipboard.setData(ClipboardData(text: message.content));
+        await Clipboard.setData(ClipboardData(text: _resolveVisibleContent()));
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('已复制此段内容')),
@@ -321,26 +322,19 @@ class ChatMessageItem extends StatelessWidget {
       );
     }
 
-    if (isLatestAssistant && !message.isStreaming) {
-      content = GestureDetector(
-        onHorizontalDragEnd: (details) {
-          final vx = details.primaryVelocity ?? 0;
-          if (vx.abs() < 180) return;
-          if (vx < 0) {
-            if (message.activeBranchIndex < message.branchCount - 1) {
-              HapticFeedback.selectionClick();
-              onSwipeBranch(1);
-            } else {
-              HapticFeedback.lightImpact();
-              onRegenerate();
-            }
-          } else if (vx > 0 && message.activeBranchIndex > 0) {
-            HapticFeedback.selectionClick();
-            onSwipeBranch(-1);
-          }
-        },
+    if (isLatestAssistant &&
+        !message.isStreaming &&
+        !isGenerating &&
+        message.branchCount > 1) {
+      // 仅在多分支且非生成态下响应明确水平划动切换已有分支；
+      // 彻底禁止斜向滚动/左滑末尾静默触发 onRegenerate，防止流式阅读过程中误触重生成。
+      content = _SafeBranchSwipeDetector(
+        canSwipeNext: message.activeBranchIndex < message.branchCount - 1,
+        canSwipePrev: message.activeBranchIndex > 0,
+        onSwipeBranch: onSwipeBranch,
         onLongPress: () => _showActionSheet(context),
-        onSecondaryTapUp: (d) => _showDesktopContextMenu(context, d.globalPosition),
+        onSecondaryTapUp: (d) =>
+            _showDesktopContextMenu(context, d.globalPosition),
         child: content,
       );
     } else {
@@ -455,18 +449,13 @@ class ChatMessageItem extends StatelessWidget {
                 ),
                 if (isLatestAssistant) const SizedBox(width: 6),
               ],
-              if (isLatestAssistant && !message.isStreaming)
+              if (isLatestAssistant && !message.isStreaming && !isGenerating)
                 _BranchIndicator(
                   activeIndex: message.activeBranchIndex,
                   total: message.branchCount,
                   onPrev: () => onSwipeBranch(-1),
-                  onNext: () {
-                    if (message.activeBranchIndex < message.branchCount - 1) {
-                      onSwipeBranch(1);
-                    } else {
-                      onRegenerate();
-                    }
-                  },
+                  onNextBranch: () => onSwipeBranch(1),
+                  onRegenerate: onRegenerate,
                 ),
             ],
           ),
@@ -757,19 +746,13 @@ class ChatMessageItem extends StatelessWidget {
                                     accentColor: _effectiveSpeakerAccent,
                                     onTap: onOpenStoryState,
                                   ),
-                                if (isLatestAssistant)
+                                if (isLatestAssistant && !isGenerating)
                                   _BranchIndicator(
                                     activeIndex: message.activeBranchIndex,
                                     total: message.branchCount,
                                     onPrev: () => onSwipeBranch(-1),
-                                    onNext: () {
-                                      if (message.activeBranchIndex <
-                                          message.branchCount - 1) {
-                                        onSwipeBranch(1);
-                                      } else {
-                                        onRegenerate();
-                                      }
-                                    },
+                                    onNextBranch: () => onSwipeBranch(1),
+                                    onRegenerate: onRegenerate,
                                   ),
                               ],
                             ),
@@ -1138,55 +1121,220 @@ class _VoiceMessageBubbleBodyState extends State<_VoiceMessageBubbleBody>
   }
 }
 
-class _BranchIndicator extends StatelessWidget {
+class _SafeBranchSwipeDetector extends StatefulWidget {
+  const _SafeBranchSwipeDetector({
+    required this.canSwipeNext,
+    required this.canSwipePrev,
+    required this.onSwipeBranch,
+    required this.onLongPress,
+    required this.onSecondaryTapUp,
+    required this.child,
+  });
+
+  final bool canSwipeNext;
+  final bool canSwipePrev;
+  final ValueChanged<int> onSwipeBranch;
+  final VoidCallback onLongPress;
+  final GestureTapUpCallback onSecondaryTapUp;
+  final Widget child;
+
+  @override
+  State<_SafeBranchSwipeDetector> createState() =>
+      _SafeBranchSwipeDetectorState();
+}
+
+class _SafeBranchSwipeDetectorState extends State<_SafeBranchSwipeDetector> {
+  double _accumDx = 0;
+  double _accumDy = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onHorizontalDragStart: (_) {
+        _accumDx = 0;
+        _accumDy = 0;
+      },
+      onHorizontalDragUpdate: (details) {
+        _accumDx += details.delta.dx;
+        _accumDy += details.delta.dy.abs();
+      },
+      onHorizontalDragCancel: () {
+        _accumDx = 0;
+        _accumDy = 0;
+      },
+      onHorizontalDragEnd: (details) {
+        final dx = _accumDx;
+        final dy = _accumDy;
+        _accumDx = 0;
+        _accumDy = 0;
+        final vx = details.primaryVelocity ?? 0;
+        // 要求明确的水平位移与速度，彻底过滤上下滚动时的轻微斜滑误触
+        if (dx.abs() < 68 || dx.abs() <= dy * 1.8 || vx.abs() < 320) return;
+        if (vx < 0 && dx < 0 && widget.canSwipeNext) {
+          HapticFeedback.selectionClick();
+          widget.onSwipeBranch(1);
+        } else if (vx > 0 && dx > 0 && widget.canSwipePrev) {
+          HapticFeedback.selectionClick();
+          widget.onSwipeBranch(-1);
+        }
+      },
+      onLongPress: widget.onLongPress,
+      onSecondaryTapUp: widget.onSecondaryTapUp,
+      child: widget.child,
+    );
+  }
+}
+
+class _BranchIndicator extends StatefulWidget {
   const _BranchIndicator({
     required this.activeIndex,
     required this.total,
     required this.onPrev,
-    required this.onNext,
+    required this.onNextBranch,
+    required this.onRegenerate,
   });
 
   final int activeIndex;
   final int total;
   final VoidCallback onPrev;
-  final VoidCallback onNext;
+  final VoidCallback onNextBranch;
+  final VoidCallback onRegenerate;
+
+  @override
+  State<_BranchIndicator> createState() => _BranchIndicatorState();
+}
+
+class _BranchIndicatorState extends State<_BranchIndicator> {
+  bool _confirmRegenArmed = false;
+  Timer? _resetTimer;
+
+  @override
+  void didUpdateWidget(covariant _BranchIndicator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeIndex != widget.activeIndex ||
+        oldWidget.total != widget.total) {
+      _disarm(notify: false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _resetTimer?.cancel();
+    super.dispose();
+  }
+
+  void _disarm({bool notify = true}) {
+    _resetTimer?.cancel();
+    _resetTimer = null;
+    if (_confirmRegenArmed) {
+      if (notify && mounted) {
+        setState(() => _confirmRegenArmed = false);
+      } else {
+        _confirmRegenArmed = false;
+      }
+    }
+  }
+
+  void _handleRegenerateTap() {
+    if (!_confirmRegenArmed) {
+      HapticFeedback.selectionClick();
+      setState(() => _confirmRegenArmed = true);
+      _resetTimer?.cancel();
+      _resetTimer = Timer(const Duration(seconds: 3), () {
+        _resetTimer = null;
+        if (mounted && _confirmRegenArmed) {
+          setState(() => _confirmRegenArmed = false);
+        }
+      });
+      return;
+    }
+    _disarm(notify: true);
+    HapticFeedback.lightImpact();
+    widget.onRegenerate();
+  }
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final hasNextExisting = widget.activeIndex < widget.total - 1;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         GestureDetector(
-          onTap: activeIndex > 0 ? onPrev : null,
-          child: Icon(
-            Icons.chevron_left_rounded,
-            size: 18,
-            color: activeIndex > 0
-                ? tokens.secondaryText
-                : tokens.secondaryText.withOpacityCompat(0.28),
+          onTap: widget.activeIndex > 0 ? widget.onPrev : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+            child: Icon(
+              Icons.chevron_left_rounded,
+              size: 18,
+              color: widget.activeIndex > 0
+                  ? tokens.secondaryText
+                  : tokens.secondaryText.withOpacityCompat(0.28),
+            ),
           ),
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Text(
-            '${activeIndex + 1} / $total',
+            '${widget.activeIndex + 1} / ${widget.total}',
             style: TextStyle(
               fontSize: 11,
               color: tokens.secondaryText,
             ),
           ),
         ),
-        GestureDetector(
-          onTap: onNext,
-          child: Icon(
-            activeIndex < total - 1
-                ? Icons.chevron_right_rounded
-                : Icons.add_rounded,
-            size: 16,
-            color: tokens.secondaryText,
+        if (hasNextExisting)
+          GestureDetector(
+            onTap: widget.onNextBranch,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+              child: Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: tokens.secondaryText,
+              ),
+            ),
+          )
+        else
+          Tooltip(
+            message: _confirmRegenArmed ? '再次点击立即重新生成新分支' : '生成新分支（需二次点击防误触）',
+            child: GestureDetector(
+              key: const Key('branch_regenerate_btn'),
+              onTap: _handleRegenerateTap,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                margin: const EdgeInsets.only(left: 2),
+                padding: EdgeInsets.symmetric(
+                  horizontal: _confirmRegenArmed ? 7 : 3,
+                  vertical: 2,
+                ),
+                decoration: _confirmRegenArmed
+                    ? BoxDecoration(
+                        color: tokens.accent.withOpacityCompat(0.18),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: tokens.accent.withOpacityCompat(0.55),
+                          width: 0.9,
+                        ),
+                      )
+                    : null,
+                child: _confirmRegenArmed
+                    ? Text(
+                        '确认重生成',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.accent,
+                        ),
+                      )
+                    : Icon(
+                        Icons.add_rounded,
+                        size: 16,
+                        color: tokens.secondaryText,
+                      ),
+              ),
+            ),
           ),
-        ),
       ],
     );
   }

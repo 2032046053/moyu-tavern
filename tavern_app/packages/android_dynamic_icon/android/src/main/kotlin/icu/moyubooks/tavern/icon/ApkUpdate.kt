@@ -23,6 +23,8 @@ import androidx.core.content.FileProvider
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
@@ -33,6 +35,7 @@ import javax.net.ssl.HttpsURLConnection
 class UpdateFileProvider : FileProvider()
 
 private class DownloadCancelledException : RuntimeException("cancelled")
+private class NonRetryableDownloadException(message: String) : RuntimeException(message)
 
 internal class ApkUpdate(
     private val context: Context,
@@ -59,6 +62,35 @@ internal class ApkUpdate(
         private const val NOTIF_PROGRESS_ID = 3001
         private const val NOTIF_READY_ID = 3002
         private const val REQ_POST_NOTIFICATIONS = 3009
+        private const val MAX_CONSECUTIVE_FAILURES = 5
+        private const val MAX_TOTAL_ATTEMPTS = 16
+        private val RETRY_BACKOFF_MS = longArrayOf(1500L, 3000L, 5000L, 8000L, 12000L)
+        private val CONTENT_RANGE_RE = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
+    }
+
+    private fun partFile(build: Int, hash: String): File =
+        File(directory, "moyu-tavern-b$build-${hash.take(12)}.apk.part")
+
+    private fun pruneStalePartFiles(keepName: String) {
+        try {
+            val files = directory.listFiles() ?: return
+            for (f in files) {
+                if (!f.isFile) continue
+                val name = f.name
+                if (name == keepName || name == apk.name) continue
+                if (name.endsWith(".apk.part") || (name.startsWith("download-") && name.endsWith(".apk"))) {
+                    f.delete()
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun existingResumableBytes(build: Int, size: Int, hash: String): Long {
+        val part = partFile(build, hash)
+        if (!part.isFile) return 0L
+        val len = part.length()
+        return if (len in 1L..size.toLong()) len else 0L
     }
 
     @Suppress("DEPRECATION")
@@ -74,6 +106,16 @@ internal class ApkUpdate(
                 "requestNotificationPermission" -> {
                     result.success(ensureNotificationPermission())
                 }
+                "getPartialBytes" -> {
+                    val build = call.argument<Int>("build") ?: 0
+                    val size = call.argument<Int>("size") ?: 0
+                    val hash = call.argument<String>("hash") ?: ""
+                    if (build <= 0 || size <= 0 || !hash.matches(Regex("[0-9a-f]{64}"))) {
+                        result.success(0L)
+                    } else {
+                        result.success(existingResumableBytes(build, size, hash))
+                    }
+                }
                 "startBackgroundDownload" -> {
                     val build = call.argument<Int>("build")!!
                     val size = call.argument<Int>("size")!!
@@ -83,10 +125,17 @@ internal class ApkUpdate(
                     result.success(true)
                 }
                 "cancelDownload" -> {
+                    val deletePartial = call.argument<Boolean>("deletePartial") ?: false
                     cancelRequested.set(true)
                     try {
                         activeConnection?.disconnect()
                     } catch (_: Exception) {
+                    }
+                    if (deletePartial && activeBuild > 0 && activeHash.length == 64) {
+                        try {
+                            partFile(activeBuild, activeHash).delete()
+                        } catch (_: Exception) {
+                        }
                     }
                     cancelNotification(NOTIF_PROGRESS_ID)
                     result.success(true)
@@ -169,15 +218,34 @@ internal class ApkUpdate(
                 )
             } catch (_: DownloadCancelledException) {
                 cancelNotification(NOTIF_PROGRESS_ID)
-                emitEvent("onCancelled", mapOf("build" to build))
+                val savedBytes = existingResumableBytes(build, size, hash)
+                emitEvent(
+                    "onCancelled",
+                    mapOf(
+                        "build" to build,
+                        "downloadedBytes" to savedBytes,
+                        "totalBytes" to size.toLong(),
+                        "resumable" to (savedBytes > 0L),
+                    ),
+                )
             } catch (e: Exception) {
                 cancelNotification(NOTIF_PROGRESS_ID)
-                showFailedNotification(build)
+                val savedBytes = existingResumableBytes(build, size, hash)
+                val resumable = savedBytes in 1L until size.toLong()
+                showFailedNotification(build, savedBytes, size.toLong())
+                val failureMsg = if (resumable) {
+                    "传输中断（已保存 ${formatMegabytes(savedBytes)} / ${formatMegabytes(size.toLong())}），点击「继续下载」可从断点续传。"
+                } else {
+                    "下载或校验中断，请检查网络后重试。"
+                }
                 emitEvent(
                     "onFailed",
                     mapOf(
                         "build" to build,
-                        "message" to "下载或校验中断，请检查网络后重试。",
+                        "downloadedBytes" to savedBytes,
+                        "totalBytes" to size.toLong(),
+                        "resumable" to resumable,
+                        "message" to failureMsg,
                     ),
                 )
             } finally {
@@ -309,6 +377,7 @@ internal class ApkUpdate(
         totalBytes: Long,
         bytesPerSecond: Long,
         verifying: Boolean = false,
+        retryingAttempt: Int = 0,
     ) {
         if (!canPostNotifications()) return
         ensureNotificationChannels()
@@ -318,22 +387,30 @@ internal class ApkUpdate(
             0
         }
         val percent = (permille / 10).coerceIn(0, 100)
-        val contentText = if (verifying) {
-            "正在校验安装包完整性（${formatMegabytes(totalBytes)}）…"
-        } else {
-            val speedPart = if (bytesPerSecond > 0L) " · ${formatSpeed(bytesPerSecond)}" else ""
-            "已下载 ${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}$speedPart"
+        val contentText = when {
+            verifying -> "正在校验安装包完整性（${formatMegabytes(totalBytes)}）…"
+            retryingAttempt > 0 ->
+                "网络波动，已保留 ${formatMegabytes(downloadedBytes)}，正在自动断点续传 ($retryingAttempt/$MAX_CONSECUTIVE_FAILURES)…"
+            else -> {
+                val speedPart = if (bytesPerSecond > 0L) " · ${formatSpeed(bytesPerSecond)}" else ""
+                "已下载 ${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}$speedPart"
+            }
+        }
+        val subText = when {
+            verifying -> "校验中"
+            retryingAttempt > 0 -> "重连中"
+            else -> "$percent%"
         }
         val builder = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("墨屿酒馆 · 正在后台更新 (Build #$build)")
             .setContentText(contentText)
-            .setSubText(if (verifying) "校验中" else "$percent%")
+            .setSubText(subText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setProgress(1000, permille, verifying || downloadedBytes == 0L)
+            .setProgress(1000, permille, verifying || (downloadedBytes == 0L && retryingAttempt == 0))
         buildAppLaunchPendingIntent()?.let { builder.setContentIntent(it) }
         try {
             NotificationManagerCompat.from(context).notify(NOTIF_PROGRESS_ID, builder.build())
@@ -360,14 +437,29 @@ internal class ApkUpdate(
         }
     }
 
-    private fun showFailedNotification(build: Int) {
+    private fun showFailedNotification(
+        build: Int,
+        savedBytes: Long = 0L,
+        totalBytes: Long = 0L,
+    ) {
         cancelNotification(NOTIF_PROGRESS_ID)
         if (!canPostNotifications()) return
         ensureNotificationChannels()
+        val resumable = savedBytes in 1L until totalBytes
+        val title = if (resumable) {
+            "墨屿酒馆 Build #$build 更新已暂停"
+        } else {
+            "墨屿酒馆 Build #$build 更新中断"
+        }
+        val body = if (resumable) {
+            "已保留 ${formatMegabytes(savedBytes)} / ${formatMegabytes(totalBytes)} · 返回酒馆点击「继续下载」即可断点续传"
+        } else {
+            "请检查网络后返回酒馆重试下载"
+        }
         val builder = NotificationCompat.Builder(context, CHANNEL_READY)
             .setSmallIcon(android.R.drawable.stat_notify_error)
-            .setContentTitle("墨屿酒馆 Build #$build 更新中断")
-            .setContentText("请检查网络后返回酒馆重试下载")
+            .setContentTitle(title)
+            .setContentText(body)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         buildAppLaunchPendingIntent()?.let { builder.setContentIntent(it) }
@@ -413,88 +505,259 @@ internal class ApkUpdate(
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    private fun sleepWithCancel(durationMs: Long) {
+        val deadline = SystemClock.elapsedRealtime() + durationMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (cancelRequested.get()) {
+                throw DownloadCancelledException()
+            }
+            val remain = (deadline - SystemClock.elapsedRealtime()).coerceAtMost(150L)
+            if (remain > 0L) {
+                try {
+                    Thread.sleep(remain)
+                } catch (_: InterruptedException) {
+                    if (cancelRequested.get()) throw DownloadCancelledException()
+                    break
+                }
+            }
+        }
+    }
+
+    private fun verifyFileIntegrity(file: File, build: Int, size: Int, hash: String): Boolean {
+        if (!file.isFile || file.length() != size.toLong()) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(65536)
+            while (true) {
+                if (cancelRequested.get()) throw DownloadCancelledException()
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+        if (actualHash != hash) return false
+        val info = context.packageManager.getPackageArchiveInfo(file.path, 0) ?: return false
+        return info.packageName == context.packageName && version(info) == build.toLong()
+    }
+
+    private fun isValidContentRange(header: String?, expectedStart: Long, expectedTotal: Long): Boolean {
+        if (header.isNullOrBlank()) return false
+        val match = CONTENT_RANGE_RE.find(header.trim()) ?: return false
+        val start = match.groupValues[1].toLongOrNull() ?: return false
+        val totalStr = match.groupValues[3]
+        if (start != expectedStart) return false
+        if (totalStr != "*") {
+            val total = totalStr.toLongOrNull() ?: return false
+            if (total != expectedTotal) return false
+        }
+        return true
+    }
+
     private fun download(build: Int, size: Int, hash: String, reportToSystem: Boolean) {
         require(build > 0 && size > 0 && hash.matches(Regex("[0-9a-f]{64}")))
         directory.mkdirs()
-        val temporary = File.createTempFile("download-", ".apk", directory)
-        val connection = URL("https://tavern.moyubooks.icu/api/app/android/releases/$build/$hash.apk")
-            .openConnection() as HttpsURLConnection
-        activeConnection = connection
-        try {
+        val part = partFile(build, hash)
+        pruneStalePartFiles(part.name)
+
+        val expectedSize = size.toLong()
+        val targetUrl = URL("https://tavern.moyubooks.icu/api/app/android/releases/$build/$hash.apk")
+        var integrityRetries = 0
+
+        while (true) {
+            if (cancelRequested.get()) throw DownloadCancelledException()
+
+            var existing = if (part.isFile) part.length() else 0L
+            if (existing > expectedSize) {
+                part.delete()
+                existing = 0L
+            }
+
             if (reportToSystem) {
-                showProgressNotification(build, 0L, size.toLong(), 0L)
+                showProgressNotification(build, existing, expectedSize, 0L)
                 emitEvent(
                     "onProgress",
                     mapOf(
                         "build" to build,
-                        "downloadedBytes" to 0L,
-                        "totalBytes" to size.toLong(),
+                        "downloadedBytes" to existing,
+                        "totalBytes" to expectedSize,
                         "bytesPerSecond" to 0L,
                         "stage" to "downloading",
                     ),
                 )
             }
-            connection.connectTimeout = 15000
-            connection.readTimeout = 30000
-            connection.instanceFollowRedirects = false
-            require(connection.responseCode == 200)
-            val digest = MessageDigest.getInstance("SHA-256")
-            var total = 0L
-            var lastTickMs = SystemClock.elapsedRealtime()
-            var lastTickBytes = 0L
+
+            var consecutiveFailures = 0
+            var totalAttempts = 0
             var smoothedSpeed = 0.0
 
-            connection.inputStream.use { input ->
-                temporary.outputStream().use { output ->
-                    val buffer = ByteArray(65536)
-                    while (true) {
-                        if (cancelRequested.get()) {
-                            throw DownloadCancelledException()
-                        }
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        total += count
-                        require(total <= size)
-                        digest.update(buffer, 0, count)
-                        output.write(buffer, 0, count)
+            while (existing < expectedSize) {
+                if (cancelRequested.get()) throw DownloadCancelledException()
+                totalAttempts++
+                if (totalAttempts > MAX_TOTAL_ATTEMPTS) {
+                    throw IOException("超过最大续传重连次数")
+                }
 
-                        if (reportToSystem) {
-                            val now = SystemClock.elapsedRealtime()
-                            val elapsed = now - lastTickMs
-                            if (elapsed >= 350L) {
-                                val deltaBytes = (total - lastTickBytes).coerceAtLeast(0L)
-                                val instantSpeed = deltaBytes * 1000.0 / elapsed.toDouble()
-                                smoothedSpeed = if (smoothedSpeed <= 0.0) {
-                                    instantSpeed
-                                } else {
-                                    smoothedSpeed * 0.62 + instantSpeed * 0.38
-                                }
-                                val speedLong = smoothedSpeed.toLong().coerceAtLeast(0L)
-                                showProgressNotification(build, total, size.toLong(), speedLong)
-                                emitEvent(
-                                    "onProgress",
-                                    mapOf(
-                                        "build" to build,
-                                        "downloadedBytes" to total,
-                                        "totalBytes" to size.toLong(),
-                                        "bytesPerSecond" to speedLong,
-                                        "stage" to "downloading",
-                                    ),
-                                )
-                                lastTickMs = now
-                                lastTickBytes = total
-                            }
+                val beforeAttempt = existing
+                var connection: HttpsURLConnection? = null
+                try {
+                    connection = (targetUrl.openConnection() as HttpsURLConnection).apply {
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        instanceFollowRedirects = false
+                        // 禁用自动透明 gzip，保证 Content-Range 与本地字节偏移严格 1:1 对齐
+                        setRequestProperty("Accept-Encoding", "identity")
+                        if (existing > 0L) {
+                            setRequestProperty("Range", "bytes=$existing-")
                         }
                     }
-                    require(total == size.toLong())
+                    activeConnection = connection
+
+                    val code = connection.responseCode
+                    val appendMode: Boolean
+                    when {
+                        existing > 0L && code == 206 -> {
+                            val cr = connection.getHeaderField("Content-Range")
+                            if (!isValidContentRange(cr, existing, expectedSize)) {
+                                throw IOException("Content-Range 不匹配: $cr")
+                            }
+                            appendMode = true
+                        }
+                        code == 200 -> {
+                            // 服务端或代理忽略 Range 返回全量 200 时自动截断从 0 写入，避免错位拼接
+                            existing = 0L
+                            appendMode = false
+                        }
+                        existing > 0L && code == 416 -> {
+                            if (part.isFile && part.length() == expectedSize) {
+                                existing = expectedSize
+                                break
+                            }
+                            part.delete()
+                            existing = 0L
+                            continue
+                        }
+                        code in 400..499 && code != 408 && code != 429 -> {
+                            throw NonRetryableDownloadException("HTTP $code")
+                        }
+                        else -> {
+                            throw IOException("HTTP $code")
+                        }
+                    }
+
+                    var lastTickMs = SystemClock.elapsedRealtime()
+                    var lastTickBytes = existing
+
+                    connection.inputStream.use { input ->
+                        FileOutputStream(part, appendMode).use { output ->
+                            val buffer = ByteArray(65536)
+                            while (true) {
+                                if (cancelRequested.get()) {
+                                    output.flush()
+                                    throw DownloadCancelledException()
+                                }
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                if (count == 0) continue
+                                existing += count
+                                if (existing > expectedSize) {
+                                    part.delete()
+                                    throw IOException("下载体积超出预期")
+                                }
+                                output.write(buffer, 0, count)
+
+                                if (reportToSystem) {
+                                    val now = SystemClock.elapsedRealtime()
+                                    val elapsed = now - lastTickMs
+                                    if (elapsed >= 350L) {
+                                        val deltaBytes = (existing - lastTickBytes).coerceAtLeast(0L)
+                                        val instantSpeed = deltaBytes * 1000.0 / elapsed.toDouble()
+                                        smoothedSpeed = if (smoothedSpeed <= 0.0) {
+                                            instantSpeed
+                                        } else {
+                                            smoothedSpeed * 0.62 + instantSpeed * 0.38
+                                        }
+                                        val speedLong = smoothedSpeed.toLong().coerceAtLeast(0L)
+                                        showProgressNotification(build, existing, expectedSize, speedLong)
+                                        emitEvent(
+                                            "onProgress",
+                                            mapOf(
+                                                "build" to build,
+                                                "downloadedBytes" to existing,
+                                                "totalBytes" to expectedSize,
+                                                "bytesPerSecond" to speedLong,
+                                                "stage" to "downloading",
+                                            ),
+                                        )
+                                        lastTickMs = now
+                                        lastTickBytes = existing
+                                    }
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+
+                    if (existing < expectedSize) {
+                        // 流提前 EOF（常见于弱网/切网被代理掐断）：保留已落盘分片并自动 Range 续传
+                        throw IOException("传输提前结束 ($existing/$expectedSize)")
+                    }
+                } catch (e: DownloadCancelledException) {
+                    throw e
+                } catch (e: NonRetryableDownloadException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (cancelRequested.get()) throw DownloadCancelledException()
+                    // 同步磁盘实际已写入的精确字节偏移，确保下次 Range 绝对无错位
+                    existing = if (part.isFile) part.length().coerceAtMost(expectedSize) else 0L
+                    if (existing > beforeAttempt) {
+                        // 本次连接确实推进了下载进度，重置连续失败计数，允许弱网多段接力下完
+                        consecutiveFailures = 1
+                    } else {
+                        consecutiveFailures++
+                    }
+                    if (consecutiveFailures > MAX_CONSECUTIVE_FAILURES || totalAttempts >= MAX_TOTAL_ATTEMPTS) {
+                        throw e
+                    }
+                    val backoffMs = RETRY_BACKOFF_MS[(consecutiveFailures - 1).coerceIn(0, RETRY_BACKOFF_MS.lastIndex)]
+                    if (reportToSystem) {
+                        showProgressNotification(
+                            build,
+                            existing,
+                            expectedSize,
+                            0L,
+                            retryingAttempt = consecutiveFailures,
+                        )
+                        emitEvent(
+                            "onProgress",
+                            mapOf(
+                                "build" to build,
+                                "downloadedBytes" to existing,
+                                "totalBytes" to expectedSize,
+                                "bytesPerSecond" to 0L,
+                                "stage" to "retrying",
+                                "retryAttempt" to consecutiveFailures,
+                                "maxRetries" to MAX_CONSECUTIVE_FAILURES,
+                            ),
+                        )
+                    }
+                    sleepWithCancel(backoffMs)
+                } finally {
+                    try {
+                        connection?.disconnect()
+                    } catch (_: Exception) {
+                    }
+                    if (activeConnection === connection) {
+                        activeConnection = null
+                    }
                 }
             }
 
             if (reportToSystem) {
                 showProgressNotification(
                     build,
-                    total,
-                    size.toLong(),
+                    expectedSize,
+                    expectedSize,
                     smoothedSpeed.toLong().coerceAtLeast(0L),
                     verifying = true,
                 )
@@ -502,24 +765,28 @@ internal class ApkUpdate(
                     "onProgress",
                     mapOf(
                         "build" to build,
-                        "downloadedBytes" to total,
-                        "totalBytes" to size.toLong(),
+                        "downloadedBytes" to expectedSize,
+                        "totalBytes" to expectedSize,
                         "bytesPerSecond" to smoothedSpeed.toLong().coerceAtLeast(0L),
                         "stage" to "verifying",
                     ),
                 )
             }
 
-            require(digest.digest().joinToString("") { "%02x".format(it) } == hash)
-            val info = requireNotNull(context.packageManager.getPackageArchiveInfo(temporary.path, 0))
-            require(info.packageName == context.packageName && version(info) == build.toLong())
-            if (apk.exists()) {
-                apk.delete()
+            if (verifyFileIntegrity(part, build, size, hash)) {
+                if (apk.exists()) {
+                    apk.delete()
+                }
+                require(part.renameTo(apk))
+                return
             }
-            require(temporary.renameTo(apk))
-        } finally {
-            connection.disconnect()
-            temporary.delete()
+
+            // 完整文件校验不通过（极罕见分片损坏），清理损坏分片并自动重新完整下载一次
+            part.delete()
+            integrityRetries++
+            if (integrityRetries > 1) {
+                throw NonRetryableDownloadException("安装包完整性校验失败")
+            }
         }
     }
 

@@ -40,6 +40,7 @@ class _CompanionGroupChatScreenState
 
   @override
   void dispose() {
+    stopCompanionVoicePlayback();
     _inputCtrl.dispose();
     _inputFocus.dispose();
     _scrollCtrl.dispose();
@@ -81,6 +82,7 @@ class _CompanionGroupChatScreenState
   Future<void> _submitText() async {
     final text = _inputCtrl.text.trim();
     if (text.isEmpty) return;
+    if (ref.read(companionGroupChatProvider(widget.groupId)).isSending) return;
     _inputCtrl.clear();
     final mentions = _mentionedIds.toList();
     final replyTarget = _replyingTo;
@@ -103,7 +105,13 @@ class _CompanionGroupChatScreenState
                 }
               : null,
         );
-    if (ok && mounted) _scrollToBottom();
+    if (!mounted) return;
+    if (ok) {
+      _scrollToBottom();
+    } else if (_inputCtrl.text.isEmpty) {
+      _inputCtrl.text = text;
+      _inputCtrl.selection = TextSelection.collapsed(offset: text.length);
+    }
   }
 
   Future<void> _nudgeGroup() async {
@@ -131,50 +139,53 @@ class _CompanionGroupChatScreenState
     final choice = await showTavernAdaptiveModal<String>(
       context: context,
       desktopMaxWidth: 380,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: tokens.surfaceElevated,
+      builder: (ctx) => Material(
+        color: tokens.surfaceElevated,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: tokens.glassBorder),
+          side: BorderSide(color: tokens.glassBorder),
         ),
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(Icons.wallpaper_rounded, color: tokens.accent),
-              title: Text(
-                '更换群聊背景 / 场景壁纸',
-                style: TextStyle(
-                  color: tokens.primaryText,
-                  fontWeight: FontWeight.w600,
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: Icon(Icons.wallpaper_rounded, color: tokens.accent),
+                title: Text(
+                  '更换群聊背景 / 场景壁纸',
+                  style: TextStyle(
+                    color: tokens.primaryText,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              subtitle: Text(
-                '支持 2K 内置场景、上传动图与遮罩浓度',
-                style: TextStyle(fontSize: 12, color: tokens.secondaryText),
-              ),
-              onTap: () => Navigator.pop(ctx, 'bg'),
-            ),
-            ListTile(
-              leading: Icon(
-                Icons.chat_bubble_outline_rounded,
-                color: tokens.secondaryAccent,
-              ),
-              title: Text(
-                '自定义群聊气泡样式',
-                style: TextStyle(
-                  color: tokens.primaryText,
-                  fontWeight: FontWeight.w600,
+                subtitle: Text(
+                  '支持 2K 内置场景、上传动图与遮罩浓度',
+                  style: TextStyle(fontSize: 12, color: tokens.secondaryText),
                 ),
+                onTap: () => Navigator.pop(ctx, 'bg'),
               ),
-              subtitle: Text(
-                '调整气泡质感、配色与文字风格',
-                style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+              ListTile(
+                leading: Icon(
+                  Icons.chat_bubble_outline_rounded,
+                  color: tokens.secondaryAccent,
+                ),
+                title: Text(
+                  '自定义群聊气泡样式',
+                  style: TextStyle(
+                    color: tokens.primaryText,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: Text(
+                  '调整气泡质感、配色与文字风格',
+                  style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                ),
+                onTap: () => Navigator.pop(ctx, 'bubble'),
               ),
-              onTap: () => Navigator.pop(ctx, 'bubble'),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -199,83 +210,86 @@ class _CompanionGroupChatScreenState
     final picked = await showTavernAdaptiveModal<CompanionGroupMemberModel>(
       context: context,
       desktopMaxWidth: 440,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: tokens.surfaceElevated,
+      builder: (ctx) => Material(
+        color: tokens.surfaceElevated,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: tokens.glassBorder),
+          side: BorderSide(color: tokens.glassBorder),
         ),
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.tune_rounded, color: tokens.accent, size: 20),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '群成员专属模型与文风预设',
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.tune_rounded, color: tokens.accent, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '群成员专属模型与文风预设',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    icon: Icon(Icons.close_rounded, color: tokens.secondaryText),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              for (final m in members)
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: TavernUserAvatar(
+                    source: m.portraitUrl,
+                    fallbackText: m.name,
+                    accentColor: m.accentColor,
+                    radius: 19,
+                    enableDynamicMedia: false,
+                    useDefaultUserAvatarFallback: false,
+                  ),
+                  title: Text(
+                    m.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: FontWeight.w700,
                       color: tokens.primaryText,
                     ),
                   ),
-                ),
-                IconButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  icon: Icon(Icons.close_rounded, color: tokens.secondaryText),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            for (final m in members)
-              ListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-                leading: TavernUserAvatar(
-                  source: m.portraitUrl,
-                  fallbackText: m.name,
-                  accentColor: m.accentColor,
-                  radius: 19,
-                  enableDynamicMedia: false,
-                  useDefaultUserAvatarFallback: false,
-                ),
-                title: Text(
-                  m.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: tokens.primaryText,
+                  subtitle: Text(
+                    [
+                      if (m.llmConfig['isCustomOverride'] == true)
+                        '独立模型: ${m.llmConfig['modelId'] ?? m.llmConfig['channel'] ?? '已配置'}'
+                      else
+                        '模型: 跟随伴侣全局',
+                      if (m.presetId.isNotEmpty) '已绑定预设' else '预设: 默认',
+                      if (m.voiceReplyMode == 'always')
+                        '优先语音'
+                      else if (m.voiceReplyMode == 'off')
+                        '仅文字'
+                      else
+                        '偶尔语音',
+                    ].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: tokens.secondaryText),
                   ),
+                  trailing: Icon(
+                    Icons.chevron_right_rounded,
+                    color: tokens.secondaryText,
+                  ),
+                  onTap: () => Navigator.pop(ctx, m),
                 ),
-                subtitle: Text(
-                  [
-                    if (m.llmConfig['isCustomOverride'] == true)
-                      '独立模型: ${m.llmConfig['modelId'] ?? m.llmConfig['channel'] ?? '已配置'}'
-                    else
-                      '模型: 跟随伴侣全局',
-                    if (m.presetId.isNotEmpty) '已绑定预设' else '预设: 默认',
-                    if (m.voiceReplyMode == 'always')
-                      '优先语音'
-                    else if (m.voiceReplyMode == 'off')
-                      '仅文字'
-                    else
-                      '偶尔语音',
-                  ].join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: tokens.secondaryText),
-                ),
-                trailing: Icon(
-                  Icons.chevron_right_rounded,
-                  color: tokens.secondaryText,
-                ),
-                onTap: () => Navigator.pop(ctx, m),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -302,129 +316,162 @@ class _CompanionGroupChatScreenState
     await showTavernAdaptiveModal<void>(
       context: context,
       desktopMaxWidth: 360,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: tokens.surfaceElevated,
+      builder: (ctx) => Material(
+        color: tokens.surfaceElevated,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: tokens.glassBorder),
+          side: BorderSide(color: tokens.glassBorder),
         ),
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(Icons.reply_rounded, color: tokens.primaryText),
-              title: Text('引用回复', style: TextStyle(color: tokens.primaryText)),
-              onTap: () {
-                Navigator.pop(ctx);
-                setState(() => _replyingTo = msg);
-                _inputFocus.requestFocus();
-              },
-            ),
-            if (!msg.isUser &&
-                msg.msgType == 'text' &&
-                msg.content.trim().isNotEmpty &&
-                msg.speakerCharacterId.isNotEmpty)
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               ListTile(
-                leading: Icon(Icons.volume_up_rounded, color: tokens.accent),
-                title: Text('🔊 转语音朗读', style: TextStyle(color: tokens.primaryText)),
+                leading: Icon(Icons.reply_rounded, color: tokens.primaryText),
+                title: Text('引用回复', style: TextStyle(color: tokens.primaryText)),
                 onTap: () {
                   Navigator.pop(ctx);
-                  playCompanionTextAsVoice(
-                    context,
-                    characterId: msg.speakerCharacterId,
-                    text: msg.content,
-                    voiceId: member?.voiceId ?? '',
-                  );
+                  setState(() => _replyingTo = msg);
+                  _inputFocus.requestFocus();
                 },
               ),
-            if (msg.content.trim().isNotEmpty)
-              ListTile(
-                leading: Icon(Icons.copy_rounded, color: tokens.primaryText),
-                title: Text('复制消息', style: TextStyle(color: tokens.primaryText)),
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: msg.content));
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('已复制到剪贴板'),
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
-                },
-              ),
-          ],
+              if (!msg.isUser &&
+                  msg.msgType == 'text' &&
+                  msg.content.trim().isNotEmpty &&
+                  msg.speakerCharacterId.isNotEmpty)
+                ListTile(
+                  leading: Icon(Icons.volume_up_rounded, color: tokens.accent),
+                  title: Text('🔊 转语音朗读', style: TextStyle(color: tokens.primaryText)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    playCompanionTextAsVoice(
+                      context,
+                      characterId: msg.speakerCharacterId,
+                      text: msg.content,
+                      voiceId: member?.voiceId ?? '',
+                    );
+                  },
+                ),
+              if (msg.content.trim().isNotEmpty)
+                ListTile(
+                  leading: Icon(Icons.copy_rounded, color: tokens.primaryText),
+                  title: Text('复制消息', style: TextStyle(color: tokens.primaryText)),
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: msg.content));
+                    Navigator.pop(ctx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('已复制到剪贴板'),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
         ),
       ),
     );
   }
 
   Future<void> _openStickerSheet() async {
+    if (ref.read(companionGroupChatProvider(widget.groupId)).isSending) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('群友正在回复中，请稍后再发送～'),
+            duration: Duration(seconds: 2),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      return;
+    }
     final tokens = context.tavernTokens;
+    var pickedOnce = false;
     final picked = await showTavernAdaptiveModal<CompanionStickerOption>(
       context: context,
       desktopMaxWidth: 460,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: tokens.surfaceElevated,
+      builder: (ctx) => Material(
+        color: tokens.surfaceElevated,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: tokens.glassBorder),
+          side: BorderSide(color: tokens.glassBorder),
         ),
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                const Text('🦊', style: TextStyle(fontSize: 20)),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '群聊萌宠贴纸',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: tokens.primaryText,
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  const Text('🦊', style: TextStyle(fontSize: 20)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '群聊萌宠贴纸',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: tokens.primaryText,
+                      ),
                     ),
                   ),
-                ),
-                IconButton(
-                  onPressed: () => Navigator.pop(ctx),
-                  icon: Icon(Icons.close_rounded, color: tokens.secondaryText),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              height: 290,
-              child: GridView.builder(
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 4,
-                  mainAxisSpacing: 10,
-                  crossAxisSpacing: 10,
-                ),
-                itemCount: CompanionStickerOption.catalog.length,
-                itemBuilder: (_, idx) {
-                  final st = CompanionStickerOption.catalog[idx];
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(18),
-                    onTap: () => Navigator.pop(ctx, st),
-                    child: CompanionStickerArt(
-                      stickerId: st.id,
-                      size: 74,
-                      onTap: () => Navigator.pop(ctx, st),
-                    ),
-                  );
-                },
+                  IconButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    icon: Icon(Icons.close_rounded, color: tokens.secondaryText),
+                  ),
+                ],
               ),
-            ),
-          ],
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 290,
+                child: GridView.builder(
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 4,
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 10,
+                  ),
+                  itemCount: CompanionStickerOption.catalog.length,
+                  itemBuilder: (_, idx) {
+                    final st = CompanionStickerOption.catalog[idx];
+                    return Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        key: Key('group_sticker_item_${st.id}'),
+                        borderRadius: BorderRadius.circular(18),
+                        onTap: () {
+                          if (pickedOnce) return;
+                          pickedOnce = true;
+                          Navigator.pop(ctx, st);
+                        },
+                        child: Center(
+                          child: CompanionStickerArt(
+                            stickerId: st.id,
+                            size: 74,
+                            enableSelfBounce: false,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
     if (picked == null || !mounted) return;
     final mentions = _mentionedIds.toList();
-    setState(() => _mentionedIds.clear());
+    final replyTarget = _replyingTo;
+    setState(() {
+      _mentionedIds.clear();
+      _replyingTo = null;
+    });
     final ok = await ref
         .read(companionGroupChatProvider(widget.groupId).notifier)
         .sendMessage(
@@ -432,6 +479,13 @@ class _CompanionGroupChatScreenState
           content: '[${picked.label}]',
           payload: {'stickerId': picked.id, 'label': picked.label},
           mentions: mentions,
+          replyTo: replyTarget == null
+              ? null
+              : {
+                  'id': replyTarget.id,
+                  'speakerName': replyTarget.isUser ? '我' : replyTarget.speakerName,
+                  'content': replyTarget.content,
+                },
         );
     if (ok && mounted) _scrollToBottom();
   }
@@ -795,12 +849,16 @@ class _CompanionGroupChatScreenState
                             ),
                           ),
                         ),
-                        InkWell(
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
                           onTap: () => setState(() => _replyingTo = null),
-                          child: Icon(
-                            Icons.close_rounded,
-                            size: 16,
-                            color: tokens.secondaryText,
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Icon(
+                              Icons.close_rounded,
+                              size: 16,
+                              color: tokens.secondaryText,
+                            ),
                           ),
                         ),
                       ],

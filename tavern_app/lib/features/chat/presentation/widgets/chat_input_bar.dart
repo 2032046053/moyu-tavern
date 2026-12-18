@@ -222,6 +222,58 @@ class _ChatInputBarState extends State<ChatInputBar> {
   int _recordingEpoch = 0;
   bool _startingRecording = false;
   bool _isSubmitting = false;
+  // 生成中停止按钮双保险防误触：发送后短暂宽限期 + 轻点预备确认态（3 秒自动复位）
+  bool _inStopGracePeriod = false;
+  bool _confirmStopArmed = false;
+  Timer? _stopGraceTimer;
+  Timer? _confirmStopResetTimer;
+  static const Duration _stopGraceDuration = Duration(milliseconds: 800);
+  static const Duration _stopConfirmWindow = Duration(seconds: 3);
+
+  void _resetStopGuard({bool notify = true}) {
+    _stopGraceTimer?.cancel();
+    _stopGraceTimer = null;
+    _confirmStopResetTimer?.cancel();
+    _confirmStopResetTimer = null;
+    _inStopGracePeriod = false;
+    if (_confirmStopArmed) {
+      if (notify && mounted) {
+        setState(() => _confirmStopArmed = false);
+      } else {
+        _confirmStopArmed = false;
+      }
+    }
+  }
+
+  void _armPostStartGracePeriod() {
+    _resetStopGuard(notify: false);
+    _inStopGracePeriod = true;
+    _stopGraceTimer = Timer(_stopGraceDuration, () {
+      _stopGraceTimer = null;
+      _inStopGracePeriod = false;
+    });
+  }
+
+  void _handleStopTap() {
+    if (!widget.isGenerating) return;
+    // 刚点击发送瞬间按钮原地切换为停止态，忽略 800ms 内的惯性连点
+    if (_inStopGracePeriod) return;
+    if (!_confirmStopArmed) {
+      HapticFeedback.selectionClick();
+      setState(() => _confirmStopArmed = true);
+      _confirmStopResetTimer?.cancel();
+      _confirmStopResetTimer = Timer(_stopConfirmWindow, () {
+        _confirmStopResetTimer = null;
+        if (mounted && _confirmStopArmed) {
+          setState(() => _confirmStopArmed = false);
+        }
+      });
+      return;
+    }
+    _resetStopGuard(notify: true);
+    HapticFeedback.mediumImpact();
+    widget.onStop();
+  }
 
   // 原生录音器为单例，旧页面的异步启动和取消必须先于下一次启动完成。
   static Future<void> _recorderIdle = Future.value();
@@ -237,6 +289,11 @@ class _ChatInputBarState extends State<ChatInputBar> {
   @override
   void didUpdateWidget(covariant ChatInputBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isGenerating && widget.isGenerating) {
+      _armPostStartGracePeriod();
+    } else if (oldWidget.isGenerating && !widget.isGenerating) {
+      _resetStopGuard(notify: false);
+    }
     if (oldWidget.draftKey != widget.draftKey) {
       final oldKey = oldWidget.draftKey?.trim() ?? '';
       final newKey = widget.draftKey?.trim() ?? '';
@@ -309,6 +366,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
 
   @override
   void dispose() {
+    _stopGraceTimer?.cancel();
+    _confirmStopResetTimer?.cancel();
     ChatDraftStore.instance._cleared.removeListener(_clearInput);
     _controller.removeListener(_onDraftChanged);
     _flushDraft();
@@ -916,40 +975,83 @@ class _ChatInputBarState extends State<ChatInputBar> {
                     const SizedBox(width: 4),
                   ],
 
-                  // 发送 / 停止按钮（触控平板 44x44 / 桌面端 42x42 / 手机 40x40 与左侧语音按钮水平居中对齐）
+                  // 发送 / 停止按钮（生成中自带发送防连点宽限期 + 二次轻点确认，彻底避免阅读流式正文时误触打断）
                   if (!_isVoiceMode || widget.isGenerating)
                     Semantics(
                       button: true,
-                      label: widget.isGenerating ? '停止生成' : '发送消息',
+                      label: widget.isGenerating
+                          ? (_confirmStopArmed ? '再次点击确认停止生成' : '准备停止生成')
+                          : '发送消息',
                       child: Tooltip(
                         message: widget.isGenerating
-                            ? '生成中，点击停止'
+                            ? (_confirmStopArmed
+                                ? '再次点击立即停止本次生成'
+                                : '点击准备停止（需二次确认防误触）')
                             : (isPointerDesktop
                                 ? '发送消息 (Enter)'
                                 : '发送消息'),
                         child: GestureDetector(
                           key: const Key('chat_send_or_stop_btn'),
                           onTap: widget.isGenerating
-                              ? widget.onStop
+                              ? _handleStopTap
                               : _handleSubmit,
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 180),
-                            width: actionExtent,
+                            curve: Curves.easeOutCubic,
+                            constraints: BoxConstraints(
+                              minWidth: actionExtent,
+                              minHeight: actionExtent,
+                            ),
                             height: actionExtent,
+                            padding: (widget.isGenerating && _confirmStopArmed)
+                                ? const EdgeInsets.symmetric(horizontal: 11)
+                                : EdgeInsets.zero,
                             decoration: BoxDecoration(
-                              shape: BoxShape.circle,
+                              borderRadius:
+                                  BorderRadius.circular(actionExtent / 2),
                               color: widget.isGenerating
-                                  ? Colors.redAccent.withOpacityCompat(0.88)
+                                  ? (_confirmStopArmed
+                                      ? const Color(0xFFDC2626)
+                                      : Colors.redAccent
+                                          .withOpacityCompat(0.78))
                                   : widget.accentColor,
+                              border: (widget.isGenerating && _confirmStopArmed)
+                                  ? Border.all(
+                                      color: Colors.white
+                                          .withOpacityCompat(0.75),
+                                      width: 1.4,
+                                    )
+                                  : null,
                             ),
                             alignment: Alignment.center,
-                            child: Icon(
-                              widget.isGenerating
-                                  ? Icons.stop_rounded
-                                  : Icons.arrow_upward_rounded,
-                              color: Colors.white,
-                              size: 20,
-                            ),
+                            child: (widget.isGenerating && _confirmStopArmed)
+                                ? const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.stop_rounded,
+                                        color: Colors.white,
+                                        size: 16,
+                                      ),
+                                      SizedBox(width: 3),
+                                      Text(
+                                        '确认停止',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11.8,
+                                          fontWeight: FontWeight.w800,
+                                          height: 1.0,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : Icon(
+                                    widget.isGenerating
+                                        ? Icons.stop_rounded
+                                        : Icons.arrow_upward_rounded,
+                                    color: Colors.white,
+                                    size: 20,
+                                  ),
                           ),
                         ),
                       ),
@@ -1037,79 +1139,86 @@ class _CostEstimatePill extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 5),
       child: Align(
         alignment: Alignment.centerRight,
-        child: InkWell(
-          key: const Key('chat_cost_estimate_pill'),
-          borderRadius: BorderRadius.circular(999),
-          onTap: () {
-            showDialog<void>(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                backgroundColor: tokens.surfaceElevated,
-                title: Text(
-                  estimate.isMetered ? '请求前 Token 与费用预估' : '当前通道说明',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: tokens.primaryText,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            key: const Key('chat_cost_estimate_pill'),
+            borderRadius: BorderRadius.circular(999),
+            onTap: () {
+              showDialog<void>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  backgroundColor: tokens.surfaceElevated,
+                  title: Text(
+                    estimate.isMetered ? '请求前 Token 与费用预估' : '当前通道说明',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.primaryText,
+                    ),
                   ),
-                ),
-                content: Text(
-                  estimate.isMetered
-                      ? '模型：${estimate.modelDisplayName}\n'
-                          '预计输入：~${estimate.estimatedInputTokens} tokens\n'
-                          '最大输出上限：${estimate.estimatedMaxOutputTokens} tokens\n'
-                          '最低预估：¥${_fmtCost(estimate.minCost)}（命中缓存）\n'
-                          '最高预留：¥${_fmtCost(estimate.reserveAmount)}\n'
-                          '当前钱包余额：¥${estimate.walletBalance.toStringAsFixed(4)}'
-                      : '当前使用 ${estimate.label}（${estimate.modelDisplayName}），不扣除平台钱包余额。\n'
-                          '预计输入：~${estimate.estimatedInputTokens} tokens',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: tokens.secondaryText,
-                    height: 1.5,
+                  content: Text(
+                    estimate.isMetered
+                        ? '模型：${estimate.modelDisplayName}\n'
+                            '预计输入：~${estimate.estimatedInputTokens} tokens\n'
+                            '最大输出上限：${estimate.estimatedMaxOutputTokens} tokens\n'
+                            '最低预估：¥${_fmtCost(estimate.minCost)}（命中缓存）\n'
+                            '最高预留：¥${_fmtCost(estimate.reserveAmount)}\n'
+                            '当前钱包余额：¥${estimate.walletBalance.toStringAsFixed(4)}'
+                        : '当前使用 ${estimate.label}（${estimate.modelDisplayName}），不扣除平台钱包余额。\n'
+                            '预计输入：~${estimate.estimatedInputTokens} tokens',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: tokens.secondaryText,
+                      height: 1.5,
+                    ),
                   ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('知道了'),
+                    ),
+                  ],
                 ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('知道了'),
+              );
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+              decoration: BoxDecoration(
+                color: tint.withOpacityCompat(tokens.isDark ? 0.14 : 0.08),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: tint.withOpacityCompat(0.28),
+                  width: 0.75,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    isWarn
+                        ? Icons.warning_amber_rounded
+                        : (estimate.isMetered
+                            ? Icons.payments_outlined
+                            : Icons.bolt_rounded),
+                    size: 12,
+                    color: tint,
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      text,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: tint,
+                      ),
+                    ),
                   ),
                 ],
               ),
-            );
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-            decoration: BoxDecoration(
-              color: tint.withOpacityCompat(tokens.isDark ? 0.14 : 0.08),
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: tint.withOpacityCompat(0.28),
-                width: 0.75,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  isWarn
-                      ? Icons.warning_amber_rounded
-                      : (estimate.isMetered
-                          ? Icons.payments_outlined
-                          : Icons.bolt_rounded),
-                  size: 12,
-                  color: tint,
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  text,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: tint,
-                  ),
-                ),
-              ],
             ),
           ),
         ),

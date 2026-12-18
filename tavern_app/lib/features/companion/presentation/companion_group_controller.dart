@@ -386,6 +386,7 @@ class CompanionGroupChatController
     final members = state.group?.members ?? const <CompanionGroupMemberModel>[];
     final selected = _pickLocalSpeakers(members, mentions: mentions);
     final localReplies = <CompanionGroupMessageModel>[];
+    final stickerLabel = (payload['label'] ?? cleanText).toString().trim();
     for (var i = 0; i < selected.length; i++) {
       final m = selected[i];
       localReplies.add(
@@ -396,9 +397,13 @@ class CompanionGroupChatController
           speakerCharacterId: m.characterId,
           speakerName: m.name,
           msgType: 'text',
-          content: i == 0
-              ? '哈哈收到！大家一起聊真热闹呀～'
-              : '算我一个，这话题我超感兴趣！',
+          content: msgType == 'sticker'
+              ? (i == 0
+                  ? '哈哈哈哈你在群里刷「${stickerLabel.isEmpty ? '表情' : stickerLabel}」也太可爱了吧！'
+                  : '斗图是吧？我也存了超多表情包！')
+              : (i == 0
+                  ? '哈哈收到！大家一起聊真热闹呀～'
+                  : '算我一个，这话题我超感兴趣！'),
           createdAt: now.add(Duration(milliseconds: 80 * (i + 1))),
         ),
       );

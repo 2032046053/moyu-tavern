@@ -328,3 +328,82 @@ async def test_tts_api_e2e_multi_engine_cache_voice_binding_and_admin(monkeypatc
             db_restore.commit()
         finally:
             db_restore.close()
+
+
+def test_all_10_edge_voice_presets_are_distinct_verified_and_remap_legacy():
+    retired_voices = {
+        "zh-CN-XiaoshuangNeural",
+        "zh-CN-XiaohanNeural",
+        "zh-CN-XiaomengNeural",
+        "zh-CN-XiaoruiNeural",
+    }
+    assert len(tts_service.VOICE_PRESETS) == 10
+    edge_voices = [p.edge_voice for p in tts_service.VOICE_PRESETS]
+    assert len(set(edge_voices)) == 10, f"存在重复 Edge 音色: {edge_voices}"
+    for preset in tts_service.VOICE_PRESETS:
+        assert preset.edge_voice.endswith("Neural")
+        assert preset.edge_voice not in retired_voices
+
+    # 验证历史角色自定义填写的已下线微软音色会被自动映射到有效可用音色
+    sample_preset = tts_service.VOICE_PRESET_MAP["sweet_tsundere"]
+    for old_voice in retired_voices:
+        remapped = tts_service._resolve_edge_voice_name(
+            sample_preset, {"customVoiceId": old_voice}
+        )
+        assert remapped not in retired_voices
+        assert remapped.endswith("Neural")
+
+
+@pytest.mark.asyncio
+async def test_edge_tts_resilience_neutral_prosody_and_gender_fallback(monkeypatch):
+    import types
+    import sys
+
+    script = direct_roleplay_speech("「今晚月色真美，一起来听听看吧！」", mode="dialogue_only")
+    female_preset = tts_service.VOICE_PRESET_MAP["sweet_tsundere"]
+    male_preset = tts_service.VOICE_PRESET_MAP["deep_duke_male"]
+
+    # 场景 1：带动态语速/音高首次报错，自动以 +0%/+0Hz 中性参数重试并成功
+    seen_calls_1: List[tuple[str, str, str]] = []
+
+    class FakeCommProsodyRetry:
+        def __init__(self, text: str, voice: str, rate: str = "+0%", pitch: str = "+0Hz"):
+            self._key = (voice, rate, pitch)
+            seen_calls_1.append(self._key)
+
+        async def stream(self):
+            voice, rate, pitch = self._key
+            if rate != "+0%" or pitch != "+0Hz":
+                raise RuntimeError("mock prosody rejection")
+            yield {"type": "audio", "data": b"ID3" + b"\x01" * 256}
+
+    monkeypatch.setitem(sys.modules, "edge_tts", types.SimpleNamespace(Communicate=FakeCommProsodyRetry))
+    audio1, mime1 = await tts_service._synthesize_edge_tts(
+        script, female_preset, {"speed": 1.0, "customVoiceId": ""}
+    )
+    assert mime1 == "audio/mpeg"
+    assert len(audio1) > 128
+    assert seen_calls_1[0][0] == female_preset.edge_voice
+    assert seen_calls_1[1] == (female_preset.edge_voice, "+0%", "+0Hz")
+
+    # 场景 2：主音色完全不可用，自动按性别回退到对应性别兜底音色并成功出声
+    seen_calls_2: List[str] = []
+
+    class FakeCommVoiceFallback:
+        def __init__(self, text: str, voice: str, rate: str = "+0%", pitch: str = "+0Hz"):
+            self._voice = voice
+            seen_calls_2.append(voice)
+
+        async def stream(self):
+            if self._voice == male_preset.edge_voice:
+                raise RuntimeError("mock 1007 closed")
+            yield {"type": "audio", "data": b"ID3" + b"\x02" * 256}
+
+    monkeypatch.setitem(sys.modules, "edge_tts", types.SimpleNamespace(Communicate=FakeCommVoiceFallback))
+    audio2, mime2 = await tts_service._synthesize_edge_tts(
+        script, male_preset, {"speed": 1.0, "customVoiceId": ""}
+    )
+    assert mime2 == "audio/mpeg"
+    assert len(audio2) > 128
+    assert seen_calls_2[-1] in tts_service.EDGE_FALLBACK_VOICES_BY_GENDER["male"]
+    assert seen_calls_2[-1] != male_preset.edge_voice

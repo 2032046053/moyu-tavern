@@ -116,6 +116,18 @@ def test_windows_publish_manifest_direct_download_and_range(windows_delivery):
         rng = client.get(url, headers={"Range": "bytes=0-31"})
         assert rng.status_code == 206
         assert rng.content == exe_content[:32]
+        assert rng.headers.get("accept-ranges") == "bytes"
+        assert rng.headers.get("content-range") == f"bytes 0-31/{len(exe_content)}"
+
+        # 模拟断点续传第二段（从偏移 32 续传至末尾，且带 Accept-Encoding: gzip 不应被压缩破坏偏移）
+        tail = client.get(
+            url,
+            headers={"Range": "bytes=32-", "Accept-Encoding": "gzip"},
+        )
+        assert tail.status_code == 206
+        assert tail.headers.get("content-encoding") is None
+        assert tail.headers.get("content-range") == f"bytes 32-{len(exe_content) - 1}/{len(exe_content)}"
+        assert rng.content + tail.content == exe_content
 
     # 校验绿色便携包直链下载
     z_resp = client.get("/downloads/MoyuTavern-win64-portable.zip", follow_redirects=False)

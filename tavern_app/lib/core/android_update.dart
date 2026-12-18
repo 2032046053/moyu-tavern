@@ -98,6 +98,7 @@ class ApkRelease {
 enum ApkUpdateStage {
   idle,
   downloading,
+  retrying,
   verifying,
   readyToInstall,
   failed,
@@ -111,6 +112,9 @@ class ApkUpdateProgress {
     this.downloadedBytes = 0,
     this.totalBytes = 0,
     this.bytesPerSecond = 0,
+    this.retryAttempt = 0,
+    this.maxRetries = 5,
+    this.resumable = false,
     this.errorMessage,
   });
 
@@ -120,10 +124,15 @@ class ApkUpdateProgress {
   final int downloadedBytes;
   final int totalBytes;
   final int bytesPerSecond;
+  final int retryAttempt;
+  final int maxRetries;
+  final bool resumable;
   final String? errorMessage;
 
   bool get isActiveDownload =>
-      stage == ApkUpdateStage.downloading || stage == ApkUpdateStage.verifying;
+      stage == ApkUpdateStage.downloading ||
+      stage == ApkUpdateStage.retrying ||
+      stage == ApkUpdateStage.verifying;
 
   double? get fraction {
     if (stage == ApkUpdateStage.verifying) return null;
@@ -136,11 +145,16 @@ class ApkUpdateProgress {
     return switch (stage) {
       ApkUpdateStage.downloading =>
         '已下载 ${formatApkSizeMb(downloadedBytes)} / ${formatApkSizeMb(total)} · ${formatApkDownloadSpeed(bytesPerSecond)}',
+      ApkUpdateStage.retrying =>
+        '网络波动，已保留 ${formatApkSizeMb(downloadedBytes)} / ${formatApkSizeMb(total)}，正在自动断点续传 (${retryAttempt > 0 ? retryAttempt : 1}/$maxRetries)…',
       ApkUpdateStage.verifying =>
         '正在校验安装包完整性（${formatApkSizeMb(total)}）…',
       ApkUpdateStage.readyToInstall =>
         'Build #${release?.build ?? 0} 已下载完成（${formatApkSizeMb(total)}），点击立即安装',
-      ApkUpdateStage.failed => errorMessage ?? '后台下载中断，点击重新尝试',
+      ApkUpdateStage.failed => errorMessage ??
+          (downloadedBytes > 0
+              ? '传输中断（已保存 ${formatApkSizeMb(downloadedBytes)} / ${formatApkSizeMb(total)}），点击继续续传'
+              : '后台下载中断，点击重新尝试'),
       ApkUpdateStage.idle => '检测酒馆官方最新签名 APK 版本',
     };
   }
@@ -152,6 +166,9 @@ class ApkUpdateProgress {
     int? downloadedBytes,
     int? totalBytes,
     int? bytesPerSecond,
+    int? retryAttempt,
+    int? maxRetries,
+    bool? resumable,
     String? errorMessage,
     bool clearError = false,
   }) {
@@ -162,6 +179,9 @@ class ApkUpdateProgress {
       downloadedBytes: downloadedBytes ?? this.downloadedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
       bytesPerSecond: bytesPerSecond ?? this.bytesPerSecond,
+      retryAttempt: retryAttempt ?? this.retryAttempt,
+      maxRetries: maxRetries ?? this.maxRetries,
+      resumable: resumable ?? this.resumable,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
   }
@@ -213,13 +233,19 @@ Future<dynamic> _handleNativeCallback(MethodCall call) async {
       );
       final speed = _toInt(args['bytesPerSecond'], 0);
       final stageStr = args['stage']?.toString() ?? 'downloading';
+      final nextStage = switch (stageStr) {
+        'verifying' => ApkUpdateStage.verifying,
+        'retrying' => ApkUpdateStage.retrying,
+        _ => ApkUpdateStage.downloading,
+      };
       apkUpdateProgress.value = current.copyWith(
-        stage: stageStr == 'verifying'
-            ? ApkUpdateStage.verifying
-            : ApkUpdateStage.downloading,
+        stage: nextStage,
         downloadedBytes: downloaded,
         totalBytes: total,
         bytesPerSecond: speed,
+        retryAttempt: _toInt(args['retryAttempt'], 0),
+        maxRetries: _toInt(args['maxRetries'], current.maxRetries),
+        resumable: downloaded > 0 && downloaded < total,
         clearError: true,
       );
       break;
@@ -231,6 +257,8 @@ Future<dynamic> _handleNativeCallback(MethodCall call) async {
         downloadedBytes: total,
         totalBytes: total,
         bytesPerSecond: 0,
+        retryAttempt: 0,
+        resumable: false,
         clearError: true,
       );
       if (release != null) {
@@ -239,22 +267,54 @@ Future<dynamic> _handleNativeCallback(MethodCall call) async {
       break;
     case 'onFailed':
       final msg = args['message']?.toString().trim();
+      final downloaded = _toInt(args['downloadedBytes'], current.downloadedBytes);
+      final total = _toInt(
+        args['totalBytes'],
+        current.totalBytes > 0 ? current.totalBytes : (current.release?.size ?? 0),
+      );
+      final canResume = args['resumable'] == true && downloaded > 0;
       final errText =
           (msg != null && msg.isNotEmpty) ? msg : '下载失败，请检查网络后重试。';
       apkUpdateProgress.value = current.copyWith(
         stage: ApkUpdateStage.failed,
+        downloadedBytes: downloaded,
+        totalBytes: total,
         bytesPerSecond: 0,
+        retryAttempt: 0,
+        resumable: canResume,
         errorMessage: errText,
       );
-      _showNonBlockingFailureSnackBar(errText, current.release);
+      _showNonBlockingFailureSnackBar(
+        errText,
+        current.release,
+        canResume: canResume,
+      );
       break;
     case 'onCancelled':
-      apkUpdateProgress.value = const ApkUpdateProgress();
+      final downloaded = _toInt(args['downloadedBytes'], 0);
+      final canResume = args['resumable'] == true && downloaded > 0;
+      apkUpdateProgress.value = canResume && current.release != null
+          ? current.copyWith(
+              stage: ApkUpdateStage.failed,
+              downloadedBytes: downloaded,
+              bytesPerSecond: 0,
+              retryAttempt: 0,
+              resumable: true,
+              errorMessage:
+                  '已暂停下载（保留 ${formatApkSizeMb(downloaded)} 进度），点击可随时续传',
+            )
+          : const ApkUpdateProgress();
       final ctx = updateNavigatorKey.currentState?.overlay?.context;
       if (ctx != null && ctx.mounted) {
         _showUpdateSnackBar(
           ctx,
-          const SnackBar(content: Text('已取消后台更新下载')),
+          SnackBar(
+            content: Text(
+              canResume
+                  ? '已暂停后台更新，已保留 ${formatApkSizeMb(downloaded)} 断点进度'
+                  : '已取消后台更新下载',
+            ),
+          ),
         );
       }
       break;
@@ -270,7 +330,11 @@ void _showUpdateSnackBar(BuildContext context, SnackBar snackBar) {
     ..showSnackBar(snackBar);
 }
 
-void _showNonBlockingFailureSnackBar(String message, ApkRelease? release) {
+void _showNonBlockingFailureSnackBar(
+  String message,
+  ApkRelease? release, {
+  bool canResume = false,
+}) {
   final ctx = updateNavigatorKey.currentState?.overlay?.context;
   if (ctx == null || !ctx.mounted) return;
   _showUpdateSnackBar(
@@ -279,7 +343,7 @@ void _showNonBlockingFailureSnackBar(String message, ApkRelease? release) {
       content: Text(message),
       action: release != null
           ? SnackBarAction(
-              label: '重试',
+              label: canResume ? '继续下载' : '重试',
               onPressed: () {
                 unawaited(
                   startBackgroundApkUpdate(
@@ -294,7 +358,21 @@ void _showNonBlockingFailureSnackBar(String message, ApkRelease? release) {
   );
 }
 
-/// 启动手机系统通知栏后台下载（立刻返回，不弹出阻挡框，下载期间可正常使用应用）
+Future<int> _queryNativePartialBytes(ApkRelease release) async {
+  try {
+    final res = await _channel.invokeMethod<Object?>('getPartialBytes', {
+      'build': release.build,
+      'size': release.size,
+      'hash': release.hash,
+    });
+    final bytes = _toInt(res, 0);
+    return bytes.clamp(0, release.size);
+  } catch (_) {
+    return 0;
+  }
+}
+
+/// 启动手机系统通知栏后台下载（原生支持 HTTP Range 断点续传与弱网自动重连，下载期间可正常使用应用）
 Future<void> startBackgroundApkUpdate(
   ApkRelease release, {
   int? installedBuild,
@@ -307,13 +385,27 @@ Future<void> startBackgroundApkUpdate(
     return;
   }
 
+  var resumeBytes = (cur.release?.build == release.build &&
+          cur.release?.hash == release.hash &&
+          cur.downloadedBytes > 0 &&
+          cur.downloadedBytes < release.size)
+      ? cur.downloadedBytes
+      : 0;
+  if (resumeBytes == 0) {
+    final diskBytes = await _queryNativePartialBytes(release);
+    if (diskBytes > 0 && diskBytes < release.size) {
+      resumeBytes = diskBytes;
+    }
+  }
+
   apkUpdateProgress.value = ApkUpdateProgress(
     stage: ApkUpdateStage.downloading,
     release: release,
     installedBuild: installedBuild ?? cur.installedBuild,
-    downloadedBytes: 0,
+    downloadedBytes: resumeBytes,
     totalBytes: release.size,
     bytesPerSecond: 0,
+    resumable: resumeBytes > 0,
   );
 
   final ctx = updateNavigatorKey.currentState?.overlay?.context;
@@ -323,7 +415,9 @@ Future<void> startBackgroundApkUpdate(
       SnackBar(
         duration: const Duration(seconds: 3),
         content: Text(
-          '已移至手机通知栏后台下载 Build #${release.build}（${formatApkSizeMb(release.size)}），下载期间可正常使用',
+          resumeBytes > 0
+              ? '正在从断点（${formatApkSizeMb(resumeBytes)} / ${formatApkSizeMb(release.size)}）继续后台下载 Build #${release.build}'
+              : '已移至手机通知栏后台下载 Build #${release.build}（${formatApkSizeMb(release.size)}），支持断点续传',
         ),
       ),
     );
@@ -440,11 +534,17 @@ Future<void> checkApkUpdate({bool manual = false}) async {
     }
 
     if (!manual && _promptedBuild == release.build) return;
+    final partialBytes = await _queryNativePartialBytes(release);
+    if (!context.mounted) return;
     _promptedBuild = release.build;
     await showDialog<void>(
       context: context,
       barrierDismissible: true,
-      builder: (_) => _UpdateAnnouncementDialog(installed, release),
+      builder: (_) => _UpdateAnnouncementDialog(
+        installed,
+        release,
+        resumedBytes: partialBytes < release.size ? partialBytes : 0,
+      ),
     );
   } catch (_) {
     final context = updateNavigatorKey.currentState?.overlay?.context;
@@ -524,10 +624,15 @@ class _UpdateObserverState extends State<UpdateObserver>
 
 /// 发现新版本 · 更新公告弹窗（非强制、可关闭，点击「后台更新」立刻收起并在通知栏静默下载）
 class _UpdateAnnouncementDialog extends StatelessWidget {
-  const _UpdateAnnouncementDialog(this.installed, this.release);
+  const _UpdateAnnouncementDialog(
+    this.installed,
+    this.release, {
+    this.resumedBytes = 0,
+  });
 
   final int installed;
   final ApkRelease release;
+  final int resumedBytes;
 
   @override
   Widget build(BuildContext context) {
@@ -601,7 +706,9 @@ class _UpdateAnnouncementDialog extends StatelessWidget {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      '点击「后台更新」后将在手机通知栏显示已下载 MB 与实时网速，不影响正常使用，完成后弹出安装提示。',
+                      resumedBytes > 0
+                          ? '检测到本地已缓存 ${formatApkSizeMb(resumedBytes)} 断点进度，点击「继续下载」将自动接力续传，无需重新下载。'
+                          : '点击「后台更新」后将在手机通知栏显示已下载 MB 与实时网速（支持断网自动续传），不影响正常使用。',
                       style: TextStyle(
                         fontSize: 11.8,
                         height: 1.45,
@@ -631,7 +738,7 @@ class _UpdateAnnouncementDialog extends StatelessWidget {
               ),
             );
           },
-          label: const Text('后台更新'),
+          label: Text(resumedBytes > 0 ? '继续下载' : '后台更新'),
         ),
       ],
     );
