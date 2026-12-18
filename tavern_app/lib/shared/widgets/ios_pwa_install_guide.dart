@@ -52,73 +52,75 @@ class _IosPwaInstallBannerState extends State<IosPwaInstallBanner> {
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => showIosPwaInstallGuideSheet(context),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(12, 9, 6, 9),
-          decoration: BoxDecoration(
-            color: tokens.surfaceElevated.withOpacityCompat(0.92),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: tokens.accent.withOpacityCompat(0.42),
-              width: 1,
-            ),
+      child: Material(
+        color: tokens.surfaceElevated.withOpacityCompat(0.92),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+            color: tokens.accent.withOpacityCompat(0.42),
+            width: 1,
           ),
-          child: Row(
-            children: [
-              Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: tokens.accent.withOpacityCompat(0.14),
-                  borderRadius: BorderRadius.circular(9),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => showIosPwaInstallGuideSheet(context),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 9, 6, 9),
+            child: Row(
+              children: [
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: tokens.accent.withOpacityCompat(0.14),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Icon(
+                    Icons.ios_share_rounded,
+                    size: 16,
+                    color: tokens.accent,
+                  ),
                 ),
-                child: Icon(
-                  Icons.ios_share_rounded,
-                  size: 16,
-                  color: tokens.accent,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '添加到 iPhone 桌面，解锁全屏 APP 体验',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: tokens.primaryText,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '添加到 iPhone 桌面，解锁全屏 APP 体验',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
                       ),
-                    ),
-                    Text(
-                      '点击查看 3 步安装指南（免签名 · 永不过期 · 自动更新）',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: tokens.secondaryText,
+                      Text(
+                        '点击查看 3 步安装指南（免签名 · 永不过期 · 自动更新）',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: tokens.secondaryText,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              IconButton(
-                tooltip: '暂不提示',
-                visualDensity: VisualDensity.compact,
-                icon: Icon(
-                  Icons.close_rounded,
-                  size: 17,
-                  color: tokens.secondaryText,
+                IconButton(
+                  tooltip: '暂不提示',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 17,
+                    color: tokens.secondaryText,
+                  ),
+                  onPressed: _dismiss,
                 ),
-                onPressed: _dismiss,
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

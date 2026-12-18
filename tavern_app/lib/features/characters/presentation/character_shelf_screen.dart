@@ -337,81 +337,90 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                       child: Row(
                         children: [
                           Expanded(
-                            child: GestureDetector(
-                              key: const Key('open_left_drawer_avatar'),
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () => Scaffold.of(scaffoldCtx).openDrawer(),
-                              child: Row(
-                                children: [
-                                  TavernUserAvatar(
-                                    source: currentUser?.avatarUrl,
-                                    fallbackText: currentUser?.nickname ?? '旅',
-                                    accentColor: tokens.accent,
-                                    radius: 19,
-                                    frameStyle: prefs.preset.frameStyle,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          currentUser?.nickname ?? '旅人',
-                                          maxLines: 1,
-                                          softWrap: false,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.w800,
-                                            color: tokens.primaryText,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 1.5),
-                                        Row(
-                                          children: [
-                                            const Icon(
-                                              Icons.circle,
-                                              size: 7,
-                                              color: Color(0xFF4ADE80),
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                key: const Key('open_left_drawer_avatar'),
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => Scaffold.of(scaffoldCtx).openDrawer(),
+                                child: Row(
+                                  children: [
+                                    TavernUserAvatar(
+                                      source: currentUser?.avatarUrl,
+                                      fallbackText: currentUser?.nickname ?? '旅',
+                                      accentColor: tokens.accent,
+                                      radius: 19,
+                                      frameStyle: prefs.preset.frameStyle,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            currentUser?.nickname ?? '旅人',
+                                            maxLines: 1,
+                                            softWrap: false,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.w800,
+                                              color: tokens.primaryText,
                                             ),
-                                            const SizedBox(width: 4),
-                                            Expanded(
-                                              child: Text(
-                                                currentUser?.statusText ??
-                                                    '在线 · 墨屿酒馆',
-                                                maxLines: 1,
-                                                softWrap: false,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 12.2,
-                                                  color: tokens.secondaryText,
+                                          ),
+                                          const SizedBox(height: 1.5),
+                                          Row(
+                                            children: [
+                                              const Icon(
+                                                Icons.circle,
+                                                size: 7,
+                                                color: Color(0xFF4ADE80),
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Expanded(
+                                                child: Text(
+                                                  currentUser?.statusText ??
+                                                      '在线 · 墨屿酒馆',
+                                                  maxLines: 1,
+                                                  softWrap: false,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12.2,
+                                                    color: tokens.secondaryText,
+                                                  ),
                                                 ),
                                               ),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
+                                            ],
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
                           const SizedBox(width: 8),
                           // 点击编号铭牌直接进入「装扮」中心
-                          GestureDetector(
-                            onTap: () => _selectTab(2),
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 132),
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                alignment: Alignment.centerRight,
-                                child: GarbSerialBadge(
-                                  preset: prefs.preset,
-                                  compact: true,
-                                  mini: true,
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: TavernPressScale(
+                              pressedScale: 0.95,
+                              child: GestureDetector(
+                                onTap: () => _selectTab(2),
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 132),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerRight,
+                                    child: GarbSerialBadge(
+                                      preset: prefs.preset,
+                                      compact: true,
+                                      mini: true,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -552,15 +561,25 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
                       ),
                     ),
                     if (_searchQuery.isNotEmpty)
-                      GestureDetector(
-                        onTap: () {
-                          _searchCtrl.clear();
-                          setState(() => _searchQuery = '');
-                        },
-                        child: Icon(
-                          Icons.cancel_rounded,
-                          size: 16,
-                          color: tokens.secondaryText,
+                      Tooltip(
+                        message: '清空搜索',
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              _searchCtrl.clear();
+                              setState(() => _searchQuery = '');
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(
+                                Icons.cancel_rounded,
+                                size: 16,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                   ],
@@ -1005,39 +1024,42 @@ class _NavItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final color = selected ? accent : tokens.secondaryText;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3.5),
-              decoration: BoxDecoration(
-                color: selected
-                    ? accent.withOpacityCompat(0.13)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3.5),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? accent.withOpacityCompat(0.13)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Icon(selected ? activeIcon : icon, size: 21, color: color),
               ),
-              child: Icon(selected ? activeIcon : icon, size: 21, color: color),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              maxLines: 1,
-              softWrap: false,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12.2,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: color,
+              const SizedBox(height: 2),
+              Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.2,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: color,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1273,22 +1295,25 @@ class _CharacterPortraitCard extends StatelessWidget {
                       ],
                       if (onMoreTap != null) ...[
                         const SizedBox(width: 6),
-                        GestureDetector(
-                          onTap: onMoreTap,
-                          child: Container(
-                            width: 28,
-                            height: 28,
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacityCompat(0.46),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: Colors.white.withOpacityCompat(0.22),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: onMoreTap,
+                            child: Container(
+                              width: 28,
+                              height: 28,
+                              decoration: BoxDecoration(
+                                color: Colors.black.withOpacityCompat(0.46),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: Colors.white.withOpacityCompat(0.22),
+                                ),
                               ),
-                            ),
-                            child: const Icon(
-                              Icons.more_horiz_rounded,
-                              size: 16,
-                              color: Colors.white,
+                              child: const Icon(
+                                Icons.more_horiz_rounded,
+                                size: 16,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
                         ),

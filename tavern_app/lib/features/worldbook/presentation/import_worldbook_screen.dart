@@ -463,35 +463,47 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
                                   ),
                                 ),
                               ),
-                              InkWell(
-                                borderRadius: BorderRadius.circular(999),
-                                onTap: () {
-                                  setState(() {
-                                    _parsedEntries[idx] =
-                                        e.copyWith(isConstant: !e.isConstant);
-                                  });
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
-                                    vertical: 3.5,
+                              Tooltip(
+                                message: '点击切换此词条为静态常驻或按需触发',
+                                child: Material(
+                                  color: e.isConstant
+                                      ? const Color(0xFF3B82F6)
+                                          .withOpacityCompat(0.18)
+                                      : const Color(0xFF10B981)
+                                          .withOpacityCompat(0.18),
+                                  shape: StadiumBorder(
+                                    side: BorderSide(
+                                      color: (e.isConstant
+                                              ? const Color(0xFF3B82F6)
+                                              : const Color(0xFF10B981))
+                                          .withOpacityCompat(0.32),
+                                      width: 0.75,
+                                    ),
                                   ),
-                                  decoration: BoxDecoration(
-                                    color: e.isConstant
-                                        ? const Color(0xFF3B82F6)
-                                            .withOpacityCompat(0.18)
-                                        : const Color(0xFF10B981)
-                                            .withOpacityCompat(0.18),
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    e.isConstant ? '静态区常驻' : '按需触发',
-                                    style: TextStyle(
-                                      fontSize: 12.2,
-                                      fontWeight: FontWeight.w700,
-                                      color: e.isConstant
-                                          ? const Color(0xFF60A5FA)
-                                          : const Color(0xFF34D399),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    onTap: () {
+                                      setState(() {
+                                        _parsedEntries[idx] = e.copyWith(
+                                          isConstant: !e.isConstant,
+                                        );
+                                      });
+                                    },
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 9,
+                                        vertical: 3.5,
+                                      ),
+                                      child: Text(
+                                        e.isConstant ? '静态区常驻' : '按需触发',
+                                        style: TextStyle(
+                                          fontSize: 12.2,
+                                          fontWeight: FontWeight.w700,
+                                          color: e.isConstant
+                                              ? const Color(0xFF60A5FA)
+                                              : const Color(0xFF34D399),
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ),

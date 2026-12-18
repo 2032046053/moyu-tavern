@@ -887,15 +887,25 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                         ),
                       ),
                       if (_searchQuery.isNotEmpty)
-                        GestureDetector(
-                          onTap: () {
-                            _searchCtrl.clear();
-                            setState(() => _searchQuery = '');
-                          },
-                          child: Icon(
-                            Icons.cancel_rounded,
-                            size: 16,
-                            color: tokens.secondaryText,
+                        Tooltip(
+                          message: '清空搜索',
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {
+                                _searchCtrl.clear();
+                                setState(() => _searchQuery = '');
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.cancel_rounded,
+                                  size: 16,
+                                  color: tokens.secondaryText,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                     ],
@@ -1190,12 +1200,22 @@ class _DesktopWorldbookConsole extends StatelessWidget {
                             ),
                           ),
                           if (searchQuery.isNotEmpty)
-                            GestureDetector(
-                              onTap: onClearSearch,
-                              child: Icon(
-                                Icons.cancel_rounded,
-                                size: 15.5,
-                                color: tokens.secondaryText,
+                            Tooltip(
+                              message: '清空搜索',
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: onClearSearch,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(2),
+                                    child: Icon(
+                                      Icons.cancel_rounded,
+                                      size: 15.5,
+                                      color: tokens.secondaryText,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                         ],
@@ -1205,42 +1225,42 @@ class _DesktopWorldbookConsole extends StatelessWidget {
                   const SizedBox(width: 8),
                   // 排序切换轻量胶囊
                   Material(
-                    color: Colors.transparent,
+                    color: isDark
+                        ? Colors.white.withOpacityCompat(0.06)
+                        : Colors.white.withOpacityCompat(0.72),
+                    shape: StadiumBorder(
+                      side: BorderSide(
+                        color: tokens.glassBorder.withOpacityCompat(0.6),
+                        width: 0.8,
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
                     child: InkWell(
                       key: const Key('worldbook_sort_btn'),
-                      borderRadius: BorderRadius.circular(999),
                       onTap: onCycleSort,
-                      child: Container(
+                      child: SizedBox(
                         height: 36,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? Colors.white.withOpacityCompat(0.06)
-                              : Colors.white.withOpacityCompat(0.72),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: tokens.glassBorder.withOpacityCompat(0.6),
-                            width: 0.8,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.sort_rounded,
-                              size: 15,
-                              color: tokens.accent,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              sortLabel,
-                              style: TextStyle(
-                                fontSize: 12.4,
-                                fontWeight: FontWeight.w600,
-                                color: tokens.primaryText,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.sort_rounded,
+                                size: 15,
+                                color: tokens.accent,
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 5),
+                              Text(
+                                sortLabel,
+                                style: TextStyle(
+                                  fontSize: 12.4,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -1340,45 +1360,48 @@ class _ConsoleSegmentTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 170),
-        curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 13),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected ? tokens.accent : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-          boxShadow: selected
-              ? [
-                  BoxShadow(
-                    color: tokens.accent.withOpacityCompat(0.28),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ]
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 14,
-              color: selected ? Colors.white : tokens.secondaryText,
-            ),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12.6,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                color: selected ? Colors.white : tokens.primaryText,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 170),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? tokens.accent : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: tokens.accent.withOpacityCompat(0.28),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 14,
+                color: selected ? Colors.white : tokens.secondaryText,
               ),
-            ),
-          ],
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.6,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                  color: selected ? Colors.white : tokens.primaryText,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1404,27 +1427,24 @@ class _ConsoleTagChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = tokens.isDark;
     return Material(
-      color: Colors.transparent,
+      color: selected
+          ? tokens.accent.withOpacityCompat(isDark ? 0.24 : 0.14)
+          : (isDark
+              ? Colors.white.withOpacityCompat(0.05)
+              : Colors.white.withOpacityCompat(0.62)),
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: selected
+              ? tokens.accent.withOpacityCompat(0.62)
+              : tokens.glassBorder.withOpacityCompat(0.55),
+          width: 0.75,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(999),
         onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
+        child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4.5),
-          decoration: BoxDecoration(
-            color: selected
-                ? tokens.accent.withOpacityCompat(isDark ? 0.24 : 0.14)
-                : (isDark
-                    ? Colors.white.withOpacityCompat(0.05)
-                    : Colors.white.withOpacityCompat(0.62)),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: selected
-                  ? tokens.accent.withOpacityCompat(0.62)
-                  : tokens.glassBorder.withOpacityCompat(0.55),
-              width: 0.75,
-            ),
-          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [

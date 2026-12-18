@@ -405,77 +405,81 @@ class _RpTypographyStudioPanelState
                 children: [
                   for (final role in RpTextRole.values)
                     Expanded(
-                      child: GestureDetector(
-                        key: Key('rp_role_tab_${role.name}'),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          setState(() {
-                            _activeRole = role;
-                            _hexError = null;
-                          });
-                          _syncHexField(_styleForRole(prefs, role));
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 9,
-                          ),
-                          decoration: BoxDecoration(
-                            color: _activeRole == role
-                                ? tokens.accent
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(10),
-                            boxShadow: _activeRole == role
-                                ? [
-                                    BoxShadow(
-                                      color:
-                                          tokens.accent.withOpacityCompat(0.28),
-                                      blurRadius: 8,
-                                      offset: const Offset(0, 2),
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: _activeRole == role
-                                      ? Colors.white
-                                      : resolvedSwatchColor(
-                                          role,
-                                          _styleForRole(prefs, role),
-                                        ),
-                                  border: Border.all(
-                                    color: Colors.white.withOpacityCompat(0.55),
-                                    width: 0.7,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  role.label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 13.0,
-                                    fontWeight: _activeRole == role
-                                        ? FontWeight.w700
-                                        : FontWeight.w600,
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          key: Key('rp_role_tab_${role.name}'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            setState(() {
+                              _activeRole = role;
+                              _hexError = null;
+                            });
+                            _syncHexField(_styleForRole(prefs, role));
+                          },
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _activeRole == role
+                                  ? tokens.accent
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(10),
+                              boxShadow: _activeRole == role
+                                  ? [
+                                      BoxShadow(
+                                        color: tokens.accent
+                                            .withOpacityCompat(0.28),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 2),
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
                                     color: _activeRole == role
                                         ? Colors.white
-                                        : tokens.primaryText,
+                                        : resolvedSwatchColor(
+                                            role,
+                                            _styleForRole(prefs, role),
+                                          ),
+                                    border: Border.all(
+                                      color:
+                                          Colors.white.withOpacityCompat(0.55),
+                                      width: 0.7,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    role.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.0,
+                                      fontWeight: _activeRole == role
+                                          ? FontWeight.w700
+                                          : FontWeight.w600,
+                                      color: _activeRole == role
+                                          ? Colors.white
+                                          : tokens.primaryText,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -1140,34 +1144,41 @@ class _ColorDotButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          width: 28,
-          height: 28,
-          padding: const EdgeInsets.all(2.5),
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: selected ? accentRing : Colors.grey.withOpacityCompat(0.35),
-              width: selected ? 2.2 : 1.0,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: TavernPressScale(
+          pressedScale: 0.90,
+          child: GestureDetector(
+            onTap: onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              width: 28,
+              height: 28,
+              padding: const EdgeInsets.all(2.5),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color:
+                      selected ? accentRing : Colors.grey.withOpacityCompat(0.35),
+                  width: selected ? 2.2 : 1.0,
+                ),
+              ),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: color,
+                ),
+                child: selected
+                    ? Icon(
+                        Icons.check_rounded,
+                        size: 14,
+                        color: color.computeLuminance() > 0.6
+                            ? Colors.black87
+                            : Colors.white,
+                      )
+                    : null,
+              ),
             ),
-          ),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: color,
-            ),
-            child: selected
-                ? Icon(
-                    Icons.check_rounded,
-                    size: 14,
-                    color: color.computeLuminance() > 0.6
-                        ? Colors.black87
-                        : Colors.white,
-                  )
-                : null,
           ),
         ),
       ),

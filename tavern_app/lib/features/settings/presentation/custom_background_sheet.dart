@@ -727,21 +727,25 @@ class _CustomBackgroundSheetState
                       final itemType =
                           PortraitMediaTypeExt.inferFromUrl(item.assetPath);
                       final selected = currentUrl == item.assetPath;
-                      return GestureDetector(
-                        onTap: () {
-                          final builtInMeta =
-                              TavernPortraitImage.buildBuiltInMeta(
-                            item.assetPath,
-                          );
-                          _applyUrl(
-                            item.assetPath,
-                            meta: builtInMeta.isEmpty
-                                ? null
-                                : builtInMeta.toJson(),
-                          );
-                        },
-                        child: Container(
-                          width: 124,
+                      return MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: TavernPressScale(
+                          pressedScale: 0.96,
+                          child: GestureDetector(
+                            onTap: () {
+                              final builtInMeta =
+                                  TavernPortraitImage.buildBuiltInMeta(
+                                item.assetPath,
+                              );
+                              _applyUrl(
+                                item.assetPath,
+                                meta: builtInMeta.isEmpty
+                                    ? null
+                                    : builtInMeta.toJson(),
+                              );
+                            },
+                            child: Container(
+                              width: 124,
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
@@ -822,6 +826,8 @@ class _CustomBackgroundSheetState
                             ],
                           ),
                         ),
+                          ),
+                        ),
                       );
                   },
                 ),
@@ -848,21 +854,25 @@ class _CustomBackgroundSheetState
                       final itemType =
                           PortraitMediaTypeExt.inferFromUrl(item.assetPath);
                       final selected = currentUrl == item.assetPath;
-                      return GestureDetector(
-                        onTap: () {
-                          final builtInMeta =
-                              TavernPortraitImage.buildBuiltInMeta(
-                            item.assetPath,
-                          );
-                          _applyUrl(
-                            item.assetPath,
-                            meta: builtInMeta.isEmpty
-                                ? null
-                                : builtInMeta.toJson(),
-                          );
-                        },
-                        child: Container(
-                          width: 112,
+                      return MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: TavernPressScale(
+                          pressedScale: 0.96,
+                          child: GestureDetector(
+                            onTap: () {
+                              final builtInMeta =
+                                  TavernPortraitImage.buildBuiltInMeta(
+                                item.assetPath,
+                              );
+                              _applyUrl(
+                                item.assetPath,
+                                meta: builtInMeta.isEmpty
+                                    ? null
+                                    : builtInMeta.toJson(),
+                              );
+                            },
+                            child: Container(
+                              width: 112,
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
@@ -937,6 +947,8 @@ class _CustomBackgroundSheetState
                                 ),
                               ),
                             ],
+                          ),
+                        ),
                           ),
                         ),
                       );

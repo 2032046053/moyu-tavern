@@ -988,47 +988,53 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
             runSpacing: 9,
             children: TavernColorPalette.presets.map((palette) {
               final isSelected = palette.id == _selectedPalette.id;
-              return GestureDetector(
-                onTap: () => setState(() => _selectedPalette = palette),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: palette.gradientColors,
-                    ),
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(
-                      color: isSelected
-                          ? palette.accentColor
-                          : Colors.white.withOpacityCompat(0.16),
-                      width: isSelected ? 1.6 : 0.9,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 10,
-                        height: 10,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: palette.accentColor,
+              return MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: TavernPressScale(
+                  pressedScale: 0.95,
+                  child: GestureDetector(
+                    onTap: () => setState(() => _selectedPalette = palette),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: palette.gradientColors,
+                        ),
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(
+                          color: isSelected
+                              ? palette.accentColor
+                              : Colors.white.withOpacityCompat(0.16),
+                          width: isSelected ? 1.6 : 0.9,
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      Text(
-                        palette.name,
-                        style: const TextStyle(
-                          fontSize: 12.6,
-                          color: Colors.white,
-                          fontWeight: FontWeight.w500,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: palette.accentColor,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            palette.name,
+                            style: const TextStyle(
+                              fontSize: 12.6,
+                              color: Colors.white,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
               );
@@ -2063,21 +2069,23 @@ class _MiniInsertButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: tokens.accent.withOpacityCompat(0.16),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: tokens.accent.withOpacityCompat(0.35)),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12.2,
-            color: tokens.primaryText,
-            fontWeight: FontWeight.w500,
+    return Material(
+      color: tokens.accent.withOpacityCompat(0.16),
+      shape: StadiumBorder(
+        side: BorderSide(color: tokens.accent.withOpacityCompat(0.35)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8.5, vertical: 3.5),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.2,
+              color: tokens.primaryText,
+              fontWeight: FontWeight.w500,
+            ),
           ),
         ),
       ),

@@ -508,54 +508,57 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                               context,
                               isPrimaryStage: true,
                             )) ...[
-                          TavernPressScale(
-                            pressedScale: 0.94,
-                            child: GestureDetector(
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                setState(
-                                  () => _stageVideoMuted = !_stageVideoMuted,
-                                );
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 5.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withOpacityCompat(0.42),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: (_stageVideoMuted
-                                            ? Colors.white
-                                            : scene.accentColor)
-                                        .withOpacityCompat(0.32),
-                                    width: 0.9,
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: TavernPressScale(
+                              pressedScale: 0.94,
+                              child: GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  setState(
+                                    () => _stageVideoMuted = !_stageVideoMuted,
+                                  );
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 5.5,
                                   ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    TavernVectorIcon(
-                                      _stageVideoMuted
-                                          ? TavernVectorGlyph.volumeOff
-                                          : TavernVectorGlyph.volumeUp,
-                                      key: const Key('auth_top_mute_icon'),
-                                      size: 14,
-                                      color: _stageVideoMuted
-                                          ? Colors.white
-                                          : scene.secondaryColor,
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withOpacityCompat(0.42),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: (_stageVideoMuted
+                                              ? Colors.white
+                                              : scene.accentColor)
+                                          .withOpacityCompat(0.32),
+                                      width: 0.9,
                                     ),
-                                    const SizedBox(width: 4.5),
-                                    Text(
-                                      _stageVideoMuted ? '静音' : '原声',
-                                      style: TextStyle(
-                                        fontSize: isWideWeb ? 12.4 : 11.2,
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w600,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      TavernVectorIcon(
+                                        _stageVideoMuted
+                                            ? TavernVectorGlyph.volumeOff
+                                            : TavernVectorGlyph.volumeUp,
+                                        key: const Key('auth_top_mute_icon'),
+                                        size: 14,
+                                        color: _stageVideoMuted
+                                            ? Colors.white
+                                            : scene.secondaryColor,
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(width: 4.5),
+                                      Text(
+                                        _stageVideoMuted ? '静音' : '原声',
+                                        style: TextStyle(
+                                          fontSize: isWideWeb ? 12.4 : 11.2,
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
@@ -564,14 +567,138 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                         ],
                         if (!isWindowsDesktopApp &&
                             (isWideWeb || isTabletTavernLayout(context))) ...[
-                          TavernPressScale(
-                            pressedScale: 0.94,
-                            child: GestureDetector(
-                              key: const Key('auth_top_download_btn'),
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                showClientDownloadSheet(context);
-                              },
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: TavernPressScale(
+                              pressedScale: 0.94,
+                              child: GestureDetector(
+                                key: const Key('auth_top_download_btn'),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  showClientDownloadSheet(context);
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withOpacityCompat(0.46),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: scene.secondaryColor
+                                          .withOpacityCompat(0.55),
+                                      width: 0.95,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      TavernVectorIcon(
+                                        TavernVectorGlyph.download,
+                                        key: const Key('auth_top_download_icon'),
+                                        size: 13.5,
+                                        color: scene.secondaryColor,
+                                      ),
+                                      const SizedBox(width: 4.5),
+                                      const Text(
+                                        '下载客户端',
+                                        style: TextStyle(
+                                          fontSize: 12.2,
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                        ],
+                        // 特效档位一键快切
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: TavernPressScale(
+                          pressedScale: 0.94,
+                          child: GestureDetector(
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              final levels = AmbientEffectLevel.values;
+                              final next = levels[
+                                  (levels.indexOf(prefs.effectLevel) + 1) %
+                                      levels.length];
+                              ref
+                                  .read(uiPreferencesProvider.notifier)
+                                  .setEffectLevel(next);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 5.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withOpacityCompat(0.46),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: Colors.white.withOpacityCompat(0.24),
+                                  width: 0.9,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  TavernVectorIcon(
+                                    TavernVectorGlyph.effectsSpark,
+                                    key: const Key('auth_top_effect_icon'),
+                                    size: 14,
+                                    color: scene.accentColor,
+                                  ),
+                                  const SizedBox(width: 4.5),
+                                  Text(
+                                    '特效:${prefs.effectLevel.label}',
+                                    style: TextStyle(
+                                      fontSize: isWideWeb ? 12.4 : 11.0,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      // 全局主题快切胶囊（桌面端呼出高定风格工坊实景悬停画廊，手机端保持一键快切）
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: TavernPressScale(
+                          pressedScale: 0.94,
+                          child: GestureDetector(
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              final notifier =
+                                  ref.read(uiPreferencesProvider.notifier);
+                              if (isWideWeb) {
+                                showDesktopThemePaletteDialog(
+                                  context,
+                                  currentPreset: prefs.preset,
+                                  onSelectPreset: notifier.setPreset,
+                                  currentEffectLevel: prefs.effectLevel,
+                                  onSelectEffectLevel: notifier.setEffectLevel,
+                                );
+                              } else {
+                                final values = TavernThemePreset.values;
+                                final next = values[
+                                    (values.indexOf(prefs.preset) + 1) %
+                                        values.length];
+                                notifier.setPreset(next);
+                              }
+                            },
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 148),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 10,
@@ -581,7 +708,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                   color: Colors.black.withOpacityCompat(0.46),
                                   borderRadius: BorderRadius.circular(999),
                                   border: Border.all(
-                                    color: scene.secondaryColor
+                                    color: scene.accentColor
                                         .withOpacityCompat(0.55),
                                     width: 0.95,
                                   ),
@@ -590,142 +717,27 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     TavernVectorIcon(
-                                      TavernVectorGlyph.download,
-                                      key: const Key('auth_top_download_icon'),
-                                      size: 13.5,
-                                      color: scene.secondaryColor,
+                                      TavernVectorGlyph.themeStars,
+                                      key: const Key('auth_top_theme_icon'),
+                                      size: 14,
+                                      color: scene.accentColor,
                                     ),
                                     const SizedBox(width: 4.5),
-                                    const Text(
-                                      '下载客户端',
-                                      style: TextStyle(
-                                        fontSize: 12.2,
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w600,
+                                    Flexible(
+                                      child: Text(
+                                        prefs.preset.label,
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: isWideWeb ? 12.4 : 11.2,
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w600,
+                                        ),
                                       ),
                                     ),
                                   ],
                                 ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 7),
-                        ],
-                        // 特效档位一键快切
-                      TavernPressScale(
-                        pressedScale: 0.94,
-                        child: GestureDetector(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            final levels = AmbientEffectLevel.values;
-                            final next = levels[
-                                (levels.indexOf(prefs.effectLevel) + 1) %
-                                    levels.length];
-                            ref
-                                .read(uiPreferencesProvider.notifier)
-                                .setEffectLevel(next);
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 5.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacityCompat(0.46),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: Colors.white.withOpacityCompat(0.24),
-                                width: 0.9,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                TavernVectorIcon(
-                                  TavernVectorGlyph.effectsSpark,
-                                  key: const Key('auth_top_effect_icon'),
-                                  size: 14,
-                                  color: scene.accentColor,
-                                ),
-                                const SizedBox(width: 4.5),
-                                Text(
-                                  '特效:${prefs.effectLevel.label}',
-                                  style: TextStyle(
-                                    fontSize: isWideWeb ? 12.4 : 11.0,
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 7),
-                      // 全局主题快切胶囊（桌面端呼出高定风格工坊实景悬停画廊，手机端保持一键快切）
-                      TavernPressScale(
-                        pressedScale: 0.94,
-                        child: GestureDetector(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            final notifier =
-                                ref.read(uiPreferencesProvider.notifier);
-                            if (isWideWeb) {
-                              showDesktopThemePaletteDialog(
-                                context,
-                                currentPreset: prefs.preset,
-                                onSelectPreset: notifier.setPreset,
-                                currentEffectLevel: prefs.effectLevel,
-                                onSelectEffectLevel: notifier.setEffectLevel,
-                              );
-                            } else {
-                              final values = TavernThemePreset.values;
-                              final next = values[
-                                  (values.indexOf(prefs.preset) + 1) %
-                                      values.length];
-                              notifier.setPreset(next);
-                            }
-                          },
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 148),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 5.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withOpacityCompat(0.46),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: scene.accentColor
-                                      .withOpacityCompat(0.55),
-                                  width: 0.95,
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  TavernVectorIcon(
-                                    TavernVectorGlyph.themeStars,
-                                    key: const Key('auth_top_theme_icon'),
-                                    size: 14,
-                                    color: scene.accentColor,
-                                  ),
-                                  const SizedBox(width: 4.5),
-                                  Flexible(
-                                    child: Text(
-                                      prefs.preset.label,
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: isWideWeb ? 12.4 : 11.2,
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ],
                               ),
                             ),
                           ),
@@ -1202,27 +1214,30 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     for (var i = 0; i < _kHeroScenes.length; i++)
-                      GestureDetector(
-                        onTap: () => _selectScene(i),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 220),
-                          margin: const EdgeInsets.symmetric(horizontal: 4),
-                          width: i == _sceneIndex ? 24 : 7,
-                          height: 6,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(999),
-                            color: i == _sceneIndex
-                                ? scene.accentColor
-                                : Colors.white.withOpacityCompat(0.40),
-                            boxShadow: i == _sceneIndex
-                                ? [
-                                    BoxShadow(
-                                      color: scene.accentColor
-                                          .withOpacityCompat(0.65),
-                                      blurRadius: 8,
-                                    ),
-                                  ]
-                                : null,
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () => _selectScene(i),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 220),
+                            margin: const EdgeInsets.symmetric(horizontal: 4),
+                            width: i == _sceneIndex ? 24 : 7,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(999),
+                              color: i == _sceneIndex
+                                  ? scene.accentColor
+                                  : Colors.white.withOpacityCompat(0.40),
+                              boxShadow: i == _sceneIndex
+                                  ? [
+                                      BoxShadow(
+                                        color: scene.accentColor
+                                            .withOpacityCompat(0.65),
+                                        blurRadius: 8,
+                                      ),
+                                    ]
+                                  : null,
+                            ),
                           ),
                         ),
                       ),
@@ -2245,11 +2260,16 @@ class _ShimmerActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TavernPressScale(
-      pressedScale: 0.975,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
+    return MouseRegion(
+      cursor: onTap == null
+          ? SystemMouseCursors.basic
+          : SystemMouseCursors.click,
+      child: TavernPressScale(
+        pressedScale: 0.975,
+        enabled: onTap != null,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
           height: 49,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(15),
@@ -2335,6 +2355,7 @@ class _ShimmerActionButton extends StatelessWidget {
             ],
           ),
         ),
+        ),
       ),
     );
   }
@@ -2357,40 +2378,43 @@ class _ModeTabButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        decoration: BoxDecoration(
-          gradient: selected
-              ? LinearGradient(
-                  colors: [
-                    accent.withOpacityCompat(0.88),
-                    Color.lerp(accent, secondary, 0.45)!.withOpacityCompat(0.85),
-                  ],
-                )
-              : null,
-          borderRadius: BorderRadius.circular(11),
-          boxShadow: selected
-              ? [
-                  BoxShadow(
-                    color: accent.withOpacityCompat(0.32),
-                    blurRadius: 10,
-                    offset: const Offset(0, 3),
-                  ),
-                ]
-              : null,
-        ),
-        alignment: Alignment.center,
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 13.2,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? Colors.white : const Color(0xFFB5BCD4),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          decoration: BoxDecoration(
+            gradient: selected
+                ? LinearGradient(
+                    colors: [
+                      accent.withOpacityCompat(0.88),
+                      Color.lerp(accent, secondary, 0.45)!.withOpacityCompat(0.85),
+                    ],
+                  )
+                : null,
+            borderRadius: BorderRadius.circular(11),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: accent.withOpacityCompat(0.32),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null,
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13.2,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? Colors.white : const Color(0xFFB5BCD4),
+            ),
           ),
         ),
       ),
@@ -2541,59 +2565,63 @@ class _GenderChoiceTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(13),
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8.5),
-        decoration: BoxDecoration(
-          color: selected
-              ? accent.withOpacityCompat(0.24)
-              : Colors.white.withOpacityCompat(0.06),
+    return TavernPressScale(
+      pressedScale: 0.96,
+      child: Material(
+        color: selected
+            ? accent.withOpacityCompat(0.24)
+            : Colors.white.withOpacityCompat(0.06),
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(13),
-          border: Border.all(
+          side: BorderSide(
             color: selected
                 ? accent
                 : Colors.white.withOpacityCompat(0.16),
             width: selected ? 1.4 : 0.9,
           ),
         ),
-        child: Row(
-          children: [
-            Icon(
-              icon,
-              size: 18,
-              color: selected ? accent : const Color(0xFFB5BCD4),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.2,
-                      fontWeight: FontWeight.w700,
-                      color: selected ? Colors.white : const Color(0xFFD0D6EA),
-                    ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8.5),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 18,
+                  color: selected ? accent : const Color(0xFFB5BCD4),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.2,
+                          fontWeight: FontWeight.w700,
+                          color: selected ? Colors.white : const Color(0xFFD0D6EA),
+                        ),
+                      ),
+                      Text(
+                        sub,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.0,
+                          color: selected ? accent : const Color(0xFF9AA3BE),
+                        ),
+                      ),
+                    ],
                   ),
-                  Text(
-                    sub,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.0,
-                      color: selected ? accent : const Color(0xFF9AA3BE),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

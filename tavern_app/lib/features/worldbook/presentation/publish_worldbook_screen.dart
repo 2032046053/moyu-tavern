@@ -308,66 +308,72 @@ class _PublishWorldbookScreenState
                             final item =
                                 TavernPortraitImage.builtInPortraits[idx];
                             final selected = _selectedCover == item.assetPath;
-                            return GestureDetector(
-                              onTap: () => setState(
-                                () => _selectedCover = item.assetPath,
-                              ),
-                              child: Container(
-                                width: 72,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: selected
-                                        ? tokens.accent
-                                        : tokens.glassBorder,
-                                    width: selected ? 2.2 : 1,
+                            return MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: TavernPressScale(
+                                pressedScale: 0.95,
+                                child: GestureDetector(
+                                  onTap: () => setState(
+                                    () => _selectedCover = item.assetPath,
                                   ),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    TavernPortraitImage(
-                                      source: item.assetPath,
-                                      enableVideo: false,
-                                      enableAnimation: false,
-                                      maxDecodeWidth: 280,
-                                      fit: BoxFit.cover,
-                                      alignment: const Alignment(0, -0.35),
+                                  child: Container(
+                                    width: 72,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: selected
+                                            ? tokens.accent
+                                            : tokens.glassBorder,
+                                        width: selected ? 2.2 : 1,
+                                      ),
                                     ),
-                                    if (PortraitMediaTypeExt.inferFromUrl(
-                                            item.assetPath)
-                                        .isDynamic)
-                                      Positioned(
-                                        top: 3,
-                                        right: 3,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 4.5,
-                                            vertical: 1,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: tokens.accent
-                                                .withOpacityCompat(0.9),
-                                            borderRadius:
-                                                BorderRadius.circular(999),
-                                          ),
-                                          child: Text(
-                                            PortraitMediaTypeExt.inferFromUrl(
-                                                      item.assetPath,
-                                                    ) ==
-                                                    PortraitMediaType.video
-                                                ? 'MP4'
-                                                : '动态',
-                                            style: const TextStyle(
-                                              fontSize: 10.5,
-                                              fontWeight: FontWeight.w800,
-                                              color: Colors.white,
+                                    clipBehavior: Clip.antiAlias,
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        TavernPortraitImage(
+                                          source: item.assetPath,
+                                          enableVideo: false,
+                                          enableAnimation: false,
+                                          maxDecodeWidth: 280,
+                                          fit: BoxFit.cover,
+                                          alignment: const Alignment(0, -0.35),
+                                        ),
+                                        if (PortraitMediaTypeExt.inferFromUrl(
+                                                item.assetPath)
+                                            .isDynamic)
+                                          Positioned(
+                                            top: 3,
+                                            right: 3,
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 4.5,
+                                                vertical: 1,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: tokens.accent
+                                                    .withOpacityCompat(0.9),
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                PortraitMediaTypeExt.inferFromUrl(
+                                                          item.assetPath,
+                                                        ) ==
+                                                        PortraitMediaType.video
+                                                    ? 'MP4'
+                                                    : '动态',
+                                                style: const TextStyle(
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                      ),
-                                  ],
+                                      ],
+                                    ),
+                                  ),
                                 ),
                               ),
                             );

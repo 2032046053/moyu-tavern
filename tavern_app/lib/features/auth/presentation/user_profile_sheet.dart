@@ -133,41 +133,47 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
                 const SizedBox(height: 16),
                 Row(
                   children: [
-                    GestureDetector(
-                      onTap: _pickAvatarFromGallery,
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          TavernUserAvatar(
-                            source: _avatarCtrl.text.trim().isEmpty
-                                ? user.avatarUrl
-                                : _avatarCtrl.text.trim(),
-                            fallbackText: user.nickname,
-                            accentColor: tokens.accent,
-                            radius: 26,
-                          ),
-                          Positioned(
-                            right: -2,
-                            bottom: -2,
-                            child: Container(
-                              width: 20,
-                              height: 20,
-                              decoration: BoxDecoration(
-                                color: tokens.accent,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.white,
-                                  width: 1.4,
+                    Tooltip(
+                      message: '点击更换头像',
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: _pickAvatarFromGallery,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              TavernUserAvatar(
+                                source: _avatarCtrl.text.trim().isEmpty
+                                    ? user.avatarUrl
+                                    : _avatarCtrl.text.trim(),
+                                fallbackText: user.nickname,
+                                accentColor: tokens.accent,
+                                radius: 26,
+                              ),
+                              Positioned(
+                                right: -2,
+                                bottom: -2,
+                                child: Container(
+                                  width: 20,
+                                  height: 20,
+                                  decoration: BoxDecoration(
+                                    color: tokens.accent,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: Colors.white,
+                                      width: 1.4,
+                                    ),
+                                  ),
+                                  child: const Icon(
+                                    Icons.photo_camera_rounded,
+                                    size: 11,
+                                    color: Colors.white,
+                                  ),
                                 ),
                               ),
-                              child: const Icon(
-                                Icons.photo_camera_rounded,
-                                size: 11,
-                                color: Colors.white,
-                              ),
-                            ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
                     ),
                     const SizedBox(width: 12),

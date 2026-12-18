@@ -787,107 +787,111 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                   final presetTokens = tokensForPreset(preset);
                   return SizedBox(
                     width: itemW,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(14),
-                      onTap: () => prefsNotifier.setPreset(preset),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 160),
-                        padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? tokens.accent.withOpacityCompat(
-                                  tokens.isDark ? 0.18 : 0.11,
-                                )
-                              : tokens.surfaceGlass.withOpacityCompat(
-                                  tokens.isDark ? 0.45 : 0.65,
-                                ),
+                    child: TavernPressScale(
+                      pressedScale: 0.97,
+                      child: Material(
+                        color: selected
+                            ? tokens.accent.withOpacityCompat(
+                                tokens.isDark ? 0.18 : 0.11,
+                              )
+                            : tokens.surfaceGlass.withOpacityCompat(
+                                tokens.isDark ? 0.45 : 0.65,
+                              ),
+                        shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
+                          side: BorderSide(
                             color: selected
                                 ? tokens.accent
                                 : tokens.glassBorder,
                             width: selected ? 1.5 : 1.0,
                           ),
                         ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 28,
-                              height: 28,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(9),
-                                gradient: LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: [
-                                    presetTokens.accent,
-                                    presetTokens.secondaryAccent,
-                                  ],
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () => prefsNotifier.setPreset(preset),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 28,
+                                  height: 28,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(9),
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: [
+                                        presetTokens.accent,
+                                        presetTokens.secondaryAccent,
+                                      ],
+                                    ),
+                                    border: Border.all(
+                                      color: Colors.white.withOpacityCompat(0.45),
+                                      width: 1,
+                                    ),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: selected
+                                      ? const Icon(
+                                          Icons.check_rounded,
+                                          size: 15,
+                                          color: Colors.white,
+                                        )
+                                      : null,
                                 ),
-                                border: Border.all(
-                                  color: Colors.white.withOpacityCompat(0.45),
-                                  width: 1,
-                                ),
-                              ),
-                              alignment: Alignment.center,
-                              child: selected
-                                  ? const Icon(
-                                      Icons.check_rounded,
-                                      size: 15,
-                                      color: Colors.white,
-                                    )
-                                  : null,
-                            ),
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
+                                const SizedBox(width: 9),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Flexible(
-                                        child: Text(
-                                          preset.label,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 12.8,
-                                            fontWeight: selected
-                                                ? FontWeight.w800
-                                                : FontWeight.w600,
-                                            color: tokens.primaryText,
+                                      Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              preset.label,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12.8,
+                                                fontWeight: selected
+                                                    ? FontWeight.w800
+                                                    : FontWeight.w600,
+                                                color: tokens.primaryText,
+                                              ),
+                                            ),
                                           ),
-                                        ),
+                                          const SizedBox(width: 4),
+                                          Flexible(
+                                            child: Text(
+                                              preset.effectBadgeLabel,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 11.0,
+                                                color: tokens.accent,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 4),
-                                      Flexible(
-                                        child: Text(
-                                          preset.effectBadgeLabel,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 11.0,
-                                            color: tokens.accent,
-                                            fontWeight: FontWeight.w700,
-                                          ),
+                                      const SizedBox(height: 1.5),
+                                      Text(
+                                        preset.subtitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11.6,
+                                          color: tokens.secondaryText,
                                         ),
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 1.5),
-                                  Text(
-                                    preset.subtitle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11.6,
-                                      color: tokens.secondaryText,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
-                          ],
+                          ),
                         ),
                       ),
                     ),
@@ -1007,75 +1011,80 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                 padding: EdgeInsets.only(
                   right: style == AppIconStyle.values.first ? 10 : 0,
                 ),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: () {
-                    prefsNotifier.setAppIconStyle(style);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          '已切换桌面与应用图标为「${style.label}」（返回手机桌面稍候生效）',
-                        ),
-                        duration: const Duration(seconds: 2),
-                      ),
-                    );
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? tokens.accent.withOpacityCompat(0.12)
-                          : tokens.surfaceGlass,
+                child: TavernPressScale(
+                  pressedScale: 0.97,
+                  child: Material(
+                    color: selected
+                        ? tokens.accent.withOpacityCompat(0.12)
+                        : tokens.surfaceGlass,
+                    shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
+                      side: BorderSide(
                         color: selected ? tokens.accent : tokens.glassBorder,
                         width: selected ? 1.6 : 1,
                       ),
                     ),
-                    child: Row(
-                      children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(11),
-                          child: Image.asset(
-                            style.previewAsset,
-                            width: 44,
-                            height: 44,
-                            cacheWidth: (44 * MediaQuery.devicePixelRatioOf(context)).round(),
-                            fit: BoxFit.cover,
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () {
+                        prefsNotifier.setAppIconStyle(style);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              '已切换桌面与应用图标为「${style.label}」（返回手机桌面稍候生效）',
+                            ),
+                            duration: const Duration(seconds: 2),
                           ),
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                style.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: tokens.primaryText,
-                                ),
+                        );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Row(
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(11),
+                              child: Image.asset(
+                                style.previewAsset,
+                                width: 44,
+                                height: 44,
+                                cacheWidth: (44 * MediaQuery.devicePixelRatioOf(context)).round(),
+                                fit: BoxFit.cover,
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                selected ? '使用中 ✓' : '点击切换',
-                                style: TextStyle(
-                                  fontSize: 12.2,
-                                  fontWeight: selected
-                                      ? FontWeight.w700
-                                      : FontWeight.w400,
-                                  color: selected
-                                      ? tokens.accent
-                                      : tokens.secondaryText,
-                                ),
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    style.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: tokens.primaryText,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    selected ? '使用中 ✓' : '点击切换',
+                                    style: TextStyle(
+                                      fontSize: 12.2,
+                                      fontWeight: selected
+                                          ? FontWeight.w700
+                                          : FontWeight.w400,
+                                      color: selected
+                                          ? tokens.accent
+                                          : tokens.secondaryText,
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),

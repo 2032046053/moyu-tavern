@@ -3,11 +3,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tavern_app/core/theme/tavern_theme.dart';
+import 'package:tavern_app/features/auth/presentation/auth_screen.dart';
+import 'package:tavern_app/features/characters/presentation/create_tavern_screen.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/styled_message_bubble.dart';
 import 'package:tavern_app/features/companion/domain/companion_models.dart';
 import 'package:tavern_app/features/companion/presentation/companion_controller.dart';
 import 'package:tavern_app/features/companion/presentation/companion_list_view.dart';
 import 'package:tavern_app/features/companion/presentation/widgets/companion_voice_bubble.dart';
+import 'package:tavern_app/features/presets/presentation/preset_manager_screen.dart';
+import 'package:tavern_app/features/settings/presentation/app_settings_screen.dart';
+import 'package:tavern_app/features/settings/presentation/model_hub_screen.dart';
+import 'package:tavern_app/features/settings/presentation/new_player_guide_screen.dart';
+import 'package:tavern_app/features/settings/presentation/theme_garb_store_view.dart';
+import 'package:tavern_app/features/wallet/presentation/wallet_screen.dart';
+import 'package:tavern_app/features/worldbook/presentation/import_worldbook_screen.dart';
+import 'package:tavern_app/features/worldbook/presentation/publish_worldbook_screen.dart';
+import 'package:tavern_app/features/worldbook/presentation/worldbook_library_view.dart';
 
 class _StubCompanionDirectoryController extends CompanionDirectoryController {
   _StubCompanionDirectoryController(this._initial);
@@ -177,6 +188,75 @@ void main() {
         expect(find.text('今天的风很轻，记得早点休息，明天见呀。'), findsOneWidget);
         expect(find.text('收起'), findsOneWidget);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '全站其余核心页面在 360px 窄屏浅色与 1440px 桌面深色双矩阵下均零溢出零异常',
+      (WidgetTester tester) async {
+        SharedPreferences.setMockInitialValues({});
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        tester.view.devicePixelRatio = 1.0;
+
+        final pages = <({String name, Widget Function() build})>[
+          (name: '登录门户页', build: () => const AuthScreen()),
+          (
+            name: '世界书库',
+            build: () => const Scaffold(body: WorldbookLibraryView()),
+          ),
+          (name: '预设工坊', build: () => const PresetManagerScreen()),
+          (name: '外观设置', build: () => const AppSettingsScreen()),
+          (
+            name: '装扮中心',
+            build: () => const Scaffold(body: ThemeGarbStoreView()),
+          ),
+          (name: '新手指南', build: () => const NewPlayerGuideScreen()),
+          (name: '钱包账单', build: () => const WalletScreen()),
+          (name: '模型与语音中心', build: () => const ModelHubScreen()),
+          (name: '创建角色工坊', build: () => const CreateTavernScreen()),
+          (name: '导入世界书', build: () => const ImportWorldbookScreen()),
+          (name: '发布世界书', build: () => const PublishWorldbookScreen()),
+        ];
+
+        final viewports = <({String label, Size size, TavernThemePreset preset})>[
+          (
+            label: '360px浅色手机',
+            size: const Size(360, 780),
+            preset: TavernThemePreset.bilibiliSakura,
+          ),
+          (
+            label: '1440px深色桌面',
+            size: const Size(1440, 900),
+            preset: TavernThemePreset.starlightOracle,
+          ),
+        ];
+
+        for (final vp in viewports) {
+          tester.view.physicalSize = vp.size;
+          for (final page in pages) {
+            final container = ProviderContainer();
+            await tester.pumpWidget(
+              UncontrolledProviderScope(
+                container: container,
+                child: MaterialApp(
+                  theme: buildTavernTheme(vp.preset),
+                  home: page.build(),
+                ),
+              ),
+            );
+            await tester.pump(const Duration(milliseconds: 220));
+            await tester.pump(const Duration(milliseconds: 220));
+            expect(
+              tester.takeException(),
+              isNull,
+              reason: '${page.name} 在 ${vp.label} 出现渲染异常或溢出',
+            );
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pump();
+            container.dispose();
+          }
+        }
       },
     );
   });

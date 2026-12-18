@@ -233,46 +233,49 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     child: Row(
                       children: [
                         Flexible(
-                          child: GestureDetector(
-                            onTap: () => ref
-                                .read(authControllerProvider.notifier)
-                                .cycleOnlineStatus(),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8.5,
-                                vertical: 3.2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withOpacityCompat(0.42),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: Colors.white.withOpacityCompat(0.30),
-                                  width: 0.8,
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: () => ref
+                                  .read(authControllerProvider.notifier)
+                                  .cycleOnlineStatus(),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8.5,
+                                  vertical: 3.2,
                                 ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.circle,
-                                    size: 6.5,
-                                    color: Color(0xFF4ADE80),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withOpacityCompat(0.42),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: Colors.white.withOpacityCompat(0.30),
+                                    width: 0.8,
                                   ),
-                                  const SizedBox(width: 4.5),
-                                  Flexible(
-                                    child: Text(
-                                      user?.statusText ?? '在线 · 墨屿酒馆',
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 11.6,
-                                        fontWeight: FontWeight.w500,
-                                        color: Colors.white,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.circle,
+                                      size: 6.5,
+                                      color: Color(0xFF4ADE80),
+                                    ),
+                                    const SizedBox(width: 4.5),
+                                    Flexible(
+                                      child: Text(
+                                        user?.statusText ?? '在线 · 墨屿酒馆',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 11.6,
+                                          fontWeight: FontWeight.w500,
+                                          color: Colors.white,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -356,32 +359,35 @@ class QqProfileSideDrawer extends ConsumerWidget {
                                 ),
                               ),
                               const SizedBox(width: 7),
-                              GestureDetector(
-                                onTap: () {
-                                  Navigator.pop(context);
-                                  ref
-                                      .read(authControllerProvider.notifier)
-                                      .logout();
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(
-                                      color: tokens.secondaryText
-                                          .withOpacityCompat(0.38),
+                              MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: GestureDetector(
+                                  onTap: () {
+                                    Navigator.pop(context);
+                                    ref
+                                        .read(authControllerProvider.notifier)
+                                        .logout();
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 2,
                                     ),
-                                  ),
-                                  child: Text(
-                                    '切换账号',
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    style: TextStyle(
-                                      fontSize: 11.6,
-                                      color: tokens.secondaryText,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: tokens.secondaryText
+                                            .withOpacityCompat(0.38),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '切换账号',
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      style: TextStyle(
+                                        fontSize: 11.6,
+                                        color: tokens.secondaryText,
+                                      ),
                                     ),
                                   ),
                                 ),

@@ -1061,121 +1061,126 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
               itemBuilder: (context, idx) {
                 final p = presets[idx];
                 final isSelected = p.id == current.id;
-                return InkWell(
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: () => _selectPreset(p),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-                    decoration: BoxDecoration(
+                return Material(
+                  color: isSelected
+                      ? tokens.accent.withOpacityCompat(
+                          tokens.isDark ? 0.20 : 0.12,
+                        )
+                      : tokens.surfaceElevated.withOpacityCompat(
+                          tokens.isDark ? 0.65 : 0.80,
+                        ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(
                       color: isSelected
-                          ? tokens.accent.withOpacityCompat(
-                              tokens.isDark ? 0.20 : 0.12,
-                            )
-                          : tokens.surfaceElevated.withOpacityCompat(
-                              tokens.isDark ? 0.65 : 0.80,
-                            ),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: isSelected
-                            ? tokens.accent.withOpacityCompat(0.55)
-                            : tokens.glassBorder,
-                        width: isSelected ? 1.4 : 1.0,
-                      ),
+                          ? tokens.accent.withOpacityCompat(0.55)
+                          : tokens.glassBorder,
+                      width: isSelected ? 1.4 : 1.0,
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5.5,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: (p.isOfficial
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => _selectPreset(p),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5.5,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: (p.isOfficial
+                                          ? tokens.accent
+                                          : const Color(0xFF8B5CF6))
+                                      .withOpacityCompat(0.16),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  p.isOfficial ? '官方' : '我的',
+                                  style: TextStyle(
+                                    fontSize: 11.0,
+                                    fontWeight: FontWeight.w800,
+                                    color: p.isOfficial
                                         ? tokens.accent
-                                        : const Color(0xFF8B5CF6))
-                                    .withOpacityCompat(0.16),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                p.isOfficial ? '官方' : '我的',
-                                style: TextStyle(
-                                  fontSize: 11.0,
-                                  fontWeight: FontWeight.w800,
-                                  color: p.isOfficial
-                                      ? tokens.accent
-                                      : const Color(0xFF8B5CF6),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                p.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: isSelected
-                                      ? FontWeight.w800
-                                      : FontWeight.w600,
-                                  color: tokens.primaryText,
-                                ),
-                              ),
-                            ),
-                            if (!p.isOfficial)
-                              InkWell(
-                                borderRadius: BorderRadius.circular(999),
-                                onTap: () async {
-                                  await ref
-                                      .read(presetLibraryProvider.notifier)
-                                      .deletePreset(p.id);
-                                  if (!mounted) return;
-                                  final remaining =
-                                      ref.read(presetLibraryProvider).presets;
-                                  if (remaining.isNotEmpty) {
-                                    _selectPreset(remaining.first);
-                                  }
-                                },
-                                child: const Padding(
-                                  padding: EdgeInsets.all(4),
-                                  child: Icon(
-                                    Icons.delete_outline_rounded,
-                                    size: 16,
-                                    color: Colors.redAccent,
+                                        : const Color(0xFF8B5CF6),
                                   ),
                                 ),
                               ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  p.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: isSelected
+                                        ? FontWeight.w800
+                                        : FontWeight.w600,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
+                              ),
+                              if (!p.isOfficial)
+                                Tooltip(
+                                  message: '删除此自定义预设',
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(999),
+                                    onTap: () async {
+                                      await ref
+                                          .read(presetLibraryProvider.notifier)
+                                          .deletePreset(p.id);
+                                      if (!mounted) return;
+                                      final remaining = ref
+                                          .read(presetLibraryProvider)
+                                          .presets;
+                                      if (remaining.isNotEmpty) {
+                                        _selectPreset(remaining.first);
+                                      }
+                                    },
+                                    child: const Padding(
+                                      padding: EdgeInsets.all(4),
+                                      child: Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 16,
+                                        color: Colors.redAccent,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          if (p.description.isNotEmpty) ...[
+                            const SizedBox(height: 5),
+                            Text(
+                              p.description,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.2,
+                                height: 1.35,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
                           ],
-                        ),
-                        if (p.description.isNotEmpty) ...[
-                          const SizedBox(height: 5),
+                          const SizedBox(height: 6),
                           Text(
-                            p.description,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
+                            '${p.prompts.length} 条目 · ${p.sampling.regexScripts.length} 正则 · T=${p.sampling.temperature.toStringAsFixed(1)}',
                             style: TextStyle(
-                              fontSize: 12.2,
-                              height: 1.35,
-                              color: tokens.secondaryText,
+                              fontSize: 11.6,
+                              color: isSelected
+                                  ? tokens.accent
+                                  : tokens.secondaryText,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ],
-                        const SizedBox(height: 6),
-                        Text(
-                          '${p.prompts.length} 条目 · ${p.sampling.regexScripts.length} 正则 · T=${p.sampling.temperature.toStringAsFixed(1)}',
-                          style: TextStyle(
-                            fontSize: 11.6,
-                            color: isSelected
-                                ? tokens.accent
-                                : tokens.secondaryText,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 );
@@ -1688,50 +1693,62 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 2, 14, 4),
-          child: Row(
-            children: [
-              ChoiceChip(
-                label: Text(
-                  '全部条目 (${entries.length})',
-                  style: const TextStyle(fontSize: 12.6),
+          child: SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: Text(
+                        '全部条目 (${entries.length})',
+                        style: const TextStyle(fontSize: 12.6),
+                      ),
+                      selected: !_onlyEnabledEntries,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) =>
+                          setState(() => _onlyEnabledEntries = false),
+                    ),
+                    ChoiceChip(
+                      label: Text(
+                        '仅看已启用 ($enabledCount)',
+                        style: const TextStyle(fontSize: 12.6),
+                      ),
+                      selected: _onlyEnabledEntries,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) =>
+                          setState(() => _onlyEnabledEntries = true),
+                    ),
+                  ],
                 ),
-                selected: !_onlyEnabledEntries,
-                visualDensity: VisualDensity.compact,
-                onSelected: (_) =>
-                    setState(() => _onlyEnabledEntries = false),
-              ),
-              const SizedBox(width: 8),
-              ChoiceChip(
-                label: Text(
-                  '仅看已启用 ($enabledCount)',
-                  style: const TextStyle(fontSize: 12.6),
-                ),
-                selected: _onlyEnabledEntries,
-                visualDensity: VisualDensity.compact,
-                onSelected: (_) => setState(() => _onlyEnabledEntries = true),
-              ),
-              const Spacer(),
-              if (showJumpToRegexTab)
-                ActionChip(
-                  avatar: Icon(
-                    Icons.filter_alt_outlined,
-                    size: 14,
-                    color: tokens.accent,
+                if (showJumpToRegexTab)
+                  ActionChip(
+                    avatar: Icon(
+                      Icons.filter_alt_outlined,
+                      size: 14,
+                      color: tokens.accent,
+                    ),
+                    label: Text(
+                      '正则 (${current.sampling.regexScripts.length})',
+                      style: const TextStyle(fontSize: 12.6),
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () {
+                      if (current.sampling.regexScripts.isEmpty) {
+                        _openImportRegexDialog();
+                      } else {
+                        _tabController.animateTo(1);
+                      }
+                    },
                   ),
-                  label: Text(
-                    '正则 (${current.sampling.regexScripts.length})',
-                    style: const TextStyle(fontSize: 12.6),
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () {
-                    if (current.sampling.regexScripts.isEmpty) {
-                      _openImportRegexDialog();
-                    } else {
-                      _tabController.animateTo(1);
-                    }
-                  },
-                ),
-            ],
+              ],
+            ),
           ),
         ),
         Expanded(

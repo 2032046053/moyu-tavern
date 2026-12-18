@@ -350,33 +350,31 @@ class TavernFontInlineSelector extends ConsumerWidget {
                       return SizedBox(
                         width: itemW,
                         child: Material(
-                          color: Colors.transparent,
+                          color: selected
+                              ? tokens.accent.withOpacityCompat(
+                                  tokens.isDark ? 0.18 : 0.11,
+                                )
+                              : tokens.surfaceGlass.withOpacityCompat(
+                                  tokens.isDark ? 0.42 : 0.68,
+                                ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: BorderSide(
+                              color: selected
+                                  ? tokens.accent.withOpacityCompat(0.82)
+                                  : tokens.glassBorder,
+                              width: selected ? 1.35 : 0.8,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
                           child: InkWell(
                             key: Key('font_preset_card_${font.name}'),
-                            borderRadius: BorderRadius.circular(14),
                             onTap: () {
                               HapticFeedback.selectionClick();
                               prefsNotifier.setFontPreset(font);
                             },
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 160),
+                            child: Padding(
                               padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                              decoration: BoxDecoration(
-                                color: selected
-                                    ? tokens.accent.withOpacityCompat(
-                                        tokens.isDark ? 0.18 : 0.11,
-                                      )
-                                    : tokens.surfaceGlass.withOpacityCompat(
-                                        tokens.isDark ? 0.42 : 0.68,
-                                      ),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: selected
-                                      ? tokens.accent.withOpacityCompat(0.82)
-                                      : tokens.glassBorder,
-                                  width: selected ? 1.35 : 0.8,
-                                ),
-                              ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,

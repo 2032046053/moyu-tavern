@@ -829,9 +829,11 @@ class _GarbSkinCardState extends State<_GarbSkinCard> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // 1. 顶部装扮高清头图预览（点击可呼出全屏沉浸试穿弹窗）
-              GestureDetector(
-                onTap: widget.onPreview,
-                child: SizedBox(
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: widget.onPreview,
+                  child: SizedBox(
                   height: isDesktopTavernLayout(context) ? 172 : 170,
                   child: Stack(
                     fit: StackFit.expand,
@@ -1077,6 +1079,7 @@ class _GarbSkinCardState extends State<_GarbSkinCard> {
                       ),
                     ],
                   ),
+                ),
                 ),
               ),
 
@@ -1474,29 +1477,35 @@ class _MiniControlChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
-        decoration: BoxDecoration(
-          color: selected
-              ? accent.withOpacityCompat(0.18)
-              : tokens.surfaceGlass,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: selected ? accent : tokens.glassBorder,
-            width: 0.85,
-          ),
-        ),
-        child: Text(
-          label,
-          maxLines: 1,
-          softWrap: false,
-          style: TextStyle(
-            fontSize: 12.0,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? accent : tokens.secondaryText,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: TavernPressScale(
+        pressedScale: 0.95,
+        child: GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+            decoration: BoxDecoration(
+              color: selected
+                  ? accent.withOpacityCompat(0.18)
+                  : tokens.surfaceGlass,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: selected ? accent : tokens.glassBorder,
+                width: 0.85,
+              ),
+            ),
+            child: Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 12.0,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? accent : tokens.secondaryText,
+              ),
+            ),
           ),
         ),
       ),
@@ -1575,53 +1584,58 @@ class _BgEntryTile extends StatelessWidget {
       );
     }
 
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
-        decoration: BoxDecoration(
-          color: tokens.surfaceGlass,
+    return TavernPressScale(
+      pressedScale: 0.96,
+      child: Material(
+        color: tokens.surfaceGlass,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(
+          side: BorderSide(
             color: hasImg ? accent.withOpacityCompat(0.45) : tokens.glassBorder,
           ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: SizedBox(
-                width: 28,
-                height: 28,
-                child: buildThumb(),
-              ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: buildThumb(),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.6,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.4,
+                    color: hasImg ? accent : tokens.secondaryText,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              maxLines: 1,
-              softWrap: false,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12.6,
-                fontWeight: FontWeight.w700,
-                color: tokens.primaryText,
-              ),
-            ),
-            const SizedBox(height: 1),
-            Text(
-              subtitle,
-              maxLines: 1,
-              softWrap: false,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.4,
-                color: hasImg ? accent : tokens.secondaryText,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );

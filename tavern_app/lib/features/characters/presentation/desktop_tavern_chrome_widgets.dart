@@ -251,30 +251,35 @@ class _DesktopNavRail extends StatelessWidget {
                       ? MainAxisAlignment.center
                       : MainAxisAlignment.start,
                   children: [
-                    GestureDetector(
-                      onTap: collapsed ? onToggleCollapse : null,
-                      child: Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(13),
-                          border: Border.all(
-                            color: tokens.accent.withOpacityCompat(0.55),
-                            width: 1.3,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: tokens.accent.withOpacityCompat(0.32),
-                              blurRadius: 14,
+                    MouseRegion(
+                      cursor: collapsed
+                          ? SystemMouseCursors.click
+                          : SystemMouseCursors.basic,
+                      child: GestureDetector(
+                        onTap: collapsed ? onToggleCollapse : null,
+                        child: Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(
+                              color: tokens.accent.withOpacityCompat(0.55),
+                              width: 1.3,
                             ),
-                          ],
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: Image.asset(
-                          prefs.appIconStyle.previewAsset,
-                          fit: BoxFit.cover,
-                          cacheWidth: (44 * MediaQuery.devicePixelRatioOf(context)).round(),
-                          filterQuality: FilterQuality.medium,
+                            boxShadow: [
+                              BoxShadow(
+                                color: tokens.accent.withOpacityCompat(0.32),
+                                blurRadius: 14,
+                              ),
+                            ],
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Image.asset(
+                            prefs.appIconStyle.previewAsset,
+                            fit: BoxFit.cover,
+                            cacheWidth: (44 * MediaQuery.devicePixelRatioOf(context)).round(),
+                            filterQuality: FilterQuality.medium,
+                          ),
                         ),
                       ),
                     ),
@@ -328,9 +333,11 @@ class _DesktopNavRail extends StatelessWidget {
             // 2. 玩家名片琉璃卡（头像挂件 + 昵称 + 在线状态 + 钱包余额直达；Windows 端右上角集成折叠按钮）
             Padding(
               padding: EdgeInsets.symmetric(horizontal: collapsed ? 8 : 10),
-              child: GestureDetector(
-                onTap: onOpenProfile,
-                child: Container(
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: onOpenProfile,
+                  child: Container(
                   padding: EdgeInsets.all(collapsed ? 6 : 9),
                   decoration: BoxDecoration(
                     color: tokens.accent.withOpacityCompat(
@@ -383,28 +390,34 @@ class _DesktopNavRail extends StatelessWidget {
                                           color: tokens.primaryText,
                                         ),
                                       ),
-                                      GestureDetector(
-                                        onTap: onCycleStatus,
-                                        child: Row(
-                                          children: [
-                                            const Icon(
-                                              Icons.circle,
-                                              size: 6.5,
-                                              color: Color(0xFF4ADE80),
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Expanded(
-                                              child: Text(
-                                                user?.statusText ?? '在线 · 墨屿酒馆',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 11.8,
-                                                  color: tokens.secondaryText,
+                                      Tooltip(
+                                        message: '点击切换在线状态',
+                                        child: MouseRegion(
+                                          cursor: SystemMouseCursors.click,
+                                          child: GestureDetector(
+                                            onTap: onCycleStatus,
+                                            child: Row(
+                                              children: [
+                                                const Icon(
+                                                  Icons.circle,
+                                                  size: 6.5,
+                                                  color: Color(0xFF4ADE80),
                                                 ),
-                                              ),
+                                                const SizedBox(width: 4),
+                                                Expanded(
+                                                  child: Text(
+                                                    user?.statusText ?? '在线 · 墨屿酒馆',
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 11.8,
+                                                      color: tokens.secondaryText,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
                                             ),
-                                          ],
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -432,44 +445,50 @@ class _DesktopNavRail extends StatelessWidget {
                             Row(
                               children: [
                                 Expanded(
-                                  child: GestureDetector(
-                                    onTap: () => context.push('/wallet'),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 4,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: tokens.surfaceElevated
-                                            .withOpacityCompat(0.85),
+                                  child: Tooltip(
+                                    message: '查看钱包余额与消费账单',
+                                    child: Material(
+                                      color: tokens.surfaceElevated
+                                          .withOpacityCompat(0.85),
+                                      shape: RoundedRectangleBorder(
                                         borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(
+                                        side: BorderSide(
                                           color: tokens.glassBorder,
                                         ),
                                       ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            Icons
-                                                .account_balance_wallet_rounded,
-                                            size: 13,
-                                            color: tokens.accent,
+                                      clipBehavior: Clip.antiAlias,
+                                      child: InkWell(
+                                        onTap: () => context.push('/wallet'),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 4,
                                           ),
-                                          const SizedBox(width: 4),
-                                          Expanded(
-                                            child: Text(
-                                              '¥${(user?.walletBalance ?? 0).toStringAsFixed(2)}',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 12.2,
-                                                fontWeight: FontWeight.w700,
-                                                color: tokens.primaryText,
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons
+                                                    .account_balance_wallet_rounded,
+                                                size: 13,
+                                                color: tokens.accent,
                                               ),
-                                            ),
+                                              const SizedBox(width: 4),
+                                              Expanded(
+                                                child: Text(
+                                                  '¥${(user?.walletBalance ?? 0).toStringAsFixed(2)}',
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12.2,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: tokens.primaryText,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
                                           ),
-                                        ],
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -484,6 +503,7 @@ class _DesktopNavRail extends StatelessWidget {
                             ),
                           ],
                         ),
+                ),
                 ),
               ),
             ),
@@ -1128,12 +1148,22 @@ class _DesktopTopCommandBar extends StatelessWidget {
                           ),
                         ),
                         if (searchQuery.isNotEmpty)
-                          GestureDetector(
-                            onTap: onClearSearch,
-                            child: Icon(
-                              Icons.cancel_rounded,
-                              size: 15,
-                              color: tokens.secondaryText,
+                          Tooltip(
+                            message: '清空搜索',
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: onClearSearch,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(2),
+                                  child: Icon(
+                                    Icons.cancel_rounded,
+                                    size: 15,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
                       ],

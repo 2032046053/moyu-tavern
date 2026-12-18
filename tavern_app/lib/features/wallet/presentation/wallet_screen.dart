@@ -278,6 +278,10 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
           ],
         ),
         borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: Colors.white.withOpacityCompat(0.24),
+          width: 1.0,
+        ),
         boxShadow: [
           BoxShadow(
             color: tokens.accent.withOpacityCompat(0.28),
@@ -561,170 +565,197 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
         txId.isNotEmpty ? txId : '${txType}_${createdAt}_${amount}_$balAfter';
     final expanded = _expandedTransactions.contains(expandKey);
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
         color: tokens.surfaceElevated,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(
-          color: expanded
-              ? tokens.accent.withOpacityCompat(0.45)
-              : tokens.glassBorder,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(13),
+          side: BorderSide(
+            color: expanded
+                ? tokens.accent.withOpacityCompat(0.45)
+                : tokens.glassBorder,
+          ),
         ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(13),
-        onTap: () {
-          setState(() {
-            if (expanded) {
-              _expandedTransactions.remove(expandKey);
-            } else {
-              _expandedTransactions.add(expandKey);
-            }
-          });
-        },
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      desc.isNotEmpty ? desc : _txTypeLabel(txType),
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: tokens.primaryText,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    '${amount >= 0 ? "+" : ""}¥${amount.toStringAsFixed(isUsage ? 6 : 4)}',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      color: amount >= 0
-                          ? const Color(0xFF10B981)
-                          : const Color(0xFFEF4444),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Icon(
-                    expanded
-                        ? Icons.expand_less_rounded
-                        : Icons.expand_more_rounded,
-                    size: 16,
-                    color: tokens.secondaryText,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    '余额 ¥${balAfter.toStringAsFixed(4)}',
-                    style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
-                  ),
-                  if (isUsage)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 1.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cacheHit
-                            ? const Color(0xFF10B981).withOpacityCompat(0.16)
-                            : tokens.glassBorder,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () {
+            setState(() {
+              if (expanded) {
+                _expandedTransactions.remove(expandKey);
+              } else {
+                _expandedTransactions.add(expandKey);
+              }
+            });
+          },
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
                       child: Text(
-                        cacheHit ? '⚡ 缓存命中 $cachedTok tok' : '未命中缓存',
+                        desc.isNotEmpty ? desc : _txTypeLabel(txType),
                         style: TextStyle(
-                          fontSize: 11.6,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w600,
-                          color: cacheHit
-                              ? const Color(0xFF10B981)
-                              : tokens.secondaryText,
+                          color: tokens.primaryText,
                         ),
                       ),
                     ),
-                ],
-              ),
-              if (isUsage) ...[
-                const SizedBox(height: 3),
-                Text(
-                  '输入 $promptTok (缓存 $cachedTok) | 输出 $compTok Token',
-                  style: TextStyle(fontSize: 12.2, color: tokens.secondaryText),
+                    Text(
+                      '${amount >= 0 ? "+" : ""}¥${amount.toStringAsFixed(isUsage ? 6 : 4)}',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: amount >= 0
+                            ? const Color(0xFF10B981)
+                            : const Color(0xFFEF4444),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 16,
+                      color: tokens.secondaryText,
+                    ),
+                  ],
                 ),
-              ],
-              if (expanded) ...[
-                const Divider(height: 16),
-                Text(
-                  '类型：${_txTypeLabel(txType)}',
-                  style: TextStyle(fontSize: 12, color: tokens.secondaryText),
-                ),
-                if (createdAt.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    '时间：$createdAt',
-                    style: TextStyle(fontSize: 12, color: tokens.secondaryText),
-                  ),
-                ],
-                if (isUsage) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    '输入 Token：$promptTok | 缓存命中：$cachedTok | 输出 Token：$compTok',
-                    style: TextStyle(fontSize: 12, color: tokens.secondaryText),
-                  ),
-                ],
-                if (txId.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      Expanded(
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '余额 ¥${balAfter.toStringAsFixed(4)}',
+                      style: TextStyle(fontSize: 12.6, color: tokens.secondaryText),
+                    ),
+                    if (isUsage)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cacheHit
+                              ? const Color(0xFF10B981).withOpacityCompat(0.16)
+                              : tokens.glassBorder,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
                         child: Text(
-                          '流水号：$txId',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          cacheHit ? '⚡ 缓存命中 $cachedTok tok' : '未命中缓存',
                           style: TextStyle(
-                            fontSize: 12,
-                            color: tokens.secondaryText,
+                            fontSize: 11.6,
+                            fontWeight: FontWeight.w600,
+                            color: cacheHit
+                                ? const Color(0xFF10B981)
+                                : tokens.secondaryText,
                           ),
                         ),
                       ),
-                      IconButton(
-                        tooltip: '复制流水号',
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 28,
-                          height: 28,
-                        ),
-                        padding: EdgeInsets.zero,
-                        icon: Icon(
-                          Icons.copy_rounded,
-                          size: 15,
-                          color: tokens.accent,
-                        ),
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: txId));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('流水号已复制到剪贴板'),
-                              duration: Duration(seconds: 2),
-                            ),
-                          );
-                        },
-                      ),
-                    ],
+                  ],
+                ),
+                if (isUsage) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    '输入 $promptTok (缓存 $cachedTok) | 输出 $compTok Token',
+                    style: TextStyle(fontSize: 12.2, color: tokens.secondaryText),
                   ),
                 ],
+                ClipRect(
+                  child: AnimatedSize(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topLeft,
+                    child: expanded
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Divider(height: 16),
+                              Text(
+                                '类型：${_txTypeLabel(txType)}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: tokens.secondaryText,
+                                ),
+                              ),
+                              if (createdAt.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  '时间：$createdAt',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ],
+                              if (isUsage) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  '输入 Token：$promptTok | 缓存命中：$cachedTok | 输出 Token：$compTok',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ],
+                              if (txId.isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        '流水号：$txId',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: tokens.secondaryText,
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: '复制流水号',
+                                      visualDensity: VisualDensity.compact,
+                                      constraints: const BoxConstraints.tightFor(
+                                        width: 28,
+                                        height: 28,
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      icon: Icon(
+                                        Icons.copy_rounded,
+                                        size: 15,
+                                        color: tokens.accent,
+                                      ),
+                                      onPressed: () {
+                                        Clipboard.setData(
+                                          ClipboardData(text: txId),
+                                        );
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          const SnackBar(
+                                            content: Text('流水号已复制到剪贴板'),
+                                            duration: Duration(seconds: 2),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ),
               ],
-            ],
+            ),
           ),
         ),
       ),
