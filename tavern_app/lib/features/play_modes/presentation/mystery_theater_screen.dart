@@ -179,17 +179,19 @@ class _MysteryTheaterScreenState extends ConsumerState<MysteryTheaterScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
-          return SafeArea(
-            top: false,
-            child: Padding(
-              padding: EdgeInsets.only(bottom: bottomInset),
-              child: Center(
-                heightFactor: 1,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 560),
+      builder: (ctx) => _DisposableModalScope(
+        onDispose: themeCtrl.dispose,
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+            return SafeArea(
+              top: false,
+              child: Padding(
+                padding: EdgeInsets.only(bottom: bottomInset),
+                child: Center(
+                  heightFactor: 1,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 560),
                   child: Container(
                     margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                     padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
@@ -299,6 +301,7 @@ class _MysteryTheaterScreenState extends ConsumerState<MysteryTheaterScreen> {
             ),
           );
         },
+        ),
       ),
     );
   }
@@ -465,10 +468,12 @@ class _MysteryTheaterScreenState extends ConsumerState<MysteryTheaterScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final session = _activeSession!;
-          final thread = session.privateChats[suspect.id] ?? const <MysteryMessageModel>[];
+      builder: (ctx) => _DisposableModalScope(
+        onDispose: inputCtrl.dispose,
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final session = _activeSession!;
+            final thread = session.privateChats[suspect.id] ?? const <MysteryMessageModel>[];
           final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
 
           Future<void> sendPrivate() async {
@@ -718,6 +723,7 @@ class _MysteryTheaterScreenState extends ConsumerState<MysteryTheaterScreen> {
             ),
           );
         },
+        ),
       ),
     );
   }
@@ -734,17 +740,19 @@ class _MysteryTheaterScreenState extends ConsumerState<MysteryTheaterScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
-          return SafeArea(
-            top: false,
-            child: Padding(
-              padding: EdgeInsets.only(bottom: bottomInset),
-              child: Center(
-                heightFactor: 1,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 540),
+      builder: (ctx) => _DisposableModalScope(
+        onDispose: reasonCtrl.dispose,
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+            return SafeArea(
+              top: false,
+              child: Padding(
+                padding: EdgeInsets.only(bottom: bottomInset),
+                child: Center(
+                  heightFactor: 1,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 540),
                   child: Container(
                     margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                     padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
@@ -859,7 +867,14 @@ class _MysteryTheaterScreenState extends ConsumerState<MysteryTheaterScreen> {
                                         _syncSession(solved);
                                         if (ctx.mounted) Navigator.of(ctx).pop();
                                       } catch (e) {
-                                        setSheetState(() => submitting = false);
+                                        if (ctx.mounted) {
+                                          setSheetState(() => submitting = false);
+                                        }
+                                        if (mounted) {
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            SnackBar(content: Text('结案提交失败：$e')),
+                                          );
+                                        }
                                       }
                                     },
                               style: FilledButton.styleFrom(
@@ -880,6 +895,7 @@ class _MysteryTheaterScreenState extends ConsumerState<MysteryTheaterScreen> {
             ),
           );
         },
+        ),
       ),
     );
   }
@@ -1752,4 +1768,28 @@ class _MysteryTheaterScreenState extends ConsumerState<MysteryTheaterScreen> {
       ],
     );
   }
+}
+
+class _DisposableModalScope extends StatefulWidget {
+  const _DisposableModalScope({
+    required this.onDispose,
+    required this.child,
+  });
+
+  final VoidCallback onDispose;
+  final Widget child;
+
+  @override
+  State<_DisposableModalScope> createState() => _DisposableModalScopeState();
+}
+
+class _DisposableModalScopeState extends State<_DisposableModalScope> {
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

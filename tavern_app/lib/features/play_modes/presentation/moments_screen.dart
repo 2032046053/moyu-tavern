@@ -97,6 +97,7 @@ class _MomentsScreenState extends ConsumerState<MomentsScreen> {
   }
 
   Future<void> _toggleLike(CompanionMomentModel moment) async {
+    final previous = moment;
     final optimisticLiked = !moment.likedByUser;
     final optimisticLikes = List<String>.from(moment.likes);
     if (optimisticLiked) {
@@ -119,7 +120,15 @@ class _MomentsScreenState extends ConsumerState<MomentsScreen> {
       setState(() {
         _moments = _moments.map((m) => m.id == updated.id ? updated : m).toList();
       });
-    } catch (_) {}
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _moments = _moments.map((m) => m.id == previous.id ? previous : m).toList();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('点赞同步失败：$e')),
+      );
+    }
   }
 
   Future<void> _submitComment(CompanionMomentModel moment) async {
@@ -141,6 +150,9 @@ class _MomentsScreenState extends ConsumerState<MomentsScreen> {
       });
     } catch (e) {
       if (!mounted) return;
+      if (ctrl.text.trim().isEmpty) {
+        ctrl.text = text;
+      }
       setState(() => _commentingIds.remove(moment.id));
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('评论发送失败：$e')),
@@ -149,12 +161,24 @@ class _MomentsScreenState extends ConsumerState<MomentsScreen> {
   }
 
   Future<void> _deleteMoment(CompanionMomentModel moment) async {
+    final idx = _moments.indexWhere((m) => m.id == moment.id);
+    if (idx < 0) return;
     setState(() {
       _moments = _moments.where((m) => m.id != moment.id).toList();
     });
     try {
       await PlayModesApiService.instance.deleteMoment(moment.id);
-    } catch (_) {}
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        final restored = List<CompanionMomentModel>.from(_moments);
+        restored.insert(idx.clamp(0, restored.length), moment);
+        _moments = restored;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('删除动态失败，已恢复：$e')),
+      );
+    }
   }
 
   void _openComposeSheet(List<CharacterCardModel> characters) {

@@ -1,4 +1,5 @@
 import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -7,6 +8,8 @@ import '../../../characters/domain/character.dart';
 import '../../../play_modes/domain/play_mode_models.dart';
 import '../../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../domain/chat_message.dart';
+import '../chat_controller.dart';
+import 'rich_rp_text.dart';
 
 /// Galgame 视觉小说剧场模式主舞台：
 /// 上半区 100% 留白清晰欣赏动态/静态背景立绘；
@@ -18,6 +21,7 @@ class GalgameTheaterStage extends StatefulWidget {
     required this.messages,
     required this.isGenerating,
     required this.onSelectChoice,
+    this.streamingPatchListenable,
     this.onSpeakLatest,
     this.onSwitchBranch,
     this.onRegenerate,
@@ -27,6 +31,7 @@ class GalgameTheaterStage extends StatefulWidget {
   final List<ChatMessage> messages;
   final bool isGenerating;
   final ValueChanged<String> onSelectChoice;
+  final ValueListenable<StreamingMessagePatch?>? streamingPatchListenable;
   final ValueChanged<ChatMessage>? onSpeakLatest;
   final void Function(ChatMessage message, int delta)? onSwitchBranch;
   final VoidCallback? onRegenerate;
@@ -40,6 +45,7 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
   bool _loadingChoices = false;
   bool _choicesExpanded = true;
   String _lastSeedMessageId = '';
+  int _choiceRequestEpoch = 0;
 
   ChatMessage? get _latestAssistant {
     for (var i = widget.messages.length - 1; i >= 0; i--) {
@@ -59,6 +65,13 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
   @override
   void didUpdateWidget(covariant GalgameTheaterStage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.character.id != widget.character.id) {
+      _choiceRequestEpoch++;
+      _loadingChoices = false;
+      _lastSeedMessageId = '';
+      _seedFallbackChoices();
+      return;
+    }
     final latest = _latestAssistant;
     if (latest != null &&
         latest.id != _lastSeedMessageId &&
@@ -101,19 +114,30 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
   Future<void> _refreshChoices() async {
     if (_loadingChoices || widget.isGenerating) return;
     HapticFeedback.selectionClick();
+    final epoch = ++_choiceRequestEpoch;
+    final charId = widget.character.id;
+    final charName = widget.character.name;
     setState(() => _loadingChoices = true);
-    final latestText = _latestAssistant?.content ?? widget.character.openingMessage;
-    final list = await PlayModesApiService.instance.fetchGalgameChoices(
-      characterId: widget.character.id,
-      characterName: widget.character.name,
-      latestAssistantText: latestText,
-    );
-    if (!mounted) return;
-    setState(() {
-      _choices = list;
-      _choicesExpanded = true;
-      _loadingChoices = false;
-    });
+    try {
+      final latestText =
+          _latestAssistant?.content ?? widget.character.openingMessage;
+      final list = await PlayModesApiService.instance.fetchGalgameChoices(
+        characterId: charId,
+        characterName: charName,
+        latestAssistantText: latestText,
+      );
+      if (!mounted || epoch != _choiceRequestEpoch) return;
+      setState(() {
+        _choices = list;
+        _choicesExpanded = true;
+      });
+    } catch (_) {
+      // 保留当前兜底选项，不锁死加载态
+    } finally {
+      if (mounted && epoch == _choiceRequestEpoch) {
+        setState(() => _loadingChoices = false);
+      }
+    }
   }
 
   void _openHistoryLogSheet(BuildContext context) {
@@ -404,37 +428,14 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
                         children: [
                           Flexible(
                             child: SingleChildScrollView(
-                              child: widget.isGenerating
-                                  ? Row(
-                                      children: [
-                                        SizedBox(
-                                          width: 15,
-                                          height: 15,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: accent,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 9),
-                                        Text(
-                                          '$speaker 正在酝酿下一段台词…',
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            color: tokens.secondaryText,
-                                          ),
-                                        ),
-                                      ],
-                                    )
-                                  : Text(
-                                      displayText.isNotEmpty
-                                          ? displayText
-                                          : '……（点击上方分支或直接在下方输入开启故事）',
-                                      style: TextStyle(
-                                        fontSize: isNarrow ? 14.5 : 15.6,
-                                        height: 1.72,
-                                        color: tokens.primaryText,
-                                      ),
-                                    ),
+                              child: _buildDialogueBody(
+                                tokens: tokens,
+                                accent: accent,
+                                speaker: speaker,
+                                latest: latest,
+                                fallbackText: displayText,
+                                isNarrow: isNarrow,
+                              ),
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -535,6 +536,79 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
         ],
       ),
     );
+  }
+
+  Widget _buildDialogueBody({
+    required TavernThemeTokens tokens,
+    required Color accent,
+    required String speaker,
+    required ChatMessage? latest,
+    required String fallbackText,
+    required bool isNarrow,
+  }) {
+    Widget renderText(String raw, {required bool streaming}) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) {
+        if (streaming) {
+          return Row(
+            children: [
+              SizedBox(
+                width: 15,
+                height: 15,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: accent,
+                ),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  '$speaker 正在酝酿下一段台词…',
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+        return Text(
+          '……（点击上方分支或直接在下方输入开启故事）',
+          style: TextStyle(
+            fontSize: isNarrow ? 14.5 : 15.6,
+            height: 1.72,
+            color: tokens.primaryText,
+          ),
+        );
+      }
+      return RichRpText(
+        text: trimmed,
+        fontSize: isNarrow ? 14.5 : 15.6,
+        lineHeight: 1.72,
+        isStreaming: streaming,
+      );
+    }
+
+    final listenable = widget.streamingPatchListenable;
+    if (widget.isGenerating && latest != null && listenable != null) {
+      return ValueListenableBuilder<StreamingMessagePatch?>(
+        valueListenable: listenable,
+        builder: (_, patch, __) {
+          final live = patch != null &&
+                  patch.messageId == latest.id &&
+                  patch.branchIndex == latest.activeBranchIndex
+              ? patch.content
+              : latest.content;
+          return renderText(live, streaming: true);
+        },
+      );
+    }
+
+    if (widget.isGenerating) {
+      return renderText(latest?.content ?? '', streaming: true);
+    }
+    return renderText(fallbackText, streaming: false);
   }
 }
 

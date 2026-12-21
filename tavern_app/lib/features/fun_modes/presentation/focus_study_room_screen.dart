@@ -55,9 +55,13 @@ class _FocusStudyRoomScreenState extends ConsumerState<FocusStudyRoomScreen> {
   }
 
   Future<void> _loadStats() async {
-    final s = await FunModesApiService.instance.fetchFocusStats();
-    if (!mounted) return;
-    setState(() => _stats = s);
+    try {
+      final s = await FunModesApiService.instance.fetchFocusStats();
+      if (!mounted) return;
+      setState(() => _stats = s);
+    } catch (_) {
+      // 网络波动时保留当前本地统计
+    }
   }
 
   CharacterCardModel _activeCharacter(List<CharacterCardModel> chars) {
@@ -98,7 +102,9 @@ class _FocusStudyRoomScreenState extends ConsumerState<FocusStudyRoomScreen> {
           _remainingSeconds = 0;
           _running = false;
         });
-        unawaited(_completeSession(ch));
+        final chars = ref.read(characterListProvider);
+        final currentChar = chars.isNotEmpty ? _activeCharacter(chars) : ch;
+        unawaited(_completeSession(currentChar));
       } else {
         setState(() => _remainingSeconds--);
       }
@@ -110,17 +116,23 @@ class _FocusStudyRoomScreenState extends ConsumerState<FocusStudyRoomScreen> {
     HapticFeedback.selectionClick();
     setState(() => _poking = true);
     final minsLeft = (_remainingSeconds / 60).ceil();
-    final reply = await FunModesApiService.instance.pokeFocusCompanion(
-      characterId: ch.id,
-      characterName: ch.name,
-      remainingMinutes: minsLeft,
-      taskTitle: _taskCtrl.text.trim().isEmpty ? '专注任务' : _taskCtrl.text.trim(),
-    );
-    if (!mounted) return;
-    setState(() {
-      _companionMessage = reply;
-      _poking = false;
-    });
+    try {
+      final reply = await FunModesApiService.instance.pokeFocusCompanion(
+        characterId: ch.id,
+        characterName: ch.name,
+        remainingMinutes: minsLeft,
+        taskTitle: _taskCtrl.text.trim().isEmpty ? '专注任务' : _taskCtrl.text.trim(),
+      );
+      if (!mounted) return;
+      setState(() => _companionMessage = reply);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('互动暂时失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _poking = false);
+    }
   }
 
   Future<void> _completeSession(CharacterCardModel ch) async {
@@ -130,27 +142,35 @@ class _FocusStudyRoomScreenState extends ConsumerState<FocusStudyRoomScreen> {
       _running = false;
       _completing = true;
     });
-    final res = await FunModesApiService.instance.completeFocusSession(
-      characterId: ch.id,
-      characterName: ch.name,
-      durationMinutes: _presetMinutes,
-      ambience: _ambience,
-      taskTitle: _taskCtrl.text.trim().isEmpty ? '专注陪伴' : _taskCtrl.text.trim(),
-    );
-    if (!mounted) return;
-    setState(() {
-      _completing = false;
-      _remainingSeconds = _presetMinutes * 60;
-      _companionMessage = res.record.companionPraise;
-      _stats = FocusStatsModel(
-        totalMinutes: res.totalMinutes,
-        totalSessions: res.totalSessions,
-        records: [res.record, ..._stats.records],
+    try {
+      final res = await FunModesApiService.instance.completeFocusSession(
+        characterId: ch.id,
+        characterName: ch.name,
+        durationMinutes: _presetMinutes,
+        ambience: _ambience,
+        taskTitle: _taskCtrl.text.trim().isEmpty ? '专注陪伴' : _taskCtrl.text.trim(),
       );
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('🎉 已完成 $_presetMinutes 分钟专注打卡！累计 ${_stats.totalMinutes} 分钟')),
-    );
+      if (!mounted) return;
+      setState(() {
+        _remainingSeconds = _presetMinutes * 60;
+        _companionMessage = res.record.companionPraise;
+        _stats = FocusStatsModel(
+          totalMinutes: res.totalMinutes,
+          totalSessions: res.totalSessions,
+          records: [res.record, ..._stats.records],
+        );
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('🎉 已完成 $_presetMinutes 分钟专注打卡！累计 ${_stats.totalMinutes} 分钟')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('打卡同步失败，请稍后重试：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _completing = false);
+    }
   }
 
   String get _clockText {

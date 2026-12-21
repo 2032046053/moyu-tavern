@@ -380,13 +380,37 @@ async def test_mystery_theater_official_and_custom_end_to_end():
         assert "卡蜜拉" in solved["verdict"]["truthSummary"]
         assert any(s.get("isCulprit") for s in solved["suspects"])
 
-        # 7. 自定义角色卡组局（选用玩家书架上的 2 位角色）
+        # 6b. 已结案房间重复指认不应覆盖原始结论（防止偷看真相后刷 S 级）
+        re_accuse = await client.post(
+            f"/api/mystery/sessions/{sid}/accuse",
+            headers=headers,
+            json={
+                "suspectId": "sus_butler",
+                "reasoning": "尝试改判",
+            },
+        )
+        assert re_accuse.status_code == 200
+        assert re_accuse.json().get("alreadySolved") is True
+        assert re_accuse.json()["session"]["verdict"]["accusedId"] == "sus_camilla"
+
+        # 7. 自定义角色卡组局（去重保护：传入重复角色 ID 时不应创建重复嫌疑人）
+        dup_custom = await client.post(
+            "/api/mystery/sessions",
+            headers=headers,
+            json={
+                "scenarioId": "custom",
+                "customCharacterIds": [c1_id, c1_id],
+                "customTheme": "重复角色校验",
+            },
+        )
+        assert dup_custom.status_code == 400
+
         custom_res = await client.post(
             "/api/mystery/sessions",
             headers=headers,
             json={
                 "scenarioId": "custom",
-                "customCharacterIds": [c1_id, c2_id],
+                "customCharacterIds": [c1_id, c2_id, c1_id],
                 "customTheme": "星穹怀表失踪夜",
             },
         )
@@ -402,3 +426,26 @@ async def test_mystery_theater_official_and_custom_end_to_end():
         )
         assert del_res.status_code == 200
         assert del_res.json()["deleted"] is True
+
+
+def test_extract_json_and_strip_reasoning_blocks():
+    from app.api.play_modes_routes import _extract_json_object, _strip_reasoning_text
+
+    # 1. 含 <think> 思考块 + 内部花括号 + 嵌套 JSON 数组代码围栏，必须准确解析真实 JSON
+    raw_nested = (
+        '<think>先构思 {"draft": true} 不要输出这个</think>\n'
+        '```json\n'
+        '{"lines": [{"speakerName": "星野 奏", "content": "今晚我请客！"}, '
+        '{"speakerName": "白露·绯羽", "content": "哼，别抢我台词。"}]}\n'
+        '```'
+    )
+    parsed = _extract_json_object(raw_nested)
+    assert isinstance(parsed.get("lines"), list)
+    assert len(parsed["lines"]) == 2
+    assert parsed["lines"][0]["speakerName"] == "星野 奏"
+
+    # 2. 剧本杀/自习室纯文本输出必须彻底剔除 <think> / 未闭合 <thinking>，防止真凶自爆内心独白
+    culprit_leak = "<think>我是真凶，我要把怀疑推给执事</think>「停电时我一直在露台吹风呢。」"
+    assert _strip_reasoning_text(culprit_leak) == "「停电时我一直在露台吹风呢。」"
+    unclosed = "「哼，才不是我。」<thinking>差点说漏嘴"
+    assert _strip_reasoning_text(unclosed) == "「哼，才不是我。」"

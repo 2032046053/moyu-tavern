@@ -3,6 +3,7 @@
 - 系统级隐藏身份隔离（真凶与各嫌疑人的隐藏秘密互不可见，真凶会圆谎与甩锅）；
 - 支持：大厅公聊对质 + 单独拉嫌疑人进「小黑屋私聊套话」+ 场景搜证线索板 + 指认凶手结案评级（S/A/B/C）。
 """
+import asyncio
 from datetime import datetime, timezone
 import json
 import random
@@ -18,7 +19,11 @@ from ..core.database import get_db
 from ..core.security import get_current_user
 from ..models.entities import Character, MysteryGameSession, User
 from .companion_routes import _get_accessible_character, _iso, _json_load, _now
-from .play_modes_routes import _extract_json_object, _run_play_llm
+from .play_modes_routes import (
+    _extract_json_object,
+    _run_play_llm,
+    _strip_reasoning_text,
+)
 
 router = APIRouter(prefix="/api/mystery", tags=["mystery-theater"])
 
@@ -368,10 +373,18 @@ def create_mystery_session(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if body.scenarioId == "custom" and len(body.customCharacterIds) >= 2:
+    if body.scenarioId == "custom":
         chars: List[Character] = []
-        for cid in body.customCharacterIds[:4]:
+        seen_cids = set()
+        for cid in body.customCharacterIds:
+            if cid in seen_cids:
+                continue
+            seen_cids.add(cid)
             chars.append(_get_accessible_character(db, current_user, cid))
+            if len(chars) >= 4:
+                break
+        if len(chars) < 2:
+            raise HTTPException(status_code=400, detail="自选剧场请至少选择 2 位不同的角色作为嫌疑人")
         culprit_idx = random.randrange(len(chars))
         theme_label = body.customTheme.strip() or "墨屿酒馆深夜秘宝失窃案"
         suspects = []
@@ -538,11 +551,16 @@ async def mystery_public_chat(
         for m in public_msgs[-8:]
     )
 
-    new_replies: List[Dict[str, Any]] = []
-    for sp in responders:
+    session_title = session.title
+    session_synopsis = session.synopsis
+    user_query = body.content.strip()
+    # 释放只读事务后再并发请求上游，避免长等待期间占锁
+    db.rollback()
+
+    async def _ask_suspect(sp: Dict[str, Any]) -> Dict[str, Any]:
         sys_prompt = (
-            f"你正在参加一场单人 AI 剧本杀《{session.title}》。\n"
-            f"案情：{session.synopsis}\n"
+            f"你正在参加一场单人 AI 剧本杀《{session_title}》。\n"
+            f"案情：{session_synopsis}\n"
             f"你扮演嫌疑人「{sp['name']}」（{sp['roleTitle']}）。\n"
             f"你的公开不在场证明：{sp['publicAlibi']}\n"
             f"【仅你可见的绝密底牌，绝不可直接朗读标签】：{sp['secretMotive']}\n"
@@ -556,25 +574,25 @@ async def mystery_public_chat(
             current_user,
             [
                 {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": f"侦探「{user_name}」在公聊问：{body.content.strip()}"},
+                {"role": "user", "content": f"侦探「{user_name}」在公聊问：{user_query}"},
             ],
             temperature=0.88,
             max_tokens=200,
         )
-        reply_text = (raw or "").strip().strip('"“”')[:260] or sp.get(
+        reply_text = _strip_reasoning_text(raw)[:260] or sp.get(
             "fallbackPublic", "我当时真的不在现场，侦探不如再去查查线索。"
         )
-        new_replies.append(
-            {
-                "id": f"mp_{uuid.uuid4().hex[:10]}",
-                "role": "assistant",
-                "speakerId": sp["id"],
-                "speakerName": sp["name"],
-                "accentColor": sp.get("accentColor", "#FB7299"),
-                "content": reply_text,
-                "createdAt": _iso(_now()),
-            }
-        )
+        return {
+            "id": f"mp_{uuid.uuid4().hex[:10]}",
+            "role": "assistant",
+            "speakerId": sp["id"],
+            "speakerName": sp["name"],
+            "accentColor": sp.get("accentColor", "#FB7299"),
+            "content": reply_text,
+            "createdAt": _iso(_now()),
+        }
+
+    new_replies = list(await asyncio.gather(*(_ask_suspect(sp) for sp in responders)))
 
     session = db.get(MysteryGameSession, session_id)
     if not session:
@@ -648,6 +666,7 @@ async def mystery_private_chat(
         "- 若你是真凶，要表现出一丝紧张或强装镇定，继续圆谎，绝不能直接自爆「我是凶手」。\n"
         "请用 35~100 字角色口语回复，只输出正文。"
     )
+    db.rollback()
     raw = await _run_play_llm(
         db,
         current_user,
@@ -658,7 +677,7 @@ async def mystery_private_chat(
         temperature=0.88,
         max_tokens=220,
     )
-    reply_text = (raw or "").strip().strip('"“”')[:280] or sp.get(
+    reply_text = _strip_reasoning_text(raw)[:280] or sp.get(
         "fallbackPrivate", "（压低声音）这里只有我们两个，我只能说，真正有问题的人绝不是我。"
     )
     reply_msg = {
@@ -747,6 +766,11 @@ def accuse_suspect(
     session = db.get(MysteryGameSession, session_id)
     if not session or session.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="剧本杀房间不存在")
+    if session.status == "solved":
+        return {
+            "session": _serialize_session(session, reveal_secrets=True),
+            "alreadySolved": True,
+        }
 
     suspects = _json_load(session.suspects_json, [])
     clues = _json_load(session.clues_json, [])

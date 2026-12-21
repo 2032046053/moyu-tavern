@@ -140,6 +140,9 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen>
     final text = (preset ?? _inputCtrl.text).trim();
     if (text.isEmpty || _sending || _ending) return;
     if (preset == null) _inputCtrl.clear();
+    if (_speaking) {
+      unawaited(TtsAudioPlayer.instance.stop());
+    }
 
     final ch = _resolveCharacter();
     final history = _lines
@@ -149,6 +152,7 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen>
     setState(() {
       _lines.add(_CallTranscriptLine(role: 'user', text: text));
       _sending = true;
+      _speaking = false;
     });
     _scrollToLatest();
 
@@ -204,11 +208,16 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen>
     final transcript = _lines
         .map((e) => {'role': e.role, 'content': e.text})
         .toList();
-    final durLabel = await PlayModesApiService.instance.endVoiceCall(
-      characterId: widget.characterId,
-      durationSec: _elapsedSec < 1 ? 1 : _elapsedSec,
-      transcript: transcript,
-    );
+    String? durLabel;
+    try {
+      durLabel = await PlayModesApiService.instance.endVoiceCall(
+        characterId: widget.characterId,
+        durationSec: _elapsedSec < 1 ? 1 : _elapsedSec,
+        transcript: transcript,
+      );
+    } catch (_) {
+      // 网络波动时依然允许安全挂断离开通话页
+    }
 
     if (!mounted) return;
     // 刷新伴侣列表与私聊消息缓存，使通话记录卡片立即出现
@@ -216,9 +225,11 @@ class _VoiceCallScreenState extends ConsumerState<VoiceCallScreen>
     unawaited(
       ref.read(companionChatProvider(widget.characterId).notifier).load(),
     );
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('📞 语音通话 $durLabel 已自动记入伴侣私聊与共享记忆')),
-    );
+    if (durLabel != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('📞 语音通话 $durLabel 已自动记入伴侣私聊与共享记忆')),
+      );
+    }
     if (context.canPop()) {
       context.pop();
     } else {

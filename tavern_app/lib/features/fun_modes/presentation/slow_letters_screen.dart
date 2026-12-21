@@ -242,7 +242,12 @@ class _SlowLettersScreenState extends ConsumerState<SlowLettersScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
+      builder: (ctx) => _DisposableModalScope(
+        onDispose: () {
+          titleCtrl.dispose();
+          contentCtrl.dispose();
+        },
+        child: StatefulBuilder(
         builder: (ctx, setSheetState) {
           final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
           final activeChar = chars.firstWhere(
@@ -414,6 +419,7 @@ class _SlowLettersScreenState extends ConsumerState<SlowLettersScreen> {
             ),
           );
         },
+        ),
       ),
     );
   }
@@ -806,4 +812,28 @@ class _SlowLettersScreenState extends ConsumerState<SlowLettersScreen> {
       ],
     );
   }
+}
+
+class _DisposableModalScope extends StatefulWidget {
+  const _DisposableModalScope({
+    required this.onDispose,
+    required this.child,
+  });
+
+  final VoidCallback onDispose;
+  final Widget child;
+
+  @override
+  State<_DisposableModalScope> createState() => _DisposableModalScopeState();
+}
+
+class _DisposableModalScopeState extends State<_DisposableModalScope> {
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

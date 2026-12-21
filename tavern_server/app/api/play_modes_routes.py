@@ -103,17 +103,20 @@ async def _run_play_llm(
 
         try:
             async with asyncio.timeout(timeout_sec):
-                chunks = [
-                    str(part)
-                    async for part in stream_llm_completion(
-                        messages,
-                        temperature=temperature,
-                        sampling={"max_tokens": max_tokens},
-                        user=user_snapshot,
-                        official_model=model,
-                        usage_out=usage,
-                    )
-                ]
+                chunks: List[str] = []
+                inner = stream_llm_completion(
+                    messages,
+                    temperature=temperature,
+                    sampling={"max_tokens": max_tokens},
+                    user=user_snapshot,
+                    official_model=model,
+                    usage_out=usage,
+                )
+                try:
+                    async for part in inner:
+                        chunks.append(str(part))
+                finally:
+                    await inner.aclose()
                 raw = "".join(chunks).strip()
         except Exception:
             raw = ""
@@ -154,23 +157,68 @@ async def _run_play_llm(
         return ""
 
 
+_REASONING_BLOCK_RE = re.compile(
+    r"<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?</\1\s*>",
+    flags=re.IGNORECASE,
+)
+_UNCLOSED_REASONING_RE = re.compile(
+    r"<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*$",
+    flags=re.IGNORECASE,
+)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", flags=re.IGNORECASE)
+
+
+def _strip_reasoning_text(raw: str) -> str:
+    """剔除思考模型输出的 <think>/<thinking>/<thought>/<reasoning> 思维链块与外层引号/围栏。"""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    text = _REASONING_BLOCK_RE.sub("", text).strip()
+    text = _UNCLOSED_REASONING_RE.sub("", text).strip()
+    fenced = _FENCED_JSON_RE.fullmatch(text)
+    if fenced:
+        text = fenced.group(1).strip()
+    return text.strip().strip('"“”')
+
+
 def _extract_json_object(raw: str) -> Dict[str, Any]:
+    """健壮提取 JSON 对象：先剥离 <think> 块，支持嵌套对象、Markdown 代码围栏与前后杂文。"""
     text = (raw or "").strip()
     if not text:
         return {}
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.S)
-    if fenced:
-        text = fenced.group(1)
-    else:
-        start = text.find("{")
-        end = text.rfind("}")
-        if start != -1 and end > start:
-            text = text[start : end + 1]
-    try:
-        parsed = json.loads(text)
-        return parsed if isinstance(parsed, dict) else {}
-    except Exception:
-        return {}
+    cleaned = _REASONING_BLOCK_RE.sub("", text).strip()
+    cleaned = _UNCLOSED_REASONING_RE.sub("", cleaned).strip()
+    if not cleaned:
+        cleaned = text
+
+    candidates: List[str] = []
+    for m in _FENCED_JSON_RE.finditer(cleaned):
+        inner = m.group(1).strip()
+        if inner:
+            candidates.append(inner)
+    candidates.append(cleaned)
+
+    decoder = json.JSONDecoder()
+    for cand in candidates:
+        try:
+            direct = json.loads(cand)
+            if isinstance(direct, dict):
+                return direct
+        except Exception:
+            pass
+        pos = 0
+        while True:
+            idx = cand.find("{", pos)
+            if idx == -1:
+                break
+            try:
+                obj, _ = decoder.raw_decode(cand, idx)
+                if isinstance(obj, dict):
+                    return obj
+            except Exception:
+                pass
+            pos = idx + 1
+    return {}
 
 
 def _time_slot_cn(now: Optional[datetime] = None) -> tuple[str, str]:
@@ -844,8 +892,10 @@ async def companion_call_turn(
     )
     parsed = _extract_json_object(raw)
     reply_text = str(parsed.get("replyText") or "").strip()
-    if not reply_text and raw and not raw.startswith("{"):
-        reply_text = re.sub(r"\*[^*]*\*", "", raw).strip()[:160]
+    if not reply_text:
+        plain = _strip_reasoning_text(raw)
+        if plain and not plain.startswith("{"):
+            reply_text = re.sub(r"\*[^*]*\*", "", plain).strip()[:160]
     if not reply_text:
         reply_text = (
             f"喂，听得到吗{user_name}？嗯……刚听到你声音我就放心啦，"
@@ -1025,7 +1075,7 @@ async def check_proactive_greetings(
         temperature=0.9,
         max_tokens=120,
     )
-    greeting_text = (raw or "").strip().strip('"“”')[:160] or slot_templates[slot_key]
+    greeting_text = _strip_reasoning_text(raw)[:160] or slot_templates[slot_key]
 
     candidate = db.get(CompanionFriend, candidate.id)
     if candidate is None:

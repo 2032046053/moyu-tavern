@@ -5,7 +5,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tavern_app/core/theme/tavern_theme.dart';
 import 'package:tavern_app/features/characters/domain/character.dart';
 import 'package:tavern_app/features/chat/domain/chat_message.dart';
+import 'package:tavern_app/features/chat/presentation/chat_controller.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/galgame_theater_stage.dart';
+import 'package:tavern_app/features/chat/presentation/widgets/rich_rp_text.dart';
 import 'package:tavern_app/features/companion/domain/companion_models.dart';
 import 'package:tavern_app/features/companion/presentation/companion_controller.dart';
 import 'package:tavern_app/features/play_modes/domain/play_mode_models.dart';
@@ -363,6 +365,99 @@ void main() {
           expect(find.textContaining('评级 S'), findsOneWidget);
           expect(tester.takeException(), isNull);
         }
+      },
+    );
+
+    testWidgets(
+      '7. Galgame 剧场实时流式台词渲染、RichRpText 排版与切换角色时重置分支选项',
+      (WidgetTester tester) async {
+        SharedPreferences.setMockInitialValues({});
+        tester.view.physicalSize = const Size(420, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final patchNotifier = ValueNotifier<StreamingMessagePatch?>(null);
+        addTearDown(patchNotifier.dispose);
+
+        final ch1 = _sampleCharacter();
+        const ch2 = CharacterCardModel(
+          id: 'char_test_play_2',
+          name: '白露 绯羽',
+          title: '雪夜神社巫女',
+          tagline: '喜欢油豆腐与温热清茶',
+          tags: ['奇幻', '日常'],
+          openingMessage: '「外头起风了，快进来烤火吧。」',
+          themeColors: [Color(0xFF1F163D), Color(0xFF392363), Color(0xFF12182D)],
+          accentColor: Color(0xFFFB7299),
+          lorebookCount: 1,
+          lastMessagePreview: '外头起风了',
+          lastActiveLabel: '刚刚',
+        );
+
+        final streamingMsg = ChatMessage(
+          id: 'm_stream',
+          role: MessageRole.assistant,
+          branches: const [''],
+          createdAt: DateTime.now(),
+        );
+
+        // 1) 生成中且首字未到达时显示等待指示
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: Scaffold(
+              body: GalgameTheaterStage(
+                character: ch1,
+                messages: [streamingMsg],
+                isGenerating: true,
+                streamingPatchListenable: patchNotifier,
+                onSelectChoice: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('星野 奏 正在酝酿下一段台词…'), findsOneWidget);
+
+        // 2) 首字/流式分片到达后立刻实时上屏，并使用 RichRpText 排版
+        patchNotifier.value = const StreamingMessagePatch(
+          messageId: 'm_stream',
+          branchIndex: 0,
+          content: '*她轻轻挑起眉梢* 「这杯草莓汽水可不能让给你。」',
+        );
+        await tester.pump();
+        expect(find.text('星野 奏 正在酝酿下一段台词…'), findsNothing);
+        expect(find.byType(RichRpText), findsOneWidget);
+        expect(find.textContaining('草莓汽水'), findsOneWidget);
+
+        // 3) 切换角色后，底部选项胶囊应立即重置为新角色上下文
+        String? pickedAfterSwitch;
+        await tester.pumpWidget(
+          _wrapTestApp(
+            child: Scaffold(
+              body: GalgameTheaterStage(
+                character: ch2,
+                messages: [
+                  ChatMessage(
+                    id: 'm_ch2',
+                    role: MessageRole.assistant,
+                    branches: const ['「外头起风了，快进来烤火吧。」'],
+                    createdAt: DateTime.now(),
+                  ),
+                ],
+                isGenerating: false,
+                streamingPatchListenable: patchNotifier,
+                onSelectChoice: (txt) => pickedAfterSwitch = txt,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('✦ 白露 绯羽'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('galgame_choice_btn_0')));
+        await tester.pumpAndSettle();
+        expect(pickedAfterSwitch, contains('白露 绯羽'));
+        expect(tester.takeException(), isNull);
       },
     );
   });

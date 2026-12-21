@@ -229,7 +229,7 @@ class _CompanionListViewState extends ConsumerState<CompanionListView> {
       ),
     );
     nameCtrl.dispose();
-    if (created != null && mounted) {
+    if (created != null && context.mounted) {
       context.push('/companion-group/${created.id}');
     }
   }

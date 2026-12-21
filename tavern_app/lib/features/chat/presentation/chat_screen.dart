@@ -810,6 +810,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 character: activeChar,
                                 messages: messages,
                                 isGenerating: session.isGenerating,
+                                streamingPatchListenable:
+                                    controller.streamingPatchNotifier,
                                 onSelectChoice: (choiceText) {
                                   unawaited(
                                     controller.sendUserMessage(choiceText),

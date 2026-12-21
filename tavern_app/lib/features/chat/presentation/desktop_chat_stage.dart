@@ -1286,6 +1286,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                     messages: messages,
                                                     isGenerating:
                                                         session.isGenerating,
+                                                    streamingPatchListenable:
+                                                        controller
+                                                            .streamingPatchNotifier,
                                                     onSelectChoice: (choiceText) {
                                                       unawaited(
                                                         controller

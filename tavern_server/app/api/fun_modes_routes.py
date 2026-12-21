@@ -36,7 +36,11 @@ from .companion_routes import (
     _iso,
     _now,
 )
-from .play_modes_routes import _extract_json_object, _run_play_llm
+from .play_modes_routes import (
+    _extract_json_object,
+    _run_play_llm,
+    _strip_reasoning_text,
+)
 
 router = APIRouter(prefix="/api/fun", tags=["fun-modes"])
 
@@ -158,6 +162,11 @@ async def play_truth_or_dare(
             '{"reply":"你的角色接招台词","reactionTag":"2~6字状态标签如 强装镇定/心跳加速","score":88,"bonusLine":"一句反将一军问旅人的小挑衅"}'
         )
 
+    friend_id = friend.id if friend is not None else None
+    ch_id = ch.id
+    ch_name = ch.name
+    # 释放外层只读事务后再跨网络 await LLM，避免与 _run_play_llm 内短会话争抢 SQLite 锁
+    db.rollback()
     raw = await _run_play_llm(
         db,
         current_user,
@@ -191,13 +200,15 @@ async def play_truth_or_dare(
     score = max(60, min(100, score))
 
     # 玩游戏顺手加 1 点亲密值
-    if friend is not None:
-        friend.intimacy_score = min(100, int(friend.intimacy_score or 60) + 1)
-        db.commit()
+    if friend_id is not None:
+        fresh_friend = db.get(CompanionFriend, friend_id)
+        if fresh_friend is not None:
+            fresh_friend.intimacy_score = min(100, int(fresh_friend.intimacy_score or 60) + 1)
+            db.commit()
 
     return {
-        "characterId": ch.id,
-        "characterName": ch.name,
+        "characterId": ch_id,
+        "characterName": ch_name,
         "mode": body.mode,
         "spice": body.spice,
         "turn": body.turn,
@@ -1149,7 +1160,7 @@ async def poke_focus_companion(
         temperature=0.9,
         max_tokens=120,
     )
-    line = (raw or "").strip().strip('"“”')[:160] or (
+    line = _strip_reasoning_text(raw)[:160] or (
         f"抓到啦！{user_name}不许偷偷看手机走神哦，还剩 {body.remainingMinutes} 分钟，撑完这轮我好好夸你！"
     )
     return {
@@ -1192,7 +1203,7 @@ async def complete_focus_session(
         temperature=0.9,
         max_tokens=160,
     )
-    praise = (raw or "").strip().strip('"“”')[:220] or (
+    praise = _strip_reasoning_text(raw)[:220] or (
         f"辛苦啦，{user_name}！整整 {body.durationMinutes} 分钟一点都没偷懒，真的超棒！"
         f"快伸个懒腰喝口水，接下来的休息时间全部归我陪你。"
     )
