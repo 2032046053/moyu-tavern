@@ -1026,6 +1026,16 @@ async def check_proactive_greetings(
     now = _now()
     slot_key, slot_label = _time_slot_cn(now)
     user_name = (current_user.nickname or "旅人").strip()
+    is_birthday_today = False
+    try:
+        prefs_obj = json.loads(getattr(current_user, "desktop_prefs_json", "") or "{}")
+        if isinstance(prefs_obj, dict):
+            bday = str(prefs_obj.get("birthdayMmDd") or "").strip()
+            cn_today = (now + timedelta(hours=8)).strftime("%m-%d")
+            if bday and bday == cn_today:
+                is_birthday_today = True
+    except Exception:
+        is_birthday_today = False
     candidate: Optional[CompanionFriend] = None
     for f in friends:
         last_p = f.last_proactive_at
@@ -1055,8 +1065,22 @@ async def check_proactive_greetings(
         "noon": f"{user_name}中午好呀，忙完手头的事记得去吃顿好吃的，顺便跟我说说今天顺不顺利？",
         "afternoon": f"下午有点犯困啦……{user_name}现在在摸鱼还是在忙？来陪我聊两句提提神嘛。",
         "evening": f"晚上好呀{user_name}，忙碌一天辛苦啦！今晚要不要推门去酒馆继续我们的剧情？",
-        "midnight": f"都这么晚了，{user_name}怎么还没睡呀？睡不着的话我可以陪你打个语音电话哦。",
+        "midnight": f"都这么晚了，{user_name}怎么还没睡呀？我刚热了杯牛奶，快早点休息，睡不着就来找我聊天。",
     }
+    occasion_hint = (
+        "今天正好是旅人的生日！请送上温暖真诚的生日祝福并提醒 TA 去墨屿慢递查收惊喜信件。"
+        if is_birthday_today
+        else (
+            "现在是凌晨深夜，请带着关切和温柔吐槽催促旅人早点睡觉（可以顺便递一杯热牛奶或陪着哄睡）。"
+            if slot_key == "midnight"
+            else f"现在是{slot_label}，你有一阵子没收到旅人「{user_name}」的消息了，主动发一条15~45字的微信关心问候。"
+        )
+    )
+    fallback_greeting = (
+        f"生日快乐呀{user_name}！🎂 偷偷给你塞了一封手写慢递长信，快点开看看我准备的小惊喜吧～"
+        if is_birthday_today
+        else slot_templates[slot_key]
+    )
 
     raw = await _run_play_llm(
         db,
@@ -1066,7 +1090,7 @@ async def check_proactive_greetings(
                 "role": "system",
                 "content": (
                     f"你是角色「{ch.name}」（{ch.title}）。人设：{ch.system_persona[:450]}\n"
-                    f"现在是{slot_label}，你有一阵子没收到旅人「{user_name}」的消息了，主动发一条15~45字的微信关心问候。只输出纯正文。"
+                    f"{occasion_hint} 字数控制在 15~50 字，只输出纯正文。"
                 ),
             },
             {"role": "user", "content": f"请发送一条{slot_label}主动问候。"},
@@ -1075,7 +1099,7 @@ async def check_proactive_greetings(
         temperature=0.9,
         max_tokens=120,
     )
-    greeting_text = _strip_reasoning_text(raw)[:160] or slot_templates[slot_key]
+    greeting_text = _strip_reasoning_text(raw)[:160] or fallback_greeting
 
     candidate = db.get(CompanionFriend, candidate.id)
     if candidate is None:
@@ -1405,4 +1429,84 @@ async def generate_galgame_choices(
     return {
         "characterId": ch.id,
         "choices": choices,
+    }
+
+
+class PlotSparksRequest(BaseModel):
+    characterId: str
+    recentContext: str = Field(default="", max_length=1600)
+
+
+@router.post("/play/plot-sparks")
+async def generate_plot_sparks(
+    body: PlotSparksRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ch = _get_accessible_character(db, current_user, body.characterId)
+    user_name = (current_user.nickname or "旅人").strip()
+    fallback_sparks = [
+        {
+            "emoji": "📱",
+            "tag": "突生变故",
+            "title": "屏幕突然亮起一条陌生备注消息",
+            "promptText": f"*放在桌边的手机忽然震动亮起，屏幕上跳出一条备注神秘的未读消息，我下意识瞥了{ch.name}一眼* 「……这是谁发来的？」",
+        },
+        {
+            "emoji": "🌧️",
+            "tag": "心动升温",
+            "title": "窗外骤雨停电，屋内只剩微弱余光",
+            "promptText": f"*窗外忽地响起一阵急促雨声，头顶灯光闪烁两下后彻底熄灭，昏暗里我和{ch.name}的距离骤然拉近* 「别动，我先确认一下你有没有撞到。」",
+        },
+        {
+            "emoji": "🗝️",
+            "tag": "反转伏笔",
+            "title": "角落滑出一张折痕很深的旧纸条",
+            "promptText": f"*我不经意碰落桌角的一本书，夹层里滑出一张字迹泛黄的旧纸条，上面竟然写着{ch.name}的名字* 「这个……你早就藏在这里了吗？」",
+        },
+    ]
+
+    sys_prompt = (
+        f"你是擅长制造剧情张力的轻小说编剧。当前角色：「{ch.name}」（{ch.title}），旅人：「{user_name}」。\n"
+        f"角色设定：{ch.system_persona[:360]}\n"
+        f"近期对话上下文：{body.recentContext[:900] or ch.opening_message[:300]}\n"
+        "玩家现在聊到有点卡壳，需要 3 个超好接戏的【微剧情钩子】（1:突生变故 2:心动升温 3:反转伏笔）。\n"
+        "严格返回 JSON：\n"
+        '{"sparks":[{"emoji":"1个emoji","tag":"4字类型","title":"10~18字看点标题","promptText":"30~85字带*动作*与「对话」的玩家破冰行动"}]}'
+    )
+    raw = await _run_play_llm(
+        db,
+        current_user,
+        [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": "请提供 3 个自然好接戏的破冰微剧情钩子。"},
+        ],
+        temperature=0.95,
+        max_tokens=520,
+    )
+    parsed = _extract_json_object(raw)
+    raw_sparks = parsed.get("sparks")
+    sparks: List[Dict[str, str]] = []
+    if isinstance(raw_sparks, list):
+        for idx, item in enumerate(raw_sparks[:3]):
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            prompt_text = str(item.get("promptText") or "").strip()
+            if title and prompt_text:
+                fb = fallback_sparks[idx % len(fallback_sparks)]
+                sparks.append(
+                    {
+                        "emoji": str(item.get("emoji") or fb["emoji"])[:8],
+                        "tag": str(item.get("tag") or fb["tag"])[:12],
+                        "title": title[:32],
+                        "promptText": prompt_text[:280],
+                    }
+                )
+    if len(sparks) < 3:
+        sparks = fallback_sparks
+
+    return {
+        "characterId": ch.id,
+        "sparks": sparks,
     }

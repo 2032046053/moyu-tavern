@@ -10,6 +10,7 @@ import '../../../shared/widgets/ios_pwa_install_guide.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../shared/widgets/theme_ambient_effects.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../chat/presentation/widgets/stage_micro_fx.dart';
 import '../../companion/presentation/companion_controller.dart';
 import '../../companion/presentation/companion_list_view.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
@@ -436,6 +437,23 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
 
                 // 子页面按需懒挂载：进入首页时绝不提前后台挂载「世界书库」与「装扮中心」22 套皮肤大图/视频，
                 // 手机网页端切离副 Tab 后自动释放离屏重资源，彻底消除首帧内存暴涨崩溃
+                if (_activeTabIndex == 0)
+                  Builder(
+                    builder: (_) {
+                      final shelfChars = ref.watch(characterListProvider);
+                      return RealtimeEasterEggSlot(
+                        fallbackCharacterId:
+                            shelfChars.isNotEmpty ? shelfChars.first.id : null,
+                        fallbackCharacterName: shelfChars.isNotEmpty
+                            ? shelfChars.first.name
+                            : null,
+                        fallbackPortraitUrl: shelfChars.isNotEmpty
+                            ? shelfChars.first.portraitAssetOrUrl
+                            : null,
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 8),
+                      );
+                    },
+                  ),
                 Expanded(
                   child: Builder(
                     builder: (tabCtx) {

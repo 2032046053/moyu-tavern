@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/audio/ambient_sound_service.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
@@ -80,6 +81,23 @@ class _FocusStudyRoomScreenState extends ConsumerState<FocusStudyRoomScreen> {
       _presetMinutes = mins;
       _remainingSeconds = mins * 60;
     });
+  }
+
+  AmbientSoundTrack _trackForAmbience(String key) => switch (key) {
+        'rain' => AmbientSoundTrack.rain,
+        'fireplace' => AmbientSoundTrack.fireplace,
+        'ocean' => AmbientSoundTrack.ocean,
+        'night' => AmbientSoundTrack.nightBreeze,
+        _ => AmbientSoundTrack.rain,
+      };
+
+  void _selectAmbience(String key) {
+    setState(() => _ambience = key);
+    if (AmbientSoundController.instance.value.isPlaying) {
+      unawaited(
+        AmbientSoundController.instance.selectTrack(_trackForAmbience(key)),
+      );
+    }
   }
 
   void _toggleTimer(CharacterCardModel ch) {
@@ -331,25 +349,56 @@ class _FocusStudyRoomScreenState extends ConsumerState<FocusStudyRoomScreen> {
                       ),
                       child: Column(
                         children: [
-                          // 沉浸氛围切换条
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            alignment: WrapAlignment.center,
-                            children: [
-                              for (final amb in const [
-                                ('rain', '🌧️ 雨夜窗棂'),
-                                ('fireplace', '🔥 暖炉壁炉'),
-                                ('ocean', '🌊 深夜海浪'),
-                                ('night', '🌙 静谧星夜'),
-                              ])
-                                ChoiceChip(
-                                  label: Text(amb.$2),
-                                  selected: _ambience == amb.$1,
-                                  onSelected: (_) =>
-                                      setState(() => _ambience = amb.$1),
+                          // 沉浸氛围切换条（与聊天剧场共享离线算法白噪音）
+                          ValueListenableBuilder<AmbientSoundState>(
+                            valueListenable: AmbientSoundController.instance,
+                            builder: (_, ambState, __) => Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              alignment: WrapAlignment.center,
+                              children: [
+                                for (final amb in const [
+                                  ('rain', '🌧️ 雨夜窗棂'),
+                                  ('fireplace', '🔥 暖炉壁炉'),
+                                  ('ocean', '🌊 深夜海浪'),
+                                  ('night', '🌙 静谧星夜'),
+                                ])
+                                  ChoiceChip(
+                                    label: Text(amb.$2),
+                                    selected: _ambience == amb.$1,
+                                    onSelected: (_) => _selectAmbience(amb.$1),
+                                  ),
+                                ActionChip(
+                                  key: const Key('focus_ambient_audio_toggle'),
+                                  avatar: Icon(
+                                    ambState.isPlaying
+                                        ? Icons.volume_up_rounded
+                                        : Icons.volume_off_rounded,
+                                    size: 16,
+                                    color: ambState.isPlaying
+                                        ? accent
+                                        : Colors.white70,
+                                  ),
+                                  label: Text(
+                                    ambState.isPlaying ? '白噪音播放中' : '开启白噪音',
+                                  ),
+                                  onPressed: () {
+                                    if (ambState.isPlaying) {
+                                      unawaited(
+                                        AmbientSoundController.instance.stop(),
+                                      );
+                                    } else {
+                                      unawaited(
+                                        AmbientSoundController.instance
+                                            .selectTrack(
+                                          _trackForAmbience(_ambience),
+                                        ),
+                                      );
+                                    }
+                                  },
                                 ),
-                            ],
+                              ],
+                            ),
                           ),
                           const SizedBox(height: 18),
                           Text(

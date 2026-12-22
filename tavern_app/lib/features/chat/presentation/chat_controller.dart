@@ -11,6 +11,7 @@ import '../../worldbook/presentation/worldbook_controller.dart';
 import '../data/mock_chat_repository.dart';
 import '../domain/chat_message.dart';
 import '../domain/chat_studio_models.dart';
+import 'widgets/chat_delights_sheets.dart';
 import 'widgets/chat_inspiration_and_lore_sheets.dart';
 
 String expandTavernMacros(
@@ -144,6 +145,8 @@ class ChatSessionState {
     this.groupConfig = const GroupTheaterConfig(),
     this.activeSpeakerCharacterId,
     this.activeWorldlineName = '当前主线',
+    this.directorWhisper = '',
+    this.bannedPhrases = const <String>[],
   });
 
   final String characterId;
@@ -175,6 +178,8 @@ class ChatSessionState {
   final GroupTheaterConfig groupConfig;
   final String? activeSpeakerCharacterId;
   final String activeWorldlineName;
+  final String directorWhisper;
+  final List<String> bannedPhrases;
 
   /// 当前会话静态区（常驻前缀）总词条数
   int get totalStaticEntries =>
@@ -219,6 +224,8 @@ class ChatSessionState {
     String? activeSpeakerCharacterId,
     bool clearActiveSpeaker = false,
     String? activeWorldlineName,
+    String? directorWhisper,
+    List<String>? bannedPhrases,
   }) {
     return ChatSessionState(
       characterId: characterId,
@@ -258,6 +265,8 @@ class ChatSessionState {
           ? null
           : (activeSpeakerCharacterId ?? this.activeSpeakerCharacterId),
       activeWorldlineName: activeWorldlineName ?? this.activeWorldlineName,
+      directorWhisper: directorWhisper ?? this.directorWhisper,
+      bannedPhrases: bannedPhrases ?? this.bannedPhrases,
     );
   }
 }
@@ -365,9 +374,34 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     _channel = _subscriptions.state;
     _subscriptions.stateNotifier.addListener(_onChannelChanged);
     state = _withModel(state);
+    unawaited(_loadBannedPhrases());
     if (_requiresRemote) {
       Future.microtask(_loadRemoteSession);
     }
+  }
+
+  Future<void> _loadBannedPhrases() async {
+    final loaded = await SessionBannedPhrasesStore.load(characterId);
+    if (mounted && loaded.isNotEmpty) {
+      state = state.copyWith(bannedPhrases: loaded);
+    }
+  }
+
+  void setDirectorWhisper(String value) {
+    final trimmed = value.length > 400 ? value.substring(0, 400) : value;
+    if (state.directorWhisper == trimmed) return;
+    state = state.copyWith(directorWhisper: trimmed);
+  }
+
+  void setBannedPhrases(List<String> phrases) {
+    final clean = phrases
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .take(24)
+        .toList();
+    state = state.copyWith(bannedPhrases: clean);
+    unawaited(SessionBannedPhrasesStore.save(characterId, clean));
   }
 
   final String characterId;
@@ -806,10 +840,15 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     );
     if (!_current(epoch)) return false;
     var content = text ?? '[语音消息 $voiceSeconds"]';
+    final activeWhisper = regenerate ? '' : state.directorWhisper.trim();
+    final activeBanned = state.bannedPhrases;
     if (chatId == null) {
       if (regenerate) {
         _regenerateOffline(state.messages.last);
       } else {
+        if (activeWhisper.isNotEmpty) {
+          state = state.copyWith(directorWhisper: '');
+        }
         _sendOffline(content, voiceSeconds, voicePath);
       }
       return true;
@@ -838,6 +877,10 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       final payload = <String, dynamic>{
         if (!regenerate) 'content': content,
         if (voiceSeconds != null) 'voiceDurationSec': voiceSeconds,
+        if (!regenerate && activeWhisper.isNotEmpty)
+          'directorWhisper': activeWhisper,
+        if (!regenerate && activeBanned.isNotEmpty)
+          'bannedPhrases': activeBanned,
         if (local) 'localModel': sub.activeModelId,
         if (local && sub.activeModel != null)
           'localContextLimit': sub.activeModel!.inferredContextTokens,
@@ -882,6 +925,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       state = state.copyWith(
         messages: messages,
         activeTaskId: taskId,
+        directorWhisper: !regenerate ? '' : null,
         contextTokensUsed: (res['contextTokensUsed'] as num?)?.toInt(),
         contextTokensLimit: (res['contextLimitTokens'] as num?)?.toInt(),
       );

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/audio/ambient_sound_service.dart';
 import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/platform/desktop_window_helper.dart';
@@ -30,6 +31,7 @@ import '../domain/chat_studio_models.dart';
 import 'chat_controller.dart';
 import 'chat_scroll_anchor.dart';
 import 'widgets/character_voice_sheet.dart';
+import 'widgets/chat_delights_sheets.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
 import 'widgets/cinematic_reveal_widgets.dart';
@@ -37,6 +39,7 @@ import 'widgets/context_compiler_and_state_sheets.dart';
 import 'widgets/galgame_theater_stage.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
+import 'widgets/stage_micro_fx.dart';
 import 'widgets/worldline_and_group_sheets.dart';
 
 part 'desktop_chat_portrait_wing.dart';
@@ -736,26 +739,50 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // 1. 全屏剧场氛围环境背景（双比例横版自动联动 + 溶图转场 + 呼吸极光 + 鼠标 3D 视差 + 清透光幕）
-                ValueListenableBuilder<Offset>(
-                  valueListenable: _pointerParallaxNotifier,
-                  builder: (context, parallax, _) =>
-                      _DesktopChatEnvironmentBackdrop(
-                    key: const Key('desktop_chat_backdrop'),
-                    preset: prefs.preset,
-                    character: activeChar,
-                    resolvedBackdropUrl: resolvedBackdropUrl,
-                    resolvedBackdropMeta: resolvedBackdropMeta,
-                    dimOpacity: (_purePortraitShowcase || hideDialogueForPortrait)
-                        ? 0.0
-                        : prefs.backdropDim,
-                    crystalMode: _crystalBackdropMode ||
-                        _purePortraitShowcase ||
-                        hideDialogueForPortrait,
-                    effectLevel: prefs.effectLevel,
-                    enableBreathing: prefs.portraitBreathing,
-                    parallax: parallax,
-                  ),
+                // 1. 全屏剧场氛围环境背景（双比例横版自动联动 + 溶图转场 + 呼吸极光 + 鼠标 3D 视差 + 清透光幕 + 剧情场景天气粒子联动）
+                ValueListenableBuilder<AmbientSoundState>(
+                  valueListenable: AmbientSoundController.instance,
+                  builder: (context, ambientState, _) {
+                    final latestAssistantText = () {
+                      for (var i = messages.length - 1; i >= 0; i--) {
+                        if (messages[i].role == MessageRole.assistant &&
+                            messages[i].content.trim().isNotEmpty) {
+                          return messages[i].content;
+                        }
+                      }
+                      return '';
+                    }();
+                    final detectedScene = SceneAmbientDetector.detect(
+                      latestText: latestAssistantText,
+                      status: latestStatus,
+                    );
+                    final effectOverride = (ambientState.autoSceneWeather &&
+                            detectedScene != null)
+                        ? detectedScene.effectType
+                        : null;
+                    return ValueListenableBuilder<Offset>(
+                      valueListenable: _pointerParallaxNotifier,
+                      builder: (context, parallax, _) =>
+                          _DesktopChatEnvironmentBackdrop(
+                        key: const Key('desktop_chat_backdrop'),
+                        preset: prefs.preset,
+                        character: activeChar,
+                        resolvedBackdropUrl: resolvedBackdropUrl,
+                        resolvedBackdropMeta: resolvedBackdropMeta,
+                        dimOpacity:
+                            (_purePortraitShowcase || hideDialogueForPortrait)
+                                ? 0.0
+                                : prefs.backdropDim,
+                        crystalMode: _crystalBackdropMode ||
+                            _purePortraitShowcase ||
+                            hideDialogueForPortrait,
+                        effectLevel: prefs.effectLevel,
+                        ambientEffectOverride: effectOverride,
+                        enableBreathing: prefs.portraitBreathing,
+                        parallax: parallax,
+                      ),
+                    );
+                  },
                 ),
 
                 // 1.5 Windows 原生桌面端专属 GPU 三层景深星尘视差舞台（仅在主题无自带粒子时启用）
@@ -1090,6 +1117,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         onOpenBookmarks: () =>
                                             showChatBookmarksDialog(
                                           context: context,
+                                          characterId: activeChar.id,
                                           characterName: activeChar.name,
                                           userName:
                                               currentUser?.nickname ?? '旅人',
@@ -1098,6 +1126,30 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                           onJumpToMessage: (id) =>
                                               _jumpToMessageId(id, messages),
                                           onRemoveBookmark: _toggleBookmark,
+                                          onForkFromBookmark: (id, floor) =>
+                                              openWorldlineTree(
+                                            forkMessageId: id,
+                                            forkFloor: floor,
+                                          ),
+                                          onOpenQuotePoster: (msg) => unawaited(
+                                            showQuotePosterSheet(
+                                              context,
+                                              characterName: msg.speakerName
+                                                          ?.trim()
+                                                          .isNotEmpty ==
+                                                      true
+                                                  ? msg.speakerName!
+                                                  : activeChar.name,
+                                              characterTitle: activeChar.title,
+                                              quoteText: msg.content,
+                                              accentColor:
+                                                  activeChar.accentColor,
+                                              portraitUrl:
+                                                  activeChar.portraitAssetOrUrl,
+                                              status:
+                                                  msg.statusData ?? latestStatus,
+                                            ),
+                                          ),
                                         ),
                                         onOpenCheckpoints: () =>
                                             showChatCheckpointsDialog(
@@ -1318,6 +1370,77 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                     ),
                                                     onRegenerate: controller
                                                         .regenerateLastAssistantMessage,
+                                                    onCreatePolaroid:
+                                                        (latestMsg) async {
+                                                      final saved =
+                                                          await showCreatePolaroidSheet(
+                                                        context,
+                                                        characterId:
+                                                            activeChar.id,
+                                                        characterName: latestMsg
+                                                                    .speakerName
+                                                                    ?.trim()
+                                                                    .isNotEmpty ==
+                                                                true
+                                                            ? latestMsg
+                                                                .speakerName!
+                                                            : activeChar.name,
+                                                        accentColor: activeChar
+                                                            .accentColor,
+                                                        portraitUrl: activeChar
+                                                                .portraitAssetOrUrl ??
+                                                            '',
+                                                        initialQuote:
+                                                            latestMsg.content,
+                                                        source: 'tavern',
+                                                      );
+                                                      if (saved != null &&
+                                                          context.mounted) {
+                                                        ScaffoldMessenger.of(
+                                                          context,
+                                                        ).showSnackBar(
+                                                          SnackBar(
+                                                            content: const Text(
+                                                              '📸 已冲印并收入羁绊拍立得相册！',
+                                                            ),
+                                                            action:
+                                                                SnackBarAction(
+                                                              label: '去看看',
+                                                              onPressed: () =>
+                                                                  context.push(
+                                                                '/memories',
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        );
+                                                      }
+                                                    },
+                                                    onCreateQuotePoster:
+                                                        (latestMsg) =>
+                                                            unawaited(
+                                                      showQuotePosterSheet(
+                                                        context,
+                                                        characterName: latestMsg
+                                                                    .speakerName
+                                                                    ?.trim()
+                                                                    .isNotEmpty ==
+                                                                true
+                                                            ? latestMsg
+                                                                .speakerName!
+                                                            : activeChar.name,
+                                                        characterTitle:
+                                                            activeChar.title,
+                                                        quoteText:
+                                                            latestMsg.content,
+                                                        accentColor: activeChar
+                                                            .accentColor,
+                                                        portraitUrl: activeChar
+                                                            .portraitAssetOrUrl,
+                                                        status: latestMsg
+                                                                .statusData ??
+                                                            latestStatus,
+                                                      ),
+                                                    ),
                                                   )
                                                 : ListView.builder(
                                           controller: _chatScrollController,
@@ -1550,6 +1673,30 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 }
                                               }
                                             : null,
+                                        onCreateQuotePoster:
+                                            msg.content.trim().isNotEmpty
+                                                ? () => unawaited(
+                                                      showQuotePosterSheet(
+                                                        context,
+                                                        characterName: msg
+                                                                    .speakerName
+                                                                    ?.trim()
+                                                                    .isNotEmpty ==
+                                                                true
+                                                            ? msg.speakerName!
+                                                            : activeChar.name,
+                                                        characterTitle:
+                                                            activeChar.title,
+                                                        quoteText: msg.content,
+                                                        accentColor: activeChar
+                                                            .accentColor,
+                                                        portraitUrl: activeChar
+                                                            .portraitAssetOrUrl,
+                                                        status: msg.statusData ??
+                                                            latestStatus,
+                                                      ),
+                                                    )
+                                                : null,
                                         isVoiceLoading: voiceState
                                             .isSynthesizingMessage(msg.id),
                                         isVoicePlaying: voiceState
@@ -1753,8 +1900,41 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                   ),
                                 ),
 
-                              // 底部创作输入台（支持 Enter 发送 / Shift+Enter 换行 + 会话级草稿防丢 + 语音）
-                              ChatInputBar(
+                              // 底部创作输入台（支持 Enter 发送 / Shift+Enter 换行 + 会话级草稿防丢 + 语音 + 秘密纸条/防复读/破冰/氛围声）
+                              ValueListenableBuilder<AmbientSoundState>(
+                                valueListenable: AmbientSoundController.instance,
+                                builder: (context, ambientState, _) {
+                                  final latestAssistantText = () {
+                                    for (var i = messages.length - 1;
+                                        i >= 0;
+                                        i--) {
+                                      if (messages[i].role ==
+                                              MessageRole.assistant &&
+                                          messages[i]
+                                              .content
+                                              .trim()
+                                              .isNotEmpty) {
+                                        return messages[i].content;
+                                      }
+                                    }
+                                    return '';
+                                  }();
+                                  final detectedScene =
+                                      SceneAmbientDetector.detect(
+                                    latestText: latestAssistantText,
+                                    status: latestStatus,
+                                  );
+                                  final clicheWarningCount =
+                                      ClicheRadarAnalyzer.analyze(messages)
+                                          .where((h) => h.count >= 3)
+                                          .length;
+                                  final ambientBadgeText = ambientState.isPlaying
+                                      ? '${ambientState.track.emoji} ${ambientState.track.label}'
+                                      : (ambientState.autoSceneWeather &&
+                                              detectedScene != null
+                                          ? '${detectedScene.emoji} ${detectedScene.label}'
+                                          : null);
+                                  return ChatInputBar(
                                 draftKey:
                                     '${currentUser?.id ?? 'guest'}::${activeChar.id}${session.remoteChatId != null ? '::${session.remoteChatId}' : ''}',
                                 characterId: activeChar.id,
@@ -1767,6 +1947,26 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                     controller.costEstimateNotifier,
                                 onDraftChanged:
                                     controller.scheduleCostEstimate,
+                                directorWhisper: session.directorWhisper,
+                                onDirectorWhisperChanged:
+                                    controller.setDirectorWhisper,
+                                bannedPhraseCount: session.bannedPhrases.length,
+                                clicheWarningCount: clicheWarningCount,
+                                onOpenClicheRadar: () => showClicheRadarSheet(
+                                  context,
+                                  characterName: activeChar.name,
+                                  accentColor: activeChar.accentColor,
+                                  messages: messages,
+                                  activeBannedPhrases: session.bannedPhrases,
+                                  onUpdateBannedPhrases:
+                                      controller.setBannedPhrases,
+                                ),
+                                onOpenAmbientStage: () => showAmbientStageSheet(
+                                  context,
+                                  accentColor: activeChar.accentColor,
+                                  detectedScene: detectedScene,
+                                ),
+                                ambientBadgeText: ambientBadgeText,
                                 isGenerating: session.isGenerating,
                                 accentColor: activeChar.accentColor,
                                 blur: prefs.glassBlur,
@@ -1801,6 +2001,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                   );
                                 },
                                 onStop: controller.stopGeneration,
+                              );
+                                },
                               ),
                             ],
                           ),

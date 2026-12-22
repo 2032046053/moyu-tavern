@@ -67,6 +67,8 @@ router = APIRouter(prefix="/api", tags=["chat"])
 class SendMessageRequest(BaseModel):
     content: str
     voiceDurationSec: Optional[int] = None
+    directorWhisper: str = Field(default="", max_length=400)
+    bannedPhrases: List[str] = Field(default_factory=list, max_length=30)
 
 
 class PrepareLocalMessageRequest(BaseModel):
@@ -75,6 +77,8 @@ class PrepareLocalMessageRequest(BaseModel):
     voiceDurationSec: Optional[int] = None
     localModel: str = ""
     localContextLimit: Optional[int] = None
+    directorWhisper: str = Field(default="", max_length=400)
+    bannedPhrases: List[str] = Field(default_factory=list, max_length=30)
 
 
 class PrepareLocalRegenerateRequest(BaseModel):
@@ -399,7 +403,18 @@ class _TurnPrompt:
     needs_summary: bool
 
 
-def _build_turn_prompt(db, user, session, character, rows, budget, *, group=None) -> _TurnPrompt:
+def _build_turn_prompt(
+    db,
+    user,
+    session,
+    character,
+    rows,
+    budget,
+    *,
+    group=None,
+    director_whisper: str = "",
+    banned_phrases: Optional[List[str]] = None,
+) -> _TurnPrompt:
     history = []
     for row in rows:
         item = _serialize_message(row)
@@ -442,6 +457,8 @@ def _build_turn_prompt(db, user, session, character, rows, budget, *, group=None
         compiler_config=config,
         story_state=session.story_state_json,
         director_prompt=build_group_director_prompt(user_name=player, **group) if group else "",
+        director_whisper=director_whisper,
+        banned_phrases=banned_phrases,
     )
     if summary and not any(h.get("source") == "rolling_summary" for h in memory_hits):
         memory_hits.append({
@@ -1147,7 +1164,10 @@ def _send_chat_message_sync(
     if not clean_content:
         raise HTTPException(status_code=400, detail="消息内容不能为空")
 
-    fingerprint = _request_fingerprint("send", [clean_content, req.voiceDurationSec])
+    fingerprint = _request_fingerprint(
+        "send",
+        [clean_content, req.voiceDurationSec, req.directorWhisper.strip(), list(req.bannedPhrases)],
+    )
     replay = _replay_request(db, chat_id, request_key, fingerprint)
     if replay is not None:
         return replay, None, None
@@ -1210,7 +1230,16 @@ def _send_chat_message_sync(
         .order_by(ChatMessageEntity.seq.asc())
     ).all()
 
-    turn = _build_turn_prompt(db, current_user, session, character, all_msgs, budget)
+    turn = _build_turn_prompt(
+        db,
+        current_user,
+        session,
+        character,
+        all_msgs,
+        budget,
+        director_whisper=req.directorWhisper,
+        banned_phrases=req.bannedPhrases,
+    )
     _set_message_worldbook_hits(ai_msg, turn.lore_hits)
     _set_message_memory_hits(ai_msg, turn.memory_hits)
     used_tokens = estimate_messages_tokens(turn.messages)
@@ -1478,7 +1507,16 @@ def _prepare_local_chat_message_sync(
         local_model=req.localModel,
         local_context_limit=req.localContextLimit,
     )
-    turn = _build_turn_prompt(db, current_user, session, character, all_msgs, budget)
+    turn = _build_turn_prompt(
+        db,
+        current_user,
+        session,
+        character,
+        all_msgs,
+        budget,
+        director_whisper=req.directorWhisper,
+        banned_phrases=req.bannedPhrases,
+    )
     _set_message_worldbook_hits(ai_msg, turn.lore_hits)
     _set_message_memory_hits(ai_msg, turn.memory_hits)
     used_tokens = estimate_messages_tokens(turn.messages)

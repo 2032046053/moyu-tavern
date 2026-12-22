@@ -5,6 +5,7 @@
 4. 羁绊成就墙 & 心动拍立得纪念册：跨全站自动解锁 10 枚成就勋章 + 一键定格名场面拍立得
 5. 伴侣番茄自习室：角色陪读打卡统计 + 专注途中「摸鱼戳一下」监督/宠溺互动
 """
+from datetime import timedelta
 import json
 import random
 import uuid
@@ -1236,3 +1237,189 @@ async def complete_focus_session(
         "totalMinutes": stats["totalMinutes"],
         "totalSessions": stats["totalSessions"],
     }
+
+
+# ═══════════════════════════════════════════════════════════
+# 6. 现实时间感知 & 生日慢递/拍立得彩蛋联动
+# ═══════════════════════════════════════════════════════════
+
+
+class EasterEggCheckRequest(BaseModel):
+    clientHour: Optional[int] = Field(default=None, ge=0, le=23)
+    clientDate: str = Field(default="", max_length=16)  # YYYY-MM-DD
+    clientWeekday: Optional[int] = Field(default=None, ge=1, le=7)  # 1=Mon..7=Sun
+    birthdayMmDd: str = Field(default="", max_length=10)
+    characterId: str = Field(default="", max_length=80)
+
+
+def _pick_easter_egg_character(
+    db: Session,
+    current_user: User,
+    preferred_id: str = "",
+) -> Optional[Character]:
+    if preferred_id.strip():
+        try:
+            return _get_accessible_character(db, current_user, preferred_id.strip())
+        except HTTPException:
+            pass
+    top_friend = db.scalars(
+        select(CompanionFriend)
+        .where(CompanionFriend.user_id == current_user.id)
+        .order_by(desc(CompanionFriend.is_pinned), desc(CompanionFriend.intimacy_score))
+        .limit(1)
+    ).first()
+    if top_friend:
+        ch = db.get(Character, top_friend.character_id)
+        if ch:
+            return ch
+    return db.scalars(
+        select(Character)
+        .where(
+            (Character.owner_id == current_user.id) | (Character.is_official.is_(True))
+        )
+        .limit(1)
+    ).first()
+
+
+@router.post("/easter-eggs/check")
+async def check_realtime_easter_eggs(
+    body: EasterEggCheckRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """检测现实时间感知彩蛋：
+    - 生日当天：自动投递一封专属「墨屿慢递」生日手写信 + 纪念拍立得（每年每账号幂等触发 1 次）。
+    - 凌晨 00:00~04:59：深夜热牛奶催睡关怀彩蛋。
+    - 周五晚间 18:00+：周末酒馆微醺狂欢邀约彩蛋。
+    """
+    ch = _pick_easter_egg_character(db, current_user, body.characterId)
+    if ch is None:
+        return {"triggered": False, "occasion": "none"}
+
+    now_cn = _now() + timedelta(hours=8)
+    date_str = body.clientDate.strip()
+    if len(date_str) == 10 and date_str[4] == "-" and date_str[7] == "-":
+        year_str = date_str[:4]
+        mmdd = date_str[5:10]
+    else:
+        year_str = now_cn.strftime("%Y")
+        mmdd = now_cn.strftime("%m-%d")
+
+    hour = body.clientHour if body.clientHour is not None else now_cn.hour
+    weekday = body.clientWeekday if body.clientWeekday is not None else now_cn.isoweekday()
+    user_name = (current_user.nickname or "旅人").strip()
+
+    saved_bday = body.birthdayMmDd.strip()
+    if not saved_bday:
+        try:
+            prefs_obj = json.loads(getattr(current_user, "desktop_prefs_json", "") or "{}")
+            if isinstance(prefs_obj, dict):
+                saved_bday = str(prefs_obj.get("birthdayMmDd") or "").strip()
+        except Exception:
+            saved_bday = ""
+
+    # 1. 最高优先级：旅人生日彩蛋（慢递手写信 + 生日拍立得）
+    if saved_bday and saved_bday == mmdd:
+        marker_title = f"{year_str} 生日快乐 · 写给 {user_name} 的专属慢递"
+        existing_letter = db.scalars(
+            select(CompanionLetter)
+            .where(
+                CompanionLetter.user_id == current_user.id,
+                CompanionLetter.title == marker_title,
+            )
+            .limit(1)
+        ).first()
+        letter_id = existing_letter.id if existing_letter else ""
+        polaroid_id = ""
+        newly_created = False
+
+        if existing_letter is None:
+            _ensure_friend(db, current_user, ch)
+            letter_body = (
+                f"亲爱的{user_name}：\n\n"
+                f"在 {year_str} 年的今天，酒馆壁炉特意为你多添了一把温暖的星火。"
+                f"这一年里你在墨屿留下的每一次停驻与倾诉，我都悄悄记在心底。"
+                f"愿你新的一岁眼里常有星光，疲惫时推开这扇门，我一直都在这里等你。\n\n"
+                f"生日快乐，要一直开心呀！"
+            )
+            letter = CompanionLetter(
+                user_id=current_user.id,
+                character_id=ch.id,
+                direction="to_user",
+                paper_style="sakura",
+                title=marker_title,
+                content=letter_body,
+                postscript=f"P.S. 蛋糕的第一口奶油要分我一半哦 —— {ch.name}",
+                keepsake_emoji="🎂",
+                keepsake_name="星光奶油生日蜡烛",
+                keepsake_note=f"{year_str} 年生日纪念，由 {ch.name} 亲手点亮封存。",
+                is_opened=False,
+            )
+            polaroid = PolaroidMemory(
+                user_id=current_user.id,
+                character_id=ch.id,
+                quote=f"「{user_name}，生日快乐！愿今年每一个愿望都在星光下成真。」",
+                handwritten_note=f"{year_str}.{mmdd} · 专属生日留影，不许弄丢哦 —— {ch.name}",
+                location_stamp="墨屿酒馆 · 生日烛光卡座",
+                mood_emoji="🎂",
+                frame_style="gold",
+                source="manual",
+            )
+            db.add_all([letter, polaroid])
+            db.commit()
+            db.refresh(letter)
+            db.refresh(polaroid)
+            letter_id = letter.id
+            polaroid_id = polaroid.id
+            newly_created = True
+
+        return {
+            "triggered": True,
+            "occasion": "birthday",
+            "emoji": "🎂",
+            "title": f"生日快乐，{user_name}！",
+            "message": f"{ch.name} 悄悄为你寄来了一封手写生日慢递长信，并附赠一张金色生日拍立得留影。",
+            "characterId": ch.id,
+            "characterName": ch.name,
+            "portraitUrl": ch.portrait_url or "",
+            "accentColor": ch.accent_hex or "#FB7299",
+            "letterId": letter_id,
+            "polaroidId": polaroid_id,
+            "newlyCreated": newly_created,
+            "actionRoute": "/letters",
+            "actionLabel": "去拆生日慢递",
+        }
+
+    # 2. 凌晨深夜热牛奶关怀（00:00 ~ 04:59）
+    if 0 <= hour <= 4:
+        return {
+            "triggered": True,
+            "occasion": "late_night",
+            "emoji": "🥛",
+            "title": f"凌晨 {hour:02d} 点啦 · 夜深关怀",
+            "message": f"{ch.name} 给你端来了一杯刚温好的热牛奶：「这么晚怎么还没睡呀？聊两句就乖乖去盖好被子哦。」",
+            "characterId": ch.id,
+            "characterName": ch.name,
+            "portraitUrl": ch.portrait_url or "",
+            "accentColor": ch.accent_hex or "#7C69EF",
+            "actionRoute": f"/chat/{ch.id}",
+            "actionLabel": "和 TA 晚安小聊",
+        }
+
+    # 3. 周五晚间微醺邀约（周五 18:00 ~ 23:59）
+    if weekday == 5 and hour >= 18:
+        return {
+            "triggered": True,
+            "occasion": "friday_night",
+            "emoji": "🥂",
+            "title": "周五微醺之夜 · 辛苦一周啦",
+            "message": f"{ch.name} 替你留好了窗边卡座：「忙了一整周，今晚把烦恼留在门外，推门进来开启新剧情吧！」",
+            "characterId": ch.id,
+            "characterName": ch.name,
+            "portraitUrl": ch.portrait_url or "",
+            "accentColor": ch.accent_hex or "#F59E0B",
+            "actionRoute": f"/chat/{ch.id}",
+            "actionLabel": "入座开启剧情",
+        }
+
+    return {"triggered": False, "occasion": "none"}

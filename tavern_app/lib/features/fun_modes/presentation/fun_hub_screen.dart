@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/theme/tavern_theme.dart';
+import '../../chat/presentation/widgets/stage_micro_fx.dart';
 
 class _FunHubEntry {
   const _FunHubEntry({
@@ -136,6 +137,7 @@ class FunHubScreen extends StatelessWidget {
               28,
             ),
             children: [
+              const RealtimeEasterEggSlot(),
               Container(
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(

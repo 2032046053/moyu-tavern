@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
+import '../../chat/presentation/widgets/stage_micro_fx.dart';
 import 'auth_controller.dart';
 
 /// 旅人个人名片与 {{user}} 人设弹窗面板
@@ -27,6 +28,7 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
   late final TextEditingController _nicknameCtrl;
   late final TextEditingController _avatarCtrl;
   late final TextEditingController _personaCtrl;
+  late final TextEditingController _birthdayCtrl;
   bool _uploadingAvatar = false;
 
   @override
@@ -42,6 +44,40 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
     );
     _avatarCtrl.addListener(_onAvatarTextChanged);
     _personaCtrl = TextEditingController(text: user?.userPersona ?? '');
+    _birthdayCtrl = TextEditingController();
+    _loadBirthday();
+  }
+
+  Future<void> _loadBirthday() async {
+    final saved = await RealtimeEasterEggService.loadSavedBirthday();
+    if (mounted && saved.isNotEmpty && _birthdayCtrl.text.isEmpty) {
+      setState(() => _birthdayCtrl.text = saved);
+    }
+  }
+
+  Future<void> _pickBirthday() async {
+    final now = DateTime.now();
+    DateTime initial = DateTime(now.year, now.month, now.day);
+    final raw = _birthdayCtrl.text.trim();
+    if (raw.length == 5 && raw[2] == '-') {
+      final mm = int.tryParse(raw.substring(0, 2));
+      final dd = int.tryParse(raw.substring(3, 5));
+      if (mm != null && dd != null && mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+        initial = DateTime(now.year, mm, dd.clamp(1, 28));
+      }
+    }
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2000, 1, 1),
+      lastDate: DateTime(now.year + 1, 12, 31),
+      helpText: '选择你的生日（仅保存月-日，生日当天解锁角色慢递与拍立得彩蛋）',
+    );
+    if (picked != null && mounted) {
+      final formatted =
+          '${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+      setState(() => _birthdayCtrl.text = formatted);
+    }
   }
 
   void _onAvatarTextChanged() {
@@ -91,6 +127,7 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
     _nicknameCtrl.dispose();
     _avatarCtrl.dispose();
     _personaCtrl.dispose();
+    _birthdayCtrl.dispose();
     super.dispose();
   }
 
@@ -241,6 +278,26 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
                   minLines: 2,
                   maxLines: 4,
                 ),
+                const SizedBox(height: 12),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: _SheetField(
+                        label: '🎂 旅人生日（MM-DD · 生日当天收到专属慢递与拍立得）',
+                        hint: '例如 08-15（选填）',
+                        controller: _birthdayCtrl,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonalIcon(
+                      key: const Key('profile_pick_birthday_btn'),
+                      onPressed: _pickBirthday,
+                      icon: const Icon(Icons.cake_outlined, size: 16),
+                      label: const Text('选日期'),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 18),
                 Row(
                   children: [
@@ -273,6 +330,13 @@ class _UserProfileSheetState extends ConsumerState<_UserProfileSheet> {
                                 userPersona: _personaCtrl.text,
                                 avatarUrl: _avatarCtrl.text,
                               );
+                          final bdayRaw = _birthdayCtrl.text.trim();
+                          final validBday = RegExp(
+                                  r'^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
+                              .hasMatch(bdayRaw);
+                          RealtimeEasterEggService.saveBirthday(
+                            validBday ? bdayRaw : '',
+                          );
                           Navigator.pop(context);
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(

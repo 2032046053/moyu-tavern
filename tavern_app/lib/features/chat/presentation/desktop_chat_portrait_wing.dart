@@ -280,6 +280,7 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
     required this.dimOpacity,
     required this.crystalMode,
     required this.effectLevel,
+    this.ambientEffectOverride,
     required this.enableBreathing,
     this.parallax = Offset.zero,
   });
@@ -291,6 +292,7 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
   final double dimOpacity;
   final bool crystalMode;
   final AmbientEffectLevel effectLevel;
+  final ThemeAmbientEffectType? ambientEffectOverride;
   final bool enableBreathing;
   final Offset parallax;
 
@@ -406,10 +408,11 @@ class _DesktopChatEnvironmentBackdrop extends StatelessWidget {
               ),
             ),
           ),
-        if (preset.ambientEffect != ThemeAmbientEffectType.none &&
+        if ((ambientEffectOverride ?? preset.ambientEffect) !=
+                ThemeAmbientEffectType.none &&
             effectLevel != AmbientEffectLevel.minimal)
           ThemeAmbientOverlay(
-            effectType: preset.ambientEffect,
+            effectType: ambientEffectOverride ?? preset.ambientEffect,
             primaryColor: character.accentColor,
             secondaryColor: tokens.secondaryAccent,
             particleCount: 24,
@@ -584,7 +587,11 @@ class _DesktopPortraitTheaterWingState
                       transformAlignment: Alignment.center,
                       child: child,
                     ),
-                    child: portrait,
+                    child: PortraitPokeOverlay(
+                      characterName: character.name,
+                      accentColor: character.accentColor,
+                      child: portrait,
+                    ),
                   ),
                 ),
 
@@ -831,6 +838,16 @@ class _DesktopPortraitTheaterWingState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (!ultraShortWing)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: AffectionDeltaOverlay(
+                              characterId: character.id,
+                              characterName: character.name,
+                              affinity: latestStatus?.affinity,
+                              accentColor: character.accentColor,
+                            ),
+                          ),
                         if (!ultraShortWing)
                           Wrap(
                             spacing: 6,

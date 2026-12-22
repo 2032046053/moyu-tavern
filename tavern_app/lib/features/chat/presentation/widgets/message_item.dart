@@ -39,6 +39,7 @@ class ChatMessageItem extends StatelessWidget {
     this.onPlayVoice,
     this.onPeekInnerThought,
     this.onCreatePolaroid,
+    this.onCreateQuotePoster,
     this.isVoiceLoading = false,
     this.isVoicePlaying = false,
     this.voiceEmotionLabel = '',
@@ -70,6 +71,7 @@ class ChatMessageItem extends StatelessWidget {
   final VoidCallback? onPlayVoice;
   final VoidCallback? onPeekInnerThought;
   final VoidCallback? onCreatePolaroid;
+  final VoidCallback? onCreateQuotePoster;
   final bool isVoiceLoading;
   final bool isVoicePlaying;
   final String voiceEmotionLabel;
@@ -243,6 +245,13 @@ class ChatMessageItem extends StatelessWidget {
             icon: Icons.camera_alt_rounded,
             label: '📸 定格为心动拍立得',
           ),
+        if (onCreateQuotePoster != null && !message.isVoice)
+          buildMenuItem(
+            value: 'quote_poster',
+            icon: Icons.auto_awesome_mosaic_rounded,
+            label: '🖼️ 生成名场面金句卡片',
+            iconTint: const Color(0xFFEC4899),
+          ),
         if (onToggleBookmark != null)
           buildMenuItem(
             value: 'bookmark',
@@ -308,6 +317,9 @@ class ChatMessageItem extends StatelessWidget {
         break;
       case 'polaroid':
         onCreatePolaroid?.call();
+        break;
+      case 'quote_poster':
+        onCreateQuotePoster?.call();
         break;
       case 'bookmark':
         onToggleBookmark?.call();
@@ -903,6 +915,17 @@ class ChatMessageItem extends StatelessWidget {
                       onTap: () {
                         Navigator.pop(sheetCtx);
                         onCreatePolaroid!();
+                      },
+                    ),
+                  if (!message.isStreaming &&
+                      !message.isVoice &&
+                      onCreateQuotePoster != null)
+                    _ActionTile(
+                      icon: Icons.auto_awesome_mosaic_rounded,
+                      label: '🖼️ 生成名场面金句卡片（保存 PNG）',
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        onCreateQuotePoster!();
                       },
                     ),
                   if (!message.isVoice)

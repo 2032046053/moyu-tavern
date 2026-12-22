@@ -180,6 +180,8 @@ def build_tavern_messages(
     lore_hits_out: Optional[List[Dict[str, Any]]] = None,
     memory_hits_out: Optional[List[Dict[str, Any]]] = None,
     preset: Optional[Dict[str, Any]] = None,
+    director_whisper: str = "",
+    banned_phrases: Optional[List[str]] = None,
 ) -> List[Dict[str, str]]:
     """基于预设编排管道（Prompt Orchestration Pipeline）与 KV-Cache 静态前缀保护组装最终 messages：
     1. 遍历 preset.prompts：
@@ -402,6 +404,38 @@ def build_tavern_messages(
         })
     if director_prompt:
         messages.append({"role": "system", "content": director_prompt})
+    if banned_phrases:
+        cleaned_bans: List[str] = []
+        seen_bans: set[str] = set()
+        for raw_phrase in banned_phrases:
+            phrase = str(raw_phrase or "").strip()[:40]
+            if phrase and phrase not in seen_bans:
+                seen_bans.add(phrase)
+                cleaned_bans.append(phrase)
+            if len(cleaned_bans) >= 24:
+                break
+        if cleaned_bans:
+            joined_bans = "、".join(f"「{p}」" for p in cleaned_bans)
+            messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        "【防复读文风约束（本轮避雷词）】\n"
+                        f"以下表达近期已高频出现，请本轮尽量避免原样复读，改用更自然细腻的细节、动作或台词表达：{joined_bans}"
+                    ),
+                }
+            )
+    clean_whisper = str(director_whisper or "").strip()[:400]
+    if clean_whisper:
+        messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "【导演秘密纸条（仅对本轮生效，请自然融入剧情演出，严禁在正文中提及存在纸条或导演指令）】\n"
+                    + clean_whisper
+                ),
+            }
+        )
     history_ids = {id(m) for m in selected_history}
     prefix_ids = {id(m) for m in prefix_messages}
     if input_limit is not None:

@@ -10,6 +10,7 @@ import '../../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../domain/chat_message.dart';
 import '../chat_controller.dart';
 import 'rich_rp_text.dart';
+import 'stage_micro_fx.dart';
 
 /// Galgame 视觉小说剧场模式主舞台：
 /// 上半区 100% 留白清晰欣赏动态/静态背景立绘；
@@ -25,6 +26,8 @@ class GalgameTheaterStage extends StatefulWidget {
     this.onSpeakLatest,
     this.onSwitchBranch,
     this.onRegenerate,
+    this.onCreatePolaroid,
+    this.onCreateQuotePoster,
   });
 
   final CharacterCardModel character;
@@ -35,6 +38,8 @@ class GalgameTheaterStage extends StatefulWidget {
   final ValueChanged<ChatMessage>? onSpeakLatest;
   final void Function(ChatMessage message, int delta)? onSwitchBranch;
   final VoidCallback? onRegenerate;
+  final ValueChanged<ChatMessage>? onCreatePolaroid;
+  final ValueChanged<ChatMessage>? onCreateQuotePoster;
 
   @override
   State<GalgameTheaterStage> createState() => _GalgameTheaterStageState();
@@ -270,8 +275,14 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
       padding: EdgeInsets.fromLTRB(isNarrow ? 10 : 20, 6, isNarrow ? 10 : 20, 10),
       child: Column(
         children: [
-          // 上半区域故意留白透明，让玩家零遮挡观赏全屏动态/静态立绘！
-          const Spacer(),
+          // 上半区域留白透明零遮挡观赏立绘，同时轻点可触发「摸摸头 / 捏捏脸 / 戳戳肩」互动彩蛋！
+          Expanded(
+            child: PortraitPokeOverlay(
+              characterName: speaker,
+              accentColor: accent,
+              child: const SizedBox.expand(),
+            ),
+          ),
 
           // 分支选项胶囊区
           if (!widget.isGenerating && _choices.isNotEmpty) ...[
@@ -466,6 +477,22 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
                                     messageContent: latest.content,
                                     source: 'tavern',
                                   ),
+                                ),
+                              if (latest != null && widget.onCreatePolaroid != null)
+                                _GalgameMiniAction(
+                                  icon: Icons.photo_camera_rounded,
+                                  label: '拍立得',
+                                  accent: accent,
+                                  onTap: () => widget.onCreatePolaroid!(latest),
+                                ),
+                              if (latest != null &&
+                                  widget.onCreateQuotePoster != null)
+                                _GalgameMiniAction(
+                                  icon: Icons.auto_awesome_mosaic_rounded,
+                                  label: '金句卡',
+                                  accent: accent,
+                                  onTap: () =>
+                                      widget.onCreateQuotePoster!(latest),
                                 ),
                               _GalgameMiniAction(
                                 icon: Icons.history_edu_rounded,

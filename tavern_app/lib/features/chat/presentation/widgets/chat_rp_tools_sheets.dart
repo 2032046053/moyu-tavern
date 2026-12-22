@@ -9,9 +9,11 @@ import '../../domain/chat_message.dart';
 import '../../domain/chat_novel_exporter.dart';
 import '../chat_controller.dart';
 
-/// 按角色本地持久化金句书签（SharedPreferences 存储收藏的 messageId 列表）
+/// 按角色本地持久化金句书签（SharedPreferences 存储收藏的 messageId 列表 + 可选自定义短标题）
 class ChatBookmarkStore {
   static String _key(String characterId) => 'moyu_chat_bookmarks_v1_$characterId';
+  static String _notesKey(String characterId) =>
+      'moyu_chat_bookmark_notes_v1_$characterId';
 
   static Future<Set<String>> load(String characterId) async {
     try {
@@ -30,6 +32,39 @@ class ChatBookmarkStore {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_key(characterId), jsonEncode(ids.toList()));
+    } catch (_) {}
+  }
+
+  static Future<Map<String, String>> loadNotes(String characterId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_notesKey(characterId));
+      if (raw == null || raw.isEmpty) return <String, String>{};
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return decoded.map(
+          (k, v) => MapEntry(k.toString(), (v ?? '').toString().trim()),
+        )..removeWhere((_, v) => v.isEmpty);
+      }
+    } catch (_) {}
+    return <String, String>{};
+  }
+
+  static Future<void> saveNote(
+    String characterId,
+    String messageId,
+    String note,
+  ) async {
+    try {
+      final notes = await loadNotes(characterId);
+      final clean = note.trim();
+      if (clean.isEmpty) {
+        notes.remove(messageId);
+      } else {
+        notes[messageId] = clean.length > 36 ? clean.substring(0, 36) : clean;
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_notesKey(characterId), jsonEncode(notes));
     } catch (_) {}
   }
 }
@@ -133,7 +168,7 @@ class ChatInlineSearchBar extends StatelessWidget {
   }
 }
 
-/// 弹窗 1：本剧「金句书签收藏夹」（点击即可定位楼层、复制金句或取消收藏）
+/// 弹窗 1：本剧「剧情书签 & 回溯传送门」（支持自定义书签标题、一键跳楼、从此书签开平行世界线、生成名场面金句卡片）
 Future<void> showChatBookmarksDialog({
   required BuildContext context,
   required String characterName,
@@ -142,6 +177,9 @@ Future<void> showChatBookmarksDialog({
   required Set<String> bookmarkedIds,
   required ValueChanged<String> onJumpToMessage,
   required ValueChanged<String> onRemoveBookmark,
+  String? characterId,
+  void Function(String messageId, int floor)? onForkFromBookmark,
+  void Function(ChatMessage message)? onOpenQuotePoster,
 }) async {
   final bookmarked = <(int, ChatMessage)>[];
   for (var i = 0; i < messages.length; i++) {
@@ -149,140 +187,305 @@ Future<void> showChatBookmarksDialog({
       bookmarked.add((i + 1, messages[i]));
     }
   }
+  final initialNotes = (characterId != null && characterId.isNotEmpty)
+      ? await ChatBookmarkStore.loadNotes(characterId)
+      : <String, String>{};
+  if (!context.mounted) return;
 
   await showDialog<void>(
     context: context,
-    builder: (ctx) {
-      final tokens = ctx.tavernTokens;
-      return AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: [
-            Icon(Icons.bookmarks_rounded, color: tokens.accent, size: 21),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                '金句书签集 · $characterName (${bookmarked.length})',
-                style:
-                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
+    builder: (ctx) => _ChatBookmarksDialogBody(
+      characterId: characterId,
+      characterName: characterName,
+      userName: userName,
+      bookmarked: bookmarked,
+      initialNotes: initialNotes,
+      onJumpToMessage: onJumpToMessage,
+      onRemoveBookmark: onRemoveBookmark,
+      onForkFromBookmark: onForkFromBookmark,
+      onOpenQuotePoster: onOpenQuotePoster,
+    ),
+  );
+}
+
+class _ChatBookmarksDialogBody extends StatefulWidget {
+  const _ChatBookmarksDialogBody({
+    this.characterId,
+    required this.characterName,
+    required this.userName,
+    required this.bookmarked,
+    required this.initialNotes,
+    required this.onJumpToMessage,
+    required this.onRemoveBookmark,
+    this.onForkFromBookmark,
+    this.onOpenQuotePoster,
+  });
+
+  final String? characterId;
+  final String characterName;
+  final String userName;
+  final List<(int, ChatMessage)> bookmarked;
+  final Map<String, String> initialNotes;
+  final ValueChanged<String> onJumpToMessage;
+  final ValueChanged<String> onRemoveBookmark;
+  final void Function(String messageId, int floor)? onForkFromBookmark;
+  final void Function(ChatMessage message)? onOpenQuotePoster;
+
+  @override
+  State<_ChatBookmarksDialogBody> createState() =>
+      _ChatBookmarksDialogBodyState();
+}
+
+class _ChatBookmarksDialogBodyState extends State<_ChatBookmarksDialogBody> {
+  late final Map<String, String> _notes = Map<String, String>.from(
+    widget.initialNotes,
+  );
+  late final List<(int, ChatMessage)> _items = List<(int, ChatMessage)>.from(
+    widget.bookmarked,
+  );
+
+  Future<void> _editBookmarkNote(String messageId) async {
+    final current = _notes[messageId] ?? '';
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (_) => _BookmarkNoteEditDialog(initialText: current),
+    );
+    if (updated == null || !mounted) return;
+    final clean = updated.trim();
+    setState(() {
+      if (clean.isEmpty) {
+        _notes.remove(messageId);
+      } else {
+        _notes[messageId] = clean;
+      }
+    });
+    if (widget.characterId != null && widget.characterId!.isNotEmpty) {
+      await ChatBookmarkStore.saveNote(widget.characterId!, messageId, clean);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: Row(
+        children: [
+          Icon(Icons.bookmarks_rounded, color: tokens.accent, size: 21),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '剧情书签与传送门 · ${widget.characterName} (${_items.length})',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
-          ],
-        ),
-        content: SizedBox(
-          width: 480,
-          height: bookmarked.isEmpty ? 130 : 380,
-          child: bookmarked.isEmpty
-              ? Center(
-                  child: Text(
-                    '还没有收藏金句。\n在桌面端右键任意消息气泡，即可把名场面收藏到这里。',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      height: 1.6,
-                      color: tokens.secondaryText,
-                    ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 500,
+        height: _items.isEmpty ? 130 : 410,
+        child: _items.isEmpty
+            ? Center(
+                child: Text(
+                  '还没有插下剧情书签。\n长按或右键任意名场面消息，即可收藏到这里随时一键跳楼或分叉新世界线。',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.6,
+                    color: tokens.secondaryText,
                   ),
-                )
-              : ListView.separated(
-                  itemCount: bookmarked.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 10),
-                  itemBuilder: (_, idx) {
-                    final (floor, msg) = bookmarked[idx];
-                    final speaker = msg.role == MessageRole.user
-                        ? userName
-                        : characterName;
-                    final cleaned = ChatNovelExporter.cleanMessageText(
-                      msg.content,
-                      stripThoughts: true,
-                      stripStatusTags: true,
-                    );
-                    return Material(
-                      color: tokens.surfaceElevated.withOpacityCompat(0.85),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                        side: BorderSide(color: tokens.glassBorder),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        onTap: () {
-                          Navigator.of(ctx).pop();
-                          onJumpToMessage(msg.id);
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Text(
-                                    '#$floor · $speaker',
+                ),
+              )
+            : ListView.separated(
+                itemCount: _items.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                itemBuilder: (_, idx) {
+                  final (floor, msg) = _items[idx];
+                  final speaker = msg.role == MessageRole.user
+                      ? widget.userName
+                      : widget.characterName;
+                  final cleaned = ChatNovelExporter.cleanMessageText(
+                    msg.content,
+                    stripThoughts: true,
+                    stripStatusTags: true,
+                  );
+                  final customTitle = _notes[msg.id] ?? '';
+                  return Material(
+                    color: tokens.surfaceElevated.withOpacityCompat(0.85),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(color: tokens.glassBorder),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        widget.onJumpToMessage(msg.id);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    customTitle.isNotEmpty
+                                        ? '🔖 $customTitle  (#$floor · $speaker)'
+                                        : '#$floor · $speaker',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 12.5,
+                                      fontSize: 12.6,
                                       fontWeight: FontWeight.w700,
                                       color: tokens.accent,
                                     ),
                                   ),
-                                  const Spacer(),
-                                  IconButton(
-                                    tooltip: '复制金句',
-                                    visualDensity: VisualDensity.compact,
-                                    onPressed: () async {
-                                      await Clipboard.setData(
-                                          ClipboardData(text: cleaned));
-                                      if (ctx.mounted) {
-                                        ScaffoldMessenger.of(ctx).showSnackBar(
-                                          const SnackBar(
-                                              content: Text('已复制此段金句')),
-                                        );
-                                      }
-                                    },
-                                    icon: const Icon(
-                                        Icons.content_copy_rounded,
-                                        size: 16),
+                                ),
+                                IconButton(
+                                  tooltip: '命名此书签',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () => _editBookmarkNote(msg.id),
+                                  icon: const Icon(
+                                    Icons.edit_note_rounded,
+                                    size: 17,
                                   ),
+                                ),
+                                if (widget.onOpenQuotePoster != null)
                                   IconButton(
-                                    tooltip: '移除书签',
+                                    tooltip: '生成名场面金句卡片',
                                     visualDensity: VisualDensity.compact,
                                     onPressed: () {
-                                      onRemoveBookmark(msg.id);
-                                      Navigator.of(ctx).pop();
+                                      Navigator.of(context).pop();
+                                      widget.onOpenQuotePoster!(msg);
                                     },
                                     icon: const Icon(
-                                        Icons.bookmark_remove_rounded,
-                                        size: 17),
+                                      Icons.auto_awesome_mosaic_rounded,
+                                      size: 16,
+                                    ),
                                   ),
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                cleaned,
-                                maxLines: 4,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  height: 1.55,
-                                  color: tokens.primaryText,
+                                if (widget.onForkFromBookmark != null)
+                                  IconButton(
+                                    tooltip: '从此书签开启新世界线',
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () {
+                                      Navigator.of(context).pop();
+                                      widget.onForkFromBookmark!(msg.id, floor);
+                                    },
+                                    icon: const Icon(
+                                      Icons.call_split_rounded,
+                                      size: 16,
+                                    ),
+                                  ),
+                                IconButton(
+                                  tooltip: '复制金句',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () async {
+                                    await Clipboard.setData(
+                                      ClipboardData(text: cleaned),
+                                    );
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        const SnackBar(
+                                          content: Text('已复制此段金句'),
+                                        ),
+                                      );
+                                    }
+                                  },
+                                  icon: const Icon(
+                                    Icons.content_copy_rounded,
+                                    size: 16,
+                                  ),
                                 ),
+                                IconButton(
+                                  tooltip: '移除书签',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () {
+                                    widget.onRemoveBookmark(msg.id);
+                                    setState(() => _items.removeAt(idx));
+                                  },
+                                  icon: const Icon(
+                                    Icons.bookmark_remove_rounded,
+                                    size: 17,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              cleaned,
+                              maxLines: 4,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                height: 1.55,
+                                color: tokens.primaryText,
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  );
+                },
+              ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
-      );
-    },
-  );
+      ],
+    );
+  }
+}
+
+class _BookmarkNoteEditDialog extends StatefulWidget {
+  const _BookmarkNoteEditDialog({required this.initialText});
+
+  final String initialText;
+
+  @override
+  State<_BookmarkNoteEditDialog> createState() =>
+      _BookmarkNoteEditDialogState();
+}
+
+class _BookmarkNoteEditDialogState extends State<_BookmarkNoteEditDialog> {
+  late final TextEditingController _ctrl =
+      TextEditingController(text: widget.initialText);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('给剧情书签起个短标题'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        maxLength: 36,
+        decoration: const InputDecoration(
+          hintText: '例如：雨夜第一次表白、密室反转线索…',
+        ),
+        onSubmitted: (v) => Navigator.of(context).pop(v),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_ctrl.text),
+          child: const Text('保存标题'),
+        ),
+      ],
+    );
+  }
 }
 
 /// 弹窗 2：一键导出「轻小说电子书」（HTML 精装双主题 / Markdown / 纯净 TXT）

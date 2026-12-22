@@ -9,6 +9,7 @@ import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../domain/chat_message.dart';
 import '../../../play_modes/presentation/trpg_dice_and_event_sheet.dart';
+import 'chat_delights_sheets.dart';
 import 'chat_inspiration_and_lore_sheets.dart';
 
 /// 按账号和角色隔离的聊天草稿存储（内存即时同步 + SharedPreferences 300ms 防抖异步持久化）
@@ -148,6 +149,13 @@ class ChatInputBar extends StatefulWidget {
     this.onFetchSuggestions,
     this.costEstimateListenable,
     this.onDraftChanged,
+    this.directorWhisper = '',
+    this.onDirectorWhisperChanged,
+    this.bannedPhraseCount = 0,
+    this.clicheWarningCount = 0,
+    this.onOpenClicheRadar,
+    this.onOpenAmbientStage,
+    this.ambientBadgeText,
   });
 
   final bool isGenerating;
@@ -164,6 +172,13 @@ class ChatInputBar extends StatefulWidget {
   final Future<List<ReplySuggestionItem>> Function()? onFetchSuggestions;
   final ValueListenable<ChatCostEstimate?>? costEstimateListenable;
   final ValueChanged<String>? onDraftChanged;
+  final String directorWhisper;
+  final ValueChanged<String>? onDirectorWhisperChanged;
+  final int bannedPhraseCount;
+  final int clicheWarningCount;
+  final VoidCallback? onOpenClicheRadar;
+  final VoidCallback? onOpenAmbientStage;
+  final String? ambientBadgeText;
 
   @override
   State<ChatInputBar> createState() => _ChatInputBarState();
@@ -171,9 +186,12 @@ class ChatInputBar extends StatefulWidget {
 
 class _ChatInputBarState extends State<ChatInputBar> {
   final TextEditingController _controller = TextEditingController();
+  late final TextEditingController _whisperController =
+      TextEditingController(text: widget.directorWhisper);
   late final FocusNode _focusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
   bool _showQuickSymbols = true;
   bool _forceQuickSymbolsInCompact = false;
+  bool _showWhisperStrip = false;
   bool _isVoiceMode = false;
 
   bool _isTouchPrimaryEnv() {
@@ -299,6 +317,13 @@ class _ChatInputBarState extends State<ChatInputBar> {
     } else if (oldWidget.isGenerating && !widget.isGenerating) {
       _resetStopGuard(notify: false);
     }
+    if (oldWidget.directorWhisper != widget.directorWhisper &&
+        _whisperController.text != widget.directorWhisper) {
+      _whisperController.text = widget.directorWhisper;
+      if (widget.directorWhisper.trim().isEmpty && _showWhisperStrip) {
+        _showWhisperStrip = false;
+      }
+    }
     if (oldWidget.draftKey != widget.draftKey) {
       final oldKey = oldWidget.draftKey?.trim() ?? '';
       final newKey = widget.draftKey?.trim() ?? '';
@@ -378,6 +403,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
     _flushDraft();
     _cancelRecording();
     _controller.dispose();
+    _whisperController.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -758,6 +784,99 @@ class _ChatInputBarState extends State<ChatInputBar> {
                                 label: '((OOC))',
                                 onTap: () => _insertWrapper('((', '))'),
                               ),
+                              if (widget.onDirectorWhisperChanged != null) ...[
+                                const SizedBox(width: 7),
+                                _QuickSymbolChip(
+                                  key: const Key('chat_quick_whisper_chip'),
+                                  label: widget.directorWhisper.trim().isNotEmpty
+                                      ? '🤫 纸条✓'
+                                      : '🤫 纸条',
+                                  highlighted:
+                                      widget.directorWhisper.trim().isNotEmpty ||
+                                          _showWhisperStrip,
+                                  accentColor: widget.accentColor,
+                                  onTap: () => setState(
+                                    () => _showWhisperStrip = !_showWhisperStrip,
+                                  ),
+                                ),
+                              ],
+                              if (widget.characterId != null &&
+                                  widget.characterId!.isNotEmpty) ...[
+                                const SizedBox(width: 7),
+                                _QuickSymbolChip(
+                                  key: const Key('chat_quick_plot_spark_chip'),
+                                  label: '⚡ 破冰',
+                                  onTap: () => showPlotSparkSheet(
+                                    context,
+                                    characterId: widget.characterId!,
+                                    characterName: widget.characterName ?? '旅伴',
+                                    accentColor: widget.accentColor,
+                                    recentContext: widget.recentContext,
+                                    onFillInput: (snippet) {
+                                      _controller.value = TextEditingValue(
+                                        text: snippet,
+                                        selection: TextSelection.collapsed(
+                                          offset: snippet.length,
+                                        ),
+                                      );
+                                      _focusNode.requestFocus();
+                                    },
+                                    onSendDirectly: (snippet) {
+                                      if (!widget.isGenerating) {
+                                        unawaited(
+                                          Future.sync(() => widget.onSend(snippet)),
+                                        );
+                                      }
+                                    },
+                                    onUseAsWhisper:
+                                        widget.onDirectorWhisperChanged == null
+                                            ? null
+                                            : (note) {
+                                                _whisperController.text = note;
+                                                widget.onDirectorWhisperChanged!(
+                                                  note,
+                                                );
+                                                setState(
+                                                  () => _showWhisperStrip = true,
+                                                );
+                                              },
+                                  ),
+                                ),
+                              ],
+                              if (widget.onOpenClicheRadar != null) ...[
+                                const SizedBox(width: 7),
+                                _QuickSymbolChip(
+                                  key: const Key('chat_quick_cliche_chip'),
+                                  label: widget.bannedPhraseCount > 0
+                                      ? '🧹 避雷(${widget.bannedPhraseCount})'
+                                      : (widget.clicheWarningCount > 0
+                                          ? '🧹 套话(${widget.clicheWarningCount})'
+                                          : '🧹 避雷'),
+                                  highlighted: widget.bannedPhraseCount > 0 ||
+                                      widget.clicheWarningCount > 0,
+                                  accentColor: widget.clicheWarningCount > 0 &&
+                                          widget.bannedPhraseCount == 0
+                                      ? const Color(0xFFF59E0B)
+                                      : widget.accentColor,
+                                  onTap: widget.onOpenClicheRadar!,
+                                ),
+                              ],
+                              if (widget.onOpenAmbientStage != null) ...[
+                                const SizedBox(width: 7),
+                                _QuickSymbolChip(
+                                  key: const Key('chat_quick_ambient_chip'),
+                                  label: (widget.ambientBadgeText ?? '')
+                                          .trim()
+                                          .isNotEmpty
+                                      ? widget.ambientBadgeText!
+                                      : '🎧 氛围',
+                                  highlighted: (widget.ambientBadgeText ?? '')
+                                      .trim()
+                                      .isNotEmpty,
+                                  accentColor: widget.accentColor,
+                                  onTap: widget.onOpenAmbientStage!,
+                                ),
+                              ],
                               if (widget.onFetchSuggestions != null) ...[
                                 const SizedBox(width: 7),
                                 _QuickSymbolChip(
@@ -865,6 +984,83 @@ class _ChatInputBarState extends State<ChatInputBar> {
                   ),
                 ),
                 secondChild: const SizedBox.shrink(),
+              ),
+
+            // 导演秘密纸条折叠条（仅对本轮生效，发送后自动消散，绝不污染聊天正文）
+            if (!_isVoiceMode &&
+                widget.onDirectorWhisperChanged != null &&
+                (_showWhisperStrip || widget.directorWhisper.trim().isNotEmpty))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 7),
+                child: Container(
+                  key: const Key('director_whisper_strip'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: widget.accentColor.withOpacityCompat(
+                      tokens.isDark ? 0.16 : 0.10,
+                    ),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: widget.accentColor.withOpacityCompat(0.42),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Text(
+                        '🤫 秘密纸条',
+                        style: TextStyle(
+                          fontSize: 11.8,
+                          fontWeight: FontWeight.w800,
+                          color: widget.accentColor,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          key: const Key('director_whisper_input'),
+                          controller: _whisperController,
+                          maxLines: 1,
+                          onChanged: (v) => widget.onDirectorWhisperChanged!(v),
+                          style: TextStyle(
+                            fontSize: 12.6,
+                            color: tokens.primaryText,
+                          ),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            border: InputBorder.none,
+                            hintText: '悄悄交代导演下一轮怎么演（发送后自动消散，不入正文）…',
+                            hintStyle: TextStyle(
+                              fontSize: 12,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '清空并收起纸条',
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 26,
+                          height: 26,
+                        ),
+                        onPressed: () {
+                          _whisperController.clear();
+                          widget.onDirectorWhisperChanged!('');
+                          setState(() => _showWhisperStrip = false);
+                        },
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
 
             // 主悬浮胶囊栏（语音按钮、输入框、发送按钮严格水平居中对齐，触控平板 44x44 舒适热区）
@@ -1162,15 +1358,20 @@ class _QuickSymbolChip extends StatelessWidget {
     super.key,
     required this.label,
     required this.onTap,
+    this.highlighted = false,
+    this.accentColor,
   });
 
   final String label;
   final VoidCallback onTap;
+  final bool highlighted;
+  final Color? accentColor;
 
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final isDesktop = MediaQuery.sizeOf(context).width >= 960;
+    final tint = accentColor ?? tokens.accent;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: TavernPressScale(
@@ -1179,6 +1380,10 @@ class _QuickSymbolChip extends StatelessWidget {
           onTap: onTap,
           child: GlassSurface(
             blur: 10,
+            color: highlighted
+                ? tint.withOpacityCompat(tokens.isDark ? 0.24 : 0.16)
+                : null,
+            borderColor: highlighted ? tint.withOpacityCompat(0.55) : null,
             borderRadius: BorderRadius.circular(999),
             padding: EdgeInsets.symmetric(
               horizontal: isDesktop ? 12 : 11,
@@ -1188,8 +1393,10 @@ class _QuickSymbolChip extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: isDesktop ? 12.6 : 12.0,
-                fontWeight: FontWeight.w500,
-                color: tokens.primaryText.withOpacityCompat(0.92),
+                fontWeight: highlighted ? FontWeight.w700 : FontWeight.w500,
+                color: highlighted
+                    ? tint
+                    : tokens.primaryText.withOpacityCompat(0.92),
               ),
             ),
           ),

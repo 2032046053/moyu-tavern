@@ -19,6 +19,7 @@ DEFAULT_DESKTOP_PREFS: dict[str, Any] = {
     "closeToTray": False,
     "bossKeyEnabled": True,
     "bossKeyCombo": "alt+grave",
+    "birthdayMmDd": "",
 }
 
 _LIST_LIMITS = {
@@ -76,6 +77,27 @@ def _clean_string_list(value: Any, limit: int) -> list[str]:
     return result
 
 
+def _clean_birthday_mmdd(value: Any) -> str:
+    """校验 MM-DD 生日格式（允许 02-29），非法或空值返回空字符串。"""
+    if not isinstance(value, str):
+        return ""
+    s = value.strip()
+    if len(s) != 5 or s[2] != "-":
+        return ""
+    mm_str, dd_str = s[:2], s[3:]
+    if not (mm_str.isdigit() and dd_str.isdigit()):
+        return ""
+    month = int(mm_str)
+    day = int(dd_str)
+    max_days = {
+        1: 31, 2: 29, 3: 31, 4: 30, 5: 31, 6: 30,
+        7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31,
+    }
+    if month not in max_days or day < 1 or day > max_days[month]:
+        return ""
+    return f"{month:02d}-{day:02d}"
+
+
 def normalize_desktop_prefs(raw: Any) -> dict[str, Any]:
     """安全地返回规范化桌面偏好设置，永不向调用方抛出异常。"""
     try:
@@ -98,6 +120,8 @@ def normalize_desktop_prefs(raw: Any) -> dict[str, Any]:
         for field in _BOOL_FIELDS:
             value = source.get(field, DEFAULT_DESKTOP_PREFS[field])
             result[field] = value if isinstance(value, bool) else DEFAULT_DESKTOP_PREFS[field]
+
+        result["birthdayMmDd"] = _clean_birthday_mmdd(source.get("birthdayMmDd", ""))
 
         return result
     except Exception:

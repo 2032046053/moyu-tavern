@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/audio/ambient_sound_service.dart';
 import '../../../core/audio/character_tts_service.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/platform/local_subscription_service.dart';
@@ -21,6 +22,7 @@ import '../domain/chat_studio_models.dart';
 import 'chat_controller.dart';
 import 'chat_scroll_anchor.dart';
 import 'desktop_chat_stage.dart';
+import 'widgets/chat_delights_sheets.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
 import 'widgets/cinematic_reveal_widgets.dart';
@@ -28,6 +30,7 @@ import 'widgets/context_compiler_and_state_sheets.dart';
 import 'widgets/galgame_theater_stage.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
+import 'widgets/stage_micro_fx.dart';
 import 'widgets/worldline_and_group_sheets.dart';
 
 /// 核心聊天页面
@@ -314,6 +317,71 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         session.isGenerating &&
         !_peekDuringGeneration;
 
+    CharacterStatusData? latestStatus;
+    for (var i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].statusData != null) {
+        latestStatus = messages[i].statusData;
+        break;
+      }
+    }
+    final latestAssistantText = () {
+      for (var i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role == MessageRole.assistant &&
+            messages[i].content.trim().isNotEmpty) {
+          return messages[i].content;
+        }
+      }
+      return '';
+    }();
+    final detectedScene = SceneAmbientDetector.detect(
+      latestText: latestAssistantText,
+      status: latestStatus,
+    );
+    final clicheHits = ClicheRadarAnalyzer.analyze(messages);
+    final clicheWarningCount = clicheHits.where((h) => h.count >= 3).length;
+
+    Future<void> openPolaroidForMessage(ChatMessage msg) async {
+      final saved = await showCreatePolaroidSheet(
+        context,
+        characterId: activeChar.id,
+        characterName: msg.speakerName?.trim().isNotEmpty == true
+            ? msg.speakerName!
+            : activeChar.name,
+        accentColor: activeChar.accentColor,
+        portraitUrl: activeChar.portraitAssetOrUrl ?? '',
+        initialQuote: msg.content,
+        source: 'tavern',
+      );
+      if (saved != null && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('📸 已冲印并收入羁绊拍立得相册！'),
+            action: SnackBarAction(
+              label: '去看看',
+              onPressed: () => context.push('/memories'),
+            ),
+          ),
+        );
+      }
+    }
+
+    void openQuotePosterForMessage(ChatMessage msg) {
+      unawaited(
+        showQuotePosterSheet(
+          context,
+          characterName: msg.speakerName?.trim().isNotEmpty == true
+              ? msg.speakerName!
+              : activeChar.name,
+          characterTitle: activeChar.title,
+          quoteText: msg.content,
+          accentColor: activeChar.accentColor,
+          portraitUrl: activeChar.portraitAssetOrUrl,
+          status: msg.statusData ?? latestStatus,
+          onAlsoSavePolaroid: () => unawaited(openPolaroidForMessage(msg)),
+        ),
+      );
+    }
+
     return Scaffold(
       resizeToAvoidBottomInset: true,
       backgroundColor: tokens.scaffoldBg,
@@ -321,12 +389,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         character: activeChar,
         live2dController: _live2dController,
       ),
-      body: PortraitBackdrop(
+      body: ValueListenableBuilder<AmbientSoundState>(
+        valueListenable: AmbientSoundController.instance,
+        builder: (context, ambientState, _) {
+          final effectiveAmbientEffect =
+              (ambientState.autoSceneWeather && detectedScene != null)
+                  ? detectedScene.effectType
+                  : prefs.preset.ambientEffect;
+          final ambientBadgeText = ambientState.isPlaying
+              ? '${ambientState.track.emoji} ${ambientState.track.label}'
+              : (ambientState.autoSceneWeather && detectedScene != null
+                  ? '${detectedScene.emoji} ${detectedScene.label}'
+                  : null);
+          return PortraitBackdrop(
         character: activeChar,
         dimOpacity: hideDialogueForPortrait ? 0.0 : prefs.backdropDim,
         customBackgroundUrl: prefs.resolveChatBackground(activeChar.id),
         customBackgroundMeta: prefs.resolveChatBackgroundMeta(activeChar.id),
-        ambientEffect: prefs.preset.ambientEffect,
+        ambientEffect: effectiveAmbientEffect,
         effectLevel: prefs.effectLevel,
         enableBreathing: prefs.portraitBreathing,
         live2dController: _live2dController,
@@ -577,6 +657,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               } else if (v == 'bookmarks') {
                                 showChatBookmarksDialog(
                                   context: context,
+                                  characterId: activeChar.id,
                                   characterName: activeChar.name,
                                   userName: currentUser?.nickname ?? '旅人',
                                   messages: messages,
@@ -584,6 +665,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   onJumpToMessage: (id) =>
                                       _jumpToMessageId(id, messages),
                                   onRemoveBookmark: _toggleBookmark,
+                                  onForkFromBookmark: (id, floor) =>
+                                      openWorldlineTree(
+                                    forkMessageId: id,
+                                    forkFloor: floor,
+                                  ),
+                                  onOpenQuotePoster: openQuotePosterForMessage,
                                 );
                               } else if (v == 'checkpoints') {
                                 showChatCheckpointsDialog(
@@ -763,6 +850,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 },
               ),
 
+            // 好感跳动 +♥ 飘字与羁绊里程碑解锁微动效（无变动时 0 占位）
+            AffectionDeltaOverlay(
+              characterId: activeChar.id,
+              characterName: activeChar.name,
+              affinity: latestStatus?.affinity,
+              accentColor: activeChar.accentColor,
+              onSnapMilestonePolaroid: messages.isNotEmpty
+                  ? () => unawaited(openPolaroidForMessage(messages.last))
+                  : null,
+            ),
+
             if (_showSearchBar)
               ChatInlineSearchBar(
                 controller: _searchCtrl,
@@ -828,6 +926,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                     controller.swipeBranch(latestMsg.id, delta),
                                 onRegenerate:
                                     controller.regenerateLastAssistantMessage,
+                                onCreatePolaroid: (latestMsg) =>
+                                    unawaited(openPolaroidForMessage(latestMsg)),
+                                onCreateQuotePoster: openQuotePosterForMessage,
                               )
                             : ListView.builder(
                       controller: _chatScrollController,
@@ -983,31 +1084,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               )
                           : null,
                       onCreatePolaroid: msg.content.trim().isNotEmpty
-                          ? () async {
-                              final saved = await showCreatePolaroidSheet(
-                                context,
-                                characterId: activeChar.id,
-                                characterName:
-                                    msg.speakerName?.trim().isNotEmpty == true
-                                        ? msg.speakerName!
-                                        : activeChar.name,
-                                accentColor: activeChar.accentColor,
-                                portraitUrl: activeChar.portraitAssetOrUrl ?? '',
-                                initialQuote: msg.content,
-                                source: 'tavern',
-                              );
-                              if (saved != null && context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: const Text('📸 已冲印并收入羁绊拍立得相册！'),
-                                    action: SnackBarAction(
-                                      label: '去看看',
-                                      onPressed: () => context.push('/memories'),
-                                    ),
-                                  ),
-                                );
-                              }
-                            }
+                          ? () => unawaited(openPolaroidForMessage(msg))
+                          : null,
+                      onCreateQuotePoster: msg.content.trim().isNotEmpty
+                          ? () => openQuotePosterForMessage(msg)
                           : null,
                       isVoiceLoading: voiceState.isSynthesizingMessage(msg.id),
                       isVoicePlaying: voiceState.isPlayingMessage(msg.id),
@@ -1185,6 +1265,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               onFetchSuggestions: controller.fetchReplySuggestions,
               costEstimateListenable: controller.costEstimateNotifier,
               onDraftChanged: controller.scheduleCostEstimate,
+              directorWhisper: session.directorWhisper,
+              onDirectorWhisperChanged: controller.setDirectorWhisper,
+              bannedPhraseCount: session.bannedPhrases.length,
+              clicheWarningCount: clicheWarningCount,
+              onOpenClicheRadar: () => showClicheRadarSheet(
+                context,
+                characterName: activeChar.name,
+                accentColor: activeChar.accentColor,
+                messages: messages,
+                activeBannedPhrases: session.bannedPhrases,
+                onUpdateBannedPhrases: controller.setBannedPhrases,
+              ),
+              onOpenAmbientStage: () => showAmbientStageSheet(
+                context,
+                accentColor: activeChar.accentColor,
+                detectedScene: detectedScene,
+              ),
+              ambientBadgeText: ambientBadgeText,
               isGenerating: session.isGenerating,
               accentColor: activeChar.accentColor,
               blur: prefs.glassBlur,
@@ -1220,6 +1318,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ),
         ),
         ),
+      );
+        },
       ),
     );
   }
