@@ -15,6 +15,8 @@ import '../../../characters/data/mock_character_repository.dart';
 import '../../../characters/domain/character.dart';
 import '../../../characters/domain/portrait_media.dart';
 import '../../../characters/presentation/widgets/portrait_import_sheet.dart';
+import '../../../image_gen/presentation/image_gen_controller.dart';
+import '../../../image_gen/presentation/image_gen_studio_widgets.dart';
 import '../../../presets/presentation/preset_controller.dart';
 import '../../../settings/presentation/custom_background_sheet.dart';
 import '../../../settings/presentation/font_picker_sheet.dart';
@@ -738,6 +740,121 @@ class SessionControlDrawer extends ConsumerWidget {
                                   value: voiceState.autoSpeakReplies,
                                   activeThumbColor: character.accentColor,
                                   onChanged: voiceCtrl.setAutoSpeakReplies,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+
+              const SizedBox(height: 10),
+
+              // 剧情插画与生图提示词工坊入口（含每轮自动配图快捷开关与角色外貌锚点词）
+              Consumer(
+                builder: (ctx, drawerRef, _) {
+                  final imgState = drawerRef.watch(imageGenControllerProvider);
+                  final imgCfg = imgState.config;
+                  final modeLabel = imgCfg.promptWriterMode == 'inline_tag'
+                      ? '隐藏 <img_prompt> 标签模式'
+                      : '独立画师写词模式';
+                  final chanLabel = imgCfg.channelMode == 'official'
+                      ? (imgState.activeOfficialModel != null
+                          ? '官方 ${imgState.activeOfficialModel!.displayName}'
+                          : '官方生图通道')
+                      : '自带 API (${imgCfg.customProvider})';
+                  return InkWell(
+                    key: const Key('drawer_image_gen_studio_tile'),
+                    borderRadius: BorderRadius.circular(13),
+                    onTap: () {
+                      if (!embedded) Navigator.pop(context);
+                      showImageGenSettingsSheet(
+                        context,
+                        characterId: character.id,
+                        characterName: character.name,
+                      );
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tokens.surfaceGlass,
+                        borderRadius: BorderRadius.circular(13),
+                        border: Border.all(
+                          color: imgCfg.autoGenerate
+                              ? character.accentColor.withOpacityCompat(0.55)
+                              : tokens.glassBorder,
+                        ),
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.palette_rounded,
+                                size: 17,
+                                color: character.accentColor,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '剧情插画与生图工坊',
+                                      style: TextStyle(
+                                        fontSize: 12.6,
+                                        fontWeight: FontWeight.w700,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                    Text(
+                                      '$modeLabel · $chanLabel',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10.8,
+                                        color: tokens.secondaryText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 17,
+                                color: tokens.secondaryText,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '每轮回复自动写词配图',
+                                  style: TextStyle(
+                                    fontSize: 11.4,
+                                    color: tokens.secondaryText,
+                                  ),
+                                ),
+                              ),
+                              Transform.scale(
+                                scale: 0.82,
+                                alignment: Alignment.centerRight,
+                                child: Switch.adaptive(
+                                  value: imgCfg.autoGenerate,
+                                  activeThumbColor: character.accentColor,
+                                  onChanged: (v) {
+                                    drawerRef
+                                        .read(imageGenControllerProvider.notifier)
+                                        .saveConfig({'autoGenerate': v});
+                                  },
                                 ),
                               ),
                             ],

@@ -31,6 +31,7 @@ from ..models.entities import (
     ChatRequestReceipt, ArchivedMemoryBlock,
     ChatMessageEntity,
     ChatSession,
+    OfficialImageModel,
     OfficialModel,
     RedeemVoucher,
     SiteSetting,
@@ -1717,6 +1718,155 @@ def admin_delete_official_model(
         target_type="official_model",
         target_id=model_id,
         summary=f"删除官方模型「{name_copy}」",
+    )
+    db.commit()
+    return {"ok": True}
+
+
+class AdminUpsertOfficialImageModelRequest(BaseModel):
+    displayName: str = Field(min_length=1, max_length=120)
+    provider: str = Field(default="openai", max_length=32)  # openai | chat_image | sd_webui
+    modelName: str = Field(min_length=1, max_length=160)
+    baseUrl: str = Field(min_length=1, max_length=256)
+    apiKey: str = ""
+    defaultSize: str = Field(default="832x1216", max_length=32)
+    pricePerImage: float = Field(default=0.15, ge=0.0, le=500.0)
+    costPerImage: float = Field(default=0.0, ge=0.0, le=500.0)
+    isEnabled: bool = True
+    sortOrder: int = Field(default=100, ge=0, le=9999)
+
+
+def _serialize_admin_official_image_model(m: OfficialImageModel) -> Dict[str, Any]:
+    raw_key = (m.api_key or "").strip()
+    key_mask = (
+        f"{raw_key[:4]}…{raw_key[-4:]}"
+        if len(raw_key) >= 10
+        else ("已配置" if raw_key else "")
+    )
+    return {
+        "id": m.id,
+        "displayName": m.display_name,
+        "provider": m.provider or "openai",
+        "modelName": m.model_name,
+        "baseUrl": m.base_url,
+        "hasApiKey": bool(raw_key),
+        "apiKeyMask": key_mask,
+        "defaultSize": m.default_size or "832x1216",
+        "pricePerImage": round(float(m.price_per_image or 0.0), 4),
+        "costPerImage": round(float(m.cost_per_image or 0.0), 4),
+        "isEnabled": bool(m.is_enabled),
+        "sortOrder": int(m.sort_order or 100),
+        "createdAt": m.created_at.isoformat() if m.created_at else "",
+    }
+
+
+@router.get("/official-image-models")
+def admin_list_official_image_models(
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    rows = db.scalars(
+        select(OfficialImageModel).order_by(
+            OfficialImageModel.sort_order.asc(),
+            OfficialImageModel.created_at.desc(),
+        )
+    ).all()
+    return {"models": [_serialize_admin_official_image_model(m) for m in rows]}
+
+
+@router.post("/official-image-models")
+def admin_create_official_image_model(
+    req: AdminUpsertOfficialImageModelRequest,
+    admin_user: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    provider = req.provider.strip().lower()
+    if provider not in {"openai", "chat_image", "sd_webui"}:
+        provider = "openai"
+    m = OfficialImageModel(
+        display_name=req.displayName.strip(),
+        provider=provider,
+        model_name=req.modelName.strip(),
+        base_url=req.baseUrl.strip().rstrip("/"),
+        api_key=req.apiKey.strip(),
+        default_size=req.defaultSize.strip() or "832x1216",
+        price_per_image=round(float(req.pricePerImage), 4),
+        cost_per_image=round(float(req.costPerImage), 4),
+        is_enabled=req.isEnabled,
+        sort_order=req.sortOrder,
+    )
+    db.add(m)
+    db.flush()
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="official_image_model.create",
+        target_type="official_image_model",
+        target_id=m.id,
+        summary=f"新增官方生图模型「{m.display_name}」({m.model_name}, ¥{m.price_per_image}/张)",
+        detail={"provider": m.provider, "pricePerImage": m.price_per_image},
+    )
+    db.commit()
+    db.refresh(m)
+    return {"model": _serialize_admin_official_image_model(m)}
+
+
+@router.put("/official-image-models/{model_id}")
+def admin_update_official_image_model(
+    model_id: str,
+    req: AdminUpsertOfficialImageModelRequest,
+    admin_user: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    m = db.get(OfficialImageModel, model_id)
+    if not m:
+        raise HTTPException(status_code=404, detail="官方生图模型不存在")
+    provider = req.provider.strip().lower()
+    if provider not in {"openai", "chat_image", "sd_webui"}:
+        provider = "openai"
+    m.display_name = req.displayName.strip()
+    m.provider = provider
+    m.model_name = req.modelName.strip()
+    m.base_url = req.baseUrl.strip().rstrip("/")
+    if req.apiKey.strip():
+        m.api_key = req.apiKey.strip()
+    m.default_size = req.defaultSize.strip() or "832x1216"
+    m.price_per_image = round(float(req.pricePerImage), 4)
+    m.cost_per_image = round(float(req.costPerImage), 4)
+    m.is_enabled = req.isEnabled
+    m.sort_order = req.sortOrder
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="official_image_model.update",
+        target_type="official_image_model",
+        target_id=m.id,
+        summary=f"更新官方生图模型「{m.display_name}」({m.model_name}, ¥{m.price_per_image}/张)",
+        detail={"provider": m.provider, "pricePerImage": m.price_per_image, "isEnabled": m.is_enabled},
+    )
+    db.commit()
+    db.refresh(m)
+    return {"model": _serialize_admin_official_image_model(m)}
+
+
+@router.delete("/official-image-models/{model_id}")
+def admin_delete_official_image_model(
+    model_id: str,
+    admin_user: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    m = db.get(OfficialImageModel, model_id)
+    if not m:
+        raise HTTPException(status_code=404, detail="官方生图模型不存在")
+    name_copy = f"{m.display_name} ({m.model_name})"
+    db.delete(m)
+    record_admin_audit(
+        db,
+        admin_user=admin_user,
+        action="official_image_model.delete",
+        target_type="official_image_model",
+        target_id=model_id,
+        summary=f"删除官方生图模型「{name_copy}」",
     )
     db.commit()
     return {"ok": True}

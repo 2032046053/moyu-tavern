@@ -23,6 +23,9 @@ import '../../characters/domain/portrait_media.dart';
 import '../../characters/presentation/widgets/portrait_import_sheet.dart';
 import '../../companion/presentation/companion_controller.dart';
 import '../../fun_modes/presentation/memories_and_achievements_screen.dart';
+import '../../image_gen/domain/image_gen_models.dart';
+import '../../image_gen/presentation/image_gen_controller.dart';
+import '../../image_gen/presentation/image_gen_studio_widgets.dart';
 import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
@@ -269,6 +272,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     desktopLiveDragResizingNotifier.addListener(_handleLiveDragEnd);
     desktopEscapeInterceptor = _handleStageEscape;
     unawaited(_loadBookmarks());
+    Future.microtask(
+      () => ref
+          .read(imageGenControllerProvider.notifier)
+          .refreshConfig(characterId: widget.character.id),
+    );
   }
 
   @override
@@ -279,6 +287,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       _selectedGroupMentionIds.clear();
       _closeSearchBar();
       unawaited(_loadBookmarks());
+      Future.microtask(
+        () => ref
+            .read(imageGenControllerProvider.notifier)
+            .refreshConfig(characterId: widget.character.id),
+      );
     }
   }
 
@@ -445,6 +458,58 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
           );
         }
       }
+      if (prev != null &&
+          next.completedAssistantNonce != prev.completedAssistantNonce) {
+        final imgState = ref.read(imageGenControllerProvider);
+        final remoteChatId = next.remoteChatId ?? '';
+        if (imgState.config.autoGenerate && remoteChatId.isNotEmpty) {
+          final targetId = next.lastCompletedAssistantMessageId;
+          ChatMessage? targetMsg;
+          if (targetId != null && targetId.isNotEmpty) {
+            for (final m in next.messages.reversed) {
+              if (m.id == targetId) {
+                targetMsg = m;
+                break;
+              }
+            }
+          }
+          targetMsg ??= next.messages.isNotEmpty ? next.messages.last : null;
+          if (targetMsg != null &&
+              targetMsg.role == MessageRole.assistant &&
+              targetMsg.content.trim().isNotEmpty &&
+              !imgState.isGeneratingForMessage(targetMsg.id)) {
+            final msgToDraw = targetMsg;
+            unawaited(() async {
+              try {
+                final res = await ref
+                    .read(imageGenControllerProvider.notifier)
+                    .generateIllustration(
+                      chatId: remoteChatId,
+                      messageId: msgToDraw.id,
+                      characterId: activeChar.id,
+                      prompt: msgToDraw.inlineImagePrompt,
+                      sceneText: msgToDraw.content,
+                    );
+                controller.appendMessageIllustration(
+                  msgToDraw.id,
+                  res.illustration,
+                );
+                if (res.cost > 0) {
+                  unawaited(
+                    ref.read(authControllerProvider.notifier).refreshProfile(),
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('自动剧情生图未完成：$e')),
+                  );
+                }
+              }
+            }());
+          }
+        }
+      }
     });
     ref.listen<CharacterVoicePlaybackState>(characterVoiceProvider,
         (prev, next) {
@@ -558,6 +623,123 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
           mutedCharacterIds: mutedCharacterIds,
         ),
       );
+    }
+
+    Future<void> triggerIllustrationForMessage(
+      ChatMessage msg, {
+      bool forceOpenComposer = false,
+      String initialPrompt = '',
+      String initialNegative = '',
+    }) async {
+      final imgState = ref.read(imageGenControllerProvider);
+      final chatId = session.remoteChatId ?? '';
+      final speakerName = msg.speakerName?.trim().isNotEmpty == true
+          ? msg.speakerName!
+          : activeChar.name;
+      final seedPrompt =
+          initialPrompt.isNotEmpty ? initialPrompt : msg.inlineImagePrompt;
+      final shouldOpenComposer = forceOpenComposer ||
+          imgState.config.confirmBeforeGenerate ||
+          chatId.isEmpty;
+      if (shouldOpenComposer) {
+        await showStoryIllustrationComposerSheet(
+          context,
+          chatId: chatId,
+          messageId: msg.id,
+          characterId: activeChar.id,
+          characterName: speakerName,
+          accentColor: activeChar.accentColor,
+          sceneText: msg.content,
+          initialPrompt: seedPrompt,
+          initialNegative: initialNegative,
+          onIllustrationGenerated: (item) =>
+              controller.appendMessageIllustration(msg.id, item),
+          onWalletBalanceChanged: () => unawaited(
+            ref.read(authControllerProvider.notifier).refreshProfile(),
+          ),
+        );
+        return;
+      }
+      if (imgState.isGeneratingForMessage(msg.id)) return;
+      try {
+        final res = await ref
+            .read(imageGenControllerProvider.notifier)
+            .generateIllustration(
+              chatId: chatId,
+              messageId: msg.id,
+              characterId: activeChar.id,
+              prompt: seedPrompt,
+              negativePrompt: initialNegative,
+              sceneText: msg.content,
+            );
+        controller.appendMessageIllustration(msg.id, res.illustration);
+        if (res.cost > 0) {
+          unawaited(
+            ref.read(authControllerProvider.notifier).refreshProfile(),
+          );
+        }
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                res.cost > 0
+                    ? '🎨 剧情插画绘制完成！（扣除 ¥${res.cost.toStringAsFixed(2)}）'
+                    : '🎨 剧情插画绘制完成并已挂在消息下方！',
+              ),
+            ),
+          );
+        }
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('生图失败：$e')),
+          );
+        }
+      }
+    }
+
+    Future<void> handleDeleteIllustration(
+      ChatMessage msg,
+      MessageIllustrationItem item,
+    ) async {
+      final chatId = session.remoteChatId ?? '';
+      if (chatId.isEmpty) {
+        final kept =
+            msg.illustrations.where((e) => e.id != item.id).toList();
+        controller.replaceMessageIllustrations(msg.id, kept);
+        return;
+      }
+      try {
+        final remaining = await ref
+            .read(imageGenControllerProvider.notifier)
+            .deleteIllustration(
+              chatId: chatId,
+              messageId: msg.id,
+              illustrationId: item.id,
+            );
+        controller.replaceMessageIllustrations(msg.id, remaining);
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('删除插画失败：$e')),
+          );
+        }
+      }
+    }
+
+    void handleUseIllustrationAsBackground(String imageUrl) {
+      final resolvedUrl = resolveIllustrationUrl(imageUrl);
+      if (resolvedUrl.isEmpty) return;
+      ref
+          .read(uiPreferencesProvider.notifier)
+          .setCharacterChatBackground(activeChar.id, resolvedUrl);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('🖼️ 已将此张剧情插画设为「${activeChar.name}」的剧场背景'),
+          ),
+        );
+      }
     }
     final latestStatus = _findLatestStatus(messages);
     final metrics = TavernAdaptiveMetrics.of(context);
@@ -1441,6 +1623,13 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                             latestStatus,
                                                       ),
                                                     ),
+                                                    onGenerateIllustration:
+                                                        (latestMsg) =>
+                                                            unawaited(
+                                                      triggerIllustrationForMessage(
+                                                        latestMsg,
+                                                      ),
+                                                    ),
                                                   )
                                                 : ListView.builder(
                                           controller: _chatScrollController,
@@ -1570,6 +1759,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                               final voiceState = voiceRef.watch(
                                                 characterVoiceProvider,
                                               );
+                                              final imgGenState = voiceRef.watch(
+                                                imageGenControllerProvider,
+                                              );
                                               return ChatMessageItem(
                                             key: ValueKey(msg.id),
                                             message: msg,
@@ -1697,6 +1889,33 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                       ),
                                                     )
                                                 : null,
+                                        onGenerateIllustration:
+                                            msg.role == MessageRole.assistant &&
+                                                    msg.content.trim().isNotEmpty
+                                                ? () => unawaited(
+                                                      triggerIllustrationForMessage(
+                                                        msg,
+                                                      ),
+                                                    )
+                                                : null,
+                                        isGeneratingIllustration: imgGenState
+                                            .isGeneratingForMessage(msg.id),
+                                        onRegenerateIllustration: (item) =>
+                                            unawaited(
+                                          triggerIllustrationForMessage(
+                                            msg,
+                                            forceOpenComposer: true,
+                                            initialPrompt: item.prompt,
+                                            initialNegative:
+                                                item.negativePrompt,
+                                          ),
+                                        ),
+                                        onUseIllustrationAsBackground:
+                                            handleUseIllustrationAsBackground,
+                                        onDeleteIllustration: (item) =>
+                                            unawaited(
+                                          handleDeleteIllustration(msg, item),
+                                        ),
                                         isVoiceLoading: voiceState
                                             .isSynthesizingMessage(msg.id),
                                         isVoicePlaying: voiceState

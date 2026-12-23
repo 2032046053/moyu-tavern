@@ -38,6 +38,7 @@ class User(Base):
     companion_llm_json: Mapped[str] = mapped_column(Text, default="{}")
     active_saved_llm_id: Mapped[str] = mapped_column(String(48), default="")
     custom_tts_config_json: Mapped[str] = mapped_column(Text, default="{}")
+    image_gen_config_json: Mapped[str] = mapped_column(Text, default="{}")
     hidden_character_ids_json: Mapped[str] = mapped_column(Text, default="[]")
     desktop_prefs_json: Mapped[str] = mapped_column(Text, default="{}")
 
@@ -82,6 +83,7 @@ class Character(Base):
     portrait_type: Mapped[str] = mapped_column(String(24), default="image")  # image | animated_image | video | live2d
     portrait_meta_json: Mapped[str] = mapped_column(Text, default="{}")
     voice_config_json: Mapped[str] = mapped_column(Text, default="{}")
+    image_appearance_prompt: Mapped[str] = mapped_column(Text, default="")
     embedded_lorebook_json: Mapped[str] = mapped_column(Text, default="[]")
     raw_card_json: Mapped[str] = mapped_column(Text, default="{}")
     is_official: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
@@ -221,6 +223,25 @@ class OfficialModel(Base):
     fallback_base_url: Mapped[str] = mapped_column(String(256), default="")
     fallback_api_key: Mapped[str] = mapped_column(String(256), default="")
     fallback_model_name: Mapped[str] = mapped_column(String(160), default="")
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class OfficialImageModel(Base):
+    """管理员后台配置的官方剧情生图模型（支持 OpenAI /v1/images/generations、多模态聊天返图与 SD WebUI，按张从钱包扣费）。"""
+
+    __tablename__ = "official_image_models"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("oim"))
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), default="openai")  # openai | chat_image | sd_webui
+    model_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    base_url: Mapped[str] = mapped_column(String(256), nullable=False)
+    api_key: Mapped[str] = mapped_column(String(256), default="")
+    default_size: Mapped[str] = mapped_column(String(32), default="832x1216")
+    price_per_image: Mapped[float] = mapped_column(Float, default=0.15)
+    cost_per_image: Mapped[float] = mapped_column(Float, default=0.0)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=100)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

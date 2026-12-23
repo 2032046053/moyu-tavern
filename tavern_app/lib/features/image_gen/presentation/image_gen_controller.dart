@@ -1,0 +1,376 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../core/network/tavern_api_client.dart';
+import '../domain/image_gen_models.dart';
+
+@immutable
+class ImageGenState {
+  const ImageGenState({
+    this.loaded = false,
+    this.loading = false,
+    this.saving = false,
+    this.config = const ImageGenConfigModel(),
+    this.officialModels = const <OfficialImageModelItem>[],
+    this.stylePresets = const <ImageStylePresetItem>[
+      ImageStylePresetItem(
+        id: 'anime',
+        label: '高定二次元 CG',
+        prefix:
+            'masterpiece, best quality, exquisite anime visual novel CG illustration, delicate cel shading, luminous eyes, cinematic lighting',
+        negative:
+            'lowres, bad anatomy, bad hands, extra fingers, blurry, watermark, text, signature, worst quality',
+      ),
+      ImageStylePresetItem(
+        id: 'cinematic',
+        label: '电影光影厚涂',
+        prefix:
+            'masterpiece, semi-realistic anime painterly illustration, dramatic chiaroscuro volumetric lighting, shallow depth of field',
+        negative:
+            'lowres, flat lighting, bad proportions, extra limbs, text, watermark, blurry',
+      ),
+      ImageStylePresetItem(
+        id: 'watercolor',
+        label: '清透水彩绘本',
+        prefix:
+            'masterpiece, soft dreamy anime watercolor illustration, pastel palette, translucent light petals, delicate ink lineart',
+        negative: 'harsh shadows, dark muddy colors, lowres, text, watermark, blurry',
+      ),
+      ImageStylePresetItem(
+        id: 'cyber',
+        label: '赛博霓虹夜色',
+        prefix:
+            'masterpiece, vibrant anime cyberpunk night illustration, neon rain reflections, glowing rim light, rich bokeh',
+        negative: 'lowres, daytime, washed out, bad hands, text, watermark, blurry',
+      ),
+      ImageStylePresetItem(
+        id: 'oil',
+        label: '古典油画绮梦',
+        prefix:
+            'masterpiece, ornate gothic anime oil painting style, gilded candlelight, Baroque rich texture, expressive brushwork',
+        negative: 'modern UI, flat vector, lowres, bad anatomy, text, watermark',
+      ),
+      ImageStylePresetItem(
+        id: 'custom',
+        label: '完全自定义',
+        prefix: '',
+        negative: 'lowres, bad anatomy, watermark, text, blurry',
+      ),
+    ],
+    this.defaultNaturalPrompt = '',
+    this.defaultTagsPrompt = '',
+    this.walletBalance = 0.0,
+    this.generatingMessageIds = const <String>{},
+  });
+
+  final bool loaded;
+  final bool loading;
+  final bool saving;
+  final ImageGenConfigModel config;
+  final List<OfficialImageModelItem> officialModels;
+  final List<ImageStylePresetItem> stylePresets;
+  final String defaultNaturalPrompt;
+  final String defaultTagsPrompt;
+  final double walletBalance;
+  final Set<String> generatingMessageIds;
+
+  bool isGeneratingForMessage(String messageId) =>
+      generatingMessageIds.contains(messageId);
+
+  OfficialImageModelItem? get activeOfficialModel {
+    if (officialModels.isEmpty) return null;
+    if (config.officialImageModelId.isNotEmpty) {
+      for (final m in officialModels) {
+        if (m.id == config.officialImageModelId) return m;
+      }
+    }
+    return officialModels.first;
+  }
+
+  ImageGenState copyWith({
+    bool? loaded,
+    bool? loading,
+    bool? saving,
+    ImageGenConfigModel? config,
+    List<OfficialImageModelItem>? officialModels,
+    List<ImageStylePresetItem>? stylePresets,
+    String? defaultNaturalPrompt,
+    String? defaultTagsPrompt,
+    double? walletBalance,
+    Set<String>? generatingMessageIds,
+  }) {
+    return ImageGenState(
+      loaded: loaded ?? this.loaded,
+      loading: loading ?? this.loading,
+      saving: saving ?? this.saving,
+      config: config ?? this.config,
+      officialModels: officialModels ?? this.officialModels,
+      stylePresets: stylePresets ?? this.stylePresets,
+      defaultNaturalPrompt: defaultNaturalPrompt ?? this.defaultNaturalPrompt,
+      defaultTagsPrompt: defaultTagsPrompt ?? this.defaultTagsPrompt,
+      walletBalance: walletBalance ?? this.walletBalance,
+      generatingMessageIds: generatingMessageIds ?? this.generatingMessageIds,
+    );
+  }
+}
+
+class ImageGenController extends StateNotifier<ImageGenState> {
+  ImageGenController() : super(const ImageGenState());
+
+  Future<void> refreshConfig({String characterId = ''}) async {
+    if (!TavernApiClient.instance.hasToken) return;
+    state = state.copyWith(loading: true);
+    try {
+      final query = characterId.trim().isNotEmpty
+          ? '?characterId=${Uri.encodeQueryComponent(characterId.trim())}'
+          : '';
+      final res =
+          await TavernApiClient.instance.getJson('/api/image-gen/config$query');
+      final cfgMap = res['config'] is Map
+          ? Map<String, dynamic>.from(res['config'] as Map)
+          : <String, dynamic>{};
+      var cfg = ImageGenConfigModel.fromJson(cfgMap);
+      final charApp = (res['characterAppearancePrompt'] ?? '').toString().trim();
+      if (characterId.trim().isNotEmpty && charApp.isNotEmpty) {
+        final nextApps = Map<String, String>.from(cfg.characterAppearances)
+          ..[characterId.trim()] = charApp;
+        cfg = cfg.copyWith(characterAppearances: nextApps);
+      }
+
+      final rawModels = res['officialModels'];
+      final officialModels = rawModels is List
+          ? rawModels
+              .whereType<Map>()
+              .map(
+                (e) =>
+                    OfficialImageModelItem.fromJson(Map<String, dynamic>.from(e)),
+              )
+              .toList()
+          : state.officialModels;
+
+      final rawPresets = res['stylePresets'];
+      final presets = rawPresets is List && rawPresets.isNotEmpty
+          ? rawPresets
+              .whereType<Map>()
+              .map(
+                (e) =>
+                    ImageStylePresetItem.fromJson(Map<String, dynamic>.from(e)),
+              )
+              .toList()
+          : state.stylePresets;
+
+      final defaults = res['defaultWriterPrompts'] is Map
+          ? Map<String, dynamic>.from(res['defaultWriterPrompts'] as Map)
+          : const <String, dynamic>{};
+
+      state = state.copyWith(
+        loaded: true,
+        loading: false,
+        config: cfg,
+        officialModels: officialModels,
+        stylePresets: presets,
+        defaultNaturalPrompt:
+            (defaults['natural'] ?? state.defaultNaturalPrompt).toString(),
+        defaultTagsPrompt:
+            (defaults['tags'] ?? state.defaultTagsPrompt).toString(),
+        walletBalance:
+            (res['walletBalance'] as num?)?.toDouble() ?? state.walletBalance,
+      );
+    } catch (_) {
+      state = state.copyWith(loading: false);
+    }
+  }
+
+  Future<bool> saveConfig(Map<String, dynamic> patch) async {
+    if (!TavernApiClient.instance.hasToken) {
+      // 离线/测试环境本地同步更新
+      final merged = <String, dynamic>{
+        'channelMode': state.config.channelMode,
+        'officialImageModelId': state.config.officialImageModelId,
+        'customProvider': state.config.customProvider,
+        'customBaseUrl': state.config.customBaseUrl,
+        'hasCustomApiKey': state.config.hasCustomApiKey,
+        'customApiKeyMask': state.config.customApiKeyMask,
+        'customModel': state.config.customModel,
+        'size': state.config.size,
+        'stylePreset': state.config.stylePreset,
+        'stylePrefix': state.config.stylePrefix,
+        'negativePrompt': state.config.negativePrompt,
+        'promptFormat': state.config.promptFormat,
+        'promptWriterMode': state.config.promptWriterMode,
+        'promptWriterSystemPrompt': state.config.promptWriterSystemPrompt,
+        'promptWriterChannel': state.config.promptWriterChannel,
+        'writerBaseUrl': state.config.writerBaseUrl,
+        'hasWriterApiKey': state.config.hasWriterApiKey,
+        'writerApiKeyMask': state.config.writerApiKeyMask,
+        'writerModel': state.config.writerModel,
+        'autoGenerate': state.config.autoGenerate,
+        'confirmBeforeGenerate': state.config.confirmBeforeGenerate,
+        'sdSteps': state.config.sdSteps,
+        'sdCfgScale': state.config.sdCfgScale,
+        'characterAppearances': state.config.characterAppearances,
+        ...patch,
+      };
+      state = state.copyWith(
+        loaded: true,
+        config: ImageGenConfigModel.fromJson(merged),
+      );
+      return true;
+    }
+
+    state = state.copyWith(saving: true);
+    try {
+      final res =
+          await TavernApiClient.instance.putJson('/api/image-gen/config', patch);
+      final cfgMap = res['config'] is Map
+          ? Map<String, dynamic>.from(res['config'] as Map)
+          : <String, dynamic>{};
+      state = state.copyWith(
+        loaded: true,
+        saving: false,
+        config: ImageGenConfigModel.fromJson(cfgMap),
+      );
+      return true;
+    } catch (_) {
+      state = state.copyWith(saving: false);
+      rethrow;
+    }
+  }
+
+  Future<void> saveCharacterAppearance(
+    String characterId,
+    String appearancePrompt,
+  ) async {
+    final cid = characterId.trim();
+    if (cid.isEmpty) return;
+    final clean = appearancePrompt.trim();
+    final nextApps = Map<String, String>.from(state.config.characterAppearances);
+    if (clean.isEmpty) {
+      nextApps.remove(cid);
+    } else {
+      nextApps[cid] = clean;
+    }
+    state = state.copyWith(
+      config: state.config.copyWith(characterAppearances: nextApps),
+    );
+    if (!TavernApiClient.instance.hasToken) return;
+    await TavernApiClient.instance.putJson(
+      '/api/image-gen/characters/$cid/appearance',
+      {'appearancePrompt': clean},
+    );
+  }
+
+  Future<ImagePromptDraftResult> draftPrompt({
+    String chatId = '',
+    String messageId = '',
+    String characterId = '',
+    String sceneText = '',
+    String extraInstruction = '',
+  }) async {
+    if (!TavernApiClient.instance.hasToken) {
+      final appearance = state.config.characterAppearances[characterId] ?? '';
+      final prefix = state.config.stylePrefix.trim();
+      final fallback = [
+        if (prefix.isNotEmpty) prefix,
+        if (appearance.isNotEmpty) appearance,
+        if (extraInstruction.trim().isNotEmpty) extraInstruction.trim(),
+        'expressive anime visual novel scene, detailed atmospheric lighting',
+      ].join(', ');
+      return ImagePromptDraftResult(
+        prompt: fallback,
+        negativePrompt: state.config.negativePrompt,
+        appearanceTag: appearance,
+        stylePreset: state.config.stylePreset,
+        source: 'local_preview',
+      );
+    }
+    final res = await TavernApiClient.instance.postJson(
+      '/api/image-gen/prompt-draft',
+      {
+        'chatId': chatId,
+        'messageId': messageId,
+        'characterId': characterId,
+        'sceneText': sceneText,
+        'extraInstruction': extraInstruction,
+      },
+    );
+    return ImagePromptDraftResult.fromJson(res);
+  }
+
+  Future<({MessageIllustrationItem illustration, double cost, double balanceAfter})>
+      generateIllustration({
+    String chatId = '',
+    String messageId = '',
+    String characterId = '',
+    String prompt = '',
+    String negativePrompt = '',
+    String sceneText = '',
+    String extraInstruction = '',
+    String size = '',
+    String channelMode = '',
+    String officialImageModelId = '',
+  }) async {
+    if (messageId.isNotEmpty) {
+      final next = Set<String>.from(state.generatingMessageIds)..add(messageId);
+      state = state.copyWith(generatingMessageIds: next);
+    }
+    try {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/image-gen/generate',
+        {
+          'chatId': chatId,
+          'messageId': messageId,
+          'characterId': characterId,
+          'prompt': prompt,
+          'negativePrompt': negativePrompt,
+          'sceneText': sceneText,
+          'extraInstruction': extraInstruction,
+          'size': size,
+          'channelMode': channelMode,
+          'officialImageModelId': officialImageModelId,
+        },
+      );
+      final rawIll = res['illustration'] is Map
+          ? Map<String, dynamic>.from(res['illustration'] as Map)
+          : <String, dynamic>{};
+      final item = MessageIllustrationItem.fromJson(rawIll);
+      final cost = (res['cost'] as num?)?.toDouble() ?? 0.0;
+      final balanceAfter =
+          (res['balanceAfter'] as num?)?.toDouble() ?? state.walletBalance;
+      state = state.copyWith(walletBalance: balanceAfter);
+      return (illustration: item, cost: cost, balanceAfter: balanceAfter);
+    } finally {
+      if (messageId.isNotEmpty) {
+        final next = Set<String>.from(state.generatingMessageIds)
+          ..remove(messageId);
+        state = state.copyWith(generatingMessageIds: next);
+      }
+    }
+  }
+
+  Future<List<MessageIllustrationItem>> deleteIllustration({
+    required String chatId,
+    required String messageId,
+    required String illustrationId,
+  }) async {
+    final res = await TavernApiClient.instance.deleteJson(
+      '/api/image-gen/chats/$chatId/messages/$messageId/illustrations/$illustrationId',
+    );
+    final raw = res['illustrations'];
+    if (raw is List) {
+      return raw
+          .whereType<Map>()
+          .map(
+            (e) =>
+                MessageIllustrationItem.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList();
+    }
+    return const <MessageIllustrationItem>[];
+  }
+}
+
+final imageGenControllerProvider =
+    StateNotifierProvider<ImageGenController, ImageGenState>(
+  (ref) => ImageGenController(),
+);

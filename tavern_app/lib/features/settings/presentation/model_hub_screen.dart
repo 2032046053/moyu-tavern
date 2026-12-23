@@ -6,6 +6,8 @@ import '../../../core/network/tavern_api_client.dart';
 import '../../../core/platform/local_subscription_service.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../image_gen/presentation/image_gen_controller.dart';
+import '../../image_gen/presentation/image_gen_studio_widgets.dart';
 import 'local_subscription_dialog.dart';
 
 /// 模型与语音接口中心（独立抽屉页面）
@@ -18,7 +20,7 @@ class ModelHubScreen extends ConsumerStatefulWidget {
     this.initialTab = 0,
   });
 
-  /// 0 = 云端对话大模型接口，1 = 角色配音大模型接口
+  /// 0 = 云端对话大模型接口，1 = 角色配音大模型接口，2 = 剧情生图与写词工坊
   final int initialTab;
 
   @override
@@ -80,7 +82,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
   @override
   void initState() {
     super.initState();
-    _activeTab = widget.initialTab == 1 ? 1 : 0;
+    _activeTab = widget.initialTab.clamp(0, 2);
 
     final user = ref.read(authControllerProvider).user;
     final voice = ref.read(characterVoiceProvider);
@@ -663,7 +665,9 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     required int llmTotalCount,
     required int ttsEnabledCount,
     required int ttsTotalCount,
+    required String imageGenBadge,
   }) {
+    final compact = MediaQuery.sizeOf(context).width < 540;
     Widget buildTabButton({
       required Key key,
       required int index,
@@ -683,7 +687,10 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
             key: key,
             onTap: () => setState(() => _activeTab = index),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 6 : 12,
+                vertical: 10,
+              ),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
@@ -697,17 +704,17 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                 children: [
                   Icon(
                     icon,
-                    size: 17,
+                    size: compact ? 15 : 17,
                     color: selected ? tokens.accent : tokens.secondaryText,
                   ),
-                  const SizedBox(width: 7),
+                  SizedBox(width: compact ? 4 : 7),
                   Flexible(
                     child: Text(
                       title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 13.5,
+                        fontSize: compact ? 12.0 : 13.5,
                         fontWeight:
                             selected ? FontWeight.w800 : FontWeight.w600,
                         color: selected
@@ -716,27 +723,29 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? tokens.accent.withOpacityCompat(0.22)
-                          : tokens.surfaceGlass.withOpacityCompat(0.75),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      countLabel,
-                      style: TextStyle(
-                        fontSize: 11.6,
-                        fontWeight: FontWeight.w700,
-                        color: selected ? tokens.accent : tokens.secondaryText,
+                  if (!compact) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? tokens.accent.withOpacityCompat(0.22)
+                            : tokens.surfaceGlass.withOpacityCompat(0.75),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        countLabel,
+                        style: TextStyle(
+                          fontSize: 11.6,
+                          fontWeight: FontWeight.w700,
+                          color: selected ? tokens.accent : tokens.secondaryText,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -760,16 +769,24 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
             key: const Key('model_hub_tab_llm'),
             index: 0,
             icon: Icons.auto_awesome_rounded,
-            title: '云端对话大模型',
+            title: compact ? '对话模型' : '云端对话大模型',
             countLabel: '$llmEnabledCount/$llmTotalCount',
           ),
-          const SizedBox(width: 6),
+          SizedBox(width: compact ? 4 : 6),
           buildTabButton(
             key: const Key('model_hub_tab_tts'),
             index: 1,
             icon: Icons.record_voice_over_rounded,
-            title: '角色配音大模型',
+            title: compact ? '情感配音' : '角色配音大模型',
             countLabel: '$ttsEnabledCount/$ttsTotalCount',
+          ),
+          SizedBox(width: compact ? 4 : 6),
+          buildTabButton(
+            key: const Key('model_hub_tab_image_gen'),
+            index: 2,
+            icon: Icons.palette_rounded,
+            title: '剧情生图',
+            countLabel: imageGenBadge,
           ),
         ],
       ),
@@ -2638,11 +2655,14 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     final desktop = isDesktopTavernLayout(context);
     final user = ref.watch(authControllerProvider).user;
     final voice = ref.watch(characterVoiceProvider);
+    final imgGenState = ref.watch(imageGenControllerProvider);
 
     final llmTotal = user?.savedLlmModels.length ?? 0;
     final llmEnabled = user?.enabledSavedLlmModels.length ?? 0;
     final ttsTotal = voice.savedTtsModels.length;
     final ttsEnabled = voice.enabledSavedTtsModels.length;
+    final imageGenBadge =
+        imgGenState.config.channelMode == 'official' ? '官方' : '自带';
 
     final tabBar = _buildTabBar(
       tokens,
@@ -2650,6 +2670,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
       llmTotalCount: llmTotal,
       ttsEnabledCount: ttsEnabled,
       ttsTotalCount: ttsTotal,
+      imageGenBadge: imageGenBadge,
     );
 
     final leftPanel = _activeTab == 0
@@ -2922,7 +2943,9 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
             _buildGuestNoticeBanner(tokens),
           ],
           const SizedBox(height: 14),
-          if (desktop)
+          if (_activeTab == 2)
+            const ImageGenSettingsPanel()
+          else if (desktop)
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -2947,7 +2970,7 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
           maxWidth: 1240,
           stageKey: const Key('desktop_model_hub_stage'),
           title: '模型与语音接口',
-          subtitle: '对话大模型 API 密钥与角色配音模型独立管理 · 多选勾选保存 · 单条启停与删除',
+          subtitle: '对话大模型 API、角色配音接口与剧情生图工坊统一管理 · 多选保存 · 双通道按需切换',
           glyph: TavernVectorGlyph.modelHub,
           child: bodyContent,
         ),

@@ -182,6 +182,7 @@ def build_tavern_messages(
     preset: Optional[Dict[str, Any]] = None,
     director_whisper: str = "",
     banned_phrases: Optional[List[str]] = None,
+    inline_image_prompt_protocol: str = "",
 ) -> List[Dict[str, str]]:
     """基于预设编排管道（Prompt Orchestration Pipeline）与 KV-Cache 静态前缀保护组装最终 messages：
     1. 遍历 preset.prompts：
@@ -436,6 +437,9 @@ def build_tavern_messages(
                 ),
             }
         )
+    clean_img_proto = str(inline_image_prompt_protocol or "").strip()
+    if clean_img_proto:
+        messages.append({"role": "system", "content": clean_img_proto})
     history_ids = {id(m) for m in selected_history}
     prefix_ids = {id(m) for m in prefix_messages}
     if input_limit is not None:

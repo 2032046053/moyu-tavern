@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import '../../image_gen/domain/image_gen_models.dart';
 import '../../worldbook/domain/worldbook_package.dart';
 
 /// 角色原生状态栏数据
@@ -183,6 +184,8 @@ class ChatMessage {
     this.worldbookHits = const <WorldbookHitItem>[],
     this.memoryHits = const <MemoryHitItem>[],
     this.storyStateDiff = const <StoryStateDiffItem>[],
+    this.illustrations = const <MessageIllustrationItem>[],
+    this.inlineImagePrompt = '',
     this.speakerCharacterId,
     this.speakerName,
     this.speakerAvatar,
@@ -201,6 +204,8 @@ class ChatMessage {
   final List<WorldbookHitItem> worldbookHits;
   final List<MemoryHitItem> memoryHits;
   final List<StoryStateDiffItem> storyStateDiff;
+  final List<MessageIllustrationItem> illustrations;
+  final String inlineImagePrompt;
   final String? speakerCharacterId;
   final String? speakerName;
   final String? speakerAvatar;
@@ -225,6 +230,8 @@ class ChatMessage {
     List<WorldbookHitItem>? worldbookHits,
     List<MemoryHitItem>? memoryHits,
     List<StoryStateDiffItem>? storyStateDiff,
+    List<MessageIllustrationItem>? illustrations,
+    String? inlineImagePrompt,
     String? speakerCharacterId,
     String? speakerName,
     String? speakerAvatar,
@@ -240,6 +247,8 @@ class ChatMessage {
       worldbookHits: worldbookHits ?? this.worldbookHits,
       memoryHits: memoryHits ?? this.memoryHits,
       storyStateDiff: storyStateDiff ?? this.storyStateDiff,
+      illustrations: illustrations ?? this.illustrations,
+      inlineImagePrompt: inlineImagePrompt ?? this.inlineImagePrompt,
       speakerCharacterId: speakerCharacterId ?? this.speakerCharacterId,
       speakerName: speakerName ?? this.speakerName,
       speakerAvatar: speakerAvatar ?? this.speakerAvatar,

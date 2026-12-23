@@ -82,6 +82,7 @@ def run_lightweight_migrations() -> None:
             "users": {
                 "default_persona_id": "VARCHAR(48) NOT NULL DEFAULT ''",
                 "custom_tts_config_json": "TEXT NOT NULL DEFAULT '{}'",
+                "image_gen_config_json": "TEXT NOT NULL DEFAULT '{}'",
                 "saved_llm_models_json": "TEXT NOT NULL DEFAULT '[]'",
                 "companion_llm_json": "TEXT NOT NULL DEFAULT '{}'",
                 "active_saved_llm_id": "VARCHAR(48) NOT NULL DEFAULT ''",
@@ -103,6 +104,7 @@ def run_lightweight_migrations() -> None:
                 "portrait_type": "VARCHAR(24) NOT NULL DEFAULT 'image'",
                 "portrait_meta_json": "TEXT NOT NULL DEFAULT '{}'",
                 "voice_config_json": "TEXT NOT NULL DEFAULT '{}'",
+                "image_appearance_prompt": "TEXT NOT NULL DEFAULT ''",
                 "alternate_greetings_json": "TEXT NOT NULL DEFAULT '[]'",
             },
             "chat_messages": {

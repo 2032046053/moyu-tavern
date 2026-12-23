@@ -434,6 +434,7 @@ class GenerationHub:
                     else:
                         raise
 
+            from ..engine.macro_and_status import extract_inline_image_prompt
             from ..engine.story_studio import (
                 apply_story_state_patch,
                 extract_story_state_tag,
@@ -441,6 +442,7 @@ class GenerationHub:
             )
 
             stripped_raw, story_state_patch = extract_story_state_tag(task_state.raw_buffer)
+            stripped_raw, inline_image_prompt = extract_inline_image_prompt(stripped_raw)
             clean_prose, parsed_status = extract_clean_reply_and_status(
                 stripped_raw,
                 default_location=default_location,
@@ -525,6 +527,17 @@ class GenerationHub:
                                             meta_obj = {}
                                         meta_obj["storyStateDiff"] = diff
                                         msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+                    if inline_image_prompt:
+                        msg_ent = finish_db.get(ChatMessageEntity, task_state.message_id)
+                        if msg_ent is not None:
+                            try:
+                                meta_obj = json.loads(getattr(msg_ent, "meta_json", "") or "{}")
+                                if not isinstance(meta_obj, dict):
+                                    meta_obj = {}
+                            except Exception:
+                                meta_obj = {}
+                            meta_obj["inlineImagePrompt"] = inline_image_prompt
+                            msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
                     if model_snapshot is not None:
                         fresh_user = finish_db.get(User, user_id)
                         if fresh_user is None:
@@ -552,6 +565,8 @@ class GenerationHub:
             }
             if story_state_diff:
                 done_payload["storyStateDiff"] = story_state_diff
+            if inline_image_prompt:
+                done_payload["inlineImagePrompt"] = inline_image_prompt
             if billing_info is not None:
                 await self._broadcast(task_state, "billing_summary", billing_info)
                 done_payload["billing"] = billing_info

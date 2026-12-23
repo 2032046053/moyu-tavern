@@ -7,6 +7,8 @@ import '../../../../core/layout/tavern_responsive.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../../characters/domain/portrait_media.dart';
+import '../../../image_gen/domain/image_gen_models.dart';
+import '../../../image_gen/presentation/image_gen_studio_widgets.dart';
 import '../../domain/chat_message.dart';
 import '../chat_controller.dart';
 import 'character_voice_sheet.dart';
@@ -40,6 +42,11 @@ class ChatMessageItem extends StatelessWidget {
     this.onPeekInnerThought,
     this.onCreatePolaroid,
     this.onCreateQuotePoster,
+    this.onGenerateIllustration,
+    this.isGeneratingIllustration = false,
+    this.onRegenerateIllustration,
+    this.onUseIllustrationAsBackground,
+    this.onDeleteIllustration,
     this.isVoiceLoading = false,
     this.isVoicePlaying = false,
     this.voiceEmotionLabel = '',
@@ -72,6 +79,11 @@ class ChatMessageItem extends StatelessWidget {
   final VoidCallback? onPeekInnerThought;
   final VoidCallback? onCreatePolaroid;
   final VoidCallback? onCreateQuotePoster;
+  final VoidCallback? onGenerateIllustration;
+  final bool isGeneratingIllustration;
+  final ValueChanged<MessageIllustrationItem>? onRegenerateIllustration;
+  final ValueChanged<String>? onUseIllustrationAsBackground;
+  final ValueChanged<MessageIllustrationItem>? onDeleteIllustration;
   final bool isVoiceLoading;
   final bool isVoicePlaying;
   final String voiceEmotionLabel;
@@ -252,6 +264,13 @@ class ChatMessageItem extends StatelessWidget {
             label: '🖼️ 生成名场面金句卡片',
             iconTint: const Color(0xFFEC4899),
           ),
+        if (onGenerateIllustration != null && !message.isVoice)
+          buildMenuItem(
+            value: 'story_cg',
+            icon: Icons.brush_rounded,
+            label: '🎨 为此幕画剧情插画 (AI 生图)',
+            iconTint: const Color(0xFF8B5CF6),
+          ),
         if (onToggleBookmark != null)
           buildMenuItem(
             value: 'bookmark',
@@ -320,6 +339,9 @@ class ChatMessageItem extends StatelessWidget {
         break;
       case 'quote_poster':
         onCreateQuotePoster?.call();
+        break;
+      case 'story_cg':
+        onGenerateIllustration?.call();
         break;
       case 'bookmark':
         onToggleBookmark?.call();
@@ -536,6 +558,17 @@ class ChatMessageItem extends StatelessWidget {
                       blur: prefs.glassBlur,
                     ),
                   if (!message.isStreaming &&
+                      (message.illustrations.isNotEmpty ||
+                          isGeneratingIllustration))
+                    MessageIllustrationsGallery(
+                      illustrations: message.illustrations,
+                      accentColor: accentColor,
+                      isGenerating: isGeneratingIllustration,
+                      onRegenerateWithPrompt: onRegenerateIllustration,
+                      onUseAsBackground: onUseIllustrationAsBackground,
+                      onDeleteIllustration: onDeleteIllustration,
+                    ),
+                  if (!message.isStreaming &&
                       (onPeekInnerThought != null ||
                           message.worldbookHits.isNotEmpty ||
                           message.memoryHits.isNotEmpty ||
@@ -748,6 +781,17 @@ class ChatMessageItem extends StatelessWidget {
                                   : const SizedBox.shrink(),
                             ),
                           ),
+                          if (!message.isStreaming &&
+                              (message.illustrations.isNotEmpty ||
+                                  isGeneratingIllustration))
+                            MessageIllustrationsGallery(
+                              illustrations: message.illustrations,
+                              accentColor: accentColor,
+                              isGenerating: isGeneratingIllustration,
+                              onRegenerateWithPrompt: onRegenerateIllustration,
+                              onUseAsBackground: onUseIllustrationAsBackground,
+                              onDeleteIllustration: onDeleteIllustration,
+                            ),
                         ],
                       ),
                     );
@@ -926,6 +970,17 @@ class ChatMessageItem extends StatelessWidget {
                       onTap: () {
                         Navigator.pop(sheetCtx);
                         onCreateQuotePoster!();
+                      },
+                    ),
+                  if (!message.isStreaming &&
+                      !message.isVoice &&
+                      onGenerateIllustration != null)
+                    _ActionTile(
+                      icon: Icons.brush_rounded,
+                      label: '🎨 为此幕画剧情插画（AI 写词 + 生图）',
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        onGenerateIllustration!();
                       },
                     ),
                   if (!message.isVoice)

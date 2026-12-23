@@ -2177,6 +2177,34 @@
             </tbody>
           </table>
         </div>
+
+        <div class="page-header" style="margin-top:26px;">
+          <div>
+            <h2>🎨 官方剧情生图模型与按张定价</h2>
+            <p>配置支持 OpenAI /v1/images/generations、多模态聊天返图（Gemini/Nano Banana）或 SD WebUI 的生图模型，按张从用户钱包扣费</p>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button class="btn btn-ghost" onclick="loadOfficialImageModels()">刷新生图列表</button>
+            <button class="btn btn-primary" onclick="openOfficialImageModelModal()">+ 添加官方生图模型</button>
+          </div>
+        </div>
+
+        <div class="table-card">
+          <table>
+            <thead>
+              <tr>
+                <th>展示名称 / 模型 ID</th>
+                <th>协议与上游地址</th>
+                <th>默认画幅与单张售价</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="oim-tbody">
+              <tr><td colspan="5" class="empty-state">加载中...</td></tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <!-- ────── Tab: 全局模型网关配置 ────── -->
@@ -2963,6 +2991,79 @@
     </div>
   </div>
 
+  <!-- ════════════════════ 弹窗 G2：添加/编辑官方生图模型 ════════════════════ -->
+  <div id="official-image-model-modal" class="modal-backdrop hidden" onclick="if(event.target===this) closeModal('official-image-model-modal')">
+    <div class="modal" style="max-width:600px;">
+      <div class="modal-header">
+        <h3 id="oim-modal-title">添加官方生图模型</h3>
+        <button class="btn btn-ghost btn-sm" onclick="closeModal('official-image-model-modal')">关闭</button>
+      </div>
+      <div class="modal-body">
+        <input id="oim-edit-id" type="hidden" />
+        <div class="grid-2">
+          <div class="form-group">
+            <label>展示名称（APP 端可见）</label>
+            <input id="oim-display-name" class="input" type="text" placeholder="例如 二次元高定 Flux / Nano Banana CG" />
+          </div>
+          <div class="form-group">
+            <label>生图协议类型</label>
+            <select id="oim-provider" class="input">
+              <option value="openai">OpenAI 兼容 (/v1/images/generations)</option>
+              <option value="chat_image">多模态聊天返图 (/v1/chat/completions)</option>
+              <option value="sd_webui">Stable Diffusion WebUI (/sdapi/v1/txt2img)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>上游接口 URL</label>
+          <input id="oim-base-url" class="input" type="text" placeholder="例如 https://api.openai.com/v1 或 http://127.0.0.1:7860" />
+        </div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label>模型 ID（SD WebUI 可填 checkpoint 名或 default）</label>
+            <input id="oim-model-name" class="input" type="text" placeholder="例如 gpt-image-1 / flux-pro / gemini-2.5-flash-image" />
+          </div>
+          <div class="form-group">
+            <label>API Key <span id="oim-key-hint" style="color:var(--primary);"></span></label>
+            <input id="oim-api-key" class="input" type="password" placeholder="sk-...（编辑时留空保留原密钥）" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label>单张售价（元/张，从钱包扣减）</label>
+            <input id="oim-price" class="input" type="number" step="0.01" min="0" value="0.15" />
+          </div>
+          <div class="form-group">
+            <label>上游采购成本（元/张，选填）</label>
+            <input id="oim-cost" class="input" type="number" step="0.01" min="0" value="0.05" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label>默认画幅尺寸</label>
+            <select id="oim-size" class="input">
+              <option value="832x1216">竖版立绘感 (832x1216)</option>
+              <option value="1024x1024">经典方图 (1024x1024)</option>
+              <option value="1216x832">横版电影 CG (1216x832)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>排序权重（越小越靠前）</label>
+            <input id="oim-sort" class="input" type="number" value="100" />
+          </div>
+        </div>
+        <label class="switch-row">
+          <input type="checkbox" id="oim-enabled" checked />
+          <span>立即启用并在 APP「剧情生图」中展示</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" onclick="closeModal('official-image-model-modal')">取消</button>
+        <button class="btn btn-primary" onclick="saveOfficialImageModel()">保存官方生图模型</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ════════════════════ 弹窗 H：旅人 360° 详情与单户风控 ════════════════════ -->
   <div id="user-detail-modal" class="modal-backdrop hidden" onclick="if(event.target===this) closeModal('user-detail-modal')">
     <div class="modal" style="max-width:780px;">
@@ -3224,7 +3325,7 @@
       if (tab === 'users') loadUsers();
       if (tab === 'finance') loadFinance();
       if (tab === 'vouchers') loadVouchers();
-      if (tab === 'official-models') loadOfficialModels();
+      if (tab === 'official-models') { loadOfficialModels(); loadOfficialImageModels(); }
       if (tab === 'llm') { loadSystemLlm(); loadAdminTtsConfig(); }
       if (tab === 'broadcast') loadBroadcastConfig();
       if (tab === 'ops') loadOpsCenter();
@@ -5123,6 +5224,97 @@
         await api(`/api/admin/official-models/${id}`, { method: 'DELETE' });
         toast('官方模型已删除');
         loadOfficialModels();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    let officialImageModelsCache = [];
+    async function loadOfficialImageModels() {
+      const tbody = document.getElementById('oim-tbody');
+      if (!tbody) return;
+      try {
+        const res = await api('/api/admin/official-image-models');
+        officialImageModelsCache = res.models || [];
+        if (!officialImageModelsCache.length) {
+          tbody.innerHTML = '<tr><td colspan="5" class="empty-state">暂未配置官方生图模型，点击右上角「+ 添加官方生图模型」绑定渠道与单张售价</td></tr>';
+          return;
+        }
+        const providerNames = { openai: 'OpenAI Images', chat_image: '多模态聊天返图', sd_webui: 'SD WebUI' };
+        tbody.innerHTML = officialImageModelsCache.map((m) => `
+          <tr>
+            <td><strong>${esc(m.displayName)}</strong><div style="font-size:12px; color:var(--text-muted);">${esc(m.modelName)}</div></td>
+            <td><span class="tag tag-pub">${esc(providerNames[m.provider] || m.provider)}</span><div style="font-size:11.5px; color:var(--text-muted); margin-top:3px;">${esc(m.baseUrl)}</div></td>
+            <td><strong>¥${Number(m.pricePerImage || 0).toFixed(2)} / 张</strong><div style="font-size:11.5px; color:var(--text-muted);">默认 ${esc(m.defaultSize)} · 成本 ¥${Number(m.costPerImage || 0).toFixed(2)}</div></td>
+            <td>${m.isEnabled ? '<span class="tag tag-pub">已启用</span>' : '<span class="tag">已停用</span>'}</td>
+            <td>
+              <button class="btn btn-ghost btn-sm" onclick="openOfficialImageModelModal('${m.id}')">编辑</button>
+              <button class="btn btn-danger btn-sm" onclick="deleteOfficialImageModel('${m.id}')">删除</button>
+            </td>
+          </tr>
+        `).join('');
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="5" class="empty-state">加载失败：${esc(err.message)}</td></tr>`;
+      }
+    }
+
+    function openOfficialImageModelModal(editId = '') {
+      const m = editId ? officialImageModelsCache.find((x) => x.id === editId) : null;
+      document.getElementById('oim-modal-title').textContent = m ? '编辑官方生图模型与定价' : '添加官方生图模型';
+      document.getElementById('oim-edit-id').value = m ? m.id : '';
+      document.getElementById('oim-display-name').value = m ? m.displayName : '';
+      document.getElementById('oim-provider').value = m ? m.provider : 'openai';
+      document.getElementById('oim-base-url').value = m ? m.baseUrl : '';
+      document.getElementById('oim-model-name').value = m ? m.modelName : '';
+      document.getElementById('oim-api-key').value = '';
+      document.getElementById('oim-key-hint').textContent = m && m.hasApiKey ? `（已保存 ${m.apiKeyMask}）` : '';
+      document.getElementById('oim-price').value = m ? m.pricePerImage : 0.15;
+      document.getElementById('oim-cost').value = m ? m.costPerImage : 0.05;
+      document.getElementById('oim-size').value = m ? m.defaultSize : '832x1216';
+      document.getElementById('oim-sort').value = m ? m.sortOrder : 100;
+      document.getElementById('oim-enabled').checked = m ? !!m.isEnabled : true;
+      openModal('official-image-model-modal');
+    }
+
+    async function saveOfficialImageModel() {
+      const editId = document.getElementById('oim-edit-id').value.trim();
+      const payload = {
+        displayName: document.getElementById('oim-display-name').value.trim(),
+        provider: document.getElementById('oim-provider').value,
+        baseUrl: document.getElementById('oim-base-url').value.trim(),
+        modelName: document.getElementById('oim-model-name').value.trim(),
+        apiKey: document.getElementById('oim-api-key').value.trim(),
+        pricePerImage: Number(document.getElementById('oim-price').value || 0),
+        costPerImage: Number(document.getElementById('oim-cost').value || 0),
+        defaultSize: document.getElementById('oim-size').value,
+        sortOrder: Number(document.getElementById('oim-sort').value || 100),
+        isEnabled: document.getElementById('oim-enabled').checked,
+      };
+      if (!payload.displayName || !payload.modelName || !payload.baseUrl) {
+        toast('请填写完整的展示名、模型 ID 与上游 URL', 'err');
+        return;
+      }
+      try {
+        if (editId) {
+          await api(`/api/admin/official-image-models/${editId}`, { method: 'PUT', body: JSON.stringify(payload) });
+          toast('官方生图模型已更新');
+        } else {
+          await api('/api/admin/official-image-models', { method: 'POST', body: JSON.stringify(payload) });
+          toast('官方生图模型已添加');
+        }
+        closeModal('official-image-model-modal');
+        loadOfficialImageModels();
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    async function deleteOfficialImageModel(id) {
+      if (!confirm('确定删除该官方生图模型配置吗？')) return;
+      try {
+        await api(`/api/admin/official-image-models/${id}`, { method: 'DELETE' });
+        toast('官方生图模型已删除');
+        loadOfficialImageModels();
       } catch (err) {
         toast(err.message, 'err');
       }

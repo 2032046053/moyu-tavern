@@ -10,6 +10,8 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _STATUS_TAG_RE = re.compile(r"<status\b[^>]*>\s*(?:```(?:json)?\s*)?(\{[\s\S]*?\})\s*(?:```\s*)?</status\s*>", re.IGNORECASE)
 _STATUS_FENCE_RE = re.compile(r"```status\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
 _STATUS_UNCLOSED_TAIL_RE = re.compile(r"<status\b[^>]*>\s*(?:```(?:json)?\s*)?(\{[\s\S]*?\})\s*(?:```\s*)?$", re.IGNORECASE)
+_IMG_PROMPT_TAG_RE = re.compile(r"<img_prompt\b[^>]*>([\s\S]*?)</img_prompt\s*>", re.IGNORECASE)
+_IMG_PROMPT_UNCLOSED_TAIL_RE = re.compile(r"<img_prompt\b[^>]*>([\s\S]*)$", re.IGNORECASE)
 
 
 _MACRO_RE = re.compile(
@@ -125,7 +127,7 @@ def expand_macros(text: str, char_name: str, user_name: str, *,
 
 
 _HISTORY_BLOCK_RE = re.compile(
-    r"<(status|think|thinking)>.*?</\1>|```status\s.*?```",
+    r"<(status|think|thinking|img_prompt)>.*?</\1>|```status\s.*?```",
     re.DOTALL | re.IGNORECASE,
 )
 
@@ -709,11 +711,33 @@ def strip_partial_blocks_for_display(streaming_text: str) -> str:
 
     cleaned = _STATUS_TAG_RE.sub("", cleaned)
     cleaned = _STATUS_FENCE_RE.sub("", cleaned)
-    for marker in ("<status>", "```status"):
+    cleaned = _IMG_PROMPT_TAG_RE.sub("", cleaned)
+    for marker in ("<status>", "```status", "<img_prompt>"):
         idx = cleaned.lower().find(marker)
         if idx != -1:
             cleaned = cleaned[:idx]
     return cleaned.strip()
+
+
+def extract_inline_image_prompt(raw_output: str) -> Tuple[str, str]:
+    """从主模型回复中剥离并提取隐藏的 <img_prompt>...</img_prompt> 生图提示词。"""
+    text = raw_output or ""
+    if "<img_prompt" not in text.lower():
+        return text, ""
+    matches = list(_IMG_PROMPT_TAG_RE.finditer(text))
+    extracted = ""
+    if matches:
+        extracted = matches[-1].group(1).strip()
+        cleaned = _IMG_PROMPT_TAG_RE.sub("", text)
+    else:
+        tail = _IMG_PROMPT_UNCLOSED_TAIL_RE.search(text)
+        if tail:
+            extracted = tail.group(1).strip()
+            cleaned = _IMG_PROMPT_UNCLOSED_TAIL_RE.sub("", text)
+        else:
+            cleaned = text
+    extracted = re.sub(r"\s+", " ", extracted).strip()[:1600]
+    return cleaned.strip(), extracted
 
 
 def _parse_status_json_tolerant(

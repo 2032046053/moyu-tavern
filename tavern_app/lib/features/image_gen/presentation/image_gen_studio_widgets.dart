@@ -1,0 +1,1589 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../core/network/tavern_api_client.dart';
+import '../../../core/theme/tavern_theme.dart';
+import '../../../shared/widgets/tavern_portrait_image.dart';
+import '../domain/image_gen_models.dart';
+import 'image_gen_controller.dart';
+
+/// 解析生图相对路径为可渲染的完整 URL
+String resolveIllustrationUrl(String rawUrl) {
+  final clean = rawUrl.trim();
+  if (clean.isEmpty) return '';
+  if (clean.startsWith('http://') ||
+      clean.startsWith('https://') ||
+      clean.startsWith('data:')) {
+    return clean;
+  }
+  final base = TavernApiClient.instance.baseUrl.replaceAll(RegExp(r'/+$'), '');
+  if (clean.startsWith('/')) {
+    return '$base$clean';
+  }
+  return '$base/$clean';
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// 1. 「🎨 剧情生图与写词工坊」配置面板（嵌入模型中心 Tab 3 + 聊天抽屉弹窗共用）
+// ═══════════════════════════════════════════════════════════════════
+
+Future<void> showImageGenSettingsSheet(
+  BuildContext context, {
+  String characterId = '',
+  String characterName = '',
+}) async {
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) {
+      final tokens = ctx.tavernTokens;
+      return SafeArea(
+        top: false,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+          child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 680,
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.90,
+              ),
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                decoration: BoxDecoration(
+                  color: tokens.surfaceElevated.withValues(alpha: 0.98),
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(
+                    color: tokens.accent.withValues(alpha: 0.36),
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 12, 10, 8),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.palette_rounded,
+                              color: tokens.accent,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '🎨 剧情生图与提示词工坊配置',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: () => Navigator.of(ctx).pop(),
+                              icon: Icon(
+                                Icons.close_rounded,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Divider(height: 1, color: tokens.glassBorder),
+                      Flexible(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(16),
+                          child: ImageGenSettingsPanel(
+                            characterId: characterId,
+                            characterName: characterName,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class ImageGenSettingsPanel extends ConsumerStatefulWidget {
+  const ImageGenSettingsPanel({
+    super.key,
+    this.characterId = '',
+    this.characterName = '',
+  });
+
+  final String characterId;
+  final String characterName;
+
+  @override
+  ConsumerState<ImageGenSettingsPanel> createState() =>
+      _ImageGenSettingsPanelState();
+}
+
+class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
+  late String _channelMode;
+  late String _officialModelId;
+  late String _customProvider;
+  late String _size;
+  late String _stylePreset;
+  late String _promptFormat;
+  late String _promptWriterMode;
+  late String _promptWriterChannel;
+  late bool _autoGenerate;
+  late bool _confirmBeforeGenerate;
+  late int _sdSteps;
+  late double _sdCfgScale;
+
+  late final TextEditingController _customUrlCtrl;
+  late final TextEditingController _customKeyCtrl;
+  late final TextEditingController _customModelCtrl;
+  late final TextEditingController _stylePrefixCtrl;
+  late final TextEditingController _negativeCtrl;
+  late final TextEditingController _writerSysPromptCtrl;
+  late final TextEditingController _writerUrlCtrl;
+  late final TextEditingController _writerKeyCtrl;
+  late final TextEditingController _writerModelCtrl;
+  late final TextEditingController _appearanceCtrl;
+
+  bool _syncedFromServer = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final cfg = ref.read(imageGenControllerProvider).config;
+    _channelMode = cfg.channelMode;
+    _officialModelId = cfg.officialImageModelId;
+    _customProvider = cfg.customProvider;
+    _size = cfg.size;
+    _stylePreset = cfg.stylePreset;
+    _promptFormat = cfg.promptFormat;
+    _promptWriterMode = cfg.promptWriterMode;
+    _promptWriterChannel = cfg.promptWriterChannel;
+    _autoGenerate = cfg.autoGenerate;
+    _confirmBeforeGenerate = cfg.confirmBeforeGenerate;
+    _sdSteps = cfg.sdSteps;
+    _sdCfgScale = cfg.sdCfgScale;
+
+    _customUrlCtrl = TextEditingController(text: cfg.customBaseUrl);
+    _customKeyCtrl = TextEditingController();
+    _customModelCtrl = TextEditingController(text: cfg.customModel);
+    _stylePrefixCtrl = TextEditingController(text: cfg.stylePrefix);
+    _negativeCtrl = TextEditingController(text: cfg.negativePrompt);
+    _writerSysPromptCtrl =
+        TextEditingController(text: cfg.promptWriterSystemPrompt);
+    _writerUrlCtrl = TextEditingController(text: cfg.writerBaseUrl);
+    _writerKeyCtrl = TextEditingController();
+    _writerModelCtrl = TextEditingController(text: cfg.writerModel);
+    _appearanceCtrl = TextEditingController(
+      text: widget.characterId.isNotEmpty
+          ? (cfg.characterAppearances[widget.characterId] ?? '')
+          : '',
+    );
+
+    Future.microtask(() async {
+      await ref
+          .read(imageGenControllerProvider.notifier)
+          .refreshConfig(characterId: widget.characterId);
+      if (!mounted) return;
+      _applyConfigToForm(ref.read(imageGenControllerProvider).config);
+    });
+  }
+
+  void _applyConfigToForm(ImageGenConfigModel cfg) {
+    if (_syncedFromServer) return;
+    _syncedFromServer = true;
+    setState(() {
+      _channelMode = cfg.channelMode;
+      _officialModelId = cfg.officialImageModelId;
+      _customProvider = cfg.customProvider;
+      _size = cfg.size;
+      _stylePreset = cfg.stylePreset;
+      _promptFormat = cfg.promptFormat;
+      _promptWriterMode = cfg.promptWriterMode;
+      _promptWriterChannel = cfg.promptWriterChannel;
+      _autoGenerate = cfg.autoGenerate;
+      _confirmBeforeGenerate = cfg.confirmBeforeGenerate;
+      _sdSteps = cfg.sdSteps;
+      _sdCfgScale = cfg.sdCfgScale;
+      _customUrlCtrl.text = cfg.customBaseUrl;
+      _customModelCtrl.text = cfg.customModel;
+      _stylePrefixCtrl.text = cfg.stylePrefix;
+      _negativeCtrl.text = cfg.negativePrompt;
+      _writerSysPromptCtrl.text = cfg.promptWriterSystemPrompt;
+      _writerUrlCtrl.text = cfg.writerBaseUrl;
+      _writerModelCtrl.text = cfg.writerModel;
+      if (widget.characterId.isNotEmpty) {
+        _appearanceCtrl.text =
+            cfg.characterAppearances[widget.characterId] ?? '';
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _customUrlCtrl.dispose();
+    _customKeyCtrl.dispose();
+    _customModelCtrl.dispose();
+    _stylePrefixCtrl.dispose();
+    _negativeCtrl.dispose();
+    _writerSysPromptCtrl.dispose();
+    _writerUrlCtrl.dispose();
+    _writerKeyCtrl.dispose();
+    _writerModelCtrl.dispose();
+    _appearanceCtrl.dispose();
+    super.dispose();
+  }
+
+  void _applyProviderPreset(String kind) {
+    setState(() {
+      if (kind == 'openai') {
+        _customProvider = 'openai';
+        _customUrlCtrl.text = 'https://api.openai.com/v1';
+        _customModelCtrl.text = 'gpt-image-1';
+      } else if (kind == 'siliconflow') {
+        _customProvider = 'openai';
+        _customUrlCtrl.text = 'https://api.siliconflow.cn/v1';
+        _customModelCtrl.text = 'black-forest-labs/FLUX.1-schnell';
+      } else if (kind == 'gemini') {
+        _customProvider = 'chat_image';
+        _customUrlCtrl.text = 'https://generativelanguage.googleapis.com/v1beta/openai';
+        _customModelCtrl.text = 'gemini-2.5-flash-image-preview';
+      } else if (kind == 'sd') {
+        _customProvider = 'sd_webui';
+        _customUrlCtrl.text = 'http://127.0.0.1:7860';
+        _customModelCtrl.text = 'default';
+        _promptFormat = 'tags';
+      }
+    });
+  }
+
+  Future<void> _saveAll() async {
+    try {
+      await ref.read(imageGenControllerProvider.notifier).saveConfig({
+        'channelMode': _channelMode,
+        'officialImageModelId': _officialModelId,
+        'customProvider': _customProvider,
+        'customBaseUrl': _customUrlCtrl.text.trim(),
+        if (_customKeyCtrl.text.trim().isNotEmpty)
+          'customApiKey': _customKeyCtrl.text.trim(),
+        'customModel': _customModelCtrl.text.trim(),
+        'size': _size,
+        'stylePreset': _stylePreset,
+        'stylePrefix': _stylePrefixCtrl.text.trim(),
+        'negativePrompt': _negativeCtrl.text.trim(),
+        'promptFormat': _promptFormat,
+        'promptWriterMode': _promptWriterMode,
+        'promptWriterSystemPrompt': _writerSysPromptCtrl.text.trim(),
+        'promptWriterChannel': _promptWriterChannel,
+        'writerBaseUrl': _writerUrlCtrl.text.trim(),
+        if (_writerKeyCtrl.text.trim().isNotEmpty)
+          'writerApiKey': _writerKeyCtrl.text.trim(),
+        'writerModel': _writerModelCtrl.text.trim(),
+        'autoGenerate': _autoGenerate,
+        'confirmBeforeGenerate': _confirmBeforeGenerate,
+        'sdSteps': _sdSteps,
+        'sdCfgScale': _sdCfgScale,
+      });
+      if (widget.characterId.isNotEmpty) {
+        await ref
+            .read(imageGenControllerProvider.notifier)
+            .saveCharacterAppearance(
+              widget.characterId,
+              _appearanceCtrl.text.trim(),
+            );
+      }
+      _customKeyCtrl.clear();
+      _writerKeyCtrl.clear();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('🎨 剧情生图与提示词配置已保存！')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('保存生图配置失败：$e')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final imgState = ref.watch(imageGenControllerProvider);
+    final cfg = imgState.config;
+
+    return Column(
+      key: const Key('image_gen_settings_panel'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 1. 通道选择：官方按张扣费 vs 自带 API
+        _SectionCard(
+          title: '1. 生图模型通道（双通道自由切换）',
+          subtitle: '支持官方按张扣费生图模型，或绑定你自己的中转站 / Gemini 返图 / 本地 SD WebUI',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ChoiceChip(
+                    key: const Key('img_channel_official_chip'),
+                    selected: _channelMode == 'official',
+                    label: const Text('💎 官方生图模型（钱包按张扣费）'),
+                    onSelected: (_) => setState(() => _channelMode = 'official'),
+                  ),
+                  ChoiceChip(
+                    key: const Key('img_channel_custom_chip'),
+                    selected: _channelMode == 'custom',
+                    label: const Text('🔑 自带生图 API（免钱包扣费）'),
+                    onSelected: (_) => setState(() => _channelMode = 'custom'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (_channelMode == 'official') ...[
+                if (imgState.officialModels.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: tokens.primaryText.withValues(alpha: 0.05),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: tokens.glassBorder),
+                    ),
+                    child: Text(
+                      '管理员暂未在后台添加官方生图模型，可先切换到「自带生图 API」立即体验，或等待站长在管理后台上架。',
+                      style: TextStyle(
+                        fontSize: 12.4,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  )
+                else
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: imgState.officialModels.map((m) {
+                      final active = (_officialModelId.isEmpty &&
+                              imgState.officialModels.first.id == m.id) ||
+                          _officialModelId == m.id;
+                      return ChoiceChip(
+                        selected: active,
+                        label: Text(
+                          '${m.displayName} · ¥${m.pricePerImage.toStringAsFixed(2)}/张',
+                        ),
+                        onSelected: (_) => setState(() {
+                          _officialModelId = m.id;
+                          if (m.defaultSize.isNotEmpty) _size = m.defaultSize;
+                        }),
+                      );
+                    }).toList(),
+                  ),
+              ] else ...[
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    ActionChip(
+                      label: const Text('OpenAI / Flux 兼容'),
+                      onPressed: () => _applyProviderPreset('openai'),
+                    ),
+                    ActionChip(
+                      label: const Text('硅基流动 FLUX'),
+                      onPressed: () => _applyProviderPreset('siliconflow'),
+                    ),
+                    ActionChip(
+                      label: const Text('Gemini / Nano Banana 返图'),
+                      onPressed: () => _applyProviderPreset('gemini'),
+                    ),
+                    ActionChip(
+                      label: const Text('本地 SD WebUI'),
+                      onPressed: () => _applyProviderPreset('sd'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final p in const [
+                      ('openai', 'OpenAI Images 协议'),
+                      ('chat_image', '多模态聊天返图协议'),
+                      ('sd_webui', 'SD WebUI (A1111/Forge)'),
+                    ])
+                      ChoiceChip(
+                        selected: _customProvider == p.$1,
+                        label: Text(p.$2),
+                        onSelected: (_) =>
+                            setState(() => _customProvider = p.$1),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('img_custom_url_input'),
+                  controller: _customUrlCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '生图接口 Base URL',
+                    hintText: 'https://api.openai.com/v1 或 http://127.0.0.1:7860',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('img_custom_model_input'),
+                  controller: _customModelCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '生图模型 ID',
+                    hintText:
+                        '例如 gpt-image-1 / flux-pro / gemini-2.5-flash-image',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _customKeyCtrl,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: cfg.hasCustomApiKey
+                        ? 'API Key（已保存 ${cfg.customApiKeyMask}，留空保持不变）'
+                        : 'API Key（SD WebUI 本地可留空）',
+                    hintText: 'sk-...',
+                    isDense: true,
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                if (_customProvider == 'sd_webui') ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'SD 采样步数：$_sdSteps 步',
+                          style: TextStyle(
+                            fontSize: 12.2,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: _sdSteps.toDouble(),
+                          min: 10,
+                          max: 45,
+                          divisions: 35,
+                          onChanged: (v) =>
+                              setState(() => _sdSteps = v.round()),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+              const SizedBox(height: 10),
+              Text(
+                '默认画幅比例',
+                style: TextStyle(
+                  fontSize: 12.4,
+                  fontWeight: FontWeight.w700,
+                  color: tokens.secondaryText,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final s in const [
+                    ('832x1216', '📱 竖版立绘 2:3'),
+                    ('1024x1024', '⬜ 经典方图 1:1'),
+                    ('1216x832', '🎬 横版剧照 16:9'),
+                  ])
+                    ChoiceChip(
+                      selected: _size == s.$1,
+                      label: Text(s.$2),
+                      onSelected: (_) => setState(() => _size = s.$1),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 2. 生图提示词编排器（两段式写词 vs 正文隐藏标签）
+        _SectionCard(
+          title: '2. 生图提示词写词模块（Prompt Writer）',
+          subtitle: '决定如何根据当前故事自动编写画面提示词并喂入生图模型',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ChoiceChip(
+                    key: const Key('img_writer_mode_separate'),
+                    selected: _promptWriterMode == 'separate',
+                    label: const Text('🧠 独立画师写词模型（质量最高）'),
+                    onSelected: (_) =>
+                        setState(() => _promptWriterMode = 'separate'),
+                  ),
+                  ChoiceChip(
+                    key: const Key('img_writer_mode_inline'),
+                    selected: _promptWriterMode == 'inline_tag',
+                    label: const Text('⚡ 正文隐藏 <img_prompt> 标签（省一次调用）'),
+                    onSelected: (_) =>
+                        setState(() => _promptWriterMode = 'inline_tag'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  ChoiceChip(
+                    selected: _promptFormat == 'natural',
+                    label: const Text('自然语言提示词（Flux / GPT / Gemini）'),
+                    onSelected: (_) =>
+                        setState(() => _promptFormat = 'natural'),
+                  ),
+                  ChoiceChip(
+                    selected: _promptFormat == 'tags',
+                    label: const Text('Danbooru 标签流（SD / NovelAI）'),
+                    onSelected: (_) => setState(() => _promptFormat = 'tags'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                value: _autoGenerate,
+                onChanged: (v) => setState(() => _autoGenerate = v),
+                title: Text(
+                  '✨ 每轮剧情回复完成后自动喂图生成插画',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                subtitle: Text(
+                  '开启后每轮 AI 回复结束会自动触发写词并生图挂载在消息下方',
+                  style: TextStyle(fontSize: 11.6, color: tokens.secondaryText),
+                ),
+              ),
+              SwitchListTile.adaptive(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                value: _confirmBeforeGenerate,
+                onChanged: (v) => setState(() => _confirmBeforeGenerate = v),
+                title: Text(
+                  '✏️ 手动点击画插画时，先预览微调提示词再开始绘制',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '画风预设（点击自动套用画风正面词与负面防崩词）',
+                style: TextStyle(
+                  fontSize: 12.2,
+                  fontWeight: FontWeight.w700,
+                  color: tokens.secondaryText,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: imgState.stylePresets.map((preset) {
+                  return ChoiceChip(
+                    selected: _stylePreset == preset.id,
+                    label: Text(preset.label),
+                    onSelected: (_) => setState(() {
+                      _stylePreset = preset.id;
+                      if (preset.prefix.isNotEmpty) {
+                        _stylePrefixCtrl.text = preset.prefix;
+                      }
+                      if (preset.negative.isNotEmpty) {
+                        _negativeCtrl.text = preset.negative;
+                      }
+                    }),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _stylePrefixCtrl,
+                maxLines: 2,
+                style: TextStyle(fontSize: 12.6, color: tokens.primaryText),
+                decoration: const InputDecoration(
+                  labelText: '全局画风正面词前缀 (Style Prefix)',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _negativeCtrl,
+                maxLines: 2,
+                style: TextStyle(fontSize: 12.6, color: tokens.primaryText),
+                decoration: const InputDecoration(
+                  labelText: '全局防崩负面词 (Negative Prompt)',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              if (widget.characterId.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _appearanceCtrl,
+                  maxLines: 2,
+                  style: TextStyle(fontSize: 12.6, color: tokens.primaryText),
+                  decoration: InputDecoration(
+                    labelText:
+                        '👤 ${widget.characterName.isNotEmpty ? widget.characterName : "当前角色"} 外貌固定锚点词（防崩脸/换衣）',
+                    hintText:
+                        '例如 1girl, silver long hair, amber eyes, white fox ears, red-white kimono',
+                    isDense: true,
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text(
+                  '高级：自定义写词系统提示词 & 独立写词小模型',
+                  style: TextStyle(
+                    fontSize: 12.8,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                children: [
+                  TextField(
+                    controller: _writerSysPromptCtrl,
+                    maxLines: 4,
+                    style: TextStyle(fontSize: 12.2, color: tokens.primaryText),
+                    decoration: const InputDecoration(
+                      labelText: '自定义写词 System Prompt（留空使用内置专家模板）',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      ChoiceChip(
+                        selected: _promptWriterChannel == 'follow_chat',
+                        label: const Text('写词复用当前对话模型'),
+                        onSelected: (_) => setState(
+                          () => _promptWriterChannel = 'follow_chat',
+                        ),
+                      ),
+                      ChoiceChip(
+                        selected: _promptWriterChannel == 'custom',
+                        label: const Text('绑定独立便宜写词模型'),
+                        onSelected: (_) =>
+                            setState(() => _promptWriterChannel = 'custom'),
+                      ),
+                    ],
+                  ),
+                  if (_promptWriterChannel == 'custom') ...[
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _writerUrlCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '写词模型 Base URL',
+                        hintText: 'https://api.deepseek.com/v1',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _writerModelCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '写词模型 ID',
+                        hintText: 'deepseek-chat / gpt-4o-mini / gemini-2.5-flash',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _writerKeyCtrl,
+                      obscureText: true,
+                      decoration: InputDecoration(
+                        labelText: cfg.hasWriterApiKey
+                            ? '写词 API Key（已保存 ${cfg.writerApiKeyMask}，留空保持）'
+                            : '写词 API Key',
+                        isDense: true,
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        FilledButton.icon(
+          key: const Key('img_save_config_btn'),
+          onPressed: imgState.saving ? null : _saveAll,
+          style: FilledButton.styleFrom(
+            backgroundColor: tokens.accent,
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(vertical: 13),
+          ),
+          icon: imgState.saving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Icon(Icons.save_rounded, size: 18),
+          label: Text(imgState.saving ? '正在保存…' : '保存剧情生图与写词配置'),
+        ),
+      ],
+    );
+  }
+}
+
+class _SectionCard extends StatelessWidget {
+  const _SectionCard({
+    required this.title,
+    required this.subtitle,
+    required this.child,
+  });
+
+  final String title;
+  final String subtitle;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: tokens.primaryText.withValues(alpha: tokens.isDark ? 0.05 : 0.03),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: tokens.glassBorder),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: 14.2,
+                fontWeight: FontWeight.w800,
+                color: tokens.primaryText,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              subtitle,
+              style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+            ),
+            const SizedBox(height: 12),
+            child,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// 2. 两段式「🎨 为此幕绘制剧情插画」创作弹窗（写词预览微调 -> 喂入生图模型）
+// ═══════════════════════════════════════════════════════════════════
+
+Future<void> showStoryIllustrationComposerSheet(
+  BuildContext context, {
+  required String chatId,
+  required String messageId,
+  required String characterId,
+  required String characterName,
+  required Color accentColor,
+  required String sceneText,
+  String initialPrompt = '',
+  String initialNegative = '',
+  required ValueChanged<MessageIllustrationItem> onIllustrationGenerated,
+  VoidCallback? onWalletBalanceChanged,
+}) async {
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => _StoryIllustrationComposerSheet(
+      chatId: chatId,
+      messageId: messageId,
+      characterId: characterId,
+      characterName: characterName,
+      accentColor: accentColor,
+      sceneText: sceneText,
+      initialPrompt: initialPrompt,
+      initialNegative: initialNegative,
+      onIllustrationGenerated: onIllustrationGenerated,
+      onWalletBalanceChanged: onWalletBalanceChanged,
+    ),
+  );
+}
+
+class _StoryIllustrationComposerSheet extends ConsumerStatefulWidget {
+  const _StoryIllustrationComposerSheet({
+    required this.chatId,
+    required this.messageId,
+    required this.characterId,
+    required this.characterName,
+    required this.accentColor,
+    required this.sceneText,
+    required this.initialPrompt,
+    required this.initialNegative,
+    required this.onIllustrationGenerated,
+    this.onWalletBalanceChanged,
+  });
+
+  final String chatId;
+  final String messageId;
+  final String characterId;
+  final String characterName;
+  final Color accentColor;
+  final String sceneText;
+  final String initialPrompt;
+  final String initialNegative;
+  final ValueChanged<MessageIllustrationItem> onIllustrationGenerated;
+  final VoidCallback? onWalletBalanceChanged;
+
+  @override
+  ConsumerState<_StoryIllustrationComposerSheet> createState() =>
+      _StoryIllustrationComposerSheetState();
+}
+
+class _StoryIllustrationComposerSheetState
+    extends ConsumerState<_StoryIllustrationComposerSheet> {
+  late final TextEditingController _promptCtrl;
+  late final TextEditingController _negativeCtrl;
+  late final TextEditingController _extraCtrl;
+  late final TextEditingController _appearanceCtrl;
+  String _size = '832x1216';
+  String _promptSource = '';
+  bool _drafting = false;
+  bool _rendering = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final cfg = ref.read(imageGenControllerProvider).config;
+    _size = cfg.size;
+    _promptCtrl = TextEditingController(text: widget.initialPrompt);
+    _negativeCtrl = TextEditingController(
+      text: widget.initialNegative.isNotEmpty
+          ? widget.initialNegative
+          : cfg.negativePrompt,
+    );
+    _extraCtrl = TextEditingController();
+    _appearanceCtrl = TextEditingController(
+      text: cfg.characterAppearances[widget.characterId] ?? '',
+    );
+
+    Future.microtask(() async {
+      await ref
+          .read(imageGenControllerProvider.notifier)
+          .refreshConfig(characterId: widget.characterId);
+      if (!mounted) return;
+      final latestCfg = ref.read(imageGenControllerProvider).config;
+      if (_appearanceCtrl.text.isEmpty) {
+        _appearanceCtrl.text =
+            latestCfg.characterAppearances[widget.characterId] ?? '';
+      }
+      if (_negativeCtrl.text.isEmpty) {
+        _negativeCtrl.text = latestCfg.negativePrompt;
+      }
+      _size = latestCfg.size;
+      if (_promptCtrl.text.trim().isEmpty) {
+        await _runPromptWriter();
+      } else {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _promptCtrl.dispose();
+    _negativeCtrl.dispose();
+    _extraCtrl.dispose();
+    _appearanceCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveAppearanceIfChanged() async {
+    final val = _appearanceCtrl.text.trim();
+    final existing = ref
+            .read(imageGenControllerProvider)
+            .config
+            .characterAppearances[widget.characterId] ??
+        '';
+    if (val != existing) {
+      await ref
+          .read(imageGenControllerProvider.notifier)
+          .saveCharacterAppearance(widget.characterId, val);
+    }
+  }
+
+  Future<void> _runPromptWriter() async {
+    if (_drafting) return;
+    setState(() => _drafting = true);
+    try {
+      await _saveAppearanceIfChanged();
+      final draft = await ref
+          .read(imageGenControllerProvider.notifier)
+          .draftPrompt(
+            chatId: widget.chatId,
+            messageId: widget.messageId,
+            characterId: widget.characterId,
+            sceneText: widget.sceneText,
+            extraInstruction: _extraCtrl.text.trim(),
+          );
+      if (!mounted) return;
+      setState(() {
+        _promptCtrl.text = draft.prompt;
+        if (draft.negativePrompt.isNotEmpty) {
+          _negativeCtrl.text = draft.negativePrompt;
+        }
+        _promptSource = draft.source;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('写词失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _drafting = false);
+    }
+  }
+
+  Future<void> _runGenerateImage() async {
+    if (_rendering) return;
+    setState(() => _rendering = true);
+    try {
+      await _saveAppearanceIfChanged();
+      final res = await ref
+          .read(imageGenControllerProvider.notifier)
+          .generateIllustration(
+            chatId: widget.chatId,
+            messageId: widget.messageId,
+            characterId: widget.characterId,
+            prompt: _promptCtrl.text.trim(),
+            negativePrompt: _negativeCtrl.text.trim(),
+            sceneText: widget.sceneText,
+            extraInstruction: _extraCtrl.text.trim(),
+            size: _size,
+          );
+      widget.onIllustrationGenerated(res.illustration);
+      if (res.cost > 0) {
+        widget.onWalletBalanceChanged?.call();
+      }
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.cost > 0
+                ? '🎨 剧情插画绘制完成！（扣除 ¥${res.cost.toStringAsFixed(2)}，余额 ¥${res.balanceAfter.toStringAsFixed(2)}）'
+                : '🎨 剧情插画绘制完成并已挂在消息下方！',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('生图失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _rendering = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final imgState = ref.watch(imageGenControllerProvider);
+    final cfg = imgState.config;
+    final activeOfficial = imgState.activeOfficialModel;
+    final channelSummary = cfg.channelMode == 'official'
+        ? (activeOfficial != null
+            ? '💎 官方生图：${activeOfficial.displayName}（¥${activeOfficial.pricePerImage.toStringAsFixed(2)}/张）'
+            : '⚠️ 尚未配置官方生图模型，请点右上角配置自带 API')
+        : '🔑 自带生图 API：${cfg.customModel.isNotEmpty ? cfg.customModel : cfg.customProvider}';
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 600,
+              maxHeight: MediaQuery.sizeOf(context).height * 0.90,
+            ),
+            child: Container(
+              key: const Key('story_illustration_composer_sheet'),
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+              decoration: BoxDecoration(
+                color: tokens.surfaceElevated.withValues(alpha: 0.98),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: widget.accentColor.withValues(alpha: 0.42),
+                ),
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.brush_rounded,
+                            color: widget.accentColor,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '🎨 两段式剧情插画 · ${widget.characterName}',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: () => showImageGenSettingsSheet(
+                              context,
+                              characterId: widget.characterId,
+                              characterName: widget.characterName,
+                            ),
+                            icon: const Icon(Icons.tune_rounded, size: 16),
+                            label: const Text('接口配置'),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            icon: Icon(
+                              Icons.close_rounded,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: widget.accentColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: widget.accentColor.withValues(alpha: 0.3),
+                          ),
+                        ),
+                        child: Text(
+                          channelSummary,
+                          style: TextStyle(
+                            fontSize: 12.2,
+                            fontWeight: FontWeight.w700,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        key: const Key('composer_appearance_input'),
+                        controller: _appearanceCtrl,
+                        maxLines: 2,
+                        style: TextStyle(
+                          fontSize: 12.4,
+                          color: tokens.primaryText,
+                        ),
+                        decoration: InputDecoration(
+                          labelText:
+                              '👤 ${widget.characterName} 固定外貌锚点词（自动防崩脸，保存后持久生效）',
+                          hintText:
+                              '例如 1girl, silver hair, amber fox ears, red-white miko kimono',
+                          isDense: true,
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _extraCtrl,
+                              style: TextStyle(
+                                fontSize: 12.6,
+                                color: tokens.primaryText,
+                              ),
+                              decoration: const InputDecoration(
+                                labelText: '可选画面补充要求（镜头/服装/动作）',
+                                hintText: '例如：特写微红脸颊、雨夜暖黄灯光、逆光发丝…',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonalIcon(
+                            key: const Key('composer_redraft_prompt_btn'),
+                            onPressed: _drafting ? null : _runPromptWriter,
+                            icon: _drafting
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.auto_fix_high_rounded,
+                                    size: 16),
+                            label: Text(_drafting ? '写词中…' : 'AI 写词'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        key: const Key('composer_prompt_input'),
+                        controller: _promptCtrl,
+                        minLines: 4,
+                        maxLines: 6,
+                        style: TextStyle(
+                          fontSize: 12.8,
+                          height: 1.45,
+                          color: tokens.primaryText,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: _promptSource.isNotEmpty
+                              ? '第 1 步 · 生图正向提示词（来源：$_promptSource，可自由微调）'
+                              : '第 1 步 · 生图正向提示词（即将喂入生图模型）',
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _negativeCtrl,
+                        maxLines: 2,
+                        style: TextStyle(
+                          fontSize: 12.2,
+                          color: tokens.secondaryText,
+                        ),
+                        decoration: const InputDecoration(
+                          labelText: '负面防崩词 (Negative Prompt)',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final s in const [
+                            ('832x1216', '📱 竖版 2:3'),
+                            ('1024x1024', '⬜ 方图 1:1'),
+                            ('1216x832', '🎬 横版 CG'),
+                          ])
+                            ChoiceChip(
+                              selected: _size == s.$1,
+                              label: Text(s.$2),
+                              onSelected: (_) => setState(() => _size = s.$1),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        key: const Key('composer_generate_image_btn'),
+                        onPressed:
+                            (_rendering || _drafting) ? null : _runGenerateImage,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: widget.accentColor,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                        ),
+                        icon: _rendering
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.auto_awesome_rounded, size: 18),
+                        label: Text(
+                          _rendering
+                              ? '正在喂入生图模型绘制插画…'
+                              : '第 2 步 · 喂入生图模型开始绘制',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// 3. 消息内嵌剧情插画 CG 展廊 + 全屏高清灯箱
+// ═══════════════════════════════════════════════════════════════════
+
+class MessageIllustrationsGallery extends StatelessWidget {
+  const MessageIllustrationsGallery({
+    super.key,
+    required this.illustrations,
+    required this.accentColor,
+    this.isGenerating = false,
+    this.onRegenerateWithPrompt,
+    this.onUseAsBackground,
+    this.onDeleteIllustration,
+  });
+
+  final List<MessageIllustrationItem> illustrations;
+  final Color accentColor;
+  final bool isGenerating;
+  final ValueChanged<MessageIllustrationItem>? onRegenerateWithPrompt;
+  final ValueChanged<String>? onUseAsBackground;
+  final ValueChanged<MessageIllustrationItem>? onDeleteIllustration;
+
+  void _openLightbox(BuildContext context, MessageIllustrationItem item) {
+    final fullUrl = resolveIllustrationUrl(item.url);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        final tokens = ctx.tavernTokens;
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.all(16),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 780),
+            child: Container(
+              decoration: BoxDecoration(
+                color: tokens.surfaceElevated.withValues(alpha: 0.98),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: accentColor.withValues(alpha: 0.45),
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Flexible(
+                    child: Container(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.sizeOf(ctx).height * 0.62,
+                      ),
+                      color: Colors.black,
+                      child: InteractiveViewer(
+                        minScale: 0.8,
+                        maxScale: 3.0,
+                        child: TavernPortraitImage(
+                          source: fullUrl,
+                          fit: BoxFit.contain,
+                          enableVideo: false,
+                          enableAnimation: false,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '🎨 剧情插画 · ${item.model.isNotEmpty ? item.model : item.provider} (${item.size})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: () => Navigator.of(ctx).pop(),
+                              icon: const Icon(Icons.close_rounded, size: 19),
+                            ),
+                          ],
+                        ),
+                        if (item.prompt.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(9),
+                            decoration: BoxDecoration(
+                              color: tokens.primaryText.withValues(alpha: 0.05),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: SelectableText(
+                              item.prompt,
+                              maxLines: 4,
+                              style: TextStyle(
+                                fontSize: 11.8,
+                                height: 1.45,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                await Clipboard.setData(
+                                  ClipboardData(text: item.prompt),
+                                );
+                                if (ctx.mounted) {
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    const SnackBar(content: Text('已复制生图提示词')),
+                                  );
+                                }
+                              },
+                              icon: const Icon(Icons.copy_rounded, size: 15),
+                              label: const Text('复制提示词'),
+                            ),
+                            if (onRegenerateWithPrompt != null)
+                              FilledButton.tonalIcon(
+                                onPressed: () {
+                                  Navigator.of(ctx).pop();
+                                  onRegenerateWithPrompt!(item);
+                                },
+                                icon: const Icon(Icons.edit_rounded, size: 15),
+                                label: const Text('改词重画'),
+                              ),
+                            if (onUseAsBackground != null)
+                              FilledButton.tonalIcon(
+                                onPressed: () {
+                                  Navigator.of(ctx).pop();
+                                  onUseAsBackground!(fullUrl);
+                                },
+                                icon: const Icon(Icons.wallpaper_rounded,
+                                    size: 15),
+                                label: const Text('设为当前背景'),
+                              ),
+                            if (onDeleteIllustration != null)
+                              TextButton.icon(
+                                onPressed: () {
+                                  Navigator.of(ctx).pop();
+                                  onDeleteIllustration!(item);
+                                },
+                                style: TextButton.styleFrom(
+                                  foregroundColor: Colors.redAccent,
+                                ),
+                                icon: const Icon(Icons.delete_outline_rounded,
+                                    size: 16),
+                                label: const Text('删除'),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (illustrations.isEmpty && !isGenerating) return const SizedBox.shrink();
+    final tokens = context.tavernTokens;
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (illustrations.isNotEmpty)
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: illustrations.map((item) {
+                final fullUrl = resolveIllustrationUrl(item.url);
+                final isLandscape = item.size.startsWith('1216') ||
+                    item.size.startsWith('1344') ||
+                    item.size.startsWith('1792');
+                final w = isLandscape ? 320.0 : 220.0;
+                final h = isLandscape ? 195.0 : 285.0;
+                return GestureDetector(
+                  key: Key('msg_illustration_card_${item.id}'),
+                  onTap: () => _openLightbox(context, item),
+                  child: Container(
+                    width: w,
+                    height: h,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: accentColor.withValues(alpha: 0.42),
+                        width: 1.2,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: accentColor.withValues(alpha: 0.16),
+                          blurRadius: 14,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        TavernPortraitImage(
+                          source: fullUrl,
+                          fit: BoxFit.cover,
+                          enableVideo: false,
+                          enableAnimation: false,
+                        ),
+                        Positioned(
+                          left: 8,
+                          right: 8,
+                          bottom: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.56),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.auto_awesome_rounded,
+                                  size: 12,
+                                  color: Colors.white,
+                                ),
+                                SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    '剧情插画 · 点击查看大图与提示词',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 10.8,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          if (isGenerating)
+            Container(
+              key: const Key('msg_illustration_loading_card'),
+              margin: EdgeInsets.only(top: illustrations.isNotEmpty ? 8 : 0),
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+              decoration: BoxDecoration(
+                color: accentColor.withValues(alpha: tokens.isDark ? 0.16 : 0.10),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: accentColor.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: accentColor,
+                    ),
+                  ),
+                  const SizedBox(width: 9),
+                  Text(
+                    '🎨 正在根据剧情写词并绘制插画 CG…',
+                    style: TextStyle(
+                      fontSize: 12.4,
+                      fontWeight: FontWeight.w700,
+                      color: tokens.primaryText,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

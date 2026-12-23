@@ -23,6 +23,7 @@ from ..engine.macro_and_status import (
     expand_macros,
     extract_card_regex_scripts,
     extract_clean_reply_and_status,
+    extract_inline_image_prompt,
 )
 from ..engine.model_context import (
     estimate_text_tokens,
@@ -54,6 +55,11 @@ from ..models.entities import (
     WorldbookPackage,
 )
 from ..services.admin_ops import check_user_daily_spend_limit
+from ..services.image_gen_service import (
+    INLINE_IMG_PROMPT_PROTOCOL,
+    normalize_image_gen_config,
+    resolve_character_appearance,
+)
 from ..services.rolling_memory import rolling_memory
 from ..services.wallet_holds import reserve, release_hold, recover_expired
 from ..services.wallet_holds import estimate_request_cost
@@ -274,6 +280,8 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
     worldbook_hits: List[Dict[str, Any]] = []
     memory_hits: List[Dict[str, Any]] = []
     story_state_diff: List[Dict[str, Any]] = []
+    illustrations: List[Dict[str, Any]] = []
+    inline_image_prompt = ""
     speaker_id = None
     speaker_name = None
     speaker_avatar = None
@@ -289,6 +297,9 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
                     memory_hits = meta_obj["memoryHits"]
                 if isinstance(meta_obj.get("storyStateDiff"), list):
                     story_state_diff = meta_obj["storyStateDiff"]
+                if isinstance(meta_obj.get("illustrations"), list):
+                    illustrations = meta_obj["illustrations"]
+                inline_image_prompt = str(meta_obj.get("inlineImagePrompt") or "")
                 speaker_id = meta_obj.get("speakerCharacterId")
                 speaker_name = meta_obj.get("speakerName")
                 speaker_avatar = meta_obj.get("speakerAvatar")
@@ -297,6 +308,8 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
             worldbook_hits = []
             memory_hits = []
             story_state_diff = []
+            illustrations = []
+            inline_image_prompt = ""
 
     return {
         "id": m.id,
@@ -310,6 +323,8 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
         "worldbookHits": worldbook_hits,
         "memoryHits": memory_hits,
         "storyStateDiff": story_state_diff,
+        "illustrations": illustrations,
+        "inlineImagePrompt": inline_image_prompt,
         "speakerCharacterId": speaker_id,
         "speakerName": speaker_name,
         "speakerAvatar": speaker_avatar,
@@ -431,6 +446,13 @@ def _build_turn_prompt(
     opts, count, summary = _archive(db, session, history, False, config=config)
     lore_hits = []
     memory_hits = []
+    img_cfg = normalize_image_gen_config(getattr(user, "image_gen_config_json", "{}"))
+    inline_img_proto = ""
+    if img_cfg.get("promptWriterMode") == "inline_tag":
+        appearance = resolve_character_appearance(user, character)
+        inline_img_proto = INLINE_IMG_PROMPT_PROTOCOL
+        if appearance:
+            inline_img_proto = f"{inline_img_proto}\n角色固定外貌锚点（务必保持一致）：{appearance}"
     messages = _bounded_messages(
         budget, preset,
         **_macro_times(rows),
@@ -459,6 +481,7 @@ def _build_turn_prompt(
         director_prompt=build_group_director_prompt(user_name=player, **group) if group else "",
         director_whisper=director_whisper,
         banned_phrases=banned_phrases,
+        inline_image_prompt_protocol=inline_img_proto,
     )
     if summary and not any(h.get("source") == "rolling_summary" for h in memory_hits):
         memory_hits.append({
@@ -1644,6 +1667,7 @@ def commit_local_chat_reply(
 
     parsed_status: Optional[Dict[str, Any]] = None
     story_state_diff: List[Dict[str, Any]] = []
+    inline_image_prompt = ""
     raw_content = req.rawContent or ""
     if req_status == "done" and not raw_content.strip():
         req_status = "error"
@@ -1655,6 +1679,7 @@ def commit_local_chat_reply(
         )
 
         stripped_raw, state_patch = extract_story_state_tag(raw_content)
+        stripped_raw, inline_image_prompt = extract_inline_image_prompt(stripped_raw)
         clean_prose, parsed_status = extract_clean_reply_and_status(
             stripped_raw,
             default_location=character.initial_location,
@@ -1695,6 +1720,15 @@ def commit_local_chat_reply(
                         meta_obj = {}
                     meta_obj["storyStateDiff"] = diff
                     msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+        if inline_image_prompt:
+            try:
+                meta_obj = json.loads(getattr(msg, "meta_json", "") or "{}")
+                if not isinstance(meta_obj, dict):
+                    meta_obj = {}
+            except Exception:
+                meta_obj = {}
+            meta_obj["inlineImagePrompt"] = inline_image_prompt
+            msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
     elif req_status == "aborted":
         clean_prose = raw_content.strip() or "（已中断生成）"
     else:
@@ -1734,6 +1768,7 @@ def commit_local_chat_reply(
         "content": clean_prose,
         "statusData": parsed_status,
         "storyStateDiff": story_state_diff,
+        "inlineImagePrompt": inline_image_prompt,
     }
 
 

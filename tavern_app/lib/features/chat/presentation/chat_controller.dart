@@ -6,6 +6,7 @@ import '../../../core/network/tavern_api_client.dart';
 import '../../../core/platform/local_subscription_service.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
+import '../../image_gen/domain/image_gen_models.dart';
 import '../../worldbook/domain/worldbook_package.dart';
 import '../../worldbook/presentation/worldbook_controller.dart';
 import '../data/mock_chat_repository.dart';
@@ -147,6 +148,8 @@ class ChatSessionState {
     this.activeWorldlineName = '当前主线',
     this.directorWhisper = '',
     this.bannedPhrases = const <String>[],
+    this.completedAssistantNonce = 0,
+    this.lastCompletedAssistantMessageId,
   });
 
   final String characterId;
@@ -180,6 +183,8 @@ class ChatSessionState {
   final String activeWorldlineName;
   final String directorWhisper;
   final List<String> bannedPhrases;
+  final int completedAssistantNonce;
+  final String? lastCompletedAssistantMessageId;
 
   /// 当前会话静态区（常驻前缀）总词条数
   int get totalStaticEntries =>
@@ -226,6 +231,8 @@ class ChatSessionState {
     String? activeWorldlineName,
     String? directorWhisper,
     List<String>? bannedPhrases,
+    int? completedAssistantNonce,
+    String? lastCompletedAssistantMessageId,
   }) {
     return ChatSessionState(
       characterId: characterId,
@@ -267,6 +274,10 @@ class ChatSessionState {
       activeWorldlineName: activeWorldlineName ?? this.activeWorldlineName,
       directorWhisper: directorWhisper ?? this.directorWhisper,
       bannedPhrases: bannedPhrases ?? this.bannedPhrases,
+      completedAssistantNonce:
+          completedAssistantNonce ?? this.completedAssistantNonce,
+      lastCompletedAssistantMessageId: lastCompletedAssistantMessageId ??
+          this.lastCompletedAssistantMessageId,
     );
   }
 }
@@ -565,6 +576,17 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         .toList();
   }
 
+  static List<MessageIllustrationItem> _parseIllustrations(dynamic raw) {
+    if (raw is! List) return const <MessageIllustrationItem>[];
+    return raw
+        .whereType<Map>()
+        .map(
+          (e) => MessageIllustrationItem.fromJson(Map<String, dynamic>.from(e)),
+        )
+        .where((e) => e.url.isNotEmpty)
+        .toList();
+  }
+
   static ChatMessage _parseServerMessage(Map<String, dynamic> m) {
     final rawBranches = m['branches'];
     final branches = rawBranches is List && rawBranches.isNotEmpty
@@ -580,6 +602,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       worldbookHits: _parseWorldbookHits(m['worldbookHits']),
       memoryHits: _parseMemoryHits(m['memoryHits']),
       storyStateDiff: _parseStoryStateDiff(m['storyStateDiff']),
+      illustrations: _parseIllustrations(m['illustrations']),
+      inlineImagePrompt: (m['inlineImagePrompt'] ?? '').toString(),
       speakerCharacterId: m['speakerCharacterId']?.toString(),
       speakerName: m['speakerName']?.toString(),
       speakerAvatar: m['speakerAvatar']?.toString(),
@@ -588,6 +612,29 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       createdAt: DateTime.tryParse((m['createdAt'] ?? '').toString()) ??
           DateTime.now(),
     );
+  }
+
+  void appendMessageIllustration(
+    String messageId,
+    MessageIllustrationItem item,
+  ) {
+    final updated = state.messages.map((m) {
+      if (m.id != messageId) return m;
+      final existing = m.illustrations.where((e) => e.id != item.id).toList();
+      return m.copyWith(illustrations: [...existing, item]);
+    }).toList();
+    state = state.copyWith(messages: updated);
+  }
+
+  void replaceMessageIllustrations(
+    String messageId,
+    List<MessageIllustrationItem> items,
+  ) {
+    final updated = state.messages.map((m) {
+      if (m.id != messageId) return m;
+      return m.copyWith(illustrations: items);
+    }).toList();
+    state = state.copyWith(messages: updated);
   }
 
   static List<BoundWorldbookItem> _parseBoundWorldbooks(dynamic rawList) {
@@ -1071,6 +1118,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         finalContent = '生成异常：${errorMessage ?? '本机订阅生成失败'}';
       }
 
+      var committedInlinePrompt = '';
       if (chatId != null) {
         try {
           if (!TavernApiClient.instance.hasToken) throw StateError('登录已失效');
@@ -1089,6 +1137,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
             finalContent = committedText;
           }
           statusObj = _parseStatus(committed['statusData']);
+          committedInlinePrompt =
+              (committed['inlineImagePrompt'] ?? '').toString();
         } catch (_) {
           if (!_current(token)) return;
           syncError = _syncError;
@@ -1101,6 +1151,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         branchIndex: branchIndex,
         overrideContent: finalContent,
         statusData: statusObj,
+        inlineImagePrompt: committedInlinePrompt,
         markNotStreaming: true,
       );
       _cancelPendingStreamFlush();
@@ -1133,6 +1184,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         }
       }
 
+      final completedCleanly = status == 'done' && syncError == null;
       state = state.copyWith(
         lastBilling: receipt?.formatSummary() ?? state.lastBilling,
         lastBillingReceipt: receipt ?? state.lastBillingReceipt,
@@ -1144,6 +1196,11 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         clearStreamError: syncError == null && status != 'error',
         contextTokensUsed:
             (realTokens != null && realTokens > 0) ? realTokens : estimatedTokens,
+        completedAssistantNonce: completedCleanly
+            ? state.completedAssistantNonce + 1
+            : state.completedAssistantNonce,
+        lastCompletedAssistantMessageId:
+            completedCleanly ? messageId : state.lastCompletedAssistantMessageId,
       );
 
       if (_subscriptions.state.isGemini) {
@@ -1283,6 +1340,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     String? overrideContent,
     CharacterStatusData? statusData,
     List<StoryStateDiffItem>? storyStateDiff,
+    String? inlineImagePrompt,
     bool markNotStreaming = true,
   }) {
     final activePatch = streamingPatchNotifier.value;
@@ -1319,6 +1377,10 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           storyStateDiff: (storyStateDiff != null && storyStateDiff.isNotEmpty)
               ? storyStateDiff
               : m.storyStateDiff,
+          inlineImagePrompt:
+              (inlineImagePrompt != null && inlineImagePrompt.isNotEmpty)
+                  ? inlineImagePrompt
+                  : m.inlineImagePrompt,
         );
       }
       if (markNotStreaming && m.isStreaming) {
@@ -1387,12 +1449,15 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
               .toString();
           final statusObj = _parseStatus(frame.data['statusData']);
           final stateDiffs = _parseStoryStateDiff(frame.data['storyStateDiff']);
+          final inlineImgPrompt =
+              (frame.data['inlineImagePrompt'] ?? '').toString();
           final updated = _mergeBufferedStreamIntoMessages(
             messageId: messageId,
             branchIndex: branchIndex,
             overrideContent: finalContent,
             statusData: statusObj,
             storyStateDiff: stateDiffs,
+            inlineImagePrompt: inlineImgPrompt,
             markNotStreaming: true,
           );
           _cancelPendingStreamFlush();
@@ -1405,6 +1470,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
               (finalContent.length * 0.6).round().clamp(16, 4000);
           final nextContextTokens =
               (realTokens != null && realTokens > 0) ? realTokens : estimatedTokens;
+          final completedCleanly = frame.data['aborted'] != true;
 
           state = state.copyWith(
             lastBilling: receipt?.formatSummary() ?? state.lastBilling,
@@ -1414,6 +1480,12 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
             clearActiveTask: true,
             clearStreamError: true,
             contextTokensUsed: nextContextTokens,
+            completedAssistantNonce: completedCleanly
+                ? state.completedAssistantNonce + 1
+                : state.completedAssistantNonce,
+            lastCompletedAssistantMessageId: completedCleanly
+                ? messageId
+                : state.lastCompletedAssistantMessageId,
           );
           if (receipt?.balanceAfter != null) {
             onBalanceChanged?.call();

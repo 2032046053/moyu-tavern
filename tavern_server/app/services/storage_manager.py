@@ -173,6 +173,11 @@ def collect_db_referenced_uploads(db: Session) -> tuple[set[str], set[str]]:
             for u in _extract_urls_from_text(str(val_json)):
                 _register_url(u)
 
+    for (meta_json,) in db.execute(select(ChatMessageEntity.meta_json)).all():
+        if meta_json and "/uploads/" in str(meta_json):
+            for u in _extract_urls_from_text(str(meta_json)):
+                _register_url(u)
+
     return rel_files, live2d_bundles
 
 

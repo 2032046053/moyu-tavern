@@ -294,11 +294,17 @@ final RegExp _completeStatusBlockRe =
     RegExp(r'<status\b[^>]*>[\s\S]*?</status>', caseSensitive: false);
 final RegExp _partialStatusTailRe =
     RegExp(r'<status\b[\s\S]*$', caseSensitive: false);
+final RegExp _completeImgPromptBlockRe =
+    RegExp(r'<img_prompt\b[^>]*>[\s\S]*?</img_prompt>', caseSensitive: false);
+final RegExp _partialImgPromptTailRe =
+    RegExp(r'<img_prompt\b[\s\S]*$', caseSensitive: false);
 
-/// 流式预览阶段剥离已闭合或尾部尚未闭合的 `<status>` JSON，避免原始状态码闪烁进正文
+/// 流式预览阶段剥离已闭合或尾部尚未闭合的 `<status>` / `<img_prompt>` 标签，避免原始协议块闪烁进正文
 String stripPartialLocalStatusForDisplay(String raw) {
   if (!raw.contains('<')) return raw;
   var out = raw.replaceAll(_completeStatusBlockRe, '');
   out = out.replaceAll(_partialStatusTailRe, '');
+  out = out.replaceAll(_completeImgPromptBlockRe, '');
+  out = out.replaceAll(_partialImgPromptTailRe, '');
   return out.trimRight();
 }
