@@ -30,6 +30,7 @@ class GalgameTheaterStage extends StatefulWidget {
     this.onCreatePolaroid,
     this.onCreateQuotePoster,
     this.onGenerateIllustration,
+    this.onContinueLatest,
   });
 
   final CharacterCardModel character;
@@ -43,6 +44,7 @@ class GalgameTheaterStage extends StatefulWidget {
   final ValueChanged<ChatMessage>? onCreatePolaroid;
   final ValueChanged<ChatMessage>? onCreateQuotePoster;
   final ValueChanged<ChatMessage>? onGenerateIllustration;
+  final ValueChanged<ChatMessage>? onContinueLatest;
 
   @override
   State<GalgameTheaterStage> createState() => _GalgameTheaterStageState();
@@ -568,6 +570,18 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
                                         accent: accent,
                                         onTap: () =>
                                             widget.onSwitchBranch!(latest, 1),
+                                      ),
+                                    ],
+                                    if (latest != null &&
+                                        widget.onContinueLatest != null &&
+                                        !widget.isGenerating) ...[
+                                      const SizedBox(width: 6),
+                                      _GalgameMiniAction(
+                                        icon: Icons.edit_road_rounded,
+                                        label: '续写',
+                                        accent: accent,
+                                        onTap: () =>
+                                            widget.onContinueLatest!(latest),
                                       ),
                                     ],
                                     if (widget.onRegenerate != null &&

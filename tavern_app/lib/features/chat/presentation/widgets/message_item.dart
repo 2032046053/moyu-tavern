@@ -43,6 +43,7 @@ class ChatMessageItem extends StatelessWidget {
     this.onCreatePolaroid,
     this.onCreateQuotePoster,
     this.onGenerateIllustration,
+    this.onContinueMessage,
     this.isGeneratingIllustration = false,
     this.onRegenerateIllustration,
     this.onUseIllustrationAsBackground,
@@ -80,6 +81,7 @@ class ChatMessageItem extends StatelessWidget {
   final VoidCallback? onCreatePolaroid;
   final VoidCallback? onCreateQuotePoster;
   final VoidCallback? onGenerateIllustration;
+  final VoidCallback? onContinueMessage;
   final bool isGeneratingIllustration;
   final ValueChanged<MessageIllustrationItem>? onRegenerateIllustration;
   final ValueChanged<String>? onUseIllustrationAsBackground;
@@ -1017,6 +1019,18 @@ class ChatMessageItem extends StatelessWidget {
                       onTap: () {
                         Navigator.pop(sheetCtx);
                         onForkWorldline!();
+                      },
+                    ),
+                  if (isLatestAssistant &&
+                      !message.isStreaming &&
+                      !isGenerating &&
+                      onContinueMessage != null)
+                    _ActionTile(
+                      icon: Icons.edit_road_rounded,
+                      label: '✍️ 续写这一段（无缝接续下文）',
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        onContinueMessage!();
                       },
                     ),
                   if (isLatestAssistant && !message.isStreaming && !isGenerating)

@@ -36,6 +36,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     this.onOpenCompanionChat,
     this.onOpenChronicle,
     this.onOpenGiftDrawer,
+    this.onOpenPhonePeek,
+    this.onOpenImpersonate,
     this.compactChrome = false,
   });
 
@@ -72,6 +74,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final VoidCallback? onOpenCompanionChat;
   final VoidCallback? onOpenChronicle;
   final VoidCallback? onOpenGiftDrawer;
+  final VoidCallback? onOpenPhonePeek;
+  final VoidCallback? onOpenImpersonate;
   final bool compactChrome;
 
   @override
@@ -452,6 +456,12 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                     case 'checkpoints':
                       onOpenCheckpoints();
                       break;
+                    case 'phone_peek':
+                      onOpenPhonePeek?.call();
+                      break;
+                    case 'impersonate':
+                      onOpenImpersonate?.call();
+                      break;
                     case 'chronicle':
                       onOpenChronicle?.call();
                       break;
@@ -606,6 +616,22 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                       label: 'Galgame 剧情存档 / 多世界线',
                       tint: tokens.secondaryAccent,
                     ),
+                    if (onOpenPhonePeek != null)
+                      buildToolItem(
+                        value: 'phone_peek',
+                        icon: Icons.smartphone_rounded,
+                        label: '偷看 TA 的手机（私信/搜索/备忘录）',
+                        badge: '查手机',
+                        tint: const Color(0xFF0EA5E9),
+                      ),
+                    if (onOpenImpersonate != null)
+                      buildToolItem(
+                        value: 'impersonate',
+                        icon: Icons.theater_comedy_outlined,
+                        label: 'AI 替身代写（玩家视角接戏）',
+                        badge: '替身',
+                        tint: const Color(0xFF8B5CF6),
+                      ),
                     if (onOpenChronicle != null)
                       buildToolItem(
                         value: 'chronicle',

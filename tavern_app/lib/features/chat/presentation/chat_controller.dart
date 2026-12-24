@@ -14,6 +14,7 @@ import '../domain/chat_message.dart';
 import '../domain/chat_studio_models.dart';
 import 'widgets/chat_delights_sheets.dart';
 import 'widgets/chat_inspiration_and_lore_sheets.dart';
+import 'widgets/tavern_phone_and_impersonate_sheets.dart';
 
 String expandTavernMacros(
   String raw, {
@@ -1733,6 +1734,83 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       }
     });
     return ok;
+  }
+
+  bool _isContinuingStory = false;
+
+  /// 剧情无缝续写（SillyTavern Continue 增强版）：紧贴指定 AI 回复末尾续写并保存，返回原内容支持一键撤销
+  Future<({bool ok, String? previousContent, String? continuation})>
+      continueAssistantMessage(
+    String messageId, {
+    String directionHint = '',
+  }) async {
+    if (!mounted || state.isGenerating || _isContinuingStory) {
+      return (ok: false, previousContent: null, continuation: null);
+    }
+    final idx = state.messages.indexWhere((m) => m.id == messageId);
+    if (idx == -1) {
+      return (ok: false, previousContent: null, continuation: null);
+    }
+    final msg = state.messages[idx];
+    if (msg.role != MessageRole.assistant || msg.isStreaming) {
+      return (ok: false, previousContent: null, continuation: null);
+    }
+    final original = msg.content.trim();
+    if (original.isEmpty) {
+      return (ok: false, previousContent: null, continuation: null);
+    }
+
+    _isContinuingStory = true;
+    state = state.copyWith(isGenerating: true, clearStreamError: true);
+    try {
+      final charName = characterName;
+      final recentLines = <String>[];
+      final start = math.max(0, idx - 4);
+      for (var i = start; i < idx; i++) {
+        final m = state.messages[i];
+        final c = m.content.trim();
+        if (c.isEmpty) continue;
+        final who = m.role == MessageRole.assistant ? charName : '玩家';
+        recentLines.add('$who: ${c.length > 260 ? c.substring(0, 260) : c}');
+      }
+      final res = await TavernPlayExtrasApi.instance.fetchContinueStory(
+        characterId: state.characterId,
+        characterName: charName,
+        messageContent: original,
+        recentContext: recentLines.join('\n'),
+        directionHint: directionHint,
+      );
+      if (!mounted) {
+        return (ok: false, previousContent: null, continuation: null);
+      }
+      final cont = res.continuation.trim();
+      if (cont.isEmpty) {
+        state = state.copyWith(isGenerating: false);
+        return (ok: false, previousContent: null, continuation: null);
+      }
+      final endsSentence = RegExp(r'[。！？…\.\!\?」』”"]$').hasMatch(original);
+      final merged = endsSentence ? '$original\n\n$cont' : '$original$cont';
+      state = state.copyWith(isGenerating: false);
+      final saved = await editMessage(messageId, merged);
+      return (
+        ok: saved,
+        previousContent: original,
+        continuation: cont,
+      );
+    } catch (_) {
+      if (mounted) {
+        state = state.copyWith(
+          isGenerating: false,
+          streamError: '剧情续写暂时未响应，请稍后再试。',
+        );
+      }
+      return (ok: false, previousContent: null, continuation: null);
+    } finally {
+      _isContinuingStory = false;
+      if (mounted && state.isGenerating) {
+        state = state.copyWith(isGenerating: false);
+      }
+    }
   }
 
   Future<bool> deleteMessage(String messageId) async {

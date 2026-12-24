@@ -159,6 +159,9 @@ class ChatInputBar extends StatefulWidget {
     this.ambientBadgeText,
     this.onOpenChronicle,
     this.onTriggerLatestIllustration,
+    this.onOpenPhonePeek,
+    this.onOpenImpersonate,
+    this.onContinueLatest,
     this.externalInputSeed,
   });
 
@@ -185,6 +188,9 @@ class ChatInputBar extends StatefulWidget {
   final String? ambientBadgeText;
   final VoidCallback? onOpenChronicle;
   final VoidCallback? onTriggerLatestIllustration;
+  final VoidCallback? onOpenPhonePeek;
+  final VoidCallback? onOpenImpersonate;
+  final VoidCallback? onContinueLatest;
   final ValueNotifier<String?>? externalInputSeed;
 
   @override
@@ -213,6 +219,30 @@ class _ChatInputBarState extends State<ChatInputBar> {
         subtitle: '挑一件氛围小物或自定义礼物送给角色',
         onExecute: _openGiftSheet,
       ),
+      if (widget.onOpenPhonePeek != null)
+        _SlashCommandEntry(
+          cmd: '/phone',
+          emoji: '📱',
+          title: '偷看 TA 的手机',
+          subtitle: '查看虚拟私信、秘密搜索、备忘录与购物车，可一键引入剧情',
+          onExecute: widget.onOpenPhonePeek!,
+        ),
+      if (widget.onOpenImpersonate != null)
+        _SlashCommandEntry(
+          cmd: '/impersonate',
+          emoji: '🎭',
+          title: 'AI 替身代写（玩家视角）',
+          subtitle: '卡壳时按指定文风替你代写接戏动作与台词',
+          onExecute: widget.onOpenImpersonate!,
+        ),
+      if (widget.onContinueLatest != null)
+        _SlashCommandEntry(
+          cmd: '/continue',
+          emoji: '✍️',
+          title: '续写最新一段剧情',
+          subtitle: '紧贴角色上一句末尾无缝接着往下写，支持一键撤销',
+          onExecute: widget.onContinueLatest!,
+        ),
       if (widget.onOpenChronicle != null)
         _SlashCommandEntry(
           cmd: '/recap',

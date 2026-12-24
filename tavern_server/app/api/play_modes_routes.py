@@ -1510,3 +1510,508 @@ async def generate_plot_sparks(
         "characterId": ch.id,
         "sparks": sparks,
     }
+
+
+# ═══════════════════════════════════════════════════════════
+# 8. 偷看 TA 的手机（Phone Peek 虚拟手机系统）
+# ═══════════════════════════════════════════════════════════
+
+class PhonePeekRequest(BaseModel):
+    characterId: str
+    recentContext: str = Field(default="", max_length=2000)
+    affinity: Optional[int] = Field(default=None, ge=0, le=100)
+    location: str = Field(default="", max_length=120)
+    mood: str = Field(default="", max_length=80)
+    useFallbackOnly: bool = False
+
+
+def _build_fallback_phone_snapshot(
+    *,
+    char_name: str,
+    char_title: str,
+    user_name: str,
+    affinity: int,
+    location: str,
+    mood: str,
+) -> Dict[str, Any]:
+    loc = location.strip() or "窗边桌前"
+    mood_txt = mood.strip() or "若有所思"
+    if affinity >= 85:
+        user_remark = f"♡ 特别关心 · {user_name}"
+        lock_note = f"今晚也想和{user_name}多待一会儿"
+    elif affinity >= 70:
+        user_remark = f"某位笨蛋({user_name})"
+        lock_note = "嘴上不说，其实很在意你的消息"
+    else:
+        user_remark = f"{user_name}（有点意思）"
+        lock_note = f"此刻在{loc}，心情：{mood_txt}"
+
+    cn_now = _now().astimezone(timezone(timedelta(hours=8)))
+    clock_str = cn_now.strftime("%H:%M")
+
+    return {
+        "clock": clock_str,
+        "battery": 74 + (affinity % 21),
+        "signalLabel": "5G · 墨屿讯号",
+        "userRemark": user_remark,
+        "lockNote": lock_note,
+        "wallpaperMood": mood_txt,
+        "chats": [
+            {
+                "contactName": "闺蜜 · 小栗",
+                "relation": "私密吐槽群",
+                "unread": 2,
+                "lastTime": "5分钟前",
+                "messages": [
+                    {
+                        "sender": "other",
+                        "text": f"喂喂，你刚才和{user_name}在{loc}到底聊什么呢，回消息都慢半拍！",
+                    },
+                    {
+                        "sender": "self",
+                        "text": "才没有！只是某人靠得有点近，我差点没绷住表情……",
+                    },
+                    {
+                        "sender": "other",
+                        "text": "哈哈哈哈耳朵肯定红透了吧，快坦白下一步打算怎么反撩！",
+                    },
+                ],
+            },
+            {
+                "contactName": "酒馆掌柜",
+                "relation": "常客联络",
+                "unread": 0,
+                "lastTime": "38分钟前",
+                "messages": [
+                    {
+                        "sender": "self",
+                        "text": "老板，今晚那款桂花热红酒能不能帮我多留两杯？",
+                    },
+                    {
+                        "sender": "other",
+                        "text": f"早给你留好了，顺便多备了一份给{user_name}，慢慢聊不急。",
+                    },
+                ],
+            },
+        ],
+        "searches": [
+            {
+                "query": f"怎么自然地让{user_name}多留一会儿不显刻意",
+                "time": "12分钟前",
+                "tag": "秘密心事",
+            },
+            {
+                "query": "突然被摸头心跳太快怎么装作很镇定",
+                "time": "26分钟前",
+                "tag": "急救指南",
+            },
+            {
+                "query": "夜里降温适合送什么贴心又不夸张的小礼物",
+                "time": "1小时前",
+                "tag": "悄悄筹备",
+            },
+            {
+                "query": f"{char_title or char_name} 性格反差萌 怎么保持高冷人设",
+                "time": "今天",
+                "tag": "人设维护",
+            },
+        ],
+        "notes": [
+            {
+                "title": f"关于 {user_name} 的小观察",
+                "body": f"1. 每次嘴硬的时候眼睛都会笑起来。\n2. 下次在{loc}见面时，记得先准备温热的饮品。\n3. 绝对不能被发现这条备忘录。",
+                "pinned": True,
+                "date": "今天更新",
+            },
+            {
+                "title": "私心愿望清单",
+                "body": "想在落雨的晚上一起听完一整张黑胶唱片，或者拍一张只有我们俩知道暗号的拍立得。",
+                "pinned": False,
+                "date": "本周",
+            },
+        ],
+        "cart": [
+            {
+                "title": "手工焦糖烤布蕾礼盒（双人份）",
+                "price": "¥68",
+                "note": f"备注：想和{user_name}一人一半",
+                "emoji": "🍮",
+            },
+            {
+                "title": "复古星纹防风打火机 / 暖手小炉",
+                "price": "¥129",
+                "note": "夜里起风时偷偷塞过去",
+                "emoji": "🔥",
+            },
+            {
+                "title": "限定樱花气泡水 6 瓶装",
+                "price": "¥42",
+                "note": "放进小冰箱冰好备用",
+                "emoji": "🍓",
+            },
+        ],
+    }
+
+
+@router.post("/play/phone-peek")
+async def peek_character_phone(
+    body: PhonePeekRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """偷看 TA 的手机：根据当前剧情、好感度与人设实时生成虚拟手机快照（私信 / 搜索 / 备忘录 / 购物车）。"""
+    ch = _get_accessible_character(db, current_user, body.characterId)
+    user_name = (current_user.nickname or "旅人").strip()
+    affinity = body.affinity if body.affinity is not None else int(getattr(ch, "initial_affinity", 65) or 65)
+    location = body.location.strip() or (getattr(ch, "initial_location", "") or "")
+    mood = body.mood.strip() or (getattr(ch, "initial_mood", "") or "")
+
+    fallback = _build_fallback_phone_snapshot(
+        char_name=ch.name,
+        char_title=ch.title,
+        user_name=user_name,
+        affinity=affinity,
+        location=location,
+        mood=mood,
+    )
+    if body.useFallbackOnly:
+        return {
+            "characterId": ch.id,
+            "characterName": ch.name,
+            "source": "fallback",
+            "phone": fallback,
+        }
+
+    sys_prompt = (
+        f"你是高沉浸二次元剧场编剧。现在玩家「{user_name}」趁机偷偷瞄了一眼角色「{ch.name}」（{ch.title}）亮起的手机屏幕。\n"
+        f"角色设定：{ch.system_persona[:420]}\n"
+        f"当前好感度：{affinity}/100，当前地点：{location or '未知'}，当前心境：{mood or '自然'}\n"
+        f"近期剧情上下文：{body.recentContext[:1100] or ch.opening_message[:320]}\n"
+        "请紧扣近期剧情与角色性格，生成一份活灵活现、反差感拉满、令人忍俊不禁又心动的虚拟手机内容 JSON。\n"
+        "严格只输出 JSON 对象，结构如下：\n"
+        "{"
+        '"userRemark":"给玩家的微信备注名(2~14字)",'
+        '"lockNote":"锁屏个性签名(6~24字)",'
+        '"wallpaperMood":"手机壁纸氛围(2~10字)",'
+        '"chats":[{"contactName":"联系人","relation":"关系标签","unread":1,"lastTime":"刚刚","messages":[{"sender":"other","text":"..."},{"sender":"self","text":"..."}]}],'
+        '"searches":[{"query":"搜索词(8~26字)","time":"几分钟前","tag":"4字标签"}],'
+        '"notes":[{"title":"备忘录标题","body":"40~110字真实私密备忘","pinned":true,"date":"今天"}],'
+        '"cart":[{"title":"商品名","price":"¥XX","note":"为什么加购(8~22字)","emoji":"1个emoji"}]'
+        "}\n"
+        "要求：chats 2条（每条2~3句气泡），searches 4条，notes 2条，cart 3条；严禁出现 AI 或系统提示口吻。"
+    )
+    raw = await _run_play_llm(
+        db,
+        current_user,
+        [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": f"请生成「{ch.name}」此刻手机里的真实私信、搜索记录、备忘录与购物车。"},
+        ],
+        temperature=0.92,
+        max_tokens=980,
+        timeout_sec=45,
+    )
+    parsed = _extract_json_object(raw)
+    if not parsed:
+        return {
+            "characterId": ch.id,
+            "characterName": ch.name,
+            "source": "fallback",
+            "phone": fallback,
+        }
+
+    # 清洗并安全合并，缺字段平滑用 fallback 补齐
+    merged = dict(fallback)
+    for key, limit in (("userRemark", 22), ("lockNote", 36), ("wallpaperMood", 18)):
+        val = str(parsed.get(key) or "").strip()
+        if val:
+            merged[key] = val[:limit]
+
+    raw_chats = parsed.get("chats")
+    if isinstance(raw_chats, list):
+        clean_chats: List[Dict[str, Any]] = []
+        for item in raw_chats[:3]:
+            if not isinstance(item, dict):
+                continue
+            cname = str(item.get("contactName") or "").strip()
+            raw_msgs = item.get("messages")
+            clean_msgs: List[Dict[str, str]] = []
+            if isinstance(raw_msgs, list):
+                for m in raw_msgs[:4]:
+                    if not isinstance(m, dict):
+                        continue
+                    txt = str(m.get("text") or "").strip()
+                    if not txt:
+                        continue
+                    sender = "self" if str(m.get("sender") or "").lower() == "self" else "other"
+                    clean_msgs.append({"sender": sender, "text": txt[:160]})
+            if cname and clean_msgs:
+                clean_chats.append(
+                    {
+                        "contactName": cname[:20],
+                        "relation": str(item.get("relation") or "联系人").strip()[:12],
+                        "unread": max(0, min(9, int(item.get("unread") or 0)))
+                        if str(item.get("unread") or "").isdigit()
+                        else 0,
+                        "lastTime": str(item.get("lastTime") or "刚刚").strip()[:12],
+                        "messages": clean_msgs,
+                    }
+                )
+        if clean_chats:
+            merged["chats"] = clean_chats
+
+    raw_searches = parsed.get("searches")
+    if isinstance(raw_searches, list):
+        clean_searches: List[Dict[str, str]] = []
+        for item in raw_searches[:5]:
+            if not isinstance(item, dict):
+                continue
+            q = str(item.get("query") or "").strip()
+            if q:
+                clean_searches.append(
+                    {
+                        "query": q[:42],
+                        "time": str(item.get("time") or "刚刚").strip()[:12],
+                        "tag": str(item.get("tag") or "搜索").strip()[:10],
+                    }
+                )
+        if clean_searches:
+            merged["searches"] = clean_searches
+
+    raw_notes = parsed.get("notes")
+    if isinstance(raw_notes, list):
+        clean_notes: List[Dict[str, Any]] = []
+        for item in raw_notes[:3]:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            body_txt = str(item.get("body") or "").strip()
+            if title and body_txt:
+                clean_notes.append(
+                    {
+                        "title": title[:26],
+                        "body": body_txt[:220],
+                        "pinned": bool(item.get("pinned", False)),
+                        "date": str(item.get("date") or "今天").strip()[:12],
+                    }
+                )
+        if clean_notes:
+            merged["notes"] = clean_notes
+
+    raw_cart = parsed.get("cart")
+    if isinstance(raw_cart, list):
+        clean_cart: List[Dict[str, str]] = []
+        for item in raw_cart[:4]:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            if title:
+                clean_cart.append(
+                    {
+                        "title": title[:32],
+                        "price": str(item.get("price") or "¥58").strip()[:12],
+                        "note": str(item.get("note") or "想偷偷买下来").strip()[:36],
+                        "emoji": str(item.get("emoji") or "🛍️").strip()[:6],
+                    }
+                )
+        if clean_cart:
+            merged["cart"] = clean_cart
+
+    return {
+        "characterId": ch.id,
+        "characterName": ch.name,
+        "source": "llm",
+        "phone": merged,
+    }
+
+
+# ═══════════════════════════════════════════════════════════
+# 9. AI 替身代写（Impersonate）& 剧情无缝续写（Continue Story）
+# ═══════════════════════════════════════════════════════════
+
+_IMPERSONATE_STYLES: Dict[str, tuple[str, str]] = {
+    "warm": ("温柔共情", "温柔细腻、注重肢体小动作与安抚拉近距离，语气真诚克制又有心动感"),
+    "bold": ("直球推进", "果断坦率、主动制造高张力互动与剧情推进，眼神和言语充满笃定"),
+    "playful": ("反差整活", "带点机灵打趣与轻松幽默，擅长逗出角色口是心非或害羞的反差反应"),
+    "literary": ("电影文学", "注重光影氛围、细腻的动作刻画与极富文学张力的电影感台词"),
+}
+
+
+class ImpersonateRequest(BaseModel):
+    characterId: str
+    recentContext: str = Field(default="", max_length=2400)
+    style: str = Field(default="warm", max_length=24)
+    draftHint: str = Field(default="", max_length=400)
+    useFallbackOnly: bool = False
+
+
+@router.post("/play/impersonate")
+async def impersonate_user_turn(
+    body: ImpersonateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """AI 替身代写：站在玩家视角代写一段高文笔接戏草稿，供玩家填入输入框微调或直接发送。"""
+    ch = _get_accessible_character(db, current_user, body.characterId)
+    user_name = (current_user.nickname or "旅人").strip()
+    style_key = body.style.strip().lower()
+    if style_key not in _IMPERSONATE_STYLES:
+        style_key = "warm"
+    style_label, style_desc = _IMPERSONATE_STYLES[style_key]
+    hint = body.draftHint.strip()
+
+    fallback_map = {
+        "warm": f"*我放慢呼吸，轻轻朝{ch.name}走近半步，指尖替你拂去肩头落下的微尘，目光柔和地看着你的眼睛* 「不用勉强自己装作没事……不管接下来发生什么，我都会陪在你这边。」",
+        "bold": f"*我直视着{ch.name}略显闪躲的视线，微微俯身拉近距离，语气温沉却带着不容退让的认真* 「别绕弯子了，把你心里真正想对我说的话，现在就告诉我吧。」",
+        "playful": f"*我故意拖长了尾音，顺手把温热的杯子往{ch.name}手边轻轻一推，眼底带着几分藏不住的笑意* 「怎么感觉某人嘴上说着不在意，耳朵尖却比刚才更红了一点？」",
+        "literary": f"*窗外细碎的光影顺着桌沿缓缓挪移，我静静看着眼前的{ch.name}，在片刻柔和的沉默后轻声开口* 「如果今晚的时间能走得慢一点，我想把你此刻的神情记得更清楚些。」",
+    }
+    fallback_text = fallback_map[style_key]
+    if hint:
+        fallback_text = f"*我顺着思绪轻轻抬眼看向{ch.name}* 「{hint}……嗯，我是认真的。」"
+
+    if body.useFallbackOnly:
+        return {
+            "characterId": ch.id,
+            "style": style_key,
+            "styleLabel": style_label,
+            "source": "fallback",
+            "content": fallback_text,
+        }
+
+    hint_line = f"玩家希望融入的关键词/方向：{hint}\n" if hint else ""
+    sys_prompt = (
+        f"你是顶级二次元角色扮演【替身代写助手】。现在请你完全代入玩家「{user_name}」的第一人称视角，写出下一轮要发送给角色「{ch.name}」（{ch.title}）的精彩接戏内容。\n"
+        f"指定文风：{style_label}（{style_desc}）。\n"
+        f"{hint_line}"
+        "写作铁律：\n"
+        "1. 只能写玩家自己的动作、神态、心理与台词，绝不替对方角色做决定或抢写对方台词。\n"
+        "2. 用 *动作描写* 搭配 「中文对话」 排版，字数 60~170 字，自然好接戏，杜绝 AI 味和油腻套话。\n"
+        "3. 直接输出纯文本接戏内容，不要加任何前缀解释、引号包裹或 <status> 标签。"
+    )
+    raw = await _run_play_llm(
+        db,
+        current_user,
+        [
+            {"role": "system", "content": sys_prompt},
+            {
+                "role": "user",
+                "content": f"近期剧情上下文：\n{body.recentContext[:1800] or ch.opening_message[:400]}\n\n请以玩家视角替我代写这一轮回应。",
+            },
+        ],
+        temperature=0.90,
+        max_tokens=360,
+        timeout_sec=35,
+    )
+    cleaned = _strip_reasoning_text(raw)
+    cleaned = re.sub(r"<status>[\s\S]*?</status>", "", cleaned, flags=re.IGNORECASE).strip()
+    if len(cleaned) < 8:
+        return {
+            "characterId": ch.id,
+            "style": style_key,
+            "styleLabel": style_label,
+            "source": "fallback",
+            "content": fallback_text,
+        }
+
+    return {
+        "characterId": ch.id,
+        "style": style_key,
+        "styleLabel": style_label,
+        "source": "llm",
+        "content": cleaned[:600],
+    }
+
+
+class ContinueStoryRequest(BaseModel):
+    characterId: str
+    messageContent: str = Field(..., min_length=1, max_length=12000)
+    recentContext: str = Field(default="", max_length=1600)
+    directionHint: str = Field(default="", max_length=300)
+    useFallbackOnly: bool = False
+
+
+def _dedupe_continuation_prefix(original: str, continuation: str) -> str:
+    """若模型不慎重复了原文末尾若干字符，自动剥离重叠前缀保证无缝衔接。"""
+    orig = (original or "").rstrip()
+    cont = (continuation or "").lstrip()
+    if not orig or not cont:
+        return cont
+    max_check = min(len(orig), len(cont), 48)
+    for overlap in range(max_check, 5, -1):
+        if orig.endswith(cont[:overlap]):
+            return cont[overlap:].lstrip()
+    return cont
+
+
+@router.post("/play/continue-story")
+async def continue_assistant_story(
+    body: ContinueStoryRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """剧情无缝续写：紧贴上一条角色回复末尾接着往下写，不重复原文、不产生多余楼层。"""
+    ch = _get_accessible_character(db, current_user, body.characterId)
+    user_name = (current_user.nickname or "旅人").strip()
+    orig = body.messageContent.strip()
+    direction = body.directionHint.strip()
+
+    fallback_cont = (
+        f"空气安静了片刻，{ch.name}垂下眼帘轻轻理了理袖口，又悄悄抬眸望向你，眼底的光比方才更柔和了半分。"
+        f"「……别光站着看我呀，{user_name}，刚才说到一半的事，我还等着你的下文呢。」"
+    )
+    if direction:
+        fallback_cont = (
+            f"片刻停顿后，{ch.name}的神色微微一动，仿佛顺着「{direction}」的思绪轻轻向前靠了半寸，"
+            f"声音压低了几分，带着不易察觉的期待望向你。"
+        )
+
+    if body.useFallbackOnly:
+        return {
+            "characterId": ch.id,
+            "source": "fallback",
+            "continuation": fallback_cont,
+        }
+
+    dir_line = f"本段续写侧重方向：{direction}\n" if direction else ""
+    sys_prompt = (
+        f"你是细腻的二次元轻小说续写大师，正在扮演角色「{ch.name}」（{ch.title}），对手戏玩家为「{user_name}」。\n"
+        f"角色设定：{ch.system_persona[:380]}\n"
+        f"{dir_line}"
+        "续写铁律：\n"
+        "1. 必须紧接在【已写正文】的最后一个字之后无缝往下写，严禁重复已写内容，严禁重新开场或总结。\n"
+        "2. 延续原文的文风、人称与排版格式，自然补充 120~260 字的细节、动作、心理或台词推进。\n"
+        "3. 直接输出新增续写正文，绝不输出 <status> 标签、思考过程或任何元说明。"
+    )
+    tail_excerpt = orig[-2400:]
+    user_msg = (
+        (f"更早剧情背景：\n{body.recentContext[:800]}\n\n" if body.recentContext.strip() else "")
+        + f"【已写正文（请直接从末尾无缝续写，不要重复以下文字）】：\n{tail_excerpt}"
+    )
+    raw = await _run_play_llm(
+        db,
+        current_user,
+        [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_msg},
+        ],
+        temperature=0.88,
+        max_tokens=520,
+        timeout_sec=45,
+    )
+    cleaned = _strip_reasoning_text(raw)
+    cleaned = re.sub(r"<status>[\s\S]*?</status>", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = _dedupe_continuation_prefix(orig, cleaned)
+    if len(cleaned) < 8:
+        return {
+            "characterId": ch.id,
+            "source": "fallback",
+            "continuation": fallback_cont,
+        }
+
+    return {
+        "characterId": ch.id,
+        "source": "llm",
+        "continuation": cleaned[:1600],
+    }
+

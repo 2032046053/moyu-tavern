@@ -35,6 +35,7 @@ import 'widgets/galgame_theater_stage.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
 import 'widgets/stage_micro_fx.dart';
+import 'widgets/tavern_phone_and_impersonate_sheets.dart';
 import 'widgets/worldline_and_group_sheets.dart';
 
 /// 核心聊天页面
@@ -562,6 +563,97 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       }
     }
 
+    String buildRecentContextSnippet() {
+      final tail = messages.length > 6
+          ? messages.sublist(messages.length - 6)
+          : messages;
+      return tail
+          .where((m) => m.content.trim().isNotEmpty)
+          .map(
+            (m) =>
+                '${m.role == MessageRole.assistant ? activeChar.name : (currentUser?.nickname ?? '旅人')}: ${m.content.trim()}',
+          )
+          .join('\n');
+    }
+
+    void openPhonePeek() {
+      showCharacterPhonePeekSheet(
+        context,
+        characterId: activeChar.id,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        recentContext: buildRecentContextSnippet(),
+        affinity: latestStatus?.affinity,
+        location: latestStatus?.location ?? '',
+        mood: latestStatus?.mood ?? '',
+        userName: currentUser?.nickname ?? '旅人',
+        onMentionInChat: (snippet) {
+          _externalInputSeed.value = snippet;
+        },
+      );
+    }
+
+    void openImpersonateSheet() {
+      showImpersonateComposerSheet(
+        context,
+        characterId: activeChar.id,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        recentContext: buildRecentContextSnippet(),
+        onFillInput: (snippet) {
+          _externalInputSeed.value = snippet;
+        },
+        onSendDirectly: (snippet) {
+          if (!session.isGenerating) {
+            unawaited(controller.sendUserMessage(snippet));
+          }
+        },
+      );
+    }
+
+    Future<void> continueMessageWithUndo(ChatMessage targetMsg) async {
+      if (session.isGenerating) return;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('✍️ 正在紧贴末尾无缝续写剧情…'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      final res = await controller.continueAssistantMessage(targetMsg.id);
+      if (!context.mounted) return;
+      messenger.hideCurrentSnackBar();
+      if (res.ok && res.previousContent != null) {
+        final prev = res.previousContent!;
+        messenger.showSnackBar(
+          SnackBar(
+            content: const Text('✍️ 已无缝续写并拼接至本段末尾'),
+            duration: const Duration(seconds: 5),
+            action: SnackBarAction(
+              label: '撤销续写',
+              onPressed: () {
+                unawaited(controller.editMessage(targetMsg.id, prev));
+              },
+            ),
+          ),
+        );
+      }
+    }
+
+    void continueLatestAssistant() {
+      final latestAssistant = messages.cast<ChatMessage?>().lastWhere(
+            (m) =>
+                m?.role == MessageRole.assistant &&
+                !m!.isStreaming &&
+                m.content.trim().isNotEmpty,
+            orElse: () => null,
+          );
+      if (latestAssistant != null) {
+        unawaited(continueMessageWithUndo(latestAssistant));
+      }
+    }
+
     return Scaffold(
       resizeToAvoidBottomInset: true,
       backgroundColor: tokens.scaffoldBg,
@@ -858,6 +950,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   characterName: activeChar.name,
                                   controller: controller,
                                 );
+                              } else if (v == 'phone_peek') {
+                                openPhonePeek();
+                              } else if (v == 'impersonate') {
+                                openImpersonateSheet();
                               } else if (v == 'chronicle') {
                                 showSessionChronicleSheet(
                                   context,
@@ -1016,6 +1112,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   tint: const Color(0xFF10B981),
                                 ),
                                 buildToolItem(
+                                  value: 'phone_peek',
+                                  icon: Icons.smartphone_rounded,
+                                  label: '偷看 TA 的手机（私信/搜索/备忘录）',
+                                  tint: const Color(0xFF0EA5E9),
+                                ),
+                                buildToolItem(
+                                  value: 'impersonate',
+                                  icon: Icons.theater_comedy_outlined,
+                                  label: 'AI 替身代写（玩家视角接戏）',
+                                  tint: const Color(0xFF8B5CF6),
+                                ),
+                                buildToolItem(
                                   value: 'chronicle',
                                   icon: Icons.auto_stories_rounded,
                                   label: '本场剧目场记本与好感曲线',
@@ -1158,6 +1266,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 onCreateQuotePoster: openQuotePosterForMessage,
                                 onGenerateIllustration: (latestMsg) => unawaited(
                                   triggerIllustrationForMessage(latestMsg),
+                                ),
+                                onContinueLatest: (latestMsg) => unawaited(
+                                  continueMessageWithUndo(latestMsg),
                                 ),
                               )
                             : ListView.builder(
@@ -1327,6 +1438,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                     triggerIllustrationForMessage(msg),
                                   )
                               : null,
+                      onContinueMessage: msg.id == latestAssistantId &&
+                              msg.role == MessageRole.assistant &&
+                              !msg.isStreaming &&
+                              msg.content.trim().isNotEmpty
+                          ? () => unawaited(continueMessageWithUndo(msg))
+                          : null,
                       isGeneratingIllustration:
                           imgGenState.isGeneratingForMessage(msg.id),
                       onRegenerateIllustration: (item) => unawaited(
@@ -1589,6 +1706,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   unawaited(triggerIllustrationForMessage(latestAssistant));
                 }
               },
+              onOpenPhonePeek: openPhonePeek,
+              onOpenImpersonate: openImpersonateSheet,
+              onContinueLatest: continueLatestAssistant,
               externalInputSeed: _externalInputSeed,
               ambientBadgeText: ambientBadgeText,
               isGenerating: session.isGenerating,

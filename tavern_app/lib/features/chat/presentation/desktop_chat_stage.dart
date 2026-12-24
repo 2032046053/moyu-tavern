@@ -44,6 +44,7 @@ import 'widgets/galgame_theater_stage.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
 import 'widgets/stage_micro_fx.dart';
+import 'widgets/tavern_phone_and_impersonate_sheets.dart';
 import 'widgets/worldline_and_group_sheets.dart';
 
 part 'desktop_chat_portrait_wing.dart';
@@ -745,6 +746,97 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       }
     }
     final latestStatus = _findLatestStatus(messages);
+
+    String buildRecentContextSnippet() {
+      final tail = messages.length > 6
+          ? messages.sublist(messages.length - 6)
+          : messages;
+      return tail
+          .where((m) => m.content.trim().isNotEmpty)
+          .map(
+            (m) =>
+                '${m.role == MessageRole.assistant ? activeChar.name : (currentUser?.nickname ?? '旅人')}: ${m.content.trim()}',
+          )
+          .join('\n');
+    }
+
+    void openPhonePeek() {
+      showCharacterPhonePeekSheet(
+        context,
+        characterId: activeChar.id,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        recentContext: buildRecentContextSnippet(),
+        affinity: latestStatus?.affinity,
+        location: latestStatus?.location ?? '',
+        mood: latestStatus?.mood ?? '',
+        userName: currentUser?.nickname ?? '旅人',
+        onMentionInChat: (snippet) {
+          _externalInputSeed.value = snippet;
+        },
+      );
+    }
+
+    void openImpersonateSheet() {
+      showImpersonateComposerSheet(
+        context,
+        characterId: activeChar.id,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        recentContext: buildRecentContextSnippet(),
+        onFillInput: (snippet) {
+          _externalInputSeed.value = snippet;
+        },
+        onSendDirectly: (snippet) {
+          if (!session.isGenerating) {
+            unawaited(controller.sendUserMessage(snippet));
+          }
+        },
+      );
+    }
+
+    Future<void> continueMessageWithUndo(ChatMessage targetMsg) async {
+      if (session.isGenerating) return;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('✍️ 正在紧贴末尾无缝续写剧情…'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      final res = await controller.continueAssistantMessage(targetMsg.id);
+      if (!context.mounted) return;
+      messenger.hideCurrentSnackBar();
+      if (res.ok && res.previousContent != null) {
+        final prev = res.previousContent!;
+        messenger.showSnackBar(
+          SnackBar(
+            content: const Text('✍️ 已无缝续写并拼接至本段末尾'),
+            duration: const Duration(seconds: 5),
+            action: SnackBarAction(
+              label: '撤销续写',
+              onPressed: () {
+                unawaited(controller.editMessage(targetMsg.id, prev));
+              },
+            ),
+          ),
+        );
+      }
+    }
+
+    void continueLatestAssistant() {
+      final latestAssistant = messages.cast<ChatMessage?>().lastWhere(
+            (m) =>
+                m?.role == MessageRole.assistant &&
+                !m!.isStreaming &&
+                m.content.trim().isNotEmpty,
+            orElse: () => null,
+          );
+      if (latestAssistant != null) {
+        unawaited(continueMessageWithUndo(latestAssistant));
+      }
+    }
     final metrics = TavernAdaptiveMetrics.of(context);
     final size = metrics.viewportSize;
     final screenW = size.width;
@@ -1360,6 +1452,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                             '/companion/${activeChar.id}',
                                           );
                                         },
+                                        onOpenPhonePeek: openPhonePeek,
+                                        onOpenImpersonate: openImpersonateSheet,
                                         onOpenChronicle: () =>
                                             showSessionChronicleSheet(
                                           context,
@@ -1683,6 +1777,13 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                         latestMsg,
                                                       ),
                                                     ),
+                                                    onContinueLatest:
+                                                        (latestMsg) =>
+                                                            unawaited(
+                                                      continueMessageWithUndo(
+                                                        latestMsg,
+                                                      ),
+                                                    ),
                                                   )
                                                 : ListView.builder(
                                           controller: _chatScrollController,
@@ -1947,6 +2048,18 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                     msg.content.trim().isNotEmpty
                                                 ? () => unawaited(
                                                       triggerIllustrationForMessage(
+                                                        msg,
+                                                      ),
+                                                    )
+                                                : null,
+                                        onContinueMessage:
+                                            msg.id == latestAssistantId &&
+                                                    msg.role ==
+                                                        MessageRole.assistant &&
+                                                    !msg.isStreaming &&
+                                                    msg.content.trim().isNotEmpty
+                                                ? () => unawaited(
+                                                      continueMessageWithUndo(
                                                         msg,
                                                       ),
                                                     )
@@ -2339,6 +2452,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                     );
                                   }
                                 },
+                                onOpenPhonePeek: openPhonePeek,
+                                onOpenImpersonate: openImpersonateSheet,
+                                onContinueLatest: continueLatestAssistant,
                                 externalInputSeed: _externalInputSeed,
                                 ambientBadgeText: ambientBadgeText,
                                 isGenerating: session.isGenerating,
