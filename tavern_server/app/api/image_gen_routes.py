@@ -31,6 +31,7 @@ from ..services.image_gen_service import (
     compose_story_image_prompt,
     normalize_image_gen_config,
     public_image_gen_config,
+    query_image_gen_models,
     render_image_bytes,
     resolve_character_appearance,
 )
@@ -112,6 +113,44 @@ class GenerateStoryImageRequest(BaseModel):
     size: str = Field(default="", max_length=32)
     channelMode: str = ""  # 可选临时覆盖 official | custom
     officialImageModelId: str = ""
+
+
+class QueryImageGenModelsRequest(BaseModel):
+    target: str = Field(default="image", max_length=16)  # image | writer
+    provider: str = Field(default="openai", max_length=32)  # openai | chat_image | sd_webui
+    baseUrl: str = Field(default="", max_length=256)
+    apiKey: str = Field(default="", max_length=256)
+
+
+@router.post("/models/query")
+async def query_user_image_gen_models(
+    req: QueryImageGenModelsRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """根据用户填写的生图或独立写词 API 地址与 Key，直接读取上游可用模型列表。"""
+    target = (req.target or "image").strip().lower()
+    if target not in {"image", "writer"}:
+        target = "image"
+    cfg = normalize_image_gen_config(getattr(current_user, "image_gen_config_json", "{}"))
+    provider = (req.provider or cfg.get("customProvider") or "openai").strip().lower()
+    if target == "writer":
+        base_url = req.baseUrl.strip() or str(cfg.get("writerBaseUrl") or "").strip()
+        api_key = req.apiKey.strip() or str(cfg.get("writerApiKey") or "").strip()
+        if not api_key and base_url and base_url.rstrip("/") == (current_user.custom_llm_base_url or "").strip().rstrip("/"):
+            api_key = (current_user.custom_llm_api_key or "").strip()
+        provider = "openai"
+    else:
+        base_url = req.baseUrl.strip() or str(cfg.get("customBaseUrl") or "").strip()
+        api_key = req.apiKey.strip() or str(cfg.get("customApiKey") or "").strip()
+        if not api_key and base_url and base_url.rstrip("/") == (current_user.custom_llm_base_url or "").strip().rstrip("/"):
+            api_key = (current_user.custom_llm_api_key or "").strip()
+
+    return await query_image_gen_models(
+        provider=provider,
+        base_url=base_url,
+        api_key=api_key,
+        target=target,
+    )
 
 
 @router.get("/config")
@@ -237,53 +276,64 @@ def _collect_story_context(
     excerpt_parts: List[str] = []
 
     if chat_id.strip():
-        session = db.get(ChatSession, chat_id.strip())
-        if not session or session.user_id != current_user.id:
-            raise HTTPException(status_code=404, detail="会话不存在")
-        character = db.get(Character, session.character_id)
+        cand_session = db.get(ChatSession, chat_id.strip())
+        if cand_session and cand_session.user_id == current_user.id:
+            session = cand_session
+            character = db.get(Character, session.character_id)
 
-        if message_id.strip():
-            target_msg = db.get(ChatMessageEntity, message_id.strip())
-            if not target_msg or target_msg.chat_id != session.id:
-                raise HTTPException(status_code=404, detail="消息不存在")
-            recent = db.scalars(
-                select(ChatMessageEntity)
-                .where(
-                    ChatMessageEntity.chat_id == session.id,
-                    ChatMessageEntity.seq <= target_msg.seq,
-                )
-                .order_by(ChatMessageEntity.seq.desc())
-                .limit(4)
-            ).all()
-            recent = list(reversed(recent))
-        else:
-            recent = db.scalars(
-                select(ChatMessageEntity)
-                .where(ChatMessageEntity.chat_id == session.id)
-                .order_by(ChatMessageEntity.seq.desc())
-                .limit(4)
-            ).all()
-            recent = list(reversed(recent))
-            if recent:
-                target_msg = recent[-1]
+            if message_id.strip():
+                cand_msg = db.get(ChatMessageEntity, message_id.strip())
+                if cand_msg and cand_msg.chat_id == session.id:
+                    target_msg = cand_msg
+                    recent = db.scalars(
+                        select(ChatMessageEntity)
+                        .where(
+                            ChatMessageEntity.chat_id == session.id,
+                            ChatMessageEntity.seq <= target_msg.seq,
+                        )
+                        .order_by(ChatMessageEntity.seq.desc())
+                        .limit(4)
+                    ).all()
+                    recent = list(reversed(recent))
+                else:
+                    # 开场白 / 尚未落库的临时消息 ID：宽容回退到会话最近消息 + scene_text，绝不直接报 404
+                    recent = db.scalars(
+                        select(ChatMessageEntity)
+                        .where(ChatMessageEntity.chat_id == session.id)
+                        .order_by(ChatMessageEntity.seq.desc())
+                        .limit(4)
+                    ).all()
+                    recent = list(reversed(recent))
+            else:
+                recent = db.scalars(
+                    select(ChatMessageEntity)
+                    .where(ChatMessageEntity.chat_id == session.id)
+                    .order_by(ChatMessageEntity.seq.desc())
+                    .limit(4)
+                ).all()
+                recent = list(reversed(recent))
+                if recent:
+                    target_msg = recent[-1]
 
-        for m in recent:
-            try:
-                branches = json.loads(m.branches_json or '[""]')
-                idx = max(0, min(len(branches) - 1, int(m.active_branch_index or 0)))
-                txt = str(branches[idx] or "").strip()
-            except Exception:
-                txt = ""
-            if txt:
-                role_label = "User" if m.role == "user" else (character.name if character else "Character")
-                excerpt_parts.append(f"{role_label}: {txt[:420]}")
-            if m.status_data_json:
+            for m in recent:
                 try:
-                    parsed_st = json.loads(m.status_data_json)
-                    if isinstance(parsed_st, dict):
-                        status_data = parsed_st
+                    branches = json.loads(m.branches_json or '[""]')
+                    idx = max(0, min(len(branches) - 1, int(m.active_branch_index or 0)))
+                    txt = str(branches[idx] or "").strip()
                 except Exception:
-                    pass
+                    txt = ""
+                if txt:
+                    role_label = "User" if m.role == "user" else (character.name if character else "Character")
+                    excerpt_parts.append(f"{role_label}: {txt[:420]}")
+                if m.status_data_json:
+                    try:
+                        parsed_st = json.loads(m.status_data_json)
+                        if isinstance(parsed_st, dict):
+                            status_data = parsed_st
+                    except Exception:
+                        pass
+        elif not scene_text.strip() and not character_id.strip():
+            raise HTTPException(status_code=404, detail="会话不存在")
 
     if character is None and character_id.strip():
         ch = db.get(Character, character_id.strip())

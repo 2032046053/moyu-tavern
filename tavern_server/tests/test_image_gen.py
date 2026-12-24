@@ -451,10 +451,11 @@ async def test_render_image_bytes_supports_openai_chat_image_and_sd_webui(monkey
     called_urls: list[str] = []
 
     class _FakeResponse:
-        def __init__(self, payload: dict):
-            self.status_code = 200
+        def __init__(self, payload: dict, status_code: int = 200):
+            self.status_code = status_code
             self._payload = payload
             self.text = json.dumps(payload)
+            self.headers = {"content-type": "application/json"}
 
         def json(self):
             return self._payload
@@ -471,7 +472,11 @@ async def test_render_image_bytes_supports_openai_chat_image_and_sd_webui(monkey
 
         async def post(self, url, headers=None, json=None):
             called_urls.append(url)
+            assert headers and "Mozilla/5.0" in headers.get("User-Agent", "")
             if url.endswith("/images/generations"):
+                # gpt-image-1 竖版 832x1216 应自动映射为合法的 1024x1536
+                if (json or {}).get("model") == "gpt-image-1":
+                    assert (json or {}).get("size") in ("1024x1024", "1024x1536")
                 return _FakeResponse({"data": [{"b64_json": b64_png}]})
             if url.endswith("/chat/completions"):
                 return _FakeResponse(
@@ -485,6 +490,20 @@ async def test_render_image_bytes_supports_openai_chat_image_and_sd_webui(monkey
                         ]
                     }
                 )
+            if ":generateContent" in url:
+                return _FakeResponse(
+                    {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {"inlineData": {"mimeType": "image/png", "data": b64_png}}
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                )
             if url.endswith("/sdapi/v1/txt2img"):
                 return _FakeResponse({"images": [b64_png]})
             raise AssertionError(f"unexpected url: {url}")
@@ -493,17 +512,18 @@ async def test_render_image_bytes_supports_openai_chat_image_and_sd_webui(monkey
 
     raw1, ext1 = await image_gen_service.render_image_bytes(
         provider="openai",
-        base_url="https://api.example.com/v1",
+        base_url="api.example.com/v1/chat/completions",  # 故意缺协议且带错后缀，验证自动规范化
         api_key="sk-test",
         model_name="gpt-image-1",
         prompt="anime sunset",
         negative_prompt="lowres",
-        size="1024x1024",
+        size="832x1216",
     )
     assert raw1 == _TINY_PNG and ext1 == ".png"
 
+    # 即使用户把 Gemini 返图模型错留在 openai 协议下，也应自动切到 chat_image 成功出图
     raw2, ext2 = await image_gen_service.render_image_bytes(
-        provider="chat_image",
+        provider="openai",
         base_url="https://relay.example.com/v1",
         api_key="sk-test",
         model_name="gemini-2.5-flash-image",
@@ -512,6 +532,18 @@ async def test_render_image_bytes_supports_openai_chat_image_and_sd_webui(monkey
         size="832x1216",
     )
     assert raw2 == _TINY_PNG and ext2 == ".png"
+
+    # 原生 Google Gemini 地址直连 :generateContent
+    raw_gem, ext_gem = await image_gen_service.render_image_bytes(
+        provider="chat_image",
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        api_key="AIza-test-key",
+        model_name="gemini-2.5-flash-image-preview",
+        prompt="anime sunset",
+        negative_prompt="lowres",
+        size="832x1216",
+    )
+    assert raw_gem == _TINY_PNG and ext_gem == ".png"
 
     raw3, ext3 = await image_gen_service.render_image_bytes(
         provider="sd_webui",
@@ -527,4 +559,118 @@ async def test_render_image_bytes_supports_openai_chat_image_and_sd_webui(monkey
     assert raw3 == _TINY_PNG and ext3 == ".png"
     assert any(u.endswith("/images/generations") for u in called_urls)
     assert any(u.endswith("/chat/completions") for u in called_urls)
+    assert any(":generateContent" in u for u in called_urls)
     assert any(u.endswith("/sdapi/v1/txt2img") for u in called_urls)
+
+
+def test_query_image_models_user_admin_and_unsynced_opening_message(monkeypatch):
+    with TestClient(app) as client:
+        _, admin_headers = _create_user(is_admin=True, balance=50.0)
+        _, user_headers = _create_user(is_admin=False, balance=20.0)
+        char_id = _first_character_id(client, user_headers)
+        chat_id = client.get(f"/api/chats/by-character/{char_id}", headers=user_headers).json()["chat"]["id"]
+
+        # 1) 在未落库/开场白 messageId='msg_opening' 上请求写词草稿，绝不再报 404 消息不存在
+        draft_open = client.post(
+            "/api/image-gen/prompt-draft",
+            headers=user_headers,
+            json={
+                "chatId": chat_id,
+                "messageId": "msg_opening",
+                "characterId": char_id,
+                "sceneText": "窗外细雨飘落，酒馆暖灯微亮。",
+            },
+        )
+        assert draft_open.status_code == 200, draft_open.text
+        assert draft_open.json()["prompt"].strip()
+
+        # 2) 用户端直接读取 OpenAI/中转站可用生图模型（生图模型自动置顶并识别推荐协议）
+        async def _fake_upstream(base_url, api_key, require_non_empty=False):
+            assert api_key == "sk-relay-query-key"
+            return {
+                "baseUrl": base_url,
+                "models": [
+                    {"id": "gpt-4o-mini"},
+                    {"id": "gemini-2.5-flash-image"},
+                    {"id": "black-forest-labs/FLUX.1-schnell"},
+                ],
+            }
+
+        monkeypatch.setattr(image_gen_service, "query_upstream_models", _fake_upstream)
+        q_res = client.post(
+            "/api/image-gen/models/query",
+            headers=user_headers,
+            json={
+                "target": "image",
+                "provider": "openai",
+                "baseUrl": "https://relay.example.com/v1",
+                "apiKey": "sk-relay-query-key",
+            },
+        )
+        assert q_res.status_code == 200, q_res.text
+        models = q_res.json()["models"]
+        assert len(models) == 3
+        # 生图模型应置顶排在普通对话模型前面
+        top_two = {models[0]["id"], models[1]["id"]}
+        assert top_two == {"gemini-2.5-flash-image", "black-forest-labs/FLUX.1-schnell"}
+        gem_entry = next(m for m in models if m["id"] == "gemini-2.5-flash-image")
+        assert gem_entry["suggestedProvider"] == "chat_image"
+        assert gem_entry["recommended"] is True
+
+        # 3) SD WebUI 本地读取 /sdapi/v1/sd-models
+        class _FakeSdResp:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return [{"model_name": "animagine-xl-3.1", "title": "animagine-xl-3.1.safetensors"}]
+
+        class _FakeSdClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def get(self, url, headers=None):
+                assert url.endswith("/sdapi/v1/sd-models")
+                return _FakeSdResp()
+
+        monkeypatch.setattr(image_gen_service.httpx, "AsyncClient", _FakeSdClient)
+        sd_q = client.post(
+            "/api/image-gen/models/query",
+            headers=user_headers,
+            json={"target": "image", "provider": "sd_webui", "baseUrl": "http://127.0.0.1:7860"},
+        )
+        assert sd_q.status_code == 200, sd_q.text
+        assert any(m["id"] == "animagine-xl-3.1" for m in sd_q.json()["models"])
+
+        # 4) 管理后台官方生图模型查询接口（编辑已有模型留空 apiKey 自动复用已存密钥）
+        created_oim = client.post(
+            "/api/admin/official-image-models",
+            headers=admin_headers,
+            json={
+                "displayName": "查询测试官方画室",
+                "provider": "openai",
+                "baseUrl": "https://relay.example.com/v1",
+                "apiKey": "sk-relay-query-key",
+                "modelName": "black-forest-labs/FLUX.1-schnell",
+                "pricePerImage": 0.2,
+            },
+        ).json()["model"]
+        adm_q = client.post(
+            "/api/admin/official-image-models/query",
+            headers=admin_headers,
+            json={
+                "provider": "openai",
+                "baseUrl": "https://relay.example.com/v1",
+                "apiKey": "",
+                "modelId": created_oim["id"],
+            },
+        )
+        assert adm_q.status_code == 200, adm_q.text
+        assert any(m["id"] == "gemini-2.5-flash-image" for m in adm_q.json()["models"])
+        client.delete(f"/api/admin/official-image-models/{created_oim['id']}", headers=admin_headers)

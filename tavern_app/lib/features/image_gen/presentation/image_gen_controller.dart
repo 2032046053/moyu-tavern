@@ -260,6 +260,100 @@ class ImageGenController extends StateNotifier<ImageGenState> {
     );
   }
 
+  Future<({List<ImageGenModelOption> models, String baseUrl, String notice, String? error})>
+      queryModels({
+    required String target,
+    required String provider,
+    required String baseUrl,
+    String apiKey = '',
+  }) async {
+    final cleanUrl = baseUrl.trim();
+    if (cleanUrl.isEmpty) {
+      return (
+        models: const <ImageGenModelOption>[],
+        baseUrl: '',
+        notice: '',
+        error: '请先填写接口地址 (Base URL)',
+      );
+    }
+    if (!TavernApiClient.instance.hasToken) {
+      final fallback = target == 'writer'
+          ? const <ImageGenModelOption>[
+              ImageGenModelOption(id: 'deepseek-chat', recommended: true),
+              ImageGenModelOption(id: 'gpt-4o-mini', recommended: true),
+              ImageGenModelOption(id: 'gemini-2.5-flash', recommended: true),
+            ]
+          : (provider == 'sd_webui'
+              ? const <ImageGenModelOption>[
+                  ImageGenModelOption(
+                    id: 'default',
+                    label: 'default（跟随 WebUI 当前底模）',
+                    recommended: true,
+                    suggestedProvider: 'sd_webui',
+                  ),
+                ]
+              : const <ImageGenModelOption>[
+                  ImageGenModelOption(
+                    id: 'gpt-image-1',
+                    recommended: true,
+                    suggestedProvider: 'openai',
+                  ),
+                  ImageGenModelOption(
+                    id: 'black-forest-labs/FLUX.1-schnell',
+                    recommended: true,
+                    suggestedProvider: 'openai',
+                  ),
+                  ImageGenModelOption(
+                    id: 'gemini-2.5-flash-image-preview',
+                    recommended: true,
+                    suggestedProvider: 'chat_image',
+                  ),
+                ]);
+      return (
+        models: fallback,
+        baseUrl: cleanUrl,
+        notice: '当前为访客预览模式，已展示常用参考模型；登录后可直连该 API 实时读取完整模型清单。',
+        error: null,
+      );
+    }
+    try {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/image-gen/models/query',
+        {
+          'target': target,
+          'provider': provider,
+          'baseUrl': cleanUrl,
+          'apiKey': apiKey.trim(),
+        },
+        timeout: const Duration(seconds: 35),
+      );
+      final rawList = res['models'];
+      final models = rawList is List
+          ? rawList
+              .whereType<Map>()
+              .map(
+                (e) =>
+                    ImageGenModelOption.fromJson(Map<String, dynamic>.from(e)),
+              )
+              .where((e) => e.id.isNotEmpty)
+              .toList()
+          : const <ImageGenModelOption>[];
+      return (
+        models: models,
+        baseUrl: (res['baseUrl'] ?? cleanUrl).toString(),
+        notice: (res['notice'] ?? '').toString(),
+        error: null,
+      );
+    } catch (e) {
+      return (
+        models: const <ImageGenModelOption>[],
+        baseUrl: cleanUrl,
+        notice: '',
+        error: e.toString(),
+      );
+    }
+  }
+
   Future<ImagePromptDraftResult> draftPrompt({
     String chatId = '',
     String messageId = '',
@@ -293,6 +387,7 @@ class ImageGenController extends StateNotifier<ImageGenState> {
         'sceneText': sceneText,
         'extraInstruction': extraInstruction,
       },
+      timeout: const Duration(seconds: 60),
     );
     return ImagePromptDraftResult.fromJson(res);
   }
@@ -329,6 +424,7 @@ class ImageGenController extends StateNotifier<ImageGenState> {
           'channelMode': channelMode,
           'officialImageModelId': officialImageModelId,
         },
+        timeout: const Duration(seconds: 150),
       );
       final rawIll = res['illustration'] is Map
           ? Map<String, dynamic>.from(res['illustration'] as Map)

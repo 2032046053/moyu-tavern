@@ -18,14 +18,88 @@ import base64
 import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import httpx
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models.entities import Character, OfficialModel, User
 from .llm_client import resolve_llm_credentials
+from .upstream_models import query_upstream_models
+
+_DEFAULT_HTTP_HEADERS: Dict[str, str] = {
+    "Accept": "application/json, text/plain;q=0.8",
+    # 避免 python-httpx 默认 UA 被 Cloudflare / 第三方中转站 WAF 误拦截返回 403/502
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/132.0.0.0 Safari/537.36 MoyuTavern/1.0"
+    ),
+}
+
+_LOCAL_HOST_PREFIXES = ("localhost", "127.", "0.0.0.0", "[::1]")
+_IMAGE_MODEL_HINT_KEYWORDS = (
+    "flux",
+    "image",
+    "dall-e",
+    "dalle",
+    "imagen",
+    "nano-banana",
+    "banana",
+    "sdxl",
+    "sd3",
+    "stable-diffusion",
+    "midjourney",
+    "mj-",
+    "cogview",
+    "kolors",
+    "recraft",
+    "ideogram",
+    "seedream",
+    "jimeng",
+    "kling",
+    "wanx",
+    "qwen-image",
+    "gpt-image",
+    "sora_image",
+    "sora-image",
+    "grok-2-image",
+    "playground",
+    "kandinsky",
+    "hidream",
+    "step-1x",
+    "auraflow",
+    "illustrious",
+    "pony",
+    "animagine",
+)
+_CHAT_IMAGE_MODEL_KEYWORDS = (
+    "gemini",
+    "nano-banana",
+    "banana",
+    "gpt-4o-image",
+    "gpt-4o-all",
+    "sora_image",
+    "sora-image",
+)
+_PROVIDER_SUGGESTED_IMAGE_MODELS: Dict[str, List[Dict[str, Any]]] = {
+    "openai": [
+        {"id": "gpt-image-1", "label": "gpt-image-1", "recommended": True, "suggestedProvider": "openai"},
+        {"id": "dall-e-3", "label": "dall-e-3", "recommended": True, "suggestedProvider": "openai"},
+        {"id": "black-forest-labs/FLUX.1-schnell", "label": "FLUX.1-schnell (硅基流动)", "recommended": True, "suggestedProvider": "openai"},
+        {"id": "Kwai-Kolors/Kolors", "label": "Kolors 可图 (硅基流动)", "recommended": True, "suggestedProvider": "openai"},
+    ],
+    "chat_image": [
+        {"id": "gemini-2.5-flash-image-preview", "label": "gemini-2.5-flash-image-preview", "recommended": True, "suggestedProvider": "chat_image"},
+        {"id": "gemini-2.5-flash-image", "label": "gemini-2.5-flash-image", "recommended": True, "suggestedProvider": "chat_image"},
+        {"id": "gpt-4o-image", "label": "gpt-4o-image", "recommended": True, "suggestedProvider": "chat_image"},
+    ],
+    "sd_webui": [
+        {"id": "default", "label": "default（使用 WebUI 当前已加载底模）", "recommended": True, "suggestedProvider": "sd_webui"},
+    ],
+}
 
 DEFAULT_WRITER_SYSTEM_PROMPT_NATURAL = (
     "You are an expert anime & cinematic visual novel illustrator prompt engineer.\n"
@@ -361,7 +435,7 @@ async def compose_story_image_prompt(
             pass
         try:
             endpoint = _openai_chat_endpoint(base_url)
-            headers: Dict[str, str] = {"Content-Type": "application/json"}
+            headers: Dict[str, str] = {**_DEFAULT_HTTP_HEADERS, "Content-Type": "application/json"}
             if api_key.strip():
                 headers["Authorization"] = f"Bearer {api_key.strip()}"
             payload: Dict[str, Any] = {
@@ -448,39 +522,311 @@ def _parse_size_wh(size: str) -> Tuple[int, int]:
 
 def _validate_upstream_http_url(url: str) -> str:
     clean = (url or "").strip().rstrip("/")
+    if not clean:
+        raise ValueError("无效的生图接口地址，请填写以 http:// 或 https:// 开头的 URL")
+    if "://" not in clean:
+        lower = clean.lower()
+        scheme = "http://" if lower.startswith(_LOCAL_HOST_PREFIXES) else "https://"
+        clean = scheme + clean
     parsed = urlparse(clean)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError("无效的生图接口地址，请填写以 http:// 或 https:// 开头的 URL")
     return clean
 
 
-def _openai_images_endpoint(base_url: str) -> str:
+def _strip_endpoint_tail(clean: str) -> str:
+    """剥离用户误粘入的具体接口后缀，还原为干净的 Base URL。"""
+    lower = clean.lower()
+    for suffix in (
+        "/images/generations",
+        "/chat/completions",
+        "/completions",
+        "/responses",
+        "/messages",
+        "/models",
+        "/sdapi/v1/txt2img",
+        "/sdapi/v1/sd-models",
+    ):
+        if lower.endswith(suffix):
+            return clean[: -len(suffix)].rstrip("/")
+    return clean
+
+
+def _is_native_gemini_base(base_url: str) -> bool:
     clean = _validate_upstream_http_url(base_url)
-    if clean.endswith("/images/generations"):
-        return clean
-    if clean.endswith("/v1") or clean.endswith("/v1beta/openai"):
+    parts = urlsplit(clean)
+    host = (parts.hostname or "").lower()
+    path = (parts.path or "").rstrip("/").lower()
+    if "/openai" in path:
+        return False
+    return host == "generativelanguage.googleapis.com" or path.endswith(("/v1beta", "/v1alpha"))
+
+
+def _openai_images_endpoint(base_url: str) -> str:
+    raw = _validate_upstream_http_url(base_url)
+    if raw.lower().endswith("/images/generations"):
+        return raw
+    clean = _strip_endpoint_tail(raw)
+    low = clean.lower()
+    if re.search(r"/v\d+(?:beta\d*|alpha\d*)?$", low) or low.endswith("/openai"):
         return f"{clean}/images/generations"
     return f"{clean}/v1/images/generations"
 
 
 def _openai_chat_endpoint(base_url: str) -> str:
-    clean = _validate_upstream_http_url(base_url)
-    if clean.endswith("/chat/completions"):
-        return clean
-    if clean.endswith("/v1") or clean.endswith("/v1beta/openai"):
+    raw = _validate_upstream_http_url(base_url)
+    if raw.lower().endswith("/chat/completions"):
+        return raw
+    clean = _strip_endpoint_tail(raw)
+    low = clean.lower()
+    if re.search(r"/v\d+(?:beta\d*|alpha\d*)?$", low) or low.endswith("/openai"):
         return f"{clean}/chat/completions"
     return f"{clean}/v1/chat/completions"
 
 
+def _gemini_native_generate_endpoint(base_url: str, model_name: str) -> str:
+    clean = _strip_endpoint_tail(_validate_upstream_http_url(base_url))
+    low = clean.lower()
+    if not re.search(r"/v\d+(?:beta\d*|alpha\d*)?$", low):
+        clean = f"{clean}/v1beta"
+    clean_model = (model_name or "").strip()
+    if clean_model.startswith("models/"):
+        clean_model = clean_model[len("models/"):]
+    return f"{clean}/models/{clean_model}:generateContent"
+
+
 def _sd_txt2img_endpoint(base_url: str) -> str:
-    clean = _validate_upstream_http_url(base_url)
-    if clean.endswith("/sdapi/v1/txt2img"):
-        return clean
+    raw = _validate_upstream_http_url(base_url)
+    if raw.lower().endswith("/sdapi/v1/txt2img"):
+        return raw
+    clean = _strip_endpoint_tail(raw)
     return f"{clean}/sdapi/v1/txt2img"
 
 
-def _extract_chat_image_payload(body: Dict[str, Any]) -> Tuple[Optional[bytes], Optional[str]]:
-    """兼容从 /v1/chat/completions 多模态返回中提取 base64 或图片 URL。"""
+def _sd_models_endpoint(base_url: str) -> str:
+    raw = _validate_upstream_http_url(base_url)
+    if raw.lower().endswith("/sdapi/v1/sd-models"):
+        return raw
+    clean = _strip_endpoint_tail(raw)
+    return f"{clean}/sdapi/v1/sd-models"
+
+
+def _suggest_provider_for_model(model_id: str, fallback: str = "openai") -> str:
+    low = (model_id or "").strip().lower()
+    if any(k in low for k in _CHAT_IMAGE_MODEL_KEYWORDS):
+        return "chat_image"
+    return fallback if fallback in {"openai", "chat_image", "sd_webui"} else "openai"
+
+
+def _is_likely_image_model(model_id: str) -> bool:
+    low = (model_id or "").strip().lower()
+    return any(k in low for k in _IMAGE_MODEL_HINT_KEYWORDS)
+
+
+async def query_image_gen_models(
+    *,
+    provider: str = "openai",
+    base_url: str = "",
+    api_key: str = "",
+    target: str = "image",
+) -> Dict[str, Any]:
+    """根据用户/管理员填写的生图或写词 API 地址与 Key，直连上游读取可用模型列表。
+
+    - sd_webui：调用 GET /sdapi/v1/sd-models 读取本地已安装底模 Checkpoint
+    - openai / chat_image / writer：复用 query_upstream_models 兼容 OpenAI/Gemini/Claude/各类中转站，
+      并在 target == 'image' 时自动将生图相关模型置顶且标注推荐协议（openai vs chat_image）。
+    """
+    prov = (provider or "openai").strip().lower()
+    if prov not in {"openai", "chat_image", "sd_webui"}:
+        prov = "openai"
+    raw_url = (base_url or "").strip()
+    if not raw_url:
+        raise HTTPException(status_code=400, detail="请先填写接口地址 (Base URL)")
+
+    if target == "image" and prov == "sd_webui":
+        try:
+            endpoint = _sd_models_endpoint(raw_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        headers = dict(_DEFAULT_HTTP_HEADERS)
+        if (api_key or "").strip():
+            headers["Authorization"] = f"Bearer {api_key.strip()}"
+        try:
+            timeout = httpx.Timeout(connect=8.0, read=15.0, write=10.0, pool=8.0)
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                resp = await client.get(endpoint, headers=headers)
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"无法连接本地 SD WebUI（{endpoint}），请确认已带 --api 参数启动：{exc}",
+            ) from exc
+        if resp.status_code >= 400:
+            raise HTTPException(
+                status_code=502,
+                detail=f"SD WebUI 模型读取失败 (HTTP {resp.status_code}): {resp.text[:160]}",
+            )
+        try:
+            items = resp.json()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail="SD WebUI 返回了非 JSON 数据") from exc
+        models: List[Dict[str, Any]] = [
+            {
+                "id": "default",
+                "label": "default（跟随 WebUI 当前已加载底模）",
+                "recommended": True,
+                "suggestedProvider": "sd_webui",
+            }
+        ]
+        seen = {"default"}
+        if isinstance(items, list):
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                mid = str(it.get("model_name") or it.get("title") or "").strip()
+                title = str(it.get("title") or mid).strip()
+                if not mid or mid in seen:
+                    continue
+                seen.add(mid)
+                models.append(
+                    {
+                        "id": mid,
+                        "label": title,
+                        "recommended": True,
+                        "suggestedProvider": "sd_webui",
+                    }
+                )
+        return {
+            "provider": "sd_webui",
+            "baseUrl": _strip_endpoint_tail(_validate_upstream_http_url(raw_url)),
+            "models": models[:200],
+            "notice": f"已从 SD WebUI 读取到 {max(0, len(models) - 1)} 个本地底模 Checkpoint。",
+        }
+
+    # OpenAI / Gemini / 多模态中转站通用模型列表读取
+    suggested = [dict(x) for x in _PROVIDER_SUGGESTED_IMAGE_MODELS.get(prov, [])]
+    try:
+        clean_for_query = _strip_endpoint_tail(_validate_upstream_http_url(raw_url))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        res = await query_upstream_models(clean_for_query, api_key, require_non_empty=False)
+        raw_models = res.get("models") or []
+        resolved_base = res.get("baseUrl") or clean_for_query
+        out: List[Dict[str, Any]] = []
+        seen_ids = set()
+        for m in raw_models:
+            mid = str(m.get("id") or "").strip()
+            if not mid or mid in seen_ids:
+                continue
+            seen_ids.add(mid)
+            if target == "image":
+                rec = _is_likely_image_model(mid)
+                sug_prov = _suggest_provider_for_model(mid, fallback=prov)
+            else:
+                rec = not _is_likely_image_model(mid)
+                sug_prov = "openai"
+            out.append(
+                {
+                    "id": mid,
+                    "label": mid,
+                    "recommended": rec,
+                    "suggestedProvider": sug_prov,
+                }
+            )
+        out.sort(key=lambda x: (not x["recommended"], x["id"].lower()))
+        if not out:
+            if target == "image" and suggested:
+                return {
+                    "provider": prov,
+                    "baseUrl": resolved_base,
+                    "models": suggested,
+                    "notice": "上游接口已连通但未返回模型清单，已提供该协议常用生图模型供快捷选取。",
+                }
+            return {
+                "provider": prov,
+                "baseUrl": resolved_base,
+                "models": [],
+                "notice": "上游接口已连通，但返回的模型列表为空，请手动输入模型 ID。",
+            }
+        rec_count = sum(1 for x in out if x["recommended"])
+        notice = (
+            f"已读取到 {len(out)} 个可用模型（其中 {rec_count} 个疑似生图专用模型已自动置顶）。"
+            if target == "image"
+            else f"已读取到 {len(out)} 个可用写词模型，点击即可一键填入。"
+        )
+        return {
+            "provider": prov,
+            "baseUrl": resolved_base,
+            "models": out[:300],
+            "notice": notice,
+        }
+    except HTTPException as exc:
+        if target == "image" and suggested and (api_key or "").strip():
+            return {
+                "provider": prov,
+                "baseUrl": clean_for_query,
+                "models": suggested,
+                "notice": f"该网关暂不支持自动枚举 /models（{exc.detail}），已提供常用生图模型快捷选择，也可直接手动填写模型 ID。",
+            }
+        raise
+
+
+def _decode_b64_image(raw_b64: str) -> Optional[bytes]:
+    clean = (raw_b64 or "").strip()
+    if not clean:
+        return None
+    if "," in clean and clean.lower().startswith("data:image"):
+        clean = clean.split(",", 1)[1]
+    clean = re.sub(r"\s+", "", clean)
+    try:
+        data = base64.b64decode(clean)
+        return data if len(data) >= 32 else None
+    except Exception:
+        return None
+
+
+def _extract_image_from_any_payload(body: Any) -> Tuple[Optional[bytes], Optional[str]]:
+    """统一兼容提取 OpenAI Images / 多模态聊天返图 / Gemini 原生 / 第三方中转站返回的图片字节或 URL。"""
+    if not isinstance(body, dict):
+        return None, None
+
+    # 1) OpenAI Images 标准结构: { data: [{ b64_json | url }] }
+    data_list = body.get("data")
+    if isinstance(data_list, list) and data_list:
+        first = data_list[0]
+        if isinstance(first, dict):
+            b64_val = first.get("b64_json") or first.get("base64") or first.get("image")
+            if isinstance(b64_val, str) and b64_val.strip():
+                decoded = _decode_b64_image(b64_val)
+                if decoded:
+                    return decoded, None
+            u = str(first.get("url") or first.get("image_url") or "").strip()
+            if u.startswith("data:image/"):
+                decoded = _decode_b64_image(u)
+                if decoded:
+                    return decoded, None
+            if u.startswith(("http://", "https://")):
+                return None, u
+
+    # 2) Gemini 原生结构: { candidates: [{ content: { parts: [{ inlineData | inline_data }] } }] }
+    candidates = body.get("candidates")
+    if isinstance(candidates, list):
+        for cand in candidates:
+            if not isinstance(cand, dict):
+                continue
+            parts = ((cand.get("content") or {}).get("parts")) if isinstance(cand.get("content"), dict) else None
+            if isinstance(parts, list):
+                for part in parts:
+                    if not isinstance(part, dict):
+                        continue
+                    inline = part.get("inlineData") or part.get("inline_data")
+                    if isinstance(inline, dict) and isinstance(inline.get("data"), str):
+                        decoded = _decode_b64_image(inline["data"])
+                        if decoded:
+                            return decoded, None
+
+    # 3) OpenAI Chat Completions 多模态返图结构
     choices = body.get("choices")
     if not isinstance(choices, list) or not choices:
         return None, None
@@ -488,17 +834,29 @@ def _extract_chat_image_payload(body: Dict[str, Any]) -> Tuple[Optional[bytes], 
     if not isinstance(msg, dict):
         return None, None
 
-    # 1) OpenRouter / Gemini 兼容的 message.images 数组
+    # 3a) OpenRouter / Gemini 兼容的 message.images 数组
     images = msg.get("images")
     if isinstance(images, list):
         for item in images:
-            if isinstance(item, dict):
+            if isinstance(item, str):
+                if item.startswith("data:image/"):
+                    decoded = _decode_b64_image(item)
+                    if decoded:
+                        return decoded, None
+                elif item.startswith(("http://", "https://")):
+                    return None, item
+            elif isinstance(item, dict):
+                b64_v = item.get("b64_json") or item.get("data")
+                if isinstance(b64_v, str) and b64_v.strip():
+                    decoded = _decode_b64_image(b64_v)
+                    if decoded:
+                        return decoded, None
                 url_obj = item.get("image_url") or item
                 url_val = str(url_obj.get("url") or "").strip() if isinstance(url_obj, dict) else ""
                 if url_val.startswith("data:image/"):
-                    m = _DATA_URI_IMG_RE.search(url_val)
-                    if m:
-                        return base64.b64decode(re.sub(r"\s+", "", m.group(2))), None
+                    decoded = _decode_b64_image(url_val)
+                    if decoded:
+                        return decoded, None
                 elif url_val.startswith(("http://", "https://")):
                     return None, url_val
 
@@ -510,28 +868,273 @@ def _extract_chat_image_payload(body: Dict[str, Any]) -> Tuple[Optional[bytes], 
         for part in content:
             if not isinstance(part, dict):
                 continue
-            if part.get("type") == "image_url":
-                u = str((part.get("image_url") or {}).get("url") or "").strip()
+            ptype = str(part.get("type") or "").lower()
+            if ptype in ("image_url", "image", "output_image"):
+                url_obj = part.get("image_url") if isinstance(part.get("image_url"), dict) else part
+                u = str(url_obj.get("url") or "").strip()
                 if u.startswith("data:image/"):
-                    m = _DATA_URI_IMG_RE.search(u)
-                    if m:
-                        return base64.b64decode(re.sub(r"\s+", "", m.group(2))), None
+                    decoded = _decode_b64_image(u)
+                    if decoded:
+                        return decoded, None
                 elif u.startswith(("http://", "https://")):
                     return None, u
+                b64_part = part.get("b64_json") or part.get("data") or (
+                    (part.get("source") or {}).get("data") if isinstance(part.get("source"), dict) else ""
+                )
+                if isinstance(b64_part, str) and b64_part.strip():
+                    decoded = _decode_b64_image(b64_part)
+                    if decoded:
+                        return decoded, None
+            inline = part.get("inline_data") or part.get("inlineData")
+            if isinstance(inline, dict) and isinstance(inline.get("data"), str):
+                decoded = _decode_b64_image(inline["data"])
+                if decoded:
+                    return decoded, None
             if isinstance(part.get("text"), str):
                 text_blobs.append(part["text"])
 
     joined = "\n".join(text_blobs)
+    return _extract_image_from_text_blob(joined)
+
+
+def _extract_image_from_text_blob(joined: str) -> Tuple[Optional[bytes], Optional[str]]:
+    if not joined:
+        return None, None
     m_data = _DATA_URI_IMG_RE.search(joined)
     if m_data:
-        return base64.b64decode(re.sub(r"\s+", "", m_data.group(2))), None
+        decoded = _decode_b64_image(m_data.group(2))
+        if decoded:
+            return decoded, None
     m_md = _MD_IMG_URL_RE.search(joined)
     if m_md:
         return None, m_md.group(1)
+    m_html = re.search(r'<img[^>]+src=["\'](https?://[^"\']+)["\']', joined, re.IGNORECASE)
+    if m_html:
+        return None, m_html.group(1)
     m_raw = _RAW_IMG_URL_RE.search(joined)
     if m_raw:
         return None, m_raw.group(1)
     return None, None
+
+
+def _extract_image_from_sse_text(raw_text: str) -> Tuple[Optional[bytes], Optional[str]]:
+    """兼容忽略 stream=false、强制返回 SSE 事件流的中转站。"""
+    chunks: List[str] = []
+    for line in (raw_text or "").splitlines():
+        s = line.strip()
+        if not s.startswith("data:"):
+            continue
+        payload = s[5:].strip()
+        if not payload or payload == "[DONE]":
+            continue
+        try:
+            obj = json.loads(payload)
+        except Exception:
+            continue
+        raw_b, remote_u = _extract_image_from_any_payload(obj)
+        if raw_b is not None or remote_u:
+            return raw_b, remote_u
+        choices = obj.get("choices") if isinstance(obj, dict) else None
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            delta = choices[0].get("delta") or {}
+            if isinstance(delta, dict):
+                c = delta.get("content")
+                if isinstance(c, str):
+                    chunks.append(c)
+                imgs = delta.get("images")
+                if isinstance(imgs, list) and imgs:
+                    raw_b, remote_u = _extract_image_from_any_payload({"choices": [{"message": {"images": imgs}}]})
+                    if raw_b is not None or remote_u:
+                        return raw_b, remote_u
+    return _extract_image_from_text_blob("".join(chunks))
+
+
+def _resolve_openai_size_for_model(model_name: str, requested_size: str) -> str:
+    """将通用画幅自动映射为目标模型支持的合法尺寸，避免 OpenAI/中转站因 832x1216 直接报 400。"""
+    w, h = _parse_size_wh(requested_size)
+    orientation = "portrait" if h > w else ("landscape" if w > h else "square")
+    low = (model_name or "").strip().lower()
+    if "dall-e-3" in low or "dalle-3" in low:
+        return {"portrait": "1024x1792", "landscape": "1792x1024", "square": "1024x1024"}[orientation]
+    if "dall-e-2" in low or "dalle-2" in low:
+        return "1024x1024"
+    if "gpt-image" in low:
+        return {"portrait": "1024x1536", "landscape": "1536x1024", "square": "1024x1024"}[orientation]
+    return f"{w}x{h}"
+
+
+def _format_upstream_err(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            err = body.get("error")
+            if isinstance(err, dict):
+                msg = str(err.get("message") or err.get("detail") or "").strip()
+                if msg:
+                    return f"HTTP {resp.status_code}: {msg[:240]}"
+            elif isinstance(err, str) and err.strip():
+                return f"HTTP {resp.status_code}: {err.strip()[:240]}"
+            detail = str(body.get("detail") or body.get("message") or "").strip()
+            if detail:
+                return f"HTTP {resp.status_code}: {detail[:240]}"
+    except Exception:
+        pass
+    snippet = re.sub(r"\s+", " ", (resp.text or "").strip())[:220]
+    return f"HTTP {resp.status_code}: {snippet}" if snippet else f"HTTP {resp.status_code}"
+
+
+async def _call_openai_images(
+    client: httpx.AsyncClient,
+    *,
+    base_url: str,
+    headers: Dict[str, str],
+    model_name: str,
+    prompt: str,
+    size: str,
+) -> Tuple[Optional[bytes], Optional[str], Optional[str], int]:
+    """调用 OpenAI /v1/images/generations，自动处理尺寸不兼容重试。返回 (bytes, url, err_msg, status_code)。"""
+    endpoint = _openai_images_endpoint(base_url)
+    mapped_size = _resolve_openai_size_for_model(model_name, size)
+    size_candidates: List[Optional[str]] = [mapped_size]
+    if mapped_size != "1024x1024":
+        size_candidates.append("1024x1024")
+    size_candidates.append(None)
+
+    last_err = ""
+    last_status = 0
+    for idx, sz in enumerate(size_candidates):
+        payload: Dict[str, Any] = {
+            "model": model_name.strip(),
+            "prompt": prompt,
+            "n": 1,
+        }
+        if sz is not None:
+            payload["size"] = sz
+        resp = await client.post(endpoint, json=payload, headers=headers)
+        last_status = resp.status_code
+        if resp.status_code >= 400:
+            last_err = _format_upstream_err(resp)
+            err_low = last_err.lower()
+            is_size_err = resp.status_code in (400, 422) and any(
+                k in err_low for k in ("size", "resolution", "dimension", "width", "height", "aspect")
+            )
+            if is_size_err and idx < len(size_candidates) - 1:
+                continue
+            return None, None, f"生图接口调用失败 ({last_err})", last_status
+
+        try:
+            body = resp.json()
+        except Exception:
+            raw_b, remote_u = _extract_image_from_text_blob(resp.text or "")
+            if raw_b is not None or remote_u:
+                return raw_b, remote_u, None, last_status
+            return None, None, "生图接口返回了非 JSON 响应（请检查 Base URL 是否填写正确）", last_status
+
+        raw_b, remote_u = _extract_image_from_any_payload(body)
+        if raw_b is not None or remote_u:
+            return raw_b, remote_u, None, last_status
+        return None, None, "生图接口返回格式异常，未包含有效图片数据", last_status
+
+    return None, None, f"生图接口调用失败 ({last_err})", last_status
+
+
+async def _call_chat_image(
+    client: httpx.AsyncClient,
+    *,
+    base_url: str,
+    api_key: str,
+    headers: Dict[str, str],
+    model_name: str,
+    prompt: str,
+    negative_prompt: str,
+    size: str,
+) -> Tuple[Optional[bytes], Optional[str], Optional[str], int]:
+    """调用多模态聊天返图接口（支持原生 Gemini :generateContent 与 OpenAI 兼容 /chat/completions）。"""
+    full_prompt = prompt
+    if negative_prompt.strip():
+        full_prompt = f"{prompt}\nAvoid: {negative_prompt.strip()}"
+
+    # 原生 Google Gemini REST 地址直连
+    if _is_native_gemini_base(base_url):
+        endpoint = _gemini_native_generate_endpoint(base_url, model_name)
+        gem_headers = {**_DEFAULT_HTTP_HEADERS, "Content-Type": "application/json"}
+        if api_key.strip():
+            gem_headers["x-goog-api-key"] = api_key.strip()
+        gem_payload = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "text": f"Generate a high-quality illustration (aspect {size}) matching this prompt:\n{full_prompt}"
+                        }
+                    ],
+                }
+            ],
+            "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
+        }
+        resp = await client.post(endpoint, json=gem_payload, headers=gem_headers)
+        if resp.status_code >= 400:
+            return None, None, f"Gemini 原生生图接口失败 ({_format_upstream_err(resp)})", resp.status_code
+        try:
+            raw_b, remote_u = _extract_image_from_any_payload(resp.json())
+        except Exception:
+            raw_b, remote_u = None, None
+        if raw_b is not None or remote_u:
+            return raw_b, remote_u, None, resp.status_code
+        return None, None, "Gemini 模型未返回图片数据，请确认所选模型支持图像输出", resp.status_code
+
+    endpoint = _openai_chat_endpoint(base_url)
+    base_payload: Dict[str, Any] = {
+        "model": model_name.strip(),
+        "messages": [
+            {
+                "role": "user",
+                "content": f"Generate an illustration matching this prompt (aspect {size}): {full_prompt}",
+            }
+        ],
+        "stream": False,
+    }
+    low_m = model_name.strip().lower()
+    # 对 Gemini / OpenRouter 风格模型先尝试带 modalities，若中转站拒绝该字段则自动无 modalities 重试
+    attempts: List[Dict[str, Any]] = (
+        [{**base_payload, "modalities": ["image", "text"]}, base_payload]
+        if ("gemini" in low_m or "openrouter" in base_url.lower())
+        else [base_payload]
+    )
+
+    last_err = ""
+    last_status = 0
+    for idx, payload in enumerate(attempts):
+        resp = await client.post(endpoint, json=payload, headers=headers)
+        last_status = resp.status_code
+        if resp.status_code >= 400:
+            last_err = _format_upstream_err(resp)
+            if idx < len(attempts) - 1 and resp.status_code in (400, 422):
+                continue
+            return None, None, f"多模态生图接口失败 ({last_err})", last_status
+
+        ctype = (resp.headers.get("content-type") or "").lower()
+        if "text/event-stream" in ctype or (resp.text or "").lstrip().startswith("data:"):
+            raw_b, remote_u = _extract_image_from_sse_text(resp.text or "")
+        else:
+            try:
+                raw_b, remote_u = _extract_image_from_any_payload(resp.json())
+            except Exception:
+                raw_b, remote_u = _extract_image_from_text_blob(resp.text or "")
+
+        if raw_b is not None or remote_u:
+            return raw_b, remote_u, None, last_status
+        if idx < len(attempts) - 1:
+            continue
+        return (
+            None,
+            None,
+            "多模态生图模型未返回有效图片（请确认所选模型支持出图，或切换协议后重试）",
+            last_status,
+        )
+
+    return None, None, f"多模态生图接口失败 ({last_err})", last_status
 
 
 async def render_image_bytes(
@@ -546,13 +1149,13 @@ async def render_image_bytes(
     sd_steps: int = 24,
     sd_cfg_scale: float = 7.0,
 ) -> Tuple[bytes, str]:
-    """第 2 阶段：调用指定协议的生图模型接口，返回 (图片二进制 bytes, 文件后缀)。"""
+    """第 2 阶段：调用指定协议的生图模型接口，内置尺寸自适应与跨协议容错回退，返回 (图片 bytes, 文件后缀)。"""
     clean_prompt = (prompt or "").strip()
     if not clean_prompt:
         raise ValueError("生图提示词不能为空")
 
     prov = (provider or "openai").strip().lower()
-    headers: Dict[str, str] = {"Content-Type": "application/json"}
+    headers: Dict[str, str] = {**_DEFAULT_HTTP_HEADERS, "Content-Type": "application/json"}
     if (api_key or "").strip():
         headers["Authorization"] = f"Bearer {api_key.strip()}"
 
@@ -576,65 +1179,95 @@ async def render_image_bytes(
                 payload["override_settings"] = {"sd_model_checkpoint": model_name.strip()}
             resp = await client.post(endpoint, json=payload, headers=headers)
             if resp.status_code >= 400:
-                raise RuntimeError(f"SD WebUI 生图失败 ({resp.status_code}): {resp.text[:240]}")
+                raise RuntimeError(f"SD WebUI 生图失败 ({_format_upstream_err(resp)})")
             data = resp.json()
             imgs = data.get("images")
             if not isinstance(imgs, list) or not imgs:
                 raise RuntimeError("SD WebUI 未返回图片数据")
-            b64_str = str(imgs[0]).split(",", 1)[-1]
-            raw_bytes = base64.b64decode(b64_str)
+            raw_bytes = _decode_b64_image(str(imgs[0]))
 
-        elif prov == "chat_image":
-            endpoint = _openai_chat_endpoint(base_url)
-            full_prompt = clean_prompt
-            if negative_prompt.strip():
-                full_prompt = f"{clean_prompt}\nAvoid: {negative_prompt.strip()}"
-            payload = {
-                "model": model_name.strip(),
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": f"Generate an illustration matching this prompt (aspect {size}): {full_prompt}",
-                    }
-                ],
-                "stream": False,
-            }
-            resp = await client.post(endpoint, json=payload, headers=headers)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"多模态生图接口失败 ({resp.status_code}): {resp.text[:240]}")
-            raw_bytes, remote_url = _extract_chat_image_payload(resp.json())
+        elif prov == "chat_image" or _is_native_gemini_base(base_url):
+            raw_bytes, remote_url, err_msg, _ = await _call_chat_image(
+                client,
+                base_url=base_url,
+                api_key=api_key,
+                headers=headers,
+                model_name=model_name,
+                prompt=clean_prompt,
+                negative_prompt=negative_prompt,
+                size=size,
+            )
             if raw_bytes is None and not remote_url:
-                raise RuntimeError("多模态生图模型未返回有效图片（请确认该模型支持出图或切换为 OpenAI Images 协议）")
+                # 若非原生 Gemini 地址且用户可能把标准生图模型误选了 chat_image，自动尝试回退到 /v1/images/generations
+                if not _is_native_gemini_base(base_url):
+                    fb_bytes, fb_url, _, _ = await _call_openai_images(
+                        client,
+                        base_url=base_url,
+                        headers=headers,
+                        model_name=model_name,
+                        prompt=clean_prompt,
+                        size=size,
+                    )
+                    if fb_bytes is not None or fb_url:
+                        raw_bytes, remote_url = fb_bytes, fb_url
+                if raw_bytes is None and not remote_url:
+                    raise RuntimeError(err_msg or "多模态生图模型未返回有效图片")
 
         else:
-            # 默认 OpenAI /v1/images/generations 兼容协议（Flux / gpt-image-1 / DALL-E 3 / 硅基流动 / CogView）
-            endpoint = _openai_images_endpoint(base_url)
-            payload = {
-                "model": model_name.strip(),
-                "prompt": clean_prompt,
-                "n": 1,
-                "size": size or "1024x1024",
-            }
-            # 某些模型支持 response_format=b64_json，但也兼容直接返回 url
-            resp = await client.post(endpoint, json=payload, headers=headers)
-            if resp.status_code >= 400:
-                raise RuntimeError(f"生图接口调用失败 ({resp.status_code}): {resp.text[:240]}")
-            body = resp.json()
-            items = body.get("data")
-            if not isinstance(items, list) or not items or not isinstance(items[0], dict):
-                raise RuntimeError("生图接口返回格式异常，缺少 data 图片条目")
-            first = items[0]
-            if first.get("b64_json"):
-                raw_bytes = base64.b64decode(str(first["b64_json"]))
-            elif first.get("url"):
-                remote_url = str(first["url"]).strip()
+            # OpenAI /v1/images/generations 兼容协议（若模型本身是聊天返图模型或接口不支持，则自动容错回退到 chat_image）
+            prefers_chat = _suggest_provider_for_model(model_name, fallback="openai") == "chat_image"
+            if prefers_chat:
+                raw_bytes, remote_url, err_msg, _ = await _call_chat_image(
+                    client,
+                    base_url=base_url,
+                    api_key=api_key,
+                    headers=headers,
+                    model_name=model_name,
+                    prompt=clean_prompt,
+                    negative_prompt=negative_prompt,
+                    size=size,
+                )
+                if raw_bytes is None and not remote_url:
+                    raw_bytes, remote_url, err2, _ = await _call_openai_images(
+                        client,
+                        base_url=base_url,
+                        headers=headers,
+                        model_name=model_name,
+                        prompt=clean_prompt,
+                        size=size,
+                    )
+                    if raw_bytes is None and not remote_url:
+                        raise RuntimeError(err_msg or err2 or "生图接口调用失败")
             else:
-                raise RuntimeError("生图接口未返回 b64_json 或 url")
+                raw_bytes, remote_url, err_msg, status_code = await _call_openai_images(
+                    client,
+                    base_url=base_url,
+                    headers=headers,
+                    model_name=model_name,
+                    prompt=clean_prompt,
+                    size=size,
+                )
+                if raw_bytes is None and not remote_url:
+                    if status_code in (400, 404, 405, 500, 501):
+                        fb_bytes, fb_url, _, _ = await _call_chat_image(
+                            client,
+                            base_url=base_url,
+                            api_key=api_key,
+                            headers=headers,
+                            model_name=model_name,
+                            prompt=clean_prompt,
+                            negative_prompt=negative_prompt,
+                            size=size,
+                        )
+                        if fb_bytes is not None or fb_url:
+                            raw_bytes, remote_url = fb_bytes, fb_url
+                    if raw_bytes is None and not remote_url:
+                        raise RuntimeError(err_msg or "生图接口调用失败")
 
         if raw_bytes is None and remote_url:
-            img_resp = await client.get(remote_url)
+            img_resp = await client.get(remote_url, headers=_DEFAULT_HTTP_HEADERS)
             if img_resp.status_code >= 400 or not img_resp.content:
-                raise RuntimeError(f"拉取生成图片失败 ({img_resp.status_code})")
+                raise RuntimeError(f"拉取生成图片失败 (HTTP {img_resp.status_code})")
             raw_bytes = img_resp.content
 
     if not raw_bytes or len(raw_bytes) < 32:

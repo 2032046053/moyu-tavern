@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
+import '../../auth/presentation/auth_controller.dart';
 import '../domain/image_gen_models.dart';
 import 'image_gen_controller.dart';
 
@@ -158,8 +159,23 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
   late final TextEditingController _writerKeyCtrl;
   late final TextEditingController _writerModelCtrl;
   late final TextEditingController _appearanceCtrl;
+  final TextEditingController _customModelFilterCtrl = TextEditingController();
+  final TextEditingController _writerModelFilterCtrl = TextEditingController();
 
   bool _syncedFromServer = false;
+  bool _userDirty = false;
+  bool _customKeyObscured = true;
+  bool _writerKeyObscured = true;
+  bool _queryingCustomModels = false;
+  String? _customQueryNotice;
+  bool _customQueryIsError = false;
+  List<ImageGenModelOption> _customCandidateModels = const [];
+  bool _queryingWriterModels = false;
+  String? _writerQueryNotice;
+  bool _writerQueryIsError = false;
+  List<ImageGenModelOption> _writerCandidateModels = const [];
+  String? _panelStatusMessage;
+  bool _panelStatusIsError = false;
 
   @override
   void initState() {
@@ -175,7 +191,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
     _promptWriterChannel = cfg.promptWriterChannel;
     _autoGenerate = cfg.autoGenerate;
     _confirmBeforeGenerate = cfg.confirmBeforeGenerate;
-    _sdSteps = cfg.sdSteps;
+    _sdSteps = cfg.sdSteps.clamp(8, 60);
     _sdCfgScale = cfg.sdCfgScale;
 
     _customUrlCtrl = TextEditingController(text: cfg.customBaseUrl);
@@ -204,7 +220,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
   }
 
   void _applyConfigToForm(ImageGenConfigModel cfg) {
-    if (_syncedFromServer) return;
+    if (_syncedFromServer || _userDirty) return;
     _syncedFromServer = true;
     setState(() {
       _channelMode = cfg.channelMode;
@@ -217,7 +233,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
       _promptWriterChannel = cfg.promptWriterChannel;
       _autoGenerate = cfg.autoGenerate;
       _confirmBeforeGenerate = cfg.confirmBeforeGenerate;
-      _sdSteps = cfg.sdSteps;
+      _sdSteps = cfg.sdSteps.clamp(8, 60);
       _sdCfgScale = cfg.sdCfgScale;
       _customUrlCtrl.text = cfg.customBaseUrl;
       _customModelCtrl.text = cfg.customModel;
@@ -245,11 +261,16 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
     _writerKeyCtrl.dispose();
     _writerModelCtrl.dispose();
     _appearanceCtrl.dispose();
+    _customModelFilterCtrl.dispose();
+    _writerModelFilterCtrl.dispose();
     super.dispose();
   }
 
   void _applyProviderPreset(String kind) {
+    _userDirty = true;
     setState(() {
+      _customQueryNotice = null;
+      _customQueryIsError = false;
       if (kind == 'openai') {
         _customProvider = 'openai';
         _customUrlCtrl.text = 'https://api.openai.com/v1';
@@ -260,18 +281,105 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
         _customModelCtrl.text = 'black-forest-labs/FLUX.1-schnell';
       } else if (kind == 'gemini') {
         _customProvider = 'chat_image';
-        _customUrlCtrl.text = 'https://generativelanguage.googleapis.com/v1beta/openai';
+        _customUrlCtrl.text =
+            'https://generativelanguage.googleapis.com/v1beta/openai';
         _customModelCtrl.text = 'gemini-2.5-flash-image-preview';
       } else if (kind == 'sd') {
         _customProvider = 'sd_webui';
         _customUrlCtrl.text = 'http://127.0.0.1:7860';
         _customModelCtrl.text = 'default';
         _promptFormat = 'tags';
+      } else if (kind == 'reuse_llm') {
+        final llmUrl =
+            ref.read(authControllerProvider).user?.customLlmBaseUrl.trim() ??
+                '';
+        if (llmUrl.isNotEmpty) {
+          _customUrlCtrl.text = llmUrl;
+          _customQueryNotice = '已填入你的对话大模型接口地址，点下方「读取可用模型」即可自动拉取列表。';
+        } else {
+          _customQueryNotice = '你尚未保存个人对话大模型地址，请直接粘贴中转站 URL。';
+          _customQueryIsError = true;
+        }
+      }
+    });
+  }
+
+  Future<void> _queryCustomImageModels() async {
+    if (_queryingCustomModels) return;
+    _userDirty = true;
+    setState(() {
+      _queryingCustomModels = true;
+      _customQueryNotice = null;
+      _customQueryIsError = false;
+    });
+    final res = await ref.read(imageGenControllerProvider.notifier).queryModels(
+          target: 'image',
+          provider: _customProvider,
+          baseUrl: _customUrlCtrl.text.trim(),
+          apiKey: _customKeyCtrl.text.trim(),
+        );
+    if (!mounted) return;
+    setState(() {
+      _queryingCustomModels = false;
+      if (res.error != null) {
+        _customQueryIsError = true;
+        _customQueryNotice = res.error;
+      } else {
+        if (res.baseUrl.isNotEmpty &&
+            res.baseUrl != _customUrlCtrl.text.trim()) {
+          _customUrlCtrl.text = res.baseUrl;
+        }
+        _customCandidateModels = res.models;
+        _customModelFilterCtrl.clear();
+        _customQueryIsError = false;
+        _customQueryNotice = res.notice.isNotEmpty
+            ? res.notice
+            : '已读取到 ${res.models.length} 个模型，点击下方卡片即可选中填入。';
+      }
+    });
+  }
+
+  Future<void> _queryWriterModels() async {
+    if (_queryingWriterModels) return;
+    _userDirty = true;
+    setState(() {
+      _queryingWriterModels = true;
+      _writerQueryNotice = null;
+      _writerQueryIsError = false;
+    });
+    final res = await ref.read(imageGenControllerProvider.notifier).queryModels(
+          target: 'writer',
+          provider: 'openai',
+          baseUrl: _writerUrlCtrl.text.trim(),
+          apiKey: _writerKeyCtrl.text.trim(),
+        );
+    if (!mounted) return;
+    setState(() {
+      _queryingWriterModels = false;
+      if (res.error != null) {
+        _writerQueryIsError = true;
+        _writerQueryNotice = res.error;
+      } else {
+        if (res.baseUrl.isNotEmpty &&
+            res.baseUrl != _writerUrlCtrl.text.trim()) {
+          _writerUrlCtrl.text = res.baseUrl;
+        }
+        _writerCandidateModels = res.models;
+        _writerModelFilterCtrl.clear();
+        _writerQueryIsError = false;
+        _writerQueryNotice = res.notice.isNotEmpty
+            ? res.notice
+            : '已读取到 ${res.models.length} 个写词模型，点击即可一键填入。';
       }
     });
   }
 
   Future<void> _saveAll() async {
+    _userDirty = true;
+    setState(() {
+      _panelStatusMessage = null;
+      _panelStatusIsError = false;
+    });
     try {
       await ref.read(imageGenControllerProvider.notifier).saveConfig({
         'channelMode': _channelMode,
@@ -295,7 +403,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
         'writerModel': _writerModelCtrl.text.trim(),
         'autoGenerate': _autoGenerate,
         'confirmBeforeGenerate': _confirmBeforeGenerate,
-        'sdSteps': _sdSteps,
+        'sdSteps': _sdSteps.clamp(8, 60),
         'sdCfgScale': _sdCfgScale,
       });
       if (widget.characterId.isNotEmpty) {
@@ -309,12 +417,20 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
       _customKeyCtrl.clear();
       _writerKeyCtrl.clear();
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      setState(() {
+        _panelStatusIsError = false;
+        _panelStatusMessage = '🎨 剧情生图与提示词配置已保存！';
+      });
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         const SnackBar(content: Text('🎨 剧情生图与提示词配置已保存！')),
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      setState(() {
+        _panelStatusIsError = true;
+        _panelStatusMessage = '保存生图配置失败：$e';
+      });
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(content: Text('保存生图配置失败：$e')),
       );
     }
@@ -345,13 +461,19 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                     key: const Key('img_channel_official_chip'),
                     selected: _channelMode == 'official',
                     label: const Text('💎 官方生图模型（钱包按张扣费）'),
-                    onSelected: (_) => setState(() => _channelMode = 'official'),
+                    onSelected: (_) => setState(() {
+                      _userDirty = true;
+                      _channelMode = 'official';
+                    }),
                   ),
                   ChoiceChip(
                     key: const Key('img_channel_custom_chip'),
                     selected: _channelMode == 'custom',
                     label: const Text('🔑 自带生图 API（免钱包扣费）'),
-                    onSelected: (_) => setState(() => _channelMode = 'custom'),
+                    onSelected: (_) => setState(() {
+                      _userDirty = true;
+                      _channelMode = 'custom';
+                    }),
                   ),
                 ],
               ),
@@ -366,12 +488,26 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: tokens.glassBorder),
                     ),
-                    child: Text(
-                      '管理员暂未在后台添加官方生图模型，可先切换到「自带生图 API」立即体验，或等待站长在管理后台上架。',
-                      style: TextStyle(
-                        fontSize: 12.4,
-                        color: tokens.secondaryText,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '管理员暂未在后台添加官方生图模型，你可以直接切到「自带生图 API」绑定任意中转站 / 硅基流动 / Gemini 返图 / 本地 SD WebUI。',
+                          style: TextStyle(
+                            fontSize: 12.4,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        FilledButton.tonalIcon(
+                          onPressed: () => setState(() {
+                            _userDirty = true;
+                            _channelMode = 'custom';
+                          }),
+                          icon: const Icon(Icons.key_rounded, size: 16),
+                          label: const Text('立即切到「自带生图 API」'),
+                        ),
+                      ],
                     ),
                   )
                 else
@@ -388,6 +524,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                           '${m.displayName} · ¥${m.pricePerImage.toStringAsFixed(2)}/张',
                         ),
                         onSelected: (_) => setState(() {
+                          _userDirty = true;
                           _officialModelId = m.id;
                           if (m.defaultSize.isNotEmpty) _size = m.defaultSize;
                         }),
@@ -415,6 +552,10 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                       label: const Text('本地 SD WebUI'),
                       onPressed: () => _applyProviderPreset('sd'),
                     ),
+                    ActionChip(
+                      label: const Text('复用我的对话中转地址'),
+                      onPressed: () => _applyProviderPreset('reuse_llm'),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 10),
@@ -430,8 +571,10 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                       ChoiceChip(
                         selected: _customProvider == p.$1,
                         label: Text(p.$2),
-                        onSelected: (_) =>
-                            setState(() => _customProvider = p.$1),
+                        onSelected: (_) => setState(() {
+                          _userDirty = true;
+                          _customProvider = p.$1;
+                        }),
                       ),
                   ],
                 ),
@@ -439,6 +582,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                 TextField(
                   key: const Key('img_custom_url_input'),
                   controller: _customUrlCtrl,
+                  onChanged: (_) => _userDirty = true,
                   decoration: const InputDecoration(
                     labelText: '生图接口 Base URL',
                     hintText: 'https://api.openai.com/v1 或 http://127.0.0.1:7860',
@@ -448,20 +592,10 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                 ),
                 const SizedBox(height: 10),
                 TextField(
-                  key: const Key('img_custom_model_input'),
-                  controller: _customModelCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '生图模型 ID',
-                    hintText:
-                        '例如 gpt-image-1 / flux-pro / gemini-2.5-flash-image',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
+                  key: const Key('img_custom_key_input'),
                   controller: _customKeyCtrl,
-                  obscureText: true,
+                  obscureText: _customKeyObscured,
+                  onChanged: (_) => _userDirty = true,
                   decoration: InputDecoration(
                     labelText: cfg.hasCustomApiKey
                         ? 'API Key（已保存 ${cfg.customApiKeyMask}，留空保持不变）'
@@ -469,6 +603,141 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                     hintText: 'sk-...',
                     isDense: true,
                     border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      tooltip: _customKeyObscured ? '显示密钥' : '隐藏密钥',
+                      icon: Icon(
+                        _customKeyObscured
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                        size: 18,
+                      ),
+                      onPressed: () => setState(
+                        () => _customKeyObscured = !_customKeyObscured,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 40,
+                  child: OutlinedButton.icon(
+                    key: const Key('img_query_custom_models_btn'),
+                    onPressed:
+                        _queryingCustomModels ? null : _queryCustomImageModels,
+                    icon: _queryingCustomModels
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.manage_search_rounded, size: 18),
+                    label: Text(
+                      _queryingCustomModels
+                          ? '正在读取该 API 下的可用生图模型…'
+                          : '🔍 读取该 API 下的可用生图模型',
+                    ),
+                  ),
+                ),
+                if (_customQueryNotice != null) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: (_customQueryIsError
+                              ? Colors.redAccent
+                              : tokens.accent)
+                          .withValues(alpha: 0.11),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: (_customQueryIsError
+                                ? Colors.redAccent
+                                : tokens.accent)
+                            .withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Text(
+                      _customQueryNotice!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _customQueryIsError
+                            ? Colors.redAccent
+                            : tokens.primaryText,
+                      ),
+                    ),
+                  ),
+                ],
+                if (_customCandidateModels.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  if (_customCandidateModels.length > 8) ...[
+                    TextField(
+                      controller: _customModelFilterCtrl,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        prefixIcon: Icon(Icons.search_rounded, size: 17),
+                        hintText: '搜索筛选模型名（如 flux / gemini / gpt-image / banana）',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 168),
+                    child: SingleChildScrollView(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: _customCandidateModels
+                            .where((m) {
+                              final q =
+                                  _customModelFilterCtrl.text.trim().toLowerCase();
+                              if (q.isEmpty) return true;
+                              return m.id.toLowerCase().contains(q) ||
+                                  m.displayLabel.toLowerCase().contains(q);
+                            })
+                            .take(60)
+                            .map((m) {
+                              final isPicked =
+                                  _customModelCtrl.text.trim() == m.id;
+                              return ChoiceChip(
+                                selected: isPicked,
+                                label: Text(
+                                  m.recommended
+                                      ? '🎨 ${m.displayLabel}'
+                                      : m.displayLabel,
+                                  style: const TextStyle(fontSize: 11.8),
+                                ),
+                                onSelected: (_) => setState(() {
+                                  _userDirty = true;
+                                  _customModelCtrl.text = m.id;
+                                  if (m.suggestedProvider == 'chat_image' ||
+                                      m.suggestedProvider == 'openai' ||
+                                      m.suggestedProvider == 'sd_webui') {
+                                    _customProvider = m.suggestedProvider;
+                                  }
+                                }),
+                              );
+                            })
+                            .toList(),
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('img_custom_model_input'),
+                  controller: _customModelCtrl,
+                  onChanged: (_) => _userDirty = true,
+                  decoration: const InputDecoration(
+                    labelText: '生图模型 ID（可点上方一键读取，也可手动填写）',
+                    hintText:
+                        '例如 gpt-image-1 / flux-pro / gemini-2.5-flash-image',
+                    isDense: true,
+                    border: OutlineInputBorder(),
                   ),
                 ),
                 if (_customProvider == 'sd_webui') ...[
@@ -477,7 +746,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                     children: [
                       Expanded(
                         child: Text(
-                          'SD 采样步数：$_sdSteps 步',
+                          'SD 采样步数：${_sdSteps.clamp(8, 60)} 步',
                           style: TextStyle(
                             fontSize: 12.2,
                             color: tokens.secondaryText,
@@ -486,12 +755,14 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                       ),
                       Expanded(
                         child: Slider(
-                          value: _sdSteps.toDouble(),
-                          min: 10,
-                          max: 45,
-                          divisions: 35,
-                          onChanged: (v) =>
-                              setState(() => _sdSteps = v.round()),
+                          value: _sdSteps.toDouble().clamp(8.0, 60.0),
+                          min: 8,
+                          max: 60,
+                          divisions: 52,
+                          onChanged: (v) => setState(() {
+                            _userDirty = true;
+                            _sdSteps = v.round().clamp(8, 60);
+                          }),
                         ),
                       ),
                     ],
@@ -719,6 +990,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                     const SizedBox(height: 8),
                     TextField(
                       controller: _writerUrlCtrl,
+                      onChanged: (_) => _userDirty = true,
                       decoration: const InputDecoration(
                         labelText: '写词模型 Base URL',
                         hintText: 'https://api.deepseek.com/v1',
@@ -728,24 +1000,121 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                     ),
                     const SizedBox(height: 8),
                     TextField(
-                      controller: _writerModelCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '写词模型 ID',
-                        hintText: 'deepseek-chat / gpt-4o-mini / gemini-2.5-flash',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
                       controller: _writerKeyCtrl,
-                      obscureText: true,
+                      obscureText: _writerKeyObscured,
+                      onChanged: (_) => _userDirty = true,
                       decoration: InputDecoration(
                         labelText: cfg.hasWriterApiKey
                             ? '写词 API Key（已保存 ${cfg.writerApiKeyMask}，留空保持）'
                             : '写词 API Key',
                         isDense: true,
                         border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            _writerKeyObscured
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                            size: 18,
+                          ),
+                          onPressed: () => setState(
+                            () => _writerKeyObscured = !_writerKeyObscured,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 38,
+                      child: OutlinedButton.icon(
+                        key: const Key('img_query_writer_models_btn'),
+                        onPressed:
+                            _queryingWriterModels ? null : _queryWriterModels,
+                        icon: _queryingWriterModels
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.manage_search_rounded, size: 17),
+                        label: Text(
+                          _queryingWriterModels
+                              ? '正在读取写词模型…'
+                              : '🔍 读取写词 API 可用模型',
+                        ),
+                      ),
+                    ),
+                    if (_writerQueryNotice != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        _writerQueryNotice!,
+                        style: TextStyle(
+                          fontSize: 11.8,
+                          color: _writerQueryIsError
+                              ? Colors.redAccent
+                              : tokens.secondaryText,
+                        ),
+                      ),
+                    ],
+                    if (_writerCandidateModels.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      if (_writerCandidateModels.length > 8) ...[
+                        TextField(
+                          controller: _writerModelFilterCtrl,
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            prefixIcon: Icon(Icons.search_rounded, size: 16),
+                            hintText: '筛选写词模型名…',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                      ],
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 130),
+                        child: SingleChildScrollView(
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: _writerCandidateModels
+                                .where((m) {
+                                  final q = _writerModelFilterCtrl.text
+                                      .trim()
+                                      .toLowerCase();
+                                  return q.isEmpty ||
+                                      m.id.toLowerCase().contains(q);
+                                })
+                                .take(50)
+                                .map((m) {
+                                  return ChoiceChip(
+                                    selected:
+                                        _writerModelCtrl.text.trim() == m.id,
+                                    label: Text(
+                                      m.displayLabel,
+                                      style: const TextStyle(fontSize: 11.6),
+                                    ),
+                                    onSelected: (_) => setState(() {
+                                      _userDirty = true;
+                                      _writerModelCtrl.text = m.id;
+                                    }),
+                                  );
+                                })
+                                .toList(),
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _writerModelCtrl,
+                      onChanged: (_) => _userDirty = true,
+                      decoration: const InputDecoration(
+                        labelText: '写词模型 ID',
+                        hintText: 'deepseek-chat / gpt-4o-mini / gemini-2.5-flash',
+                        isDense: true,
+                        border: OutlineInputBorder(),
                       ),
                     ),
                   ],
@@ -755,6 +1124,31 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
             ],
           ),
         ),
+        if (_panelStatusMessage != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: (_panelStatusIsError ? Colors.redAccent : tokens.accent)
+                  .withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: (_panelStatusIsError ? Colors.redAccent : tokens.accent)
+                    .withValues(alpha: 0.36),
+              ),
+            ),
+            child: Text(
+              _panelStatusMessage!,
+              style: TextStyle(
+                fontSize: 12.4,
+                fontWeight: FontWeight.w600,
+                color: _panelStatusIsError
+                    ? Colors.redAccent
+                    : tokens.primaryText,
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 14),
         FilledButton.icon(
           key: const Key('img_save_config_btn'),
@@ -905,6 +1299,7 @@ class _StoryIllustrationComposerSheetState
   String _promptSource = '';
   bool _drafting = false;
   bool _rendering = false;
+  String? _composerError;
 
   @override
   void initState() {
@@ -969,7 +1364,10 @@ class _StoryIllustrationComposerSheetState
 
   Future<void> _runPromptWriter() async {
     if (_drafting) return;
-    setState(() => _drafting = true);
+    setState(() {
+      _drafting = true;
+      _composerError = null;
+    });
     try {
       await _saveAppearanceIfChanged();
       final draft = await ref
@@ -991,7 +1389,8 @@ class _StoryIllustrationComposerSheetState
       });
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      setState(() => _composerError = '写词失败：$e');
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(content: Text('写词失败：$e')),
       );
     } finally {
@@ -1001,7 +1400,10 @@ class _StoryIllustrationComposerSheetState
 
   Future<void> _runGenerateImage() async {
     if (_rendering) return;
-    setState(() => _rendering = true);
+    setState(() {
+      _rendering = true;
+      _composerError = null;
+    });
     try {
       await _saveAppearanceIfChanged();
       final res = await ref
@@ -1021,8 +1423,9 @@ class _StoryIllustrationComposerSheetState
         widget.onWalletBalanceChanged?.call();
       }
       if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
       Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger?.showSnackBar(
         SnackBar(
           content: Text(
             res.cost > 0
@@ -1033,7 +1436,8 @@ class _StoryIllustrationComposerSheetState
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      setState(() => _composerError = '生图失败：$e');
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(content: Text('生图失败：$e')),
       );
     } finally {
@@ -1242,6 +1646,31 @@ class _StoryIllustrationComposerSheetState
                             ),
                         ],
                       ),
+                      if (_composerError != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.redAccent.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(
+                              color: Colors.redAccent.withValues(alpha: 0.40),
+                            ),
+                          ),
+                          child: Text(
+                            _composerError!,
+                            style: const TextStyle(
+                              fontSize: 12.2,
+                              color: Colors.redAccent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 14),
                       FilledButton.icon(
                         key: const Key('composer_generate_image_btn'),
@@ -1465,89 +1894,96 @@ class MessageIllustrationsGallery extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (illustrations.isNotEmpty)
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: illustrations.map((item) {
-                final fullUrl = resolveIllustrationUrl(item.url);
-                final isLandscape = item.size.startsWith('1216') ||
-                    item.size.startsWith('1344') ||
-                    item.size.startsWith('1792');
-                final w = isLandscape ? 320.0 : 220.0;
-                final h = isLandscape ? 195.0 : 285.0;
-                return GestureDetector(
-                  key: Key('msg_illustration_card_${item.id}'),
-                  onTap: () => _openLightbox(context, item),
-                  child: Container(
-                    width: w,
-                    height: h,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: accentColor.withValues(alpha: 0.42),
-                        width: 1.2,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: accentColor.withValues(alpha: 0.16),
-                          blurRadius: 14,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        TavernPortraitImage(
-                          source: fullUrl,
-                          fit: BoxFit.cover,
-                          enableVideo: false,
-                          enableAnimation: false,
-                        ),
-                        Positioned(
-                          left: 8,
-                          right: 8,
-                          bottom: 8,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 4,
+            LayoutBuilder(
+              builder: (ctx, box) {
+                final maxW =
+                    box.maxWidth.isFinite && box.maxWidth > 0 ? box.maxWidth : 340.0;
+                return Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: illustrations.map((item) {
+                    final fullUrl = resolveIllustrationUrl(item.url);
+                    final isLandscape = item.size.startsWith('1216') ||
+                        item.size.startsWith('1344') ||
+                        item.size.startsWith('1536') ||
+                        item.size.startsWith('1792');
+                    final w = (isLandscape ? 320.0 : 220.0).clamp(160.0, maxW);
+                    final h = isLandscape ? (w * 0.62) : (w * 1.28);
+                    return GestureDetector(
+                      key: Key('msg_illustration_card_${item.id}'),
+                      onTap: () => _openLightbox(context, item),
+                      child: Container(
+                        width: w,
+                        height: h,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: accentColor.withValues(alpha: 0.42),
+                            width: 1.2,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: accentColor.withValues(alpha: 0.16),
+                              blurRadius: 14,
+                              offset: const Offset(0, 6),
                             ),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.56),
-                              borderRadius: BorderRadius.circular(999),
+                          ],
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            TavernPortraitImage(
+                              source: fullUrl,
+                              fit: BoxFit.cover,
+                              enableVideo: false,
+                              enableAnimation: false,
                             ),
-                            child: const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.auto_awesome_rounded,
-                                  size: 12,
-                                  color: Colors.white,
+                            Positioned(
+                              left: 8,
+                              right: 8,
+                              bottom: 8,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 4,
                                 ),
-                                SizedBox(width: 4),
-                                Expanded(
-                                  child: Text(
-                                    '剧情插画 · 点击查看大图与提示词',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 10.8,
-                                      fontWeight: FontWeight.w600,
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.56),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.auto_awesome_rounded,
+                                      size: 12,
                                       color: Colors.white,
                                     ),
-                                  ),
+                                    SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
+                                        '剧情插画 · 点击查看大图与提示词',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10.8,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
-                          ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
+                      ),
+                    );
+                  }).toList(),
                 );
-              }).toList(),
+              },
             ),
           if (isGenerating)
             Container(
@@ -1571,12 +2007,14 @@ class MessageIllustrationsGallery extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 9),
-                  Text(
-                    '🎨 正在根据剧情写词并绘制插画 CG…',
-                    style: TextStyle(
-                      fontSize: 12.4,
-                      fontWeight: FontWeight.w700,
-                      color: tokens.primaryText,
+                  Flexible(
+                    child: Text(
+                      '🎨 正在根据剧情写词并绘制插画 CG…',
+                      style: TextStyle(
+                        fontSize: 12.4,
+                        fontWeight: FontWeight.w700,
+                        color: tokens.primaryText,
+                      ),
                     ),
                   ),
                 ],

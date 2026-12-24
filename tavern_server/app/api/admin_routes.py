@@ -61,6 +61,7 @@ from ..services.storage_manager import (
     run_storage_cleanup,
     save_deduplicated_upload,
 )
+from ..services.image_gen_service import query_image_gen_models
 from ..services.upstream_models import query_upstream_models
 from ..services.tts_service import (
     list_voice_presets,
@@ -1758,6 +1759,40 @@ def _serialize_admin_official_image_model(m: OfficialImageModel) -> Dict[str, An
         "sortOrder": int(m.sort_order or 100),
         "createdAt": m.created_at.isoformat() if m.created_at else "",
     }
+
+
+class AdminQueryOfficialImageModelsRequest(BaseModel):
+    provider: str = Field(default="openai", max_length=32)
+    baseUrl: str = Field(default="", max_length=256)
+    apiKey: str = Field(default="", max_length=256)
+    modelId: str = Field(default="", max_length=64)
+
+
+@router.post("/official-image-models/query")
+async def admin_query_official_image_models(
+    req: AdminQueryOfficialImageModelsRequest,
+    _: User = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """管理员配置官方生图模型时，一键查询上游可用生图模型列表（编辑时留空密钥自动复用已存 Key）。"""
+    raw_url = req.baseUrl.strip()
+    api_key = req.apiKey.strip()
+    provider = (req.provider or "openai").strip().lower()
+    if req.modelId.strip() and (not api_key or not raw_url):
+        existing = db.get(OfficialImageModel, req.modelId.strip())
+        if existing is not None:
+            if not api_key:
+                api_key = (existing.api_key or "").strip()
+            if not raw_url:
+                raw_url = (existing.base_url or "").strip()
+            if not req.provider.strip():
+                provider = (existing.provider or "openai").strip().lower()
+    return await query_image_gen_models(
+        provider=provider,
+        base_url=raw_url,
+        api_key=api_key,
+        target="image",
+    )
 
 
 @router.get("/official-image-models")

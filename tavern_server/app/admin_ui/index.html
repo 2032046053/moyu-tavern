@@ -3014,19 +3014,24 @@
             </select>
           </div>
         </div>
-        <div class="form-group">
-          <label>上游接口 URL</label>
-          <input id="oim-base-url" class="input" type="text" placeholder="例如 https://api.openai.com/v1 或 http://127.0.0.1:7860" />
-        </div>
         <div class="grid-2">
           <div class="form-group">
-            <label>模型 ID（SD WebUI 可填 checkpoint 名或 default）</label>
-            <input id="oim-model-name" class="input" type="text" placeholder="例如 gpt-image-1 / flux-pro / gemini-2.5-flash-image" />
+            <label>上游接口 URL *</label>
+            <input id="oim-base-url" class="input" type="text" placeholder="例如 https://api.openai.com/v1 或 http://127.0.0.1:7860" />
           </div>
           <div class="form-group">
             <label>API Key <span id="oim-key-hint" style="color:var(--primary);"></span></label>
             <input id="oim-api-key" class="input" type="password" placeholder="sk-...（编辑时留空保留原密钥）" />
           </div>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
+          <button type="button" id="oim-query-btn" class="btn btn-accent btn-sm" onclick="queryUpstreamOfficialImageModels()">查询上游可用生图模型</button>
+          <select id="oim-fetched-select" class="select hidden" style="flex:1; min-width:200px;" onchange="pickQueriedOfficialImageModel()"></select>
+        </div>
+        <div id="oim-query-error" class="hidden" style="margin-bottom:12px; padding:9px 12px; border-radius:10px; font-size:12px; line-height:1.45; color:var(--danger-text); background:var(--danger-soft); border:1px solid var(--danger); word-break:break-word;"></div>
+        <div class="form-group">
+          <label>模型 ID（SD WebUI 可填 checkpoint 名或 default）*</label>
+          <input id="oim-model-name" class="input" type="text" placeholder="例如 gpt-image-1 / flux-pro / gemini-2.5-flash-image" />
         </div>
         <div class="grid-2">
           <div class="form-group">
@@ -5258,6 +5263,7 @@
       }
     }
 
+    let queriedOfficialImageModels = [];
     function openOfficialImageModelModal(editId = '') {
       const m = editId ? officialImageModelsCache.find((x) => x.id === editId) : null;
       document.getElementById('oim-modal-title').textContent = m ? '编辑官方生图模型与定价' : '添加官方生图模型';
@@ -5273,7 +5279,71 @@
       document.getElementById('oim-size').value = m ? m.defaultSize : '832x1216';
       document.getElementById('oim-sort').value = m ? m.sortOrder : 100;
       document.getElementById('oim-enabled').checked = m ? !!m.isEnabled : true;
+      queriedOfficialImageModels = [];
+      const sel = document.getElementById('oim-fetched-select');
+      if (sel) { sel.classList.add('hidden'); sel.innerHTML = ''; }
+      const errBox = document.getElementById('oim-query-error');
+      if (errBox) { errBox.classList.add('hidden'); errBox.textContent = ''; }
       openModal('official-image-model-modal');
+    }
+
+    async function queryUpstreamOfficialImageModels() {
+      const btn = document.getElementById('oim-query-btn');
+      const sel = document.getElementById('oim-fetched-select');
+      const errBox = document.getElementById('oim-query-error');
+      const editId = document.getElementById('oim-edit-id').value.trim();
+      const provider = document.getElementById('oim-provider').value;
+      const baseUrl = document.getElementById('oim-base-url').value.trim();
+      const apiKey = document.getElementById('oim-api-key').value.trim();
+      if (!baseUrl) {
+        toast('请先填写上游接口 URL', 'err');
+        return;
+      }
+      errBox.classList.add('hidden');
+      errBox.textContent = '';
+      btn.disabled = true;
+      btn.textContent = '正在读取模型…';
+      try {
+        const res = await api('/api/admin/official-image-models/query', {
+          method: 'POST',
+          body: JSON.stringify({ provider, baseUrl, apiKey, modelId: editId }),
+        });
+        if (res.baseUrl) document.getElementById('oim-base-url').value = res.baseUrl;
+        queriedOfficialImageModels = res.models || [];
+        if (queriedOfficialImageModels.length) {
+          sel.innerHTML = '<option value="">-- 请选择读取到的生图模型 --</option>' +
+            queriedOfficialImageModels.map((x) => {
+              const badge = x.recommended ? '🎨 ' : '';
+              return `<option value="${esc(x.id)}">${badge}${esc(x.label || x.id)}</option>`;
+            }).join('');
+          sel.classList.remove('hidden');
+          toast(res.notice || `已读取到 ${queriedOfficialImageModels.length} 个模型`);
+        } else {
+          sel.classList.add('hidden');
+          errBox.textContent = res.notice || '上游未返回模型清单，可直接在下方手动输入模型 ID。';
+          errBox.classList.remove('hidden');
+        }
+      } catch (err) {
+        errBox.textContent = err.message || '读取上游模型失败';
+        errBox.classList.remove('hidden');
+        toast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '查询上游可用生图模型';
+      }
+    }
+
+    function pickQueriedOfficialImageModel() {
+      const id = document.getElementById('oim-fetched-select').value;
+      if (!id) return;
+      const found = queriedOfficialImageModels.find((x) => x.id === id);
+      document.getElementById('oim-model-name').value = id;
+      if (!document.getElementById('oim-display-name').value.trim()) {
+        document.getElementById('oim-display-name').value = `官方 ${id}`;
+      }
+      if (found && found.suggestedProvider && ['openai', 'chat_image', 'sd_webui'].includes(found.suggestedProvider)) {
+        document.getElementById('oim-provider').value = found.suggestedProvider;
+      }
     }
 
     async function saveOfficialImageModel() {

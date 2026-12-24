@@ -249,5 +249,78 @@ void main() {
       expect(deletedItem?.id, 'ill_1');
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('5. 自带生图 API 与独立写词模型一键读取模型清单、自动匹配协议及 SD 步数边界零崩溃',
+        (WidgetTester tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      container.read(authControllerProvider.notifier).enterAsGuest();
+      // 模拟后端合法最小步数 sdSteps=8，验证切到 SD WebUI 时 Slider 绝不触发断言异常
+      await container.read(imageGenControllerProvider.notifier).saveConfig({
+        'channelMode': 'custom',
+        'customProvider': 'openai',
+        'customBaseUrl': 'https://my-relay.example.com/v1',
+        'sdSteps': 8,
+      });
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+            home: const ModelHubScreen(initialTab: 2),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // 1) 点击「读取该 API 下的可用生图模型」并选中 Gemini 返图模型 -> 自动切换协议为 chat_image
+      await tester.ensureVisible(
+        find.byKey(const Key('img_query_custom_models_btn')),
+      );
+      await tester.tap(find.byKey(const Key('img_query_custom_models_btn')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.textContaining('gemini-2.5-flash-image-preview'),
+        findsOneWidget,
+      );
+      await tester.tap(find.textContaining('gemini-2.5-flash-image-preview'));
+      await tester.pumpAndSettle();
+
+      // 2) 切换到 SD WebUI，验证 sdSteps=8 不触发 Slider 断言崩溃
+      await tester.tap(find.text('本地 SD WebUI'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // 3) 展开高级设置 -> 绑定独立便宜写词模型 -> 点击读取写词模型
+      await tester.ensureVisible(
+        find.text('高级：自定义写词系统提示词 & 独立写词小模型'),
+      );
+      await tester.tap(find.text('高级：自定义写词系统提示词 & 独立写词小模型'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('绑定独立便宜写词模型'));
+      await tester.tap(find.text('绑定独立便宜写词模型'));
+      await tester.pumpAndSettle();
+      final writerUrlField = find.widgetWithText(TextField, '写词模型 Base URL');
+      await tester.ensureVisible(writerUrlField);
+      await tester.enterText(writerUrlField, 'https://api.deepseek.com/v1');
+      await tester.ensureVisible(
+        find.byKey(const Key('img_query_writer_models_btn')),
+      );
+      await tester.tap(find.byKey(const Key('img_query_writer_models_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('deepseek-chat'), findsOneWidget);
+      await tester.tap(find.text('deepseek-chat'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
   });
 }

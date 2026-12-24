@@ -766,71 +766,77 @@ class SessionControlDrawer extends ConsumerWidget {
                           ? '官方 ${imgState.activeOfficialModel!.displayName}'
                           : '官方生图通道')
                       : '自带 API (${imgCfg.customProvider})';
-                  return InkWell(
-                    key: const Key('drawer_image_gen_studio_tile'),
-                    borderRadius: BorderRadius.circular(13),
-                    onTap: () {
-                      if (!embedded) Navigator.pop(context);
-                      showImageGenSettingsSheet(
-                        context,
-                        characterId: character.id,
-                        characterName: character.name,
-                      );
-                    },
-                    child: Container(
+                  return Material(
+                    color: tokens.surfaceGlass,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(13),
+                      side: BorderSide(
+                        color: imgCfg.autoGenerate
+                            ? character.accentColor.withOpacityCompat(0.55)
+                            : tokens.glassBorder,
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
                         vertical: 10,
                       ),
-                      decoration: BoxDecoration(
-                        color: tokens.surfaceGlass,
-                        borderRadius: BorderRadius.circular(13),
-                        border: Border.all(
-                          color: imgCfg.autoGenerate
-                              ? character.accentColor.withOpacityCompat(0.55)
-                              : tokens.glassBorder,
-                        ),
-                      ),
                       child: Column(
                         children: [
-                          Row(
-                            children: [
-                              Icon(
-                                Icons.palette_rounded,
-                                size: 17,
-                                color: character.accentColor,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      '剧情插画与生图工坊',
-                                      style: TextStyle(
-                                        fontSize: 12.6,
-                                        fontWeight: FontWeight.w700,
-                                        color: tokens.primaryText,
-                                      ),
-                                    ),
-                                    Text(
-                                      '$modeLabel · $chanLabel',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 10.8,
-                                        color: tokens.secondaryText,
-                                      ),
-                                    ),
-                                  ],
+                          InkWell(
+                            key: const Key('drawer_image_gen_studio_tile'),
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () {
+                              final hostCtx =
+                                  Scaffold.maybeOf(context)?.context ?? context;
+                              if (!embedded) Navigator.pop(context);
+                              showImageGenSettingsSheet(
+                                hostCtx,
+                                characterId: character.id,
+                                characterName: character.name,
+                              );
+                            },
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.palette_rounded,
+                                  size: 17,
+                                  color: character.accentColor,
                                 ),
-                              ),
-                              Icon(
-                                Icons.chevron_right_rounded,
-                                size: 17,
-                                color: tokens.secondaryText,
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '剧情插画与生图工坊',
+                                        style: TextStyle(
+                                          fontSize: 12.6,
+                                          fontWeight: FontWeight.w700,
+                                          color: tokens.primaryText,
+                                        ),
+                                      ),
+                                      Text(
+                                        '$modeLabel · $chanLabel',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10.8,
+                                          color: tokens.secondaryText,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 17,
+                                  color: tokens.secondaryText,
+                                ),
+                              ],
+                            ),
                           ),
                           const SizedBox(height: 6),
                           Row(
@@ -850,10 +856,23 @@ class SessionControlDrawer extends ConsumerWidget {
                                 child: Switch.adaptive(
                                   value: imgCfg.autoGenerate,
                                   activeThumbColor: character.accentColor,
-                                  onChanged: (v) {
-                                    drawerRef
-                                        .read(imageGenControllerProvider.notifier)
-                                        .saveConfig({'autoGenerate': v});
+                                  onChanged: (v) async {
+                                    try {
+                                      await drawerRef
+                                          .read(
+                                            imageGenControllerProvider.notifier,
+                                          )
+                                          .saveConfig({'autoGenerate': v});
+                                    } catch (e) {
+                                      if (ctx.mounted) {
+                                        ScaffoldMessenger.maybeOf(ctx)
+                                            ?.showSnackBar(
+                                          SnackBar(
+                                            content: Text('切换自动配图失败：$e'),
+                                          ),
+                                        );
+                                      }
+                                    }
                                   },
                                 ),
                               ),

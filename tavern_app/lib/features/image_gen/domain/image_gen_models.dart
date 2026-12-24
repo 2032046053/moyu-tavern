@@ -102,6 +102,34 @@ class ImageStylePresetItem {
   }
 }
 
+/// 从用户/官方上游 API 直接查询到的可用生图或写词模型条目
+@immutable
+class ImageGenModelOption {
+  const ImageGenModelOption({
+    required this.id,
+    this.label = '',
+    this.recommended = false,
+    this.suggestedProvider = 'openai',
+  });
+
+  final String id;
+  final String label;
+  final bool recommended;
+  final String suggestedProvider;
+
+  String get displayLabel => label.trim().isNotEmpty ? label.trim() : id;
+
+  factory ImageGenModelOption.fromJson(Map<String, dynamic> json) {
+    final id = (json['id'] ?? '').toString().trim();
+    return ImageGenModelOption(
+      id: id,
+      label: (json['label'] ?? id).toString(),
+      recommended: json['recommended'] == true,
+      suggestedProvider: (json['suggestedProvider'] ?? 'openai').toString(),
+    );
+  }
+}
+
 /// 第 1 阶段写词草稿返回
 @immutable
 class ImagePromptDraftResult {

@@ -2673,12 +2673,16 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
       imageGenBadge: imageGenBadge,
     );
 
-    final leftPanel = _activeTab == 0
-        ? _buildLlmConnectPanel(tokens, user)
-        : _buildTtsConnectPanel(tokens, voice);
-    final rightPanel = _activeTab == 0
-        ? _buildSavedLlmListPanel(tokens, user)
-        : _buildSavedTtsListPanel(tokens, voice);
+    final Widget? leftPanel = _activeTab == 2
+        ? null
+        : (_activeTab == 0
+            ? _buildLlmConnectPanel(tokens, user)
+            : _buildTtsConnectPanel(tokens, voice));
+    final Widget? rightPanel = _activeTab == 2
+        ? null
+        : (_activeTab == 0
+            ? _buildSavedLlmListPanel(tokens, user)
+            : _buildSavedTtsListPanel(tokens, voice));
 
     final bodyContent = SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(
@@ -2949,15 +2953,15 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(flex: 5, child: leftPanel),
+                Expanded(flex: 5, child: leftPanel!),
                 const SizedBox(width: 16),
-                Expanded(flex: 6, child: rightPanel),
+                Expanded(flex: 6, child: rightPanel!),
               ],
             )
           else ...[
-            leftPanel,
+            leftPanel!,
             const SizedBox(height: 14),
-            rightPanel,
+            rightPanel!,
           ],
         ],
       ),
