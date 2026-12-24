@@ -590,6 +590,7 @@ class _DesktopPortraitTheaterWingState
                     child: PortraitPokeOverlay(
                       characterName: character.name,
                       accentColor: character.accentColor,
+                      bubbleTopOffset: 58.0,
                       child: portrait,
                     ),
                   ),
@@ -838,16 +839,6 @@ class _DesktopPortraitTheaterWingState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (!ultraShortWing)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: AffectionDeltaOverlay(
-                              characterId: character.id,
-                              characterName: character.name,
-                              affinity: latestStatus?.affinity,
-                              accentColor: character.accentColor,
-                            ),
-                          ),
                         if (!ultraShortWing)
                           Wrap(
                             spacing: 6,

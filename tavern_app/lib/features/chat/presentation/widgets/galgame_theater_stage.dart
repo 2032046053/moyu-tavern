@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../characters/domain/character.dart';
+import '../../../image_gen/presentation/image_gen_studio_widgets.dart';
 import '../../../play_modes/domain/play_mode_models.dart';
 import '../../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../domain/chat_message.dart';
@@ -398,7 +399,7 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
                 ),
               ),
             ],
-            const SizedBox(height: 10),
+            const SizedBox(height: 22),
           ],
 
           // 底部经典日式 Galgame 琉璃角色台词框
@@ -415,9 +416,9 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
                       width: double.infinity,
                       constraints: BoxConstraints(
                         minHeight: 118,
-                        maxHeight: isNarrow ? 210 : 240,
+                        maxHeight: isNarrow ? 214 : 240,
                       ),
-                      padding: const EdgeInsets.fromLTRB(18, 22, 16, 12),
+                      padding: const EdgeInsets.fromLTRB(18, 22, 16, 10),
                       decoration: BoxDecoration(
                         color: tokens.isDark
                             ? const Color(0xFF0E1324).withValues(alpha: 0.80)
@@ -452,92 +453,147 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
                             ),
                           ),
                           const SizedBox(height: 8),
-                          // 底部快捷工具条（Wrap 防 360px 溢出）
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              if (latest != null && widget.onSpeakLatest != null)
-                                _GalgameMiniAction(
-                                  icon: Icons.volume_up_rounded,
-                                  label: '念台词',
-                                  accent: accent,
-                                  onTap: () => widget.onSpeakLatest!(latest),
+                          // 底部单行横向滑动工具条（永不折行挤压台词阅读区，窄屏优雅渐隐提示右滑）
+                          SizedBox(
+                            key: const Key('galgame_mini_actions_bar'),
+                            height: 28,
+                            child: ShaderMask(
+                              shaderCallback: (bounds) => const LinearGradient(
+                                begin: Alignment.centerLeft,
+                                end: Alignment.centerRight,
+                                stops: [0.0, 0.90, 1.0],
+                                colors: [
+                                  Colors.white,
+                                  Colors.white,
+                                  Colors.transparent,
+                                ],
+                              ).createShader(bounds),
+                              blendMode: BlendMode.dstIn,
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                physics: const BouncingScrollPhysics(),
+                                padding: const EdgeInsets.only(right: 16),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (latest != null &&
+                                        widget.onSpeakLatest != null) ...[
+                                      _GalgameMiniAction(
+                                        icon: Icons.volume_up_rounded,
+                                        label: '念台词',
+                                        accent: accent,
+                                        onTap: () => widget.onSpeakLatest!(latest),
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    if (latest != null) ...[
+                                      _GalgameMiniAction(
+                                        icon: Icons.psychology_alt_rounded,
+                                        label: '心声',
+                                        accent: accent,
+                                        onTap: () => showInnerThoughtSheet(
+                                          context,
+                                          characterId: widget.character.id,
+                                          characterName: speaker,
+                                          accentColor: accent,
+                                          portraitUrl:
+                                              widget.character.portraitAssetOrUrl,
+                                          messageContent: latest.content,
+                                          source: 'tavern',
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    if (latest != null &&
+                                        latest.illustrations.isNotEmpty) ...[
+                                      _GalgameMiniAction(
+                                        icon: Icons.photo_library_rounded,
+                                        label: 'CG(${latest.illustrations.length})',
+                                        accent: accent,
+                                        onTap: () => showIllustrationLightbox(
+                                          context,
+                                          item: latest.illustrations.last,
+                                          accentColor: accent,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    if (latest != null &&
+                                        widget.onGenerateIllustration != null) ...[
+                                      _GalgameMiniAction(
+                                        icon: Icons.brush_rounded,
+                                        label: '插画',
+                                        accent: accent,
+                                        onTap: () =>
+                                            widget.onGenerateIllustration!(latest),
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    if (latest != null &&
+                                        widget.onCreatePolaroid != null) ...[
+                                      _GalgameMiniAction(
+                                        icon: Icons.photo_camera_rounded,
+                                        label: '拍立得',
+                                        accent: accent,
+                                        onTap: () =>
+                                            widget.onCreatePolaroid!(latest),
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    if (latest != null &&
+                                        widget.onCreateQuotePoster != null) ...[
+                                      _GalgameMiniAction(
+                                        icon: Icons.auto_awesome_mosaic_rounded,
+                                        label: '金句卡',
+                                        accent: accent,
+                                        onTap: () =>
+                                            widget.onCreateQuotePoster!(latest),
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    _GalgameMiniAction(
+                                      icon: Icons.history_edu_rounded,
+                                      label: 'Log',
+                                      accent: accent,
+                                      onTap: () => _openHistoryLogSheet(context),
+                                    ),
+                                    if (latest != null &&
+                                        latest.branches.length > 1 &&
+                                        widget.onSwitchBranch != null) ...[
+                                      const SizedBox(width: 6),
+                                      _GalgameMiniAction(
+                                        icon: Icons.swap_horiz_rounded,
+                                        label:
+                                            '${latest.activeBranchIndex + 1}/${latest.branches.length}',
+                                        accent: accent,
+                                        onTap: () =>
+                                            widget.onSwitchBranch!(latest, 1),
+                                      ),
+                                    ],
+                                    if (widget.onRegenerate != null &&
+                                        !widget.isGenerating) ...[
+                                      const SizedBox(width: 6),
+                                      _GalgameMiniAction(
+                                        icon: Icons.refresh_rounded,
+                                        label: '重演',
+                                        accent: accent,
+                                        onTap: widget.onRegenerate!,
+                                      ),
+                                    ],
+                                  ],
                                 ),
-                              if (latest != null)
-                                _GalgameMiniAction(
-                                  icon: Icons.psychology_alt_rounded,
-                                  label: '心声',
-                                  accent: accent,
-                                  onTap: () => showInnerThoughtSheet(
-                                    context,
-                                    characterId: widget.character.id,
-                                    characterName: speaker,
-                                    accentColor: accent,
-                                    portraitUrl: widget.character.portraitAssetOrUrl,
-                                    messageContent: latest.content,
-                                    source: 'tavern',
-                                  ),
-                                ),
-                              if (latest != null &&
-                                  widget.onGenerateIllustration != null)
-                                _GalgameMiniAction(
-                                  icon: Icons.brush_rounded,
-                                  label: '插画',
-                                  accent: accent,
-                                  onTap: () =>
-                                      widget.onGenerateIllustration!(latest),
-                                ),
-                              if (latest != null && widget.onCreatePolaroid != null)
-                                _GalgameMiniAction(
-                                  icon: Icons.photo_camera_rounded,
-                                  label: '拍立得',
-                                  accent: accent,
-                                  onTap: () => widget.onCreatePolaroid!(latest),
-                                ),
-                              if (latest != null &&
-                                  widget.onCreateQuotePoster != null)
-                                _GalgameMiniAction(
-                                  icon: Icons.auto_awesome_mosaic_rounded,
-                                  label: '金句卡',
-                                  accent: accent,
-                                  onTap: () =>
-                                      widget.onCreateQuotePoster!(latest),
-                                ),
-                              _GalgameMiniAction(
-                                icon: Icons.history_edu_rounded,
-                                label: 'Log',
-                                accent: accent,
-                                onTap: () => _openHistoryLogSheet(context),
                               ),
-                              if (latest != null &&
-                                  latest.branches.length > 1 &&
-                                  widget.onSwitchBranch != null)
-                                _GalgameMiniAction(
-                                  icon: Icons.swap_horiz_rounded,
-                                  label:
-                                      '${latest.activeBranchIndex + 1}/${latest.branches.length}',
-                                  accent: accent,
-                                  onTap: () => widget.onSwitchBranch!(latest, 1),
-                                ),
-                              if (widget.onRegenerate != null && !widget.isGenerating)
-                                _GalgameMiniAction(
-                                  icon: Icons.refresh_rounded,
-                                  label: '重演',
-                                  accent: accent,
-                                  onTap: widget.onRegenerate!,
-                                ),
-                            ],
+                            ),
                           ),
                         ],
                       ),
                     ),
                   ),
                 ),
-                // 左上角悬浮角色铭牌
+                // 左上角悬浮角色铭牌（上方已留足 22px 间距，绝不遮挡分支选项胶囊）
                 Positioned(
-                  top: -15,
+                  key: const Key('galgame_speaker_nameplate'),
+                  top: -14,
                   left: 16,
                   child: Container(
                     padding: const EdgeInsets.symmetric(

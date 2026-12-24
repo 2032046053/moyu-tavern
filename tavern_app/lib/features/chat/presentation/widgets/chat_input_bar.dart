@@ -9,6 +9,7 @@ import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../domain/chat_message.dart';
 import '../../../play_modes/presentation/trpg_dice_and_event_sheet.dart';
+import 'chat_chronicle_and_gifts_sheets.dart';
 import 'chat_delights_sheets.dart';
 import 'chat_inspiration_and_lore_sheets.dart';
 
@@ -156,6 +157,9 @@ class ChatInputBar extends StatefulWidget {
     this.onOpenClicheRadar,
     this.onOpenAmbientStage,
     this.ambientBadgeText,
+    this.onOpenChronicle,
+    this.onTriggerLatestIllustration,
+    this.externalInputSeed,
   });
 
   final bool isGenerating;
@@ -179,6 +183,9 @@ class ChatInputBar extends StatefulWidget {
   final VoidCallback? onOpenClicheRadar;
   final VoidCallback? onOpenAmbientStage;
   final String? ambientBadgeText;
+  final VoidCallback? onOpenChronicle;
+  final VoidCallback? onTriggerLatestIllustration;
+  final ValueNotifier<String?>? externalInputSeed;
 
   @override
   State<ChatInputBar> createState() => _ChatInputBarState();
@@ -189,10 +196,247 @@ class _ChatInputBarState extends State<ChatInputBar> {
   late final TextEditingController _whisperController =
       TextEditingController(text: widget.directorWhisper);
   late final FocusNode _focusNode = FocusNode(onKeyEvent: _handleInputKeyEvent);
+  static const String _quickSymbolsPrefKey = 'moyu_chat_show_quick_symbols_v1';
   bool _showQuickSymbols = true;
   bool _forceQuickSymbolsInCompact = false;
   bool _showWhisperStrip = false;
   bool _isVoiceMode = false;
+  bool _slashDismissed = false;
+  String? _activeSlashQuery;
+
+  List<_SlashCommandEntry> _buildSlashCommands() {
+    final list = <_SlashCommandEntry>[
+      _SlashCommandEntry(
+        cmd: '/gift',
+        emoji: '🎁',
+        title: '随身行囊 · 角色赠礼',
+        subtitle: '挑一件氛围小物或自定义礼物送给角色',
+        onExecute: _openGiftSheet,
+      ),
+      if (widget.onOpenChronicle != null)
+        _SlashCommandEntry(
+          cmd: '/recap',
+          emoji: '📜',
+          title: '剧目场记本与好感曲线',
+          subtitle: '查看回合字数统计、好感走势、场次跳转与本场 CG',
+          onExecute: widget.onOpenChronicle!,
+        ),
+      if (widget.onTriggerLatestIllustration != null)
+        _SlashCommandEntry(
+          cmd: '/cg',
+          emoji: '🎨',
+          title: '为最新剧情绘制插画 CG',
+          subtitle: '自动提炼画面提示词并生图',
+          onExecute: widget.onTriggerLatestIllustration!,
+        ),
+      if (widget.onDirectorWhisperChanged != null)
+        _SlashCommandEntry(
+          cmd: '/whisper',
+          emoji: '🤫',
+          title: '展开导演秘密纸条',
+          subtitle: '暗中交代下一轮剧情走向，不污染聊天正文',
+          onExecute: () => setState(() => _showWhisperStrip = true),
+        ),
+      if (widget.characterId != null && widget.characterId!.isNotEmpty)
+        _SlashCommandEntry(
+          cmd: '/spark',
+          emoji: '⚡',
+          title: '剧情破冰钩子',
+          subtitle: '卡壳救场，一键抛出高张力剧情转折',
+          onExecute: _openPlotSparkSheet,
+        ),
+      _SlashCommandEntry(
+        cmd: '/dice',
+        emoji: '🎲',
+        title: '掷 TRPG 命运检定骰子',
+        subtitle: '投掷 d20 / d100 检定并插入行动描述',
+        onExecute: _openTrpgDiceSheet,
+      ),
+      _SlashCommandEntry(
+        cmd: '/event',
+        emoji: '🃏',
+        title: '抽取随机剧情事件卡',
+        subtitle: '随机生成突发事件推动故事展开',
+        onExecute: _openTrpgEventSheet,
+      ),
+      if (widget.onOpenClicheRadar != null)
+        _SlashCommandEntry(
+          cmd: '/cliche',
+          emoji: '🧹',
+          title: '油腻套话雷达与禁词库',
+          subtitle: '检测高频复读词并加入会话避雷清单',
+          onExecute: widget.onOpenClicheRadar!,
+        ),
+      if (widget.onOpenAmbientStage != null)
+        _SlashCommandEntry(
+          cmd: '/ambient',
+          emoji: '🎧',
+          title: '氛围白噪音与天气粒子',
+          subtitle: '调节雨声/壁炉/海浪声与剧情天气特效',
+          onExecute: widget.onOpenAmbientStage!,
+        ),
+      _SlashCommandEntry(
+        cmd: '/ooc',
+        emoji: '💬',
+        title: '插入 ((OOC)) 场外导演沟通',
+        subtitle: '快捷填入 ((OOC: )) 模板并定位光标',
+        onExecute: () {
+          const tpl = '((OOC: ))';
+          _controller.value = const TextEditingValue(
+            text: tpl,
+            selection: TextSelection.collapsed(offset: 7),
+          );
+          _focusNode.requestFocus();
+        },
+      ),
+    ];
+    final q = _activeSlashQuery;
+    if (q == null || q.length <= 1) return list;
+    final needle = q.toLowerCase();
+    return list
+        .where(
+          (item) =>
+              item.cmd.toLowerCase().contains(needle) ||
+              item.title.toLowerCase().contains(needle.substring(1)),
+        )
+        .toList();
+  }
+
+  String? _extractSlashQuery(String raw) {
+    if (_isVoiceMode || _slashDismissed) return null;
+    if (!raw.startsWith('/') || raw.contains('\n') || raw.contains(' ')) {
+      return null;
+    }
+    if (raw.length > 24) return null;
+    return raw;
+  }
+
+  void _executeSlashCommand(_SlashCommandEntry entry) {
+    HapticFeedback.selectionClick();
+    _controller.clear();
+    setState(() {
+      _activeSlashQuery = null;
+      _slashDismissed = false;
+    });
+    entry.onExecute();
+  }
+
+  void _openGiftSheet() {
+    showTavernGiftSheet(
+      context,
+      characterName: widget.characterName ?? '旅伴',
+      accentColor: widget.accentColor,
+      onFillInput: (snippet) {
+        _controller.value = TextEditingValue(
+          text: snippet,
+          selection: TextSelection.collapsed(offset: snippet.length),
+        );
+        _focusNode.requestFocus();
+      },
+      onSendDirectly: (snippet) {
+        if (!widget.isGenerating) {
+          unawaited(_submitText(snippet, clearInputIfMatch: false));
+        }
+      },
+    );
+  }
+
+  void _openPlotSparkSheet() {
+    if (widget.characterId == null || widget.characterId!.isEmpty) return;
+    showPlotSparkSheet(
+      context,
+      characterId: widget.characterId!,
+      characterName: widget.characterName ?? '旅伴',
+      accentColor: widget.accentColor,
+      recentContext: widget.recentContext,
+      onFillInput: (snippet) {
+        _controller.value = TextEditingValue(
+          text: snippet,
+          selection: TextSelection.collapsed(offset: snippet.length),
+        );
+        _focusNode.requestFocus();
+      },
+      onSendDirectly: (snippet) {
+        if (!widget.isGenerating) {
+          unawaited(Future.sync(() => widget.onSend(snippet)));
+        }
+      },
+      onUseAsWhisper: widget.onDirectorWhisperChanged == null
+          ? null
+          : (note) {
+              _whisperController.text = note;
+              widget.onDirectorWhisperChanged!(note);
+              setState(() => _showWhisperStrip = true);
+            },
+    );
+  }
+
+  void _openTrpgDiceSheet() {
+    showTrpgDiceSheet(
+      context,
+      accentColor: widget.accentColor,
+      onInsertText: (snippet) {
+        final cur = _controller.text;
+        final joined = cur.trim().isEmpty ? snippet : '$cur\n$snippet';
+        _controller.value = TextEditingValue(
+          text: joined,
+          selection: TextSelection.collapsed(offset: joined.length),
+        );
+        _focusNode.requestFocus();
+      },
+      onSendText: (snippet) {
+        if (!widget.isGenerating) {
+          unawaited(Future.sync(() => widget.onSend(snippet)));
+        }
+      },
+    );
+  }
+
+  void _openTrpgEventSheet() {
+    showTrpgEventCardSheet(
+      context,
+      characterId: widget.characterId,
+      recentContext: widget.recentContext,
+      accentColor: widget.accentColor,
+      onInsertText: (snippet) {
+        final cur = _controller.text;
+        final joined = cur.trim().isEmpty ? snippet : '$cur\n$snippet';
+        _controller.value = TextEditingValue(
+          text: joined,
+          selection: TextSelection.collapsed(offset: joined.length),
+        );
+        _focusNode.requestFocus();
+      },
+      onSendText: (snippet) {
+        if (!widget.isGenerating) {
+          unawaited(Future.sync(() => widget.onSend(snippet)));
+        }
+      },
+    );
+  }
+
+  Future<void> _loadQuickSymbolsPref() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final saved = sp.getBool(_quickSymbolsPrefKey);
+      if (saved != null && mounted && saved != _showQuickSymbols) {
+        setState(() => _showQuickSymbols = saved);
+      }
+    } catch (_) {}
+  }
+
+  void _setShowQuickSymbols(bool show, {bool forceInCompact = false}) {
+    setState(() {
+      _showQuickSymbols = show;
+      _forceQuickSymbolsInCompact = forceInCompact;
+    });
+    unawaited(() async {
+      try {
+        final sp = await SharedPreferences.getInstance();
+        await sp.setBool(_quickSymbolsPrefKey, show);
+      } catch (_) {}
+    }());
+  }
 
   bool _isTouchPrimaryEnv() {
     if (!mounted) {
@@ -206,6 +450,14 @@ class _ChatInputBarState extends State<ChatInputBar> {
     if (event is! KeyDownEvent) {
       return KeyEventResult.ignored;
     }
+    if (event.logicalKey == LogicalKeyboardKey.escape &&
+        _activeSlashQuery != null) {
+      setState(() {
+        _slashDismissed = true;
+        _activeSlashQuery = null;
+      });
+      return KeyEventResult.handled;
+    }
     final isEnter = event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (!isEnter) return KeyEventResult.ignored;
@@ -213,6 +465,14 @@ class _ChatInputBarState extends State<ChatInputBar> {
     final composing = _controller.value.composing;
     if (composing.isValid && !composing.isCollapsed) {
       return KeyEventResult.ignored;
+    }
+
+    if (_activeSlashQuery != null && !HardwareKeyboard.instance.isShiftPressed) {
+      final matches = _buildSlashCommands();
+      if (matches.isNotEmpty) {
+        _executeSlashCommand(matches.first);
+        return KeyEventResult.handled;
+      }
     }
 
     final isTouchPrimary = _isTouchPrimaryEnv();
@@ -301,17 +561,37 @@ class _ChatInputBarState extends State<ChatInputBar> {
   // 原生录音器为单例，旧页面的异步启动和取消必须先于下一次启动完成。
   static Future<void> _recorderIdle = Future.value();
 
+  void _onExternalInputSeed() {
+    final seed = widget.externalInputSeed?.value;
+    if (seed == null || seed.isEmpty || !mounted) return;
+    widget.externalInputSeed!.value = null;
+    if (_isVoiceMode) {
+      setState(() => _isVoiceMode = false);
+    }
+    _controller.value = TextEditingValue(
+      text: seed,
+      selection: TextSelection.collapsed(offset: seed.length),
+    );
+    _focusNode.requestFocus();
+  }
+
   @override
   void initState() {
     super.initState();
     ChatDraftStore.instance._cleared.addListener(_clearInput);
     _controller.addListener(_onDraftChanged);
+    widget.externalInputSeed?.addListener(_onExternalInputSeed);
     _loadDraft(widget.draftKey);
+    unawaited(_loadQuickSymbolsPref());
   }
 
   @override
   void didUpdateWidget(covariant ChatInputBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.externalInputSeed != widget.externalInputSeed) {
+      oldWidget.externalInputSeed?.removeListener(_onExternalInputSeed);
+      widget.externalInputSeed?.addListener(_onExternalInputSeed);
+    }
     if (!oldWidget.isGenerating && widget.isGenerating) {
       _armPostStartGracePeriod();
     } else if (oldWidget.isGenerating && !widget.isGenerating) {
@@ -386,12 +666,20 @@ class _ChatInputBarState extends State<ChatInputBar> {
   }
 
   void _onDraftChanged() {
-    widget.onDraftChanged?.call(_controller.text);
+    final text = _controller.text;
+    if (!text.startsWith('/')) {
+      _slashDismissed = false;
+    }
+    final nextSlash = _extractSlashQuery(text);
+    if (nextSlash != _activeSlashQuery && mounted) {
+      setState(() => _activeSlashQuery = nextSlash);
+    }
+    widget.onDraftChanged?.call(text);
     _draftRevision++;
     _draftChanged = true;
     final key = _loadedDraftKey;
     if (key == null || key.isEmpty) return;
-    ChatDraftStore.instance.writeDebounced(key, _controller.text);
+    ChatDraftStore.instance.writeDebounced(key, text);
   }
 
   @override
@@ -400,6 +688,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
     _confirmStopResetTimer?.cancel();
     ChatDraftStore.instance._cleared.removeListener(_clearInput);
     _controller.removeListener(_onDraftChanged);
+    widget.externalInputSeed?.removeListener(_onExternalInputSeed);
     _flushDraft();
     _cancelRecording();
     _controller.dispose();
@@ -752,7 +1041,164 @@ class _ChatInputBarState extends State<ChatInputBar> {
                 ),
               ),
 
-            // 快捷符号栏（仅键盘模式且非矮屏软键盘拥挤态自动展示，紧凑态点右侧星杖仍可手动展开）
+            // 零遮挡斜杠指令速唤面板（仅在输入 / 开头时悬浮在输入栏正上方，按 Esc 或清掉 / 立即消失）
+            if (_activeSlashQuery != null)
+              Builder(
+                builder: (context) {
+                  final matches = _buildSlashCommands();
+                  if (matches.isEmpty) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 7),
+                    child: GlassSurface(
+                      key: const Key('chat_slash_command_panel'),
+                      blur: widget.blur + 6,
+                      color: tokens.surfaceElevated.withOpacityCompat(0.95),
+                      borderColor: widget.accentColor.withOpacityCompat(0.45),
+                      borderRadius: BorderRadius.circular(18),
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 204),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 2, 8, 4),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    '⚡ 酒馆快捷指令',
+                                    style: TextStyle(
+                                      fontSize: 11.2,
+                                      fontWeight: FontWeight.w800,
+                                      color: widget.accentColor,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  Text(
+                                    'Enter 执行 / Esc 关闭',
+                                    style: TextStyle(
+                                      fontSize: 10.6,
+                                      color: tokens.secondaryText,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  GestureDetector(
+                                    key: const Key('chat_slash_close_btn'),
+                                    onTap: () => setState(() {
+                                      _slashDismissed = true;
+                                      _activeSlashQuery = null;
+                                    }),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(2),
+                                      child: Icon(
+                                        Icons.close_rounded,
+                                        size: 14,
+                                        color: tokens.secondaryText,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Flexible(
+                              child: ListView.builder(
+                                shrinkWrap: true,
+                                padding: EdgeInsets.zero,
+                                itemCount: matches.length,
+                                itemBuilder: (ctx, idx) {
+                                  final item = matches[idx];
+                                  return Material(
+                                    type: MaterialType.transparency,
+                                    child: InkWell(
+                                      key: Key(
+                                        'slash_cmd_${item.cmd.substring(1)}',
+                                      ),
+                                      onTap: () => _executeSlashCommand(item),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 6.5,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Text(
+                                              item.emoji,
+                                              style:
+                                                  const TextStyle(fontSize: 15),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 6.5,
+                                                vertical: 1.5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: widget.accentColor
+                                                    .withOpacityCompat(0.16),
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                item.cmd,
+                                                style: TextStyle(
+                                                  fontSize: 11.6,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: widget.accentColor,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Text(
+                                                    item.title,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 12.2,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: tokens.primaryText,
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    item.subtitle,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 10.6,
+                                                      color:
+                                                          tokens.secondaryText,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+
+            // 快捷符号栏（仅键盘模式且非矮屏软键盘拥挤态自动展示，紧凑态点右侧星杖仍可手动展开，右侧柔和渐隐提示横向滑动）
             if (!_isVoiceMode)
               AnimatedCrossFade(
                 duration: const Duration(milliseconds: 180),
@@ -765,11 +1211,24 @@ class _ChatInputBarState extends State<ChatInputBar> {
                   child: Row(
                     children: [
                       Expanded(
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          physics: const BouncingScrollPhysics(),
-                          child: Row(
-                            children: [
+                        child: ShaderMask(
+                          shaderCallback: (bounds) => const LinearGradient(
+                            begin: Alignment.centerLeft,
+                            end: Alignment.centerRight,
+                            stops: [0.0, 0.92, 1.0],
+                            colors: [
+                              Colors.white,
+                              Colors.white,
+                              Colors.transparent,
+                            ],
+                          ).createShader(bounds),
+                          blendMode: BlendMode.dstIn,
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            physics: const BouncingScrollPhysics(),
+                            padding: const EdgeInsets.only(right: 16),
+                            child: Row(
+                              children: [
                               _QuickSymbolChip(
                                 label: '*动作*',
                                 onTap: () => _insertWrapper('*', '*'),
@@ -806,41 +1265,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
                                 _QuickSymbolChip(
                                   key: const Key('chat_quick_plot_spark_chip'),
                                   label: '⚡ 破冰',
-                                  onTap: () => showPlotSparkSheet(
-                                    context,
-                                    characterId: widget.characterId!,
-                                    characterName: widget.characterName ?? '旅伴',
-                                    accentColor: widget.accentColor,
-                                    recentContext: widget.recentContext,
-                                    onFillInput: (snippet) {
-                                      _controller.value = TextEditingValue(
-                                        text: snippet,
-                                        selection: TextSelection.collapsed(
-                                          offset: snippet.length,
-                                        ),
-                                      );
-                                      _focusNode.requestFocus();
-                                    },
-                                    onSendDirectly: (snippet) {
-                                      if (!widget.isGenerating) {
-                                        unawaited(
-                                          Future.sync(() => widget.onSend(snippet)),
-                                        );
-                                      }
-                                    },
-                                    onUseAsWhisper:
-                                        widget.onDirectorWhisperChanged == null
-                                            ? null
-                                            : (note) {
-                                                _whisperController.text = note;
-                                                widget.onDirectorWhisperChanged!(
-                                                  note,
-                                                );
-                                                setState(
-                                                  () => _showWhisperStrip = true,
-                                                );
-                                              },
-                                  ),
+                                  onTap: _openPlotSparkSheet,
                                 ),
                               ],
                               if (widget.onOpenClicheRadar != null) ...[
@@ -888,61 +1313,13 @@ class _ChatInputBarState extends State<ChatInputBar> {
                               _QuickSymbolChip(
                                 key: const Key('chat_quick_trpg_dice_chip'),
                                 label: '🎲 骰子',
-                                onTap: () => showTrpgDiceSheet(
-                                  context,
-                                  accentColor: widget.accentColor,
-                                  onInsertText: (snippet) {
-                                    final cur = _controller.text;
-                                    final joined = cur.trim().isEmpty
-                                        ? snippet
-                                        : '$cur\n$snippet';
-                                    _controller.value = TextEditingValue(
-                                      text: joined,
-                                      selection: TextSelection.collapsed(
-                                        offset: joined.length,
-                                      ),
-                                    );
-                                    _focusNode.requestFocus();
-                                  },
-                                  onSendText: (snippet) {
-                                    if (!widget.isGenerating) {
-                                      unawaited(
-                                        Future.sync(() => widget.onSend(snippet)),
-                                      );
-                                    }
-                                  },
-                                ),
+                                onTap: _openTrpgDiceSheet,
                               ),
                               const SizedBox(width: 7),
                               _QuickSymbolChip(
                                 key: const Key('chat_quick_trpg_event_chip'),
                                 label: '🃏 事件卡',
-                                onTap: () => showTrpgEventCardSheet(
-                                  context,
-                                  characterId: widget.characterId,
-                                  recentContext: widget.recentContext,
-                                  accentColor: widget.accentColor,
-                                  onInsertText: (snippet) {
-                                    final cur = _controller.text;
-                                    final joined = cur.trim().isEmpty
-                                        ? snippet
-                                        : '$cur\n$snippet';
-                                    _controller.value = TextEditingValue(
-                                      text: joined,
-                                      selection: TextSelection.collapsed(
-                                        offset: joined.length,
-                                      ),
-                                    );
-                                    _focusNode.requestFocus();
-                                  },
-                                  onSendText: (snippet) {
-                                    if (!widget.isGenerating) {
-                                      unawaited(
-                                        Future.sync(() => widget.onSend(snippet)),
-                                      );
-                                    }
-                                  },
-                                ),
+                                onTap: _openTrpgEventSheet,
                               ),
                               if (TavernApiClient.instance.hasToken)
                                 IconButton(
@@ -954,7 +1331,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
                                   onPressed: _quickReplies,
                                   visualDensity: VisualDensity.compact,
                                 ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -964,11 +1342,12 @@ class _ChatInputBarState extends State<ChatInputBar> {
                         child: MouseRegion(
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
+                            key: const Key('chat_collapse_quick_symbols_btn'),
                             behavior: HitTestBehavior.opaque,
-                            onTap: () => setState(() {
-                              _showQuickSymbols = false;
-                              _forceQuickSymbolsInCompact = false;
-                            }),
+                            onTap: () => _setShowQuickSymbols(
+                              false,
+                              forceInCompact: false,
+                            ),
                             child: Padding(
                               padding: const EdgeInsets.all(4),
                               child: Icon(
@@ -1197,10 +1576,10 @@ class _ChatInputBarState extends State<ChatInputBar> {
                             ),
                             decoration: InputDecoration(
                               hintText: isPointerDesktop
-                                  ? '输入动作或对话（Enter 发送，Shift+Enter 换行）…'
+                                  ? '输入动作或对话，键入 / 呼出指令（Enter 发送，Shift+Enter 换行）…'
                                   : (metrics.isTouchTablet
-                                      ? '输入动作或对话，点右侧发送（外接键盘 ${metrics.isApplePlatform ? '⌘' : 'Ctrl'}+Enter 发送）…'
-                                      : '输入动作或对话，或点左侧发语音…'),
+                                      ? '输入动作或对话，键入 / 呼出指令（外接键盘 ${metrics.isApplePlatform ? '⌘' : 'Ctrl'}+Enter 发送）…'
+                                      : '输入动作或对话，或键入 / 呼出指令…'),
                               hintStyle: TextStyle(
                                 color: tokens.secondaryText
                                     .withOpacityCompat(0.72),
@@ -1237,10 +1616,10 @@ class _ChatInputBarState extends State<ChatInputBar> {
                           size: 19,
                           color: tokens.secondaryText,
                         ),
-                        onPressed: () => setState(() {
-                          _showQuickSymbols = true;
-                          _forceQuickSymbolsInCompact = true;
-                        }),
+                        onPressed: () => _setShowQuickSymbols(
+                          true,
+                          forceInCompact: true,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 4),
@@ -1351,6 +1730,22 @@ class _ChatInputBarState extends State<ChatInputBar> {
       ),
     );
   }
+}
+
+class _SlashCommandEntry {
+  const _SlashCommandEntry({
+    required this.cmd,
+    required this.emoji,
+    required this.title,
+    required this.subtitle,
+    required this.onExecute,
+  });
+
+  final String cmd;
+  final String emoji;
+  final String title;
+  final String subtitle;
+  final VoidCallback onExecute;
 }
 
 class _QuickSymbolChip extends StatelessWidget {

@@ -34,6 +34,7 @@ import '../domain/chat_studio_models.dart';
 import 'chat_controller.dart';
 import 'chat_scroll_anchor.dart';
 import 'widgets/character_voice_sheet.dart';
+import 'widgets/chat_chronicle_and_gifts_sheets.dart';
 import 'widgets/chat_delights_sheets.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
@@ -105,6 +106,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   // Esc 停止生成防误触（优先关闭搜索条/纯赏画，停止生成需 2.5 秒内双击 Esc 确认）
   bool _escapeStopArmed = false;
   Timer? _escapeStopResetTimer;
+  final ValueNotifier<String?> _externalInputSeed = ValueNotifier<String?>(null);
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -305,6 +307,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     _chatScrollController.dispose();
     _searchCtrl.dispose();
     _searchFocus.dispose();
+    _externalInputSeed.dispose();
     desktopLiveDragResizingNotifier.removeListener(_handleLiveDragEnd);
     _wingAnimTimer?.cancel();
     _inspectorAnimTimer?.cancel();
@@ -1357,6 +1360,56 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                             '/companion/${activeChar.id}',
                                           );
                                         },
+                                        onOpenChronicle: () =>
+                                            showSessionChronicleSheet(
+                                          context,
+                                          characterName: activeChar.name,
+                                          accentColor: activeChar.accentColor,
+                                          messages: messages,
+                                          onJumpToMessage: (id) =>
+                                              _jumpToMessageId(id, messages),
+                                          onUseIllustrationAsBackground:
+                                              handleUseIllustrationAsBackground,
+                                          onGenerateLatestIllustration: () {
+                                            final latestAssistant = messages
+                                                .cast<ChatMessage?>()
+                                                .lastWhere(
+                                                  (m) =>
+                                                      m?.role ==
+                                                          MessageRole
+                                                              .assistant &&
+                                                      (m?.content
+                                                              .trim()
+                                                              .isNotEmpty ??
+                                                          false),
+                                                  orElse: () => null,
+                                                );
+                                            if (latestAssistant != null) {
+                                              unawaited(
+                                                triggerIllustrationForMessage(
+                                                  latestAssistant,
+                                                ),
+                                              );
+                                            }
+                                          },
+                                        ),
+                                        onOpenGiftDrawer: () =>
+                                            showTavernGiftSheet(
+                                          context,
+                                          characterName: activeChar.name,
+                                          accentColor: activeChar.accentColor,
+                                          onFillInput: (snippet) {
+                                            _externalInputSeed.value = snippet;
+                                          },
+                                          onSendDirectly: (snippet) {
+                                            if (!session.isGenerating) {
+                                              unawaited(
+                                                controller
+                                                    .sendUserMessage(snippet),
+                                              );
+                                            }
+                                          },
+                                        ),
                                         onExportNovel: () =>
                                             showChatNovelExportDialog(
                                           context: context,
@@ -1977,6 +2030,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                           onStop: controller.stopGeneration,
                                         ),
                                       if (!hideDialogueForPortrait &&
+                                          prefs.readingMode !=
+                                              ReadingMode.galgame &&
                                           _scrollAnchor.showScrollToBottom)
                                         Positioned(
                                           right: 18,
@@ -2036,6 +2091,59 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                   ],
                                                 ),
                                               ),
+                                            ),
+                                          ),
+                                        ),
+                                      // 好感跳动 +♥ 飘字与羁绊里程碑浮层（悬浮在剧场顶部，不挤压立绘铭牌、折叠左翼仍可见）
+                                      if (!hideDialogueForPortrait)
+                                        Positioned(
+                                          top: 10,
+                                          left: 12,
+                                          right: 12,
+                                          child: Align(
+                                            alignment: Alignment.topCenter,
+                                            child: AffectionDeltaOverlay(
+                                              characterId: activeChar.id,
+                                              characterName: activeChar.name,
+                                              affinity: latestStatus?.affinity,
+                                              accentColor:
+                                                  activeChar.accentColor,
+                                              onSnapMilestonePolaroid:
+                                                  messages.isNotEmpty
+                                                      ? () async {
+                                                          final target =
+                                                              messages.last;
+                                                          final saved =
+                                                              await showCreatePolaroidSheet(
+                                                            context,
+                                                            characterId:
+                                                                activeChar.id,
+                                                            characterName:
+                                                                activeChar.name,
+                                                            accentColor:
+                                                                activeChar
+                                                                    .accentColor,
+                                                            portraitUrl: activeChar
+                                                                    .portraitAssetOrUrl ??
+                                                                '',
+                                                            initialQuote:
+                                                                target.content,
+                                                            source: 'tavern',
+                                                          );
+                                                          if (saved != null &&
+                                                              context.mounted) {
+                                                            ScaffoldMessenger
+                                                                    .of(context)
+                                                                .showSnackBar(
+                                                              const SnackBar(
+                                                                content: Text(
+                                                                  '📸 已冲印并收入羁绊拍立得相册！',
+                                                                ),
+                                                              ),
+                                                            );
+                                                          }
+                                                        }
+                                                      : null,
                                             ),
                                           ),
                                         ),
@@ -2185,6 +2293,53 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                   accentColor: activeChar.accentColor,
                                   detectedScene: detectedScene,
                                 ),
+                                onOpenChronicle: () => showSessionChronicleSheet(
+                                  context,
+                                  characterName: activeChar.name,
+                                  accentColor: activeChar.accentColor,
+                                  messages: messages,
+                                  onJumpToMessage: (id) =>
+                                      _jumpToMessageId(id, messages),
+                                  onUseIllustrationAsBackground:
+                                      handleUseIllustrationAsBackground,
+                                  onGenerateLatestIllustration: () {
+                                    final latestAssistant = messages
+                                        .cast<ChatMessage?>()
+                                        .lastWhere(
+                                          (m) =>
+                                              m?.role == MessageRole.assistant &&
+                                              (m?.content.trim().isNotEmpty ??
+                                                  false),
+                                          orElse: () => null,
+                                        );
+                                    if (latestAssistant != null) {
+                                      unawaited(
+                                        triggerIllustrationForMessage(
+                                          latestAssistant,
+                                        ),
+                                      );
+                                    }
+                                  },
+                                ),
+                                onTriggerLatestIllustration: () {
+                                  final latestAssistant = messages
+                                      .cast<ChatMessage?>()
+                                      .lastWhere(
+                                        (m) =>
+                                            m?.role == MessageRole.assistant &&
+                                            (m?.content.trim().isNotEmpty ??
+                                                false),
+                                        orElse: () => null,
+                                      );
+                                  if (latestAssistant != null) {
+                                    unawaited(
+                                      triggerIllustrationForMessage(
+                                        latestAssistant,
+                                      ),
+                                    );
+                                  }
+                                },
+                                externalInputSeed: _externalInputSeed,
                                 ambientBadgeText: ambientBadgeText,
                                 isGenerating: session.isGenerating,
                                 accentColor: activeChar.accentColor,

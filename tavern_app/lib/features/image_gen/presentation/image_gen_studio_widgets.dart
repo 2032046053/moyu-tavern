@@ -1713,6 +1713,170 @@ class _StoryIllustrationComposerSheetState
 // 3. 消息内嵌剧情插画 CG 展廊 + 全屏高清灯箱
 // ═══════════════════════════════════════════════════════════════════
 
+/// 通用剧情插画大图灯箱弹窗（消息气泡、Galgame 舞台、剧目场记本共用）
+Future<void> showIllustrationLightbox(
+  BuildContext context, {
+  required MessageIllustrationItem item,
+  required Color accentColor,
+  ValueChanged<MessageIllustrationItem>? onRegenerateWithPrompt,
+  ValueChanged<String>? onUseAsBackground,
+  ValueChanged<MessageIllustrationItem>? onDeleteIllustration,
+}) async {
+  final fullUrl = resolveIllustrationUrl(item.url);
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) {
+      final tokens = ctx.tavernTokens;
+      return Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 780),
+          child: Container(
+            decoration: BoxDecoration(
+              color: tokens.surfaceElevated.withValues(alpha: 0.98),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: accentColor.withValues(alpha: 0.45),
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Flexible(
+                  child: Container(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(ctx).height * 0.62,
+                    ),
+                    color: Colors.black,
+                    child: InteractiveViewer(
+                      minScale: 0.8,
+                      maxScale: 3.0,
+                      child: TavernPortraitImage(
+                        source: fullUrl,
+                        fit: BoxFit.contain,
+                        enableVideo: false,
+                        enableAnimation: false,
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '🎨 剧情插画 · ${item.model.isNotEmpty ? item.model : item.provider} (${item.size})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.of(ctx).pop(),
+                            icon: const Icon(Icons.close_rounded, size: 19),
+                          ),
+                        ],
+                      ),
+                      if (item.prompt.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: tokens.primaryText.withValues(alpha: 0.05),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: SelectableText(
+                            item.prompt,
+                            maxLines: 4,
+                            style: TextStyle(
+                              fontSize: 11.8,
+                              height: 1.45,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              await Clipboard.setData(
+                                ClipboardData(text: item.prompt),
+                              );
+                              if (ctx.mounted) {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  const SnackBar(content: Text('已复制生图提示词')),
+                                );
+                              }
+                            },
+                            icon: const Icon(Icons.copy_rounded, size: 15),
+                            label: const Text('复制提示词'),
+                          ),
+                          if (onRegenerateWithPrompt != null)
+                            FilledButton.tonalIcon(
+                              onPressed: () {
+                                Navigator.of(ctx).pop();
+                                onRegenerateWithPrompt(item);
+                              },
+                              icon: const Icon(Icons.edit_rounded, size: 15),
+                              label: const Text('改词重画'),
+                            ),
+                          if (onUseAsBackground != null)
+                            FilledButton.tonalIcon(
+                              onPressed: () {
+                                Navigator.of(ctx).pop();
+                                onUseAsBackground(fullUrl);
+                              },
+                              icon: const Icon(
+                                Icons.wallpaper_rounded,
+                                size: 15,
+                              ),
+                              label: const Text('设为当前背景'),
+                            ),
+                          if (onDeleteIllustration != null)
+                            TextButton.icon(
+                              onPressed: () {
+                                Navigator.of(ctx).pop();
+                                onDeleteIllustration(item);
+                              },
+                              style: TextButton.styleFrom(
+                                foregroundColor: Colors.redAccent,
+                              ),
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 16,
+                              ),
+                              label: const Text('删除'),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
 class MessageIllustrationsGallery extends StatelessWidget {
   const MessageIllustrationsGallery({
     super.key,
@@ -1732,154 +1896,15 @@ class MessageIllustrationsGallery extends StatelessWidget {
   final ValueChanged<MessageIllustrationItem>? onDeleteIllustration;
 
   void _openLightbox(BuildContext context, MessageIllustrationItem item) {
-    final fullUrl = resolveIllustrationUrl(item.url);
-    showDialog<void>(
-      context: context,
-      builder: (ctx) {
-        final tokens = ctx.tavernTokens;
-        return Dialog(
-          backgroundColor: Colors.transparent,
-          insetPadding: const EdgeInsets.all(16),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 780),
-            child: Container(
-              decoration: BoxDecoration(
-                color: tokens.surfaceElevated.withValues(alpha: 0.98),
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: accentColor.withValues(alpha: 0.45),
-                ),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Flexible(
-                    child: Container(
-                      constraints: BoxConstraints(
-                        maxHeight: MediaQuery.sizeOf(ctx).height * 0.62,
-                      ),
-                      color: Colors.black,
-                      child: InteractiveViewer(
-                        minScale: 0.8,
-                        maxScale: 3.0,
-                        child: TavernPortraitImage(
-                          source: fullUrl,
-                          fit: BoxFit.contain,
-                          enableVideo: false,
-                          enableAnimation: false,
-                        ),
-                      ),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '🎨 剧情插画 · ${item.model.isNotEmpty ? item.model : item.provider} (${item.size})',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: tokens.primaryText,
-                                ),
-                              ),
-                            ),
-                            IconButton(
-                              onPressed: () => Navigator.of(ctx).pop(),
-                              icon: const Icon(Icons.close_rounded, size: 19),
-                            ),
-                          ],
-                        ),
-                        if (item.prompt.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(9),
-                            decoration: BoxDecoration(
-                              color: tokens.primaryText.withValues(alpha: 0.05),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: SelectableText(
-                              item.prompt,
-                              maxLines: 4,
-                              style: TextStyle(
-                                fontSize: 11.8,
-                                height: 1.45,
-                                color: tokens.secondaryText,
-                              ),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            OutlinedButton.icon(
-                              onPressed: () async {
-                                await Clipboard.setData(
-                                  ClipboardData(text: item.prompt),
-                                );
-                                if (ctx.mounted) {
-                                  ScaffoldMessenger.of(ctx).showSnackBar(
-                                    const SnackBar(content: Text('已复制生图提示词')),
-                                  );
-                                }
-                              },
-                              icon: const Icon(Icons.copy_rounded, size: 15),
-                              label: const Text('复制提示词'),
-                            ),
-                            if (onRegenerateWithPrompt != null)
-                              FilledButton.tonalIcon(
-                                onPressed: () {
-                                  Navigator.of(ctx).pop();
-                                  onRegenerateWithPrompt!(item);
-                                },
-                                icon: const Icon(Icons.edit_rounded, size: 15),
-                                label: const Text('改词重画'),
-                              ),
-                            if (onUseAsBackground != null)
-                              FilledButton.tonalIcon(
-                                onPressed: () {
-                                  Navigator.of(ctx).pop();
-                                  onUseAsBackground!(fullUrl);
-                                },
-                                icon: const Icon(Icons.wallpaper_rounded,
-                                    size: 15),
-                                label: const Text('设为当前背景'),
-                              ),
-                            if (onDeleteIllustration != null)
-                              TextButton.icon(
-                                onPressed: () {
-                                  Navigator.of(ctx).pop();
-                                  onDeleteIllustration!(item);
-                                },
-                                style: TextButton.styleFrom(
-                                  foregroundColor: Colors.redAccent,
-                                ),
-                                icon: const Icon(Icons.delete_outline_rounded,
-                                    size: 16),
-                                label: const Text('删除'),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
+    unawaited(
+      showIllustrationLightbox(
+        context,
+        item: item,
+        accentColor: accentColor,
+        onRegenerateWithPrompt: onRegenerateWithPrompt,
+        onUseAsBackground: onUseAsBackground,
+        onDeleteIllustration: onDeleteIllustration,
+      ),
     );
   }
 

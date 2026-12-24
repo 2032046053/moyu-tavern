@@ -25,6 +25,7 @@ import '../domain/chat_studio_models.dart';
 import 'chat_controller.dart';
 import 'chat_scroll_anchor.dart';
 import 'desktop_chat_stage.dart';
+import 'widgets/chat_chronicle_and_gifts_sheets.dart';
 import 'widgets/chat_delights_sheets.dart';
 import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
@@ -66,6 +67,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   bool _peekDuringGeneration = false;
   String? _justRevealedMessageId;
   int _revealNonce = 0;
+  final ValueNotifier<String?> _externalInputSeed = ValueNotifier<String?>(null);
 
   @override
   void initState() {
@@ -134,6 +136,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _chatScrollController.dispose();
     _searchCtrl.dispose();
     _searchFocus.dispose();
+    _externalInputSeed.dispose();
     _voiceCtrl?.stopOnLeaveRoom();
     _live2dController.dispose();
     super.dispose();
@@ -855,6 +858,52 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   characterName: activeChar.name,
                                   controller: controller,
                                 );
+                              } else if (v == 'chronicle') {
+                                showSessionChronicleSheet(
+                                  context,
+                                  characterName: activeChar.name,
+                                  accentColor: activeChar.accentColor,
+                                  messages: messages,
+                                  onJumpToMessage: (id) =>
+                                      _jumpToMessageId(id, messages),
+                                  onUseIllustrationAsBackground:
+                                      handleUseIllustrationAsBackground,
+                                  onGenerateLatestIllustration: () {
+                                    final latestAssistant = messages
+                                        .cast<ChatMessage?>()
+                                        .lastWhere(
+                                          (m) =>
+                                              m?.role ==
+                                                  MessageRole.assistant &&
+                                              (m?.content.trim().isNotEmpty ??
+                                                  false),
+                                          orElse: () => null,
+                                        );
+                                    if (latestAssistant != null) {
+                                      unawaited(
+                                        triggerIllustrationForMessage(
+                                          latestAssistant,
+                                        ),
+                                      );
+                                    }
+                                  },
+                                );
+                              } else if (v == 'gift_drawer') {
+                                showTavernGiftSheet(
+                                  context,
+                                  characterName: activeChar.name,
+                                  accentColor: activeChar.accentColor,
+                                  onFillInput: (snippet) {
+                                    _externalInputSeed.value = snippet;
+                                  },
+                                  onSendDirectly: (snippet) {
+                                    if (!session.isGenerating) {
+                                      unawaited(
+                                        controller.sendUserMessage(snippet),
+                                      );
+                                    }
+                                  },
+                                );
                               } else if (v == 'export_novel') {
                                 showChatNovelExportDialog(
                                   context: context,
@@ -967,6 +1016,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   tint: const Color(0xFF10B981),
                                 ),
                                 buildToolItem(
+                                  value: 'chronicle',
+                                  icon: Icons.auto_stories_rounded,
+                                  label: '本场剧目场记本与好感曲线',
+                                  tint: const Color(0xFFEC4899),
+                                ),
+                                buildToolItem(
+                                  value: 'gift_drawer',
+                                  icon: Icons.card_giftcard_rounded,
+                                  label: '随身行囊 · 角色赠礼互动',
+                                  tint: const Color(0xFFF59E0B),
+                                ),
+                                buildToolItem(
                                   value: 'export_novel',
                                   icon: Icons.menu_book_rounded,
                                   label: '导出轻小说电子书',
@@ -1026,17 +1087,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   );
                 },
               ),
-
-            // 好感跳动 +♥ 飘字与羁绊里程碑解锁微动效（无变动时 0 占位）
-            AffectionDeltaOverlay(
-              characterId: activeChar.id,
-              characterName: activeChar.name,
-              affinity: latestStatus?.affinity,
-              accentColor: activeChar.accentColor,
-              onSnapMilestonePolaroid: messages.isNotEmpty
-                  ? () => unawaited(openPolaroidForMessage(messages.last))
-                  : null,
-            ),
 
             if (_showSearchBar)
               ChatInlineSearchBar(
@@ -1337,6 +1387,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       onStop: controller.stopGeneration,
                     ),
                   if (!hideDialogueForPortrait &&
+                      prefs.readingMode != ReadingMode.galgame &&
                       _scrollAnchor.showScrollToBottom)
                     Positioned(
                       right: 16,
@@ -1385,6 +1436,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               ],
                             ),
                           ),
+                        ),
+                      ),
+                    ),
+                  // 好感跳动 +♥ 飘字与羁绊里程碑解锁浮层（悬浮在舞台顶部，零布局跳动、不阻塞下方点击）
+                  if (!hideDialogueForPortrait)
+                    Positioned(
+                      top: 8,
+                      left: 12,
+                      right: 12,
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: AffectionDeltaOverlay(
+                          characterId: activeChar.id,
+                          characterName: activeChar.name,
+                          affinity: latestStatus?.affinity,
+                          accentColor: activeChar.accentColor,
+                          onSnapMilestonePolaroid: messages.isNotEmpty
+                              ? () => unawaited(
+                                    openPolaroidForMessage(messages.last),
+                                  )
+                              : null,
                         ),
                       ),
                     ),
@@ -1485,6 +1557,39 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 accentColor: activeChar.accentColor,
                 detectedScene: detectedScene,
               ),
+              onOpenChronicle: () => showSessionChronicleSheet(
+                context,
+                characterName: activeChar.name,
+                accentColor: activeChar.accentColor,
+                messages: messages,
+                onJumpToMessage: (id) => _jumpToMessageId(id, messages),
+                onUseIllustrationAsBackground:
+                    handleUseIllustrationAsBackground,
+                onGenerateLatestIllustration: () {
+                  final latestAssistant =
+                      messages.cast<ChatMessage?>().lastWhere(
+                    (m) =>
+                        m?.role == MessageRole.assistant &&
+                        (m?.content.trim().isNotEmpty ?? false),
+                    orElse: () => null,
+                  );
+                  if (latestAssistant != null) {
+                    unawaited(triggerIllustrationForMessage(latestAssistant));
+                  }
+                },
+              ),
+              onTriggerLatestIllustration: () {
+                final latestAssistant = messages.cast<ChatMessage?>().lastWhere(
+                  (m) =>
+                      m?.role == MessageRole.assistant &&
+                      (m?.content.trim().isNotEmpty ?? false),
+                  orElse: () => null,
+                );
+                if (latestAssistant != null) {
+                  unawaited(triggerIllustrationForMessage(latestAssistant));
+                }
+              },
+              externalInputSeed: _externalInputSeed,
               ambientBadgeText: ambientBadgeText,
               isGenerating: session.isGenerating,
               accentColor: activeChar.accentColor,

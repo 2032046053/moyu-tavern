@@ -104,8 +104,10 @@ class ClicheRadarAnalyzer {
   ];
 
   static final RegExp _zhRunRe = RegExp(r'[\u4e00-\u9fff]{4,10}');
+  static final Map<String, List<ClicheHit>> _memoCache =
+      <String, List<ClicheHit>>{};
 
-  /// 扫描近 20 条角色回复，返回命中高频油腻词与重复短句列表（按频次降序）
+  /// 扫描近 20 条角色回复，返回命中高频油腻词与重复短句列表（按频次降序，内置轻量缓存消除流式重建卡顿）
   static List<ClicheHit> analyze(List<ChatMessage> messages) {
     final assistantReplies = messages
         .where((m) => m.role == MessageRole.assistant && !m.isStreaming)
@@ -114,6 +116,22 @@ class ClicheRadarAnalyzer {
         ? assistantReplies.sublist(assistantReplies.length - 20)
         : assistantReplies;
     if (recent.isEmpty) return const <ClicheHit>[];
+
+    final sigBuf = StringBuffer()..write(recent.length);
+    for (final m in recent) {
+      sigBuf
+        ..write('|')
+        ..write(m.id)
+        ..write(':')
+        ..write(m.activeBranchIndex)
+        ..write(':')
+        ..write(m.content.length)
+        ..write(':')
+        ..write(m.content.hashCode);
+    }
+    final cacheKey = sigBuf.toString();
+    final cached = _memoCache[cacheKey];
+    if (cached != null) return cached;
 
     final cleanedTexts = recent
         .map(
@@ -184,12 +202,18 @@ class ClicheRadarAnalyzer {
       if (hits.length >= 18) break;
     }
 
-    final result = hits.values.toList()
-      ..sort((a, b) {
-        final byCount = b.count.compareTo(a.count);
-        if (byCount != 0) return byCount;
-        return a.isBuiltin == b.isBuiltin ? 0 : (a.isBuiltin ? -1 : 1);
-      });
+    final result = List<ClicheHit>.unmodifiable(
+      hits.values.toList()
+        ..sort((a, b) {
+          final byCount = b.count.compareTo(a.count);
+          if (byCount != 0) return byCount;
+          return a.isBuiltin == b.isBuiltin ? 0 : (a.isBuiltin ? -1 : 1);
+        }),
+    );
+    if (_memoCache.length >= 12) {
+      _memoCache.remove(_memoCache.keys.first);
+    }
+    _memoCache[cacheKey] = result;
     return result;
   }
 }

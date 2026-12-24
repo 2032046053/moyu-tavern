@@ -202,7 +202,7 @@ class QuotaPillPrefs {
                 (viewport.width - pillSize.width - 214.0).clamp(edgePad, maxX),
                 ((titleBarHeight - pillSize.height) / 2).clamp(3.0, maxY),
               )
-            : Offset(maxX, belowBarTop.clamp(minTop, maxY)),
+            : Offset(maxX, (belowBarTop + 56.0).clamp(minTop, maxY)),
         QuotaPillDockAnchor.topLeft =>
           Offset(edgePad, belowBarTop.clamp(minTop, maxY)),
         QuotaPillDockAnchor.topCenter => Offset(

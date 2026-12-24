@@ -34,6 +34,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     this.onOpenWorldlineTree,
     this.onOpenGroupTheater,
     this.onOpenCompanionChat,
+    this.onOpenChronicle,
+    this.onOpenGiftDrawer,
     this.compactChrome = false,
   });
 
@@ -68,6 +70,8 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final VoidCallback? onOpenWorldlineTree;
   final VoidCallback? onOpenGroupTheater;
   final VoidCallback? onOpenCompanionChat;
+  final VoidCallback? onOpenChronicle;
+  final VoidCallback? onOpenGiftDrawer;
   final bool compactChrome;
 
   @override
@@ -448,6 +452,12 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                     case 'checkpoints':
                       onOpenCheckpoints();
                       break;
+                    case 'chronicle':
+                      onOpenChronicle?.call();
+                      break;
+                    case 'gift_drawer':
+                      onOpenGiftDrawer?.call();
+                      break;
                     case 'export_novel':
                       onExportNovel();
                       break;
@@ -596,6 +606,22 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                       label: 'Galgame 剧情存档 / 多世界线',
                       tint: tokens.secondaryAccent,
                     ),
+                    if (onOpenChronicle != null)
+                      buildToolItem(
+                        value: 'chronicle',
+                        icon: Icons.auto_stories_rounded,
+                        label: '本场剧目场记本与好感曲线',
+                        badge: '场记',
+                        tint: const Color(0xFFEC4899),
+                      ),
+                    if (onOpenGiftDrawer != null)
+                      buildToolItem(
+                        value: 'gift_drawer',
+                        icon: Icons.card_giftcard_rounded,
+                        label: '随身行囊 · 角色赠礼互动',
+                        badge: '赠礼',
+                        tint: const Color(0xFFF59E0B),
+                      ),
                     PopupMenuDivider(
                       height: 10,
                       thickness: 0.7,

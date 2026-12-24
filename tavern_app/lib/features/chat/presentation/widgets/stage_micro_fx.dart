@@ -21,6 +21,7 @@ class PortraitPokeOverlay extends StatefulWidget {
     required this.accentColor,
     required this.child,
     this.enabled = true,
+    this.bubbleTopOffset = 14.0,
     this.onPokeBonus,
   });
 
@@ -28,6 +29,8 @@ class PortraitPokeOverlay extends StatefulWidget {
   final Color accentColor;
   final Widget child;
   final bool enabled;
+  /// 互动台词气泡与爱心飘字的顶部安全偏移（避免遮挡桌面立绘顶栏按钮）
+  final double bubbleTopOffset;
   final ValueChanged<String>? onPokeBonus;
 
   @override
@@ -163,7 +166,10 @@ class _PortraitPokeOverlayState extends State<PortraitPokeOverlay>
               if (_tapPos != null)
                 Positioned(
                   left: (_tapPos!.dx - 16).clamp(8.0, math.max(8.0, size.width - 40)),
-                  top: (_tapPos!.dy - 28).clamp(8.0, math.max(8.0, size.height - 40)),
+                  top: (_tapPos!.dy - 28).clamp(
+                    math.max(8.0, widget.bubbleTopOffset),
+                    math.max(math.max(8.0, widget.bubbleTopOffset), size.height - 40),
+                  ),
                   child: IgnorePointer(
                     child: TweenAnimationBuilder<double>(
                       key: ValueKey<int>(_pokeCount),
@@ -190,7 +196,7 @@ class _PortraitPokeOverlayState extends State<PortraitPokeOverlay>
                 Positioned(
                   left: 12,
                   right: 12,
-                  top: 14,
+                  top: widget.bubbleTopOffset,
                   child: IgnorePointer(
                     child: Center(
                       child: Container(
@@ -363,40 +369,42 @@ class _AffectionDeltaOverlayState extends State<AffectionDeltaOverlay> {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (_delta != null)
-          TweenAnimationBuilder<double>(
-            key: ValueKey<String>('aff_delta_$_seq'),
-            tween: Tween<double>(begin: 0.0, end: 1.0),
-            duration: const Duration(milliseconds: 520),
-            curve: Curves.easeOutBack,
-            builder: (_, v, child) => Opacity(
-              opacity: v.clamp(0.0, 1.0),
-              child: Transform.translate(
-                offset: Offset(0, (1.0 - v) * 14),
-                child: child,
+          IgnorePointer(
+            child: TweenAnimationBuilder<double>(
+              key: ValueKey<String>('aff_delta_$_seq'),
+              tween: Tween<double>(begin: 0.0, end: 1.0),
+              duration: const Duration(milliseconds: 520),
+              curve: Curves.easeOutBack,
+              builder: (_, v, child) => Opacity(
+                opacity: v.clamp(0.0, 1.0),
+                child: Transform.translate(
+                  offset: Offset(0, (1.0 - v) * 14),
+                  child: child,
+                ),
               ),
-            ),
-            child: Container(
-              key: const Key('affection_delta_badge'),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-              decoration: BoxDecoration(
-                color: badgeColor.withValues(alpha: 0.92),
-                borderRadius: BorderRadius.circular(999),
-                boxShadow: [
-                  BoxShadow(
-                    color: badgeColor.withValues(alpha: 0.36),
-                    blurRadius: 12,
-                    offset: const Offset(0, 4),
+              child: Container(
+                key: const Key('affection_delta_badge'),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                decoration: BoxDecoration(
+                  color: badgeColor.withValues(alpha: 0.92),
+                  borderRadius: BorderRadius.circular(999),
+                  boxShadow: [
+                    BoxShadow(
+                      color: badgeColor.withValues(alpha: 0.36),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: Text(
+                  isPositive
+                      ? '♥ 羁绊好感 +$_delta（当前 ${widget.affinity}）'
+                      : '💔 羁绊好感 $_delta（当前 ${widget.affinity}）',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
                   ),
-                ],
-              ),
-              child: Text(
-                isPositive
-                    ? '♥ 羁绊好感 +$_delta（当前 ${widget.affinity}）'
-                    : '💔 羁绊好感 $_delta（当前 ${widget.affinity}）',
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: Colors.white,
                 ),
               ),
             ),
@@ -405,8 +413,8 @@ class _AffectionDeltaOverlayState extends State<AffectionDeltaOverlay> {
           const SizedBox(height: 6),
           Container(
             key: const Key('bond_milestone_card'),
-            constraints: const BoxConstraints(maxWidth: 340),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            constraints: const BoxConstraints(maxWidth: 344),
+            padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 colors: [
@@ -426,8 +434,8 @@ class _AffectionDeltaOverlayState extends State<AffectionDeltaOverlay> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(_milestone!.emoji, style: const TextStyle(fontSize: 22)),
-                const SizedBox(width: 9),
+                Text(_milestone!.emoji, style: const TextStyle(fontSize: 20)),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -435,16 +443,20 @@ class _AffectionDeltaOverlayState extends State<AffectionDeltaOverlay> {
                     children: [
                       Text(
                         '羁绊里程碑解锁 · ${_milestone!.title}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 12.8,
+                          fontSize: 12.6,
                           fontWeight: FontWeight.w900,
                           color: Colors.white,
                         ),
                       ),
                       Text(
                         '与 ${widget.characterName} 的好感度突破 ${_milestone!.threshold}！',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 11.4,
+                          fontSize: 11.2,
                           color: Colors.white70,
                         ),
                       ),
@@ -455,17 +467,45 @@ class _AffectionDeltaOverlayState extends State<AffectionDeltaOverlay> {
                   TextButton(
                     style: TextButton.styleFrom(
                       foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     onPressed: () {
+                      _hideTimer?.cancel();
                       setState(() {
                         _delta = null;
                         _milestone = null;
                       });
                       widget.onSnapMilestonePolaroid!();
                     },
-                    child: const Text('拍纪念照'),
+                    child: const Text(
+                      '拍纪念照',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
                   ),
+                IconButton(
+                  key: const Key('bond_milestone_close_btn'),
+                  tooltip: '收起贺卡',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 26,
+                    height: 26,
+                  ),
+                  onPressed: () {
+                    _hideTimer?.cancel();
+                    setState(() {
+                      _delta = null;
+                      _milestone = null;
+                    });
+                  },
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    size: 16,
+                    color: Colors.white70,
+                  ),
+                ),
               ],
             ),
           ),
@@ -692,85 +732,163 @@ class RealtimeEasterEggCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
-    return Container(
-      key: const Key('realtime_easter_egg_card'),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            payload.accentColor.withValues(alpha: tokens.isDark ? 0.24 : 0.14),
-            tokens.surfaceElevated.withValues(alpha: 0.92),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: payload.accentColor.withValues(alpha: 0.45),
-        ),
-      ),
-      child: Row(
-        children: [
-          if (payload.portraitUrl.trim().isNotEmpty)
-            ClipOval(
-              child: SizedBox(
-                width: 40,
-                height: 40,
-                child: TavernPortraitImage(
-                  source: payload.portraitUrl,
-                  enableVideo: false,
-                  enableAnimation: false,
-                  maxDecodeWidth: 120,
-                ),
-              ),
-            )
-          else
-            Text(payload.emoji, style: const TextStyle(fontSize: 26)),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  '${payload.emoji} ${payload.title}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.4,
-                    fontWeight: FontWeight.w800,
-                    color: tokens.primaryText,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compactNarrow = constraints.maxWidth < 380;
+        final avatarWidget = payload.portraitUrl.trim().isNotEmpty
+            ? ClipOval(
+                child: SizedBox(
+                  width: compactNarrow ? 34 : 40,
+                  height: compactNarrow ? 34 : 40,
+                  child: TavernPortraitImage(
+                    source: payload.portraitUrl,
+                    enableVideo: false,
+                    enableAnimation: false,
+                    maxDecodeWidth: 120,
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  payload.message,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.4,
-                    color: tokens.secondaryText,
-                  ),
-                ),
+              )
+            : Text(
+                payload.emoji,
+                style: TextStyle(fontSize: compactNarrow ? 22 : 26),
+              );
+
+        final closeButton = IconButton(
+          tooltip: '今日收起',
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+          onPressed: onDismiss,
+          icon: Icon(
+            Icons.close_rounded,
+            size: 16,
+            color: tokens.secondaryText,
+          ),
+        );
+
+        final actionButton = FilledButton.tonal(
+          style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            minimumSize: const Size(0, 30),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            visualDensity: VisualDensity.compact,
+          ),
+          onPressed: onAction,
+          child: Text(
+            payload.actionLabel,
+            style: const TextStyle(fontSize: 11.8, fontWeight: FontWeight.w700),
+          ),
+        );
+
+        return Container(
+          key: const Key('realtime_easter_egg_card'),
+          padding: EdgeInsets.symmetric(
+            horizontal: compactNarrow ? 11 : 14,
+            vertical: compactNarrow ? 9 : 11,
+          ),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                payload.accentColor.withValues(alpha: tokens.isDark ? 0.24 : 0.14),
+                tokens.surfaceElevated.withValues(alpha: 0.92),
               ],
             ),
-          ),
-          const SizedBox(width: 8),
-          FilledButton.tonal(
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              visualDensity: VisualDensity.compact,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: payload.accentColor.withValues(alpha: 0.45),
             ),
-            onPressed: onAction,
-            child: Text(payload.actionLabel, style: const TextStyle(fontSize: 12)),
           ),
-          IconButton(
-            tooltip: '今日收起',
-            visualDensity: VisualDensity.compact,
-            onPressed: onDismiss,
-            icon: Icon(Icons.close_rounded, size: 17, color: tokens.secondaryText),
-          ),
-        ],
-      ),
+          child: compactNarrow
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        avatarWidget,
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '${payload.emoji} ${payload.title}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.0,
+                                  fontWeight: FontWeight.w800,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                payload.message,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.8,
+                                  height: 1.38,
+                                  color: tokens.secondaryText,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        closeButton,
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: actionButton,
+                    ),
+                  ],
+                )
+              : Row(
+                  children: [
+                    avatarWidget,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${payload.emoji} ${payload.title}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.4,
+                              fontWeight: FontWeight.w800,
+                              color: tokens.primaryText,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            payload.message,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.4,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    actionButton,
+                    const SizedBox(width: 4),
+                    closeButton,
+                  ],
+                ),
+        );
+      },
     );
   }
 }
