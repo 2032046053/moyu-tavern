@@ -105,10 +105,240 @@ class RichRpText extends StatelessWidget {
   );
   static final RegExp _multiBlankLineRe = RegExp(r'\n{3,}');
 
-  /// 匹配 `<details>...</details>` 或常见预设/角色卡折叠标签块（兼容中英文标签名，不依赖 ASCII `\b`）
-  static final RegExp _collapsibleBlockRe = RegExp(
-    r'<details(?=[\s/>])[^>]*>([\s\S]*?)</details\s*>|'
-    r'<(think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|archive|archive_log|log|record|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场|记录|档案|日志)(?=[\s/>])[^>]*>([\s\S]*?)</\2\s*>',
+  /// 严禁折叠的正文包裹标签与标准排版 HTML 标签（确保绝不误折正文）
+  static const Set<String> _nonCollapsibleTags = {
+    'details',
+    'summary',
+    'now_plot',
+    'plot',
+    'content',
+    'story',
+    'story_text',
+    'body_text',
+    'main_text',
+    'text',
+    'response',
+    'reply',
+    'output',
+    'narrative',
+    'scene',
+    'chapter',
+    'prose',
+    '正文',
+    '正文内容',
+    '剧情',
+    '小说',
+    'moyu_choices',
+    'div',
+    'span',
+    'p',
+    'a',
+    'b',
+    'i',
+    'u',
+    's',
+    'em',
+    'strong',
+    'small',
+    'big',
+    'sub',
+    'sup',
+    'mark',
+    'del',
+    'ins',
+    'br',
+    'hr',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'ul',
+    'ol',
+    'li',
+    'dl',
+    'dt',
+    'dd',
+    'table',
+    'thead',
+    'tbody',
+    'tfoot',
+    'tr',
+    'td',
+    'th',
+    'pre',
+    'code',
+    'blockquote',
+    'q',
+    'cite',
+    'abbr',
+    'time',
+    'img',
+    'figure',
+    'figcaption',
+    'section',
+    'article',
+    'header',
+    'footer',
+    'main',
+    'aside',
+    'nav',
+    'button',
+    'input',
+    'select',
+    'option',
+    'textarea',
+    'label',
+    'form',
+    'style',
+    'script',
+    'svg',
+    'iframe',
+    'canvas',
+    'video',
+    'audio',
+    'source',
+    'dialog',
+  };
+
+  /// 常见预设/世界书/角色卡辅助推理、检定计算、变量与日志标签白名单
+  static const Set<String> _exactCollapsibleTags = {
+    'think',
+    'thinking',
+    'thought',
+    'thoughts',
+    'thinking_process',
+    'thought_process',
+    'chain_of_thought',
+    'draft',
+    'cot',
+    'analysis',
+    'reasoning',
+    'plan',
+    'planning',
+    'review',
+    'check',
+    'checklist',
+    'scratchpad',
+    'reflection',
+    'self_check',
+    'audit',
+    'verification',
+    'tucao',
+    'advice',
+    'plot_guidance',
+    'inner_monologue',
+    'dice',
+    'dice_calculation',
+    'dice_roll',
+    'roll',
+    'roll_result',
+    'calculation',
+    'calc',
+    'rng',
+    'random',
+    'seed',
+    'judge',
+    'judgment',
+    'judgement',
+    'verdict',
+    'probability',
+    'skill_check',
+    'check_result',
+    'combat_calc',
+    'memory',
+    'summary',
+    'summary_format',
+    'update',
+    'table_update',
+    'stat',
+    'stats',
+    'status_block',
+    'status_bar',
+    'variable',
+    'variables',
+    'update_variable',
+    'update_variables',
+    'variable_update',
+    'state_update',
+    'world_state',
+    'character_state',
+    'story_state',
+    'ooc',
+    'note',
+    'notes',
+    'archive',
+    'archive_log',
+    'log',
+    'logs',
+    'record',
+    'records',
+    'system',
+    'system_info',
+    'system_log',
+    'system_check',
+    'debug',
+    'meta',
+    '小剧场',
+    '状态栏',
+    '思考',
+    '思考过程',
+    '思维链',
+    '草稿',
+    '审查',
+    '规划',
+    '吐槽',
+    '反思',
+    '自检',
+    '建议',
+    '记忆',
+    '摘要',
+    '总结',
+    '内心',
+    '剧场',
+    '记录',
+    '档案',
+    '日志',
+    '系统',
+    '备注',
+    '检定',
+    '判定',
+    '骰子',
+    '骰子检定',
+    '骰子计算',
+    '计算',
+    '推演',
+    '随机',
+    '数值计算',
+    '变量',
+    '变量更新',
+    '数值',
+    '属性',
+  };
+
+  /// 泛化识别第三方预设/世界书自定义复合 XML 标签（如 `<dice_calculation>`、`<konatan_planning~>`、`<UpdateVariable>`、`<combat_roll>`、`<剧情推演>`）
+  static final RegExp _compoundCollapsibleStemRe = RegExp(
+    r'(?:^|[_\-~])(?:think|thinking|thought|cot|reason|reasoning|plan|planning|draft|calc|calculation|dice|roll|rng|seed|judge|judgment|judgement|verdict|check|review|audit|var|variable|variables|stat|stats|status|state|update|log|logs|record|archive|memory|summary|meta|debug|system|tucao|advice|guidance|scratchpad|reflection|analysis|ooc|note|notes)(?:$|[_\-~])',
+    caseSensitive: false,
+  );
+  static final RegExp _camelOrZhCollapsibleRe = RegExp(
+    r'think|thought|reasoning|planning|calculation|dice|variable|scratchpad|tucao|检定|判定|骰子|计算|推演|思考|思维|变量|状态|记录|日志|档案|摘要|总结|草稿|规划|审查|吐槽|系统',
+    caseSensitive: false,
+  );
+
+  static bool isCollapsibleTagName(String rawTag) {
+    final low = rawTag.trim().toLowerCase();
+    if (low.isEmpty || _nonCollapsibleTags.contains(low)) return false;
+    if (_exactCollapsibleTags.contains(low)) return true;
+    if (_compoundCollapsibleStemRe.hasMatch(low)) return true;
+    return _camelOrZhCollapsibleRe.hasMatch(low);
+  }
+
+  /// 匹配 `<details>...</details>` 或外部预设/世界书/角色卡的成对自定义 XML 标签候选块
+  static final RegExp _xmlBlockCandidateRe = RegExp(
+    r'<details(?=\s|>)[^>]*>([\s\S]*?)</details\s*>|'
+    r'<([A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff~-]{0,47})(?=\s|>)[^>]*>([\s\S]*?)</\2\s*>',
     caseSensitive: false,
   );
 
@@ -128,8 +358,8 @@ class RichRpText extends StatelessWidget {
       RegExp(r'<details\b[^>]*>', caseSensitive: false);
   static final RegExp _closeDetailsTagRe =
       RegExp(r'</details\s*>', caseSensitive: false);
-  static final RegExp _unclosedTailRe = RegExp(
-    r'<(details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|status|ooc|note|archive|archive_log|log|record|状态栏|小剧场|思考|草稿|审查|记忆|内心|剧场|记录|档案|日志)(?=[\s/>]|$)([^>]*>)?([\s\S]*)$',
+  static final RegExp _openXmlTagRe = RegExp(
+    r'<([A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff~-]{0,47})(?=[\s>]|$)',
     caseSensitive: false,
   );
 
@@ -146,7 +376,7 @@ class RichRpText extends StatelessWidget {
   static int _proseTokenCacheChars = 0;
 
   static final RegExp _streamingTagScanRe = RegExp(
-    r'<(/?)(details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|archive|archive_log|log|record|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场|记录|档案|日志|style|script)(?=[\s/>])[^>]*>',
+    r'<(/?)([A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff~-]{0,47})(?=\s|>)[^>]*>',
     caseSensitive: false,
   );
 
@@ -163,6 +393,12 @@ class RichRpText extends StatelessWidget {
     for (final m in _streamingTagScanRe.allMatches(prefixSlice)) {
       final isClosing = m.group(1) == '/';
       final tag = m.group(2)!.toLowerCase();
+      if (tag != 'details' &&
+          tag != 'style' &&
+          tag != 'script' &&
+          !isCollapsibleTagName(tag)) {
+        continue;
+      }
       if (isClosing) {
         for (var i = openStack.length - 1; i >= 0; i--) {
           if (openStack[i].tag == tag) {
@@ -287,36 +523,55 @@ class RichRpText extends StatelessWidget {
     return tokens;
   }
 
+  static final RegExp _diceCalcTitleRe = RegExp(
+    r'dice|roll|calc|rng|seed|judge|verdict|probability|检定|判定|骰子|计算|推演|随机|数值计算',
+    caseSensitive: false,
+  );
+  static final RegExp _thinkTitleRe = RegExp(
+    r'think|thought|cot|reason|plan|draft|analysis|review|check|audit|verif|scratchpad|reflect|tucao|advice|guidance|monologue|思考|思维|草稿|审查|规划|吐槽|反思|自检|建议',
+    caseSensitive: false,
+  );
+  static final RegExp _varStatTitleRe = RegExp(
+    r'update|var|stat|state|status|变量|状态|数值|属性',
+    caseSensitive: false,
+  );
+  static final RegExp _archiveTitleRe = RegExp(
+    r'archive|log|record|system|debug|meta|记录|档案|日志|系统',
+    caseSensitive: false,
+  );
+
   static String _friendlyTitleForTag(String tag) {
-    return switch (tag.toLowerCase()) {
-      'think' ||
-      'thinking' ||
-      'thought' ||
-      'draft' ||
-      'cot' ||
-      'analysis' ||
-      'reasoning' ||
-      'plan' ||
-      'planning' ||
-      'review' ||
-      'check' ||
-      'checklist' ||
-      'scratchpad' ||
-      '思考' ||
-      '草稿' ||
-      '审查' =>
-        '思维链 · 推理过程',
-      'memory' || '记忆' => '记忆摘要',
-      'summary' => '剧情总结',
-      'update' || 'table_update' || 'stat' || 'status_block' || '状态栏' =>
-        '状态 / 变量记录',
-      'ooc' || 'note' => '作者 / OOC 备注',
-      'archive' || 'archive_log' || 'log' || 'record' || '记录' || '档案' || '日志' =>
-        'ARCHIVE LOG / 记录',
-      '小剧场' || '剧场' => '附加小剧场',
-      '内心' => '角色内心独白',
-      _ => tag,
-    };
+    final low = tag.toLowerCase();
+    switch (low) {
+      case 'memory':
+      case '记忆':
+        return '记忆摘要';
+      case 'summary':
+      case 'summary_format':
+      case '摘要':
+      case '总结':
+        return '剧情总结';
+      case 'ooc':
+      case 'note':
+      case 'notes':
+      case '备注':
+        return '作者 / OOC 备注';
+      case '小剧场':
+      case '剧场':
+        return '附加小剧场';
+      case '内心':
+        return '角色内心独白';
+    }
+    if (_diceCalcTitleRe.hasMatch(low)) return '检定 / 推演计算';
+    if (_thinkTitleRe.hasMatch(low)) return '思维链 · 推理过程';
+    if (_varStatTitleRe.hasMatch(low)) return '状态 / 变量记录';
+    if (_archiveTitleRe.hasMatch(low)) return 'ARCHIVE LOG / 记录';
+    if (low.contains('memory') || low.contains('记忆')) return '记忆摘要';
+    if (low.contains('summary') || low.contains('摘要') || low.contains('总结')) {
+      return '剧情总结';
+    }
+    if (low.contains('ooc') || low.contains('note')) return '作者 / OOC 备注';
+    return tag;
   }
 
   static String _cleanInnerBlockText(String raw) {
@@ -381,16 +636,30 @@ class RichRpText extends StatelessWidget {
     }
     final segments = <_RpSegment>[];
     var cursor = 0;
+    var searchStart = 0;
 
-    for (final m in _collapsibleBlockRe.allMatches(cleaned)) {
-      if (m.start > cursor) {
-        final prose = cleaned.substring(cursor, m.start).trim();
+    while (searchStart < cleaned.length) {
+      final m = _xmlBlockCandidateRe.firstMatch(cleaned.substring(searchStart));
+      if (m == null) break;
+      final matchStart = searchStart + m.start;
+      final matchEnd = searchStart + m.end;
+
+      final isDetails = m.group(1) != null;
+      final tagName = m.group(2) ?? '';
+      if (!isDetails && !isCollapsibleTagName(tagName)) {
+        // 非折叠标签：不吞正文，跳过当前 `<` 继续向内查找可能嵌套的折叠块
+        searchStart = matchStart + 1;
+        continue;
+      }
+
+      if (matchStart > cursor) {
+        final prose = cleaned.substring(cursor, matchStart).trim();
         if (prose.isNotEmpty) {
           segments.add(_RpSegment.prose(prose));
         }
       }
 
-      if (m.group(1) != null) {
+      if (isDetails) {
         // <details>...</details>
         var inner = m.group(1)!;
         var title = '折叠内容';
@@ -406,53 +675,64 @@ class RichRpText extends StatelessWidget {
         if (body.isNotEmpty) {
           segments.add(_RpSegment.collapsible(title: title, body: body));
         }
-      } else if (m.group(2) != null && m.group(3) != null) {
-        final tag = m.group(2)!;
+      } else if (m.group(3) != null) {
         final body = _cleanInnerBlockText(m.group(3)!);
         if (body.isNotEmpty) {
           segments.add(
             _RpSegment.collapsible(
-              title: _friendlyTitleForTag(tag),
+              title: _friendlyTitleForTag(tagName),
               body: body,
             ),
           );
         }
       }
-      cursor = m.end;
+      cursor = matchEnd;
+      searchStart = matchEnd;
     }
 
     if (cursor < cleaned.length) {
       var tail = cleaned.substring(cursor);
       _RpSegment? pendingCollapsible;
-      // 流式输出时一旦出现未闭合的 <details / <think / <cot 等标签，立即转为实时折叠卡，
-      // 避免先以正文撑高气泡再在闭合瞬间突然塌缩跳变
-      if (trimUnclosedTail) {
-        final unclosed = _unclosedTailRe.firstMatch(tail);
-        if (unclosed != null) {
-          final tag = (unclosed.group(1) ?? '').toLowerCase();
-          final hasCloseAngle = unclosed.group(2) != null;
-          var bodyRaw = unclosed.group(3) ?? '';
-          tail = tail.substring(0, unclosed.start);
-          if (hasCloseAngle) {
-            var title = tag == 'details' ? '折叠内容' : _friendlyTitleForTag(tag);
-            if (tag == 'details') {
-              final sumMatch = _summaryTagRe.firstMatch(bodyRaw);
-              if (sumMatch != null) {
-                final parsedTitle = _cleanInnerBlockText(sumMatch.group(1) ?? '');
-                if (parsedTitle.isNotEmpty) {
-                  title = parsedTitle;
-                }
-                bodyRaw = bodyRaw.replaceFirst(_summaryTagRe, '');
-              }
+      // 无论流式输出中还是因长度截断导致末尾出现未闭合的 <details / <think / <dice_calculation 等标签，
+      // 均立即收进折叠卡，避免推理/检定过程撑高气泡或裸露在正文中
+      for (final openMatch in _openXmlTagRe.allMatches(tail)) {
+        final tag = (openMatch.group(1) ?? '').toLowerCase();
+        final eligible = tag == 'details' ||
+            isCollapsibleTagName(tag) ||
+            (trimUnclosedTail && tag == 'status');
+        if (!eligible) continue;
+        final closeAngleIdx = tail.indexOf('>', openMatch.end);
+        if (closeAngleIdx == -1) {
+          if (trimUnclosedTail) {
+            tail = tail.substring(0, openMatch.start);
+          }
+          break;
+        }
+        if (closeAngleIdx > openMatch.end && tail[closeAngleIdx - 1] == '/') {
+          continue;
+        }
+        var bodyRaw = tail.substring(closeAngleIdx + 1);
+        tail = tail.substring(0, openMatch.start);
+        var title = tag == 'details' ? '折叠内容' : _friendlyTitleForTag(tag);
+        if (tag == 'details') {
+          final sumMatch = _summaryTagRe.firstMatch(bodyRaw);
+          if (sumMatch != null) {
+            final parsedTitle = _cleanInnerBlockText(sumMatch.group(1) ?? '');
+            if (parsedTitle.isNotEmpty) {
+              title = parsedTitle;
             }
-            final body = _cleanInnerBlockText(bodyRaw);
-            pendingCollapsible = _RpSegment.collapsible(
-              title: title,
-              body: body.isNotEmpty ? body : '正在生成内容…',
-              isStreamingPending: true,
-            );
+            bodyRaw = bodyRaw.replaceFirst(_summaryTagRe, '');
           }
         }
+        final body = _cleanInnerBlockText(bodyRaw);
+        if (body.isNotEmpty || trimUnclosedTail) {
+          pendingCollapsible = _RpSegment.collapsible(
+            title: title,
+            body: body.isNotEmpty ? body : '正在生成内容…',
+            isStreamingPending: trimUnclosedTail,
+          );
+        }
+        break;
       }
       final trimmedTail = tail.trim();
       if (trimmedTail.isNotEmpty) {

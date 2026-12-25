@@ -127,7 +127,8 @@ def expand_macros(text: str, char_name: str, user_name: str, *,
 
 
 _HISTORY_STATUS_RE = re.compile(
-    r"<status\b[^>]*>[\s\S]*?</status\s*>|```status\s[\s\S]*?```",
+    r"<status\b[^>]*>[\s\S]*?</status\s*>|```status\s[\s\S]*?```|"
+    r"<(dice|dice_calculation|dice_roll|roll|roll_result|calculation|calc|judge|judgment|verdict|skill_check|combat_calc|检定|判定|骰子|骰子计算|骰子检定)\b[^>]*>[\s\S]*?</\1\s*>",
     re.IGNORECASE,
 )
 _HISTORY_COT_BLOCK_RE = re.compile(
@@ -269,7 +270,9 @@ _WEB_FRONTEND_TEMPLATE_RE = re.compile(
     re.IGNORECASE,
 )
 _FOLD_HINT_RE = re.compile(
-    r"stthink|think|thinking|thought|draft|cot|reason|analysis|review|check|summary|memory|memo|archive|archive_log|思维|思考|推理|草稿|审查|摘要|总结|记忆|小剧场|状态栏|记录|档案|日志",
+    r"stthink|think|thinking|thought|draft|cot|reason|analysis|review|check|summary|memory|memo|archive|archive_log|"
+    r"dice|roll|calc|calculation|rng|seed|judge|judgment|judgement|verdict|variable|update_variable|plan|planning|tucao|advice|"
+    r"思维|思考|推理|草稿|审查|摘要|总结|记忆|小剧场|状态栏|记录|档案|日志|检定|判定|骰子|计算|推演|变量|规划|吐槽",
     re.IGNORECASE,
 )
 _CHOICE_INTERACTIVE_REPL_RE = re.compile(
@@ -361,7 +364,11 @@ _PROSE_WRAPPER_TAGS = {
     "div", "section", "article", "main", "p", "span",
 }
 _STREAM_COT_HIDE_RE = re.compile(
-    r"<(thinking|thought|cot|analysis|reasoning|draft|scratchpad)\b[^>]*>",
+    r"<(thinking|thought|cot|analysis|reasoning|draft|scratchpad|tucao|planning|konatan_planning~?|"
+    r"dice|dice_calculation|dice_roll|roll_result|calculation|calc|judge|judgment|verdict|"
+    r"update_variable|update_variables|variable_update|"
+    r"[A-Za-z0-9_~-]+_(?:calculation|calc|dice|roll|check|planning|thinking|thought|update)|"
+    r"检定|判定|骰子|骰子计算|推演|思考|思维链)(?=\s|>)[^>]*>",
     re.IGNORECASE,
 )
 _PURE_TAG_RE = re.compile(r"^\s*</?[A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*\b[^>]*>\s*$")
@@ -424,6 +431,10 @@ def _default_fold_title(script_name: str, source: str) -> str:
     if name:
         return name[:24]
     low = (source or "").lower()
+    if any(k in low for k in ("dice", "roll", "calc", "judge", "rng", "seed", "检定", "判定", "骰子", "计算", "推演")):
+        return "检定 / 推演计算"
+    if any(k in low for k in ("variable", "update", "stat", "状态栏", "变量")):
+        return "状态 / 变量记录"
     if "summary" in low or "摘要" in low or "总结" in low:
         return "摘要"
     if "memory" in low or "记忆" in low:

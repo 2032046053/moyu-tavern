@@ -15,11 +15,11 @@ final _thinkBlockRe = RegExp(
   caseSensitive: false,
 );
 final _presetMetaBlockRe = RegExp(
-  r'<([A-Za-z0-9_~-]*?(?:tucao|planning|plan|plot_guidance|advice|options|choices|moyu_choices|summary_format|summary|archive_log|archive|status_bar|moyu_status|status|memory|img_prompt|ooc|system|meta|style|script)[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*?</\1\s*>',
+  r'<([A-Za-z0-9_~-]*?(?:tucao|planning|plan|plot_guidance|advice|options|choices|moyu_choices|summary_format|summary|archive_log|archive|status_bar|moyu_status|status|memory|img_prompt|ooc|system|meta|style|script|dice|roll|calc|calculation|judge|judgment|verdict|variable|rng|seed)[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*?</\1\s*>',
   caseSensitive: false,
 );
 final _presetUnclosedTailRe = RegExp(
-  r'<(?:details|think|thinking|thought|reasoning|cot|scratchpad|status|status_bar|moyu_status|img_prompt|moyu_choices|options|choices|summary_format|archive_log|tucao|[A-Za-z0-9_~-]*planning[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*$',
+  r'<(?:details|think|thinking|thought|reasoning|cot|scratchpad|status|status_bar|moyu_status|img_prompt|moyu_choices|options|choices|summary_format|archive_log|tucao|dice_calculation|dice|calculation|[A-Za-z0-9_~-]*(?:planning|calculation|variable)[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*$',
   caseSensitive: false,
 );
 final _fencedMetaBlockRe = RegExp(

@@ -207,11 +207,11 @@ _DETAILS_BLOCK_RE = re.compile(
     re.IGNORECASE,
 )
 _PRESET_META_BLOCK_RE = re.compile(
-    r"<(?P<tag>[A-Za-z0-9_~-]*?(?:tucao|planning|plan|plot_guidance|advice|options|choices|moyu_choices|summary_format|summary|archive_log|archive|status_bar|moyu_status|status|memory|img_prompt|ooc|system|meta|style|script)[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*?</(?P=tag)\s*>",
+    r"<(?P<tag>[A-Za-z0-9_~-]*?(?:tucao|planning|plan|plot_guidance|advice|options|choices|moyu_choices|summary_format|summary|archive_log|archive|status_bar|moyu_status|status|memory|img_prompt|ooc|system|meta|style|script|dice|roll|calc|calculation|judge|judgment|verdict|variable|rng|seed)[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*?</(?P=tag)\s*>",
     re.IGNORECASE,
 )
 _PRESET_UNCLOSED_TAIL_RE = re.compile(
-    r"<(?:details|status|status_bar|moyu_status|img_prompt|moyu_choices|options|choices|summary_format|archive_log|tucao|[A-Za-z0-9_~-]*planning[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*$",
+    r"<(?:details|status|status_bar|moyu_status|img_prompt|moyu_choices|options|choices|summary_format|archive_log|tucao|dice_calculation|dice|calculation|[A-Za-z0-9_~-]*(?:planning|calculation|variable)[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*$",
     re.IGNORECASE,
 )
 _FENCED_META_BLOCK_RE = re.compile(

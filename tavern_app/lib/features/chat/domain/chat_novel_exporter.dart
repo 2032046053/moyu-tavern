@@ -18,7 +18,8 @@ enum NovelExportFormat {
 /// 轻小说电子书导出引擎：支持清洗思维链与系统标签，一键生成 MD / TXT / 羊皮纸+暗夜双主题单文件 HTML 电子书。
 class ChatNovelExporter {
   static final RegExp _thinkTagRx = RegExp(
-    r'<(?:think|thinking|thought|思考|推理)[^>]*>[\s\S]*?</(?:think|thinking|thought|思考|推理)>',
+    r'<details(?=\s|>)[^>]*>[\s\S]*?</details\s*>|'
+    r'<([A-Za-z0-9_\u4e00-\u9fff~-]*(?:think|thinking|thought|cot|reasoning|planning|draft|tucao|dice|roll|calc|calculation|judge|variable|scratchpad|思考|推理|思维|检定|判定|骰子|计算|推演)[A-Za-z0-9_\u4e00-\u9fff~-]*)(?=\s|>)[^>]*>[\s\S]*?</\1\s*>',
     caseSensitive: false,
   );
   static final RegExp _statusTagRx = RegExp(
