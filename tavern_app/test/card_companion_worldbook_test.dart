@@ -210,5 +210,120 @@ void main() {
       );
       expect(find.textContaining('霜叶剑谱'), findsWidgets);
     });
+
+    testWidgets(
+      'WorldbookLibraryView 在 360px 窄屏与 1280px 桌面均支持卡片快捷删除与详情弹窗移出世界书',
+      (tester) async {
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+
+        final notifier = container.read(worldbookLibraryProvider.notifier);
+        // 1. 注入 1 本个人导入私有世界书
+        notifier.upsertServerWorldbook({
+          'id': 'wb_private_vtb',
+          'title': '---VTB拍卖',
+          'author': '旅人',
+          'summary': '随角色卡「VTB拍卖会」自动导入的配套世界书',
+          'coverUrl': '',
+          'accentHex': '#FB7299',
+          'tags': ['角色卡配套', '个人导入'],
+          'entries': [
+            {
+              'id': 'e1',
+              'title': '包厢法则',
+              'keywords': '包厢',
+              'content': '西侧包厢需要金卡。',
+              'isConstant': true,
+              'enabled': true,
+            },
+          ],
+          'entriesLoaded': true,
+          'entriesCount': 1,
+          'constantCount': 1,
+          'selectiveCount': 0,
+          'downloadsCount': 1,
+          'isDownloaded': true,
+          'isPublished': false,
+          'isPrivate': true,
+          'targetGender': 'male',
+        });
+
+        // 2. 再免费领取 1 本公共书库世界书
+        final publicBookId = container.read(worldbookLibraryProvider).catalog.first.id;
+        final publicBookTitle =
+            container.read(worldbookLibraryProvider).catalog.first.title;
+        await notifier.downloadToAccount(userId: 'u_guest', bookId: publicBookId);
+
+        for (final size in const [Size(360, 820), Size(1280, 860)]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: container,
+              child: MaterialApp(
+                theme: buildTavernTheme(TavernThemePreset.values.first),
+                home: const Scaffold(body: WorldbookLibraryView()),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          // 切换到「账号已领」并确认两本世界书卡片均零溢出且展示删除按钮
+          await tester.tap(find.textContaining('账号已领'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(
+            find.byKey(const Key('worldbook_card_delete_wb_private_vtb')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(Key('worldbook_card_delete_$publicBookId')),
+            findsOneWidget,
+          );
+        }
+
+        // 3. 在桌面 1280px 下点击卡片删除按钮删除私有世界书「---VTB拍卖」
+        await tester.tap(
+          find.byKey(const Key('worldbook_card_delete_wb_private_vtb')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('删除世界书《---VTB拍卖》'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('worldbook_confirm_delete_btn')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('---VTB拍卖'), findsNothing);
+        expect(
+          container
+              .read(worldbookLibraryProvider)
+              .booksForUser('u_guest')
+              .any((b) => b.id == 'wb_private_vtb'),
+          isFalse,
+        );
+
+        // 4. 点开已领公共世界书详情弹窗，点击底部「从书库移出」确认移出
+        await tester.tap(find.text(publicBookTitle));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('worldbook_detail_delete_btn')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('worldbook_detail_delete_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('worldbook_confirm_delete_btn')));
+        await tester.pumpAndSettle();
+
+        expect(
+          container
+              .read(worldbookLibraryProvider)
+              .isDownloaded('u_guest', publicBookId),
+          isFalse,
+        );
+        expect(
+          container.read(worldbookLibraryProvider).booksForUser('u_guest'),
+          isEmpty,
+        );
+      },
+    );
   });
 }

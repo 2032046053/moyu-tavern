@@ -14,6 +14,7 @@ import '../../../../core/theme/tavern_theme.dart';
 import '../../../../shared/widgets/tavern_portrait_image.dart';
 import '../../domain/chat_message.dart';
 import '../../domain/chat_novel_exporter.dart';
+import 'preset_choice_card.dart';
 
 // ═══════════════════════════════════════════════════════════════════
 // 1. 油腻套话雷达 + 会话避雷词持久化（Anti-Cliché Radar）
@@ -893,7 +894,7 @@ Future<void> showQuotePosterSheet(
     builder: (_) => _QuotePosterSheet(
       characterName: characterName,
       characterTitle: characterTitle,
-      quoteText: quoteText,
+      quoteText: PresetChoiceParser.stripChoiceBlocks(quoteText),
       accentColor: accentColor,
       portraitUrl: portraitUrl,
       status: status,

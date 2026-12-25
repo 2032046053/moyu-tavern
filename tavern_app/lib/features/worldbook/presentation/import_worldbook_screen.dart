@@ -627,22 +627,69 @@ class _ImportWorldbookScreenState extends ConsumerState<ImportWorldbookScreen>
                           ),
                         ),
                         trailing: IconButton(
-                          tooltip: '从书架移除',
+                          tooltip: book.isPrivate ? '删除此私有世界书' : '从书架移除',
                           icon: Icon(
                             Icons.delete_outline_rounded,
-                            color: tokens.secondaryText,
+                            color: Colors.redAccent.withOpacityCompat(0.85),
                           ),
                           onPressed: () async {
-                            await ref
-                                .read(worldbookLibraryProvider.notifier)
-                                .removePersonalWorldbook(
-                                  userId: userId,
-                                  bookId: book.id,
+                            final confirmed = await showDialog<bool>(
+                              context: context,
+                              builder: (dCtx) => AlertDialog(
+                                title: Text(
+                                  book.isPrivate
+                                      ? '删除世界书《${book.title}》？'
+                                      : '移出世界书《${book.title}》？',
+                                ),
+                                content: Text(
+                                  book.isPrivate
+                                      ? '此世界书为你的个人导入设定集，删除后将彻底移除并自动解绑，且无法恢复。'
+                                      : '将从你的账号书库移出并自动解绑，需要时可重新在世界书库免费领取。',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () =>
+                                        Navigator.pop(dCtx, false),
+                                    child: const Text('取消'),
+                                  ),
+                                  FilledButton(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: Colors.redAccent,
+                                      foregroundColor: Colors.white,
+                                    ),
+                                    onPressed: () => Navigator.pop(dCtx, true),
+                                    child: Text(
+                                      book.isPrivate ? '确认删除' : '确认移出',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (confirmed != true) return;
+                            try {
+                              final deletedPermanently = await ref
+                                  .read(worldbookLibraryProvider.notifier)
+                                  .removePersonalWorldbook(
+                                    userId: userId,
+                                    bookId: book.id,
+                                  );
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      deletedPermanently
+                                          ? '已彻底删除《${book.title}》'
+                                          : '已从书架移出《${book.title}》',
+                                    ),
+                                  ),
                                 );
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('已移除《${book.title}》')),
-                              );
+                              }
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('删除失败：$e')),
+                                );
+                              }
                             }
                           },
                         ),

@@ -130,6 +130,10 @@ _HISTORY_BLOCK_RE = re.compile(
     r"<(status|think|thinking|img_prompt)>.*?</\1>|```status\s.*?```",
     re.DOTALL | re.IGNORECASE,
 )
+_MOYU_CHOICES_BLOCK_RE = re.compile(
+    r"<moyu_choices\b[^>]*>[\s\S]*?</moyu_choices\s*>",
+    re.IGNORECASE,
+)
 
 
 def card_prompt_filters(raw_card_json, extra_rules=()):
@@ -173,11 +177,13 @@ def split_card_prompt_scripts(raw_card_json, extra_rules=()):
 
 
 def clean_prompt_history(history, keep_recent=4, filters=()):
-    """仅清理较早的角色输出副本，保留玩家引用、近期状态和原始聊天记录。"""
+    """仅清理较早的角色输出副本，保留玩家引用、近期状态和原始聊天记录（始终剥离前端互动选项卡协议块）。"""
     cleaned = []
     cutoff = len(history) - keep_recent
     for index, item in enumerate(history):
         content = item.get("content", "").strip()
+        if item["role"] == "assistant" and "<moyu_choices" in content.lower():
+            content = _MOYU_CHOICES_BLOCK_RE.sub("", content).strip()
         if index < cutoff and item["role"] == "assistant":
             content = _HISTORY_BLOCK_RE.sub("", content).strip()
         for roles, pattern, count, low, high in filters:
@@ -216,7 +222,90 @@ _WEB_FRONTEND_TEMPLATE_RE = re.compile(
     re.IGNORECASE,
 )
 _FOLD_HINT_RE = re.compile(
-    r"stthink|think|thinking|thought|draft|cot|reason|analysis|review|check|summary|memory|memo|思维|思考|推理|草稿|审查|摘要|总结|记忆|小剧场|状态栏",
+    r"stthink|think|thinking|thought|draft|cot|reason|analysis|review|check|summary|memory|memo|archive|archive_log|思维|思考|推理|草稿|审查|摘要|总结|记忆|小剧场|状态栏|记录|档案|日志",
+    re.IGNORECASE,
+)
+_CHOICE_INTERACTIVE_REPL_RE = re.compile(
+    r"triggerSlash|sendMessageAsUser|sendTextarea|#send_textarea|#send_but|['\"`]/(?:send|setinput)\b|"
+    r"data-(?:choice|option)|(?:option|choice)[-_](?:btn|card|item|list|box|button|row)|quick[-_]?repl",
+    re.IGNORECASE,
+)
+_CHOICE_HINT_RE = re.compile(
+    r"(?:^|[_\-\s/])(?:options?|choices?|branches?|suggestions?|next_?actions?|next_?options?|"
+    r"quick_?repl(?:y|ies)|option_?box|option_?list|option_?card|choice_?box|choice_?list|choice_?card|"
+    r"selections?|actions?)(?:$|[_\-\s/])|"
+    r"选项|选项卡|分支选项|剧情选项|行动选项|推荐选项|快速选项|互动选项|小此选项|快捷回复|快捷选项|行动建议|选项美化|选项卡片",
+    re.IGNORECASE,
+)
+_CHOICE_HTML_MARKUP_RE = re.compile(
+    r"<(?:div|button|style|script|li|ul|ol|a|details|section|table|span|!doctype|html)\b|```html",
+    re.IGNORECASE,
+)
+_CHOICE_TITLE_ELEM_RE = re.compile(
+    r"<summary\b[^>]*>([\s\S]*?)</summary\s*>|"
+    r"<h[1-6]\b[^>]*>([\s\S]*?)</h[1-6]\s*>|"
+    r"<(?:div|span|p|header|label)\b[^>]*(?:class|id)\s*=\s*[\"'][^\"']*(?:title|header|heading|caption|banner|head)[^\"']*[\"'][^>]*>([\s\S]*?)</(?:div|span|p|header|label)\s*>",
+    re.IGNORECASE,
+)
+_CHOICE_BUTTON_TPL_RE = re.compile(
+    r"<(button|li|a)\b[^>]*>([\s\S]*?)</\1\s*>",
+    re.IGNORECASE,
+)
+_CHOICE_SUBTAG_RE = re.compile(
+    r"<(option|choice|opt|item|branch|action|suggestion|button|li|选项|行动)\b[^>]*>([\s\S]*?)</\1\s*>",
+    re.IGNORECASE,
+)
+_RAW_CHOICE_XML_BLOCK_RE = re.compile(
+    r"<(options|option_box|option_list|option_card|choices|choice_box|choice_list|choice_card|"
+    r"branches|next_options|next_actions|suggestions|quick_replies|actions|selections|"
+    r"选项|选项卡|剧情选项|行动选项|分支选项|推荐选项|快速选项|互动选项|小此选项|快捷选项|行动建议)"
+    r"(\s+[^>]*)?>([\s\S]*?)</\1\s*>",
+    re.IGNORECASE,
+)
+_RAW_CHOICE_FENCE_RE = re.compile(
+    r"(?:^|\n)[ \t]*```(?:options|choices|选项|剧情选项|行动选项|分支选项)[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*(?=\n|$)",
+    re.IGNORECASE,
+)
+_RAW_CONSECUTIVE_OPTION_TAGS_RE = re.compile(
+    r"(?:<[ \t]*(?:option|choice|opt|选项)\b[^>]*>[\s\S]*?</(?:option|choice|opt|选项)\s*>\s*){2,}",
+    re.IGNORECASE,
+)
+_RAW_TAIL_CHOICE_HEADER_RE = re.compile(
+    r"(?:^|\n)[ \t]*(?:#{1,4}[ \t]*)?(?:[\U0001F300-\U0001FAFF\u2600-\u27BF✨✦★☆]+\s*)?"
+    r"(?:【)?([^\n<>]{2,32}(?:为你准备了几个选项|剧情选项|行动选项|分支选项|推荐选项|行动建议|剧情分支|接下来你可以|选项)[^\n<>]{0,12})(?:】)?[：:~～!！]*[ \t]*\r?\n"
+    r"((?:[ \t]*(?:[-*•▸▹►➤→]|\d{1,2}[.、)）]|[①②③④⑤⑥⑦⑧⑨⑩]|[\[(【](?:选项)?\d{1,2}[\])】]|(?:选项|Option|Choice)\s*\d{1,2}\s*[:：]|[\U0001F300-\U0001FAFF\u2600-\u27BF])[^\n]+\r?\n?){2,8})\s*$",
+    re.IGNORECASE,
+)
+_STREAM_CHOICE_HIDE_RE = re.compile(
+    r"<(moyu_choices|options|option_box|option_list|option_card|choices|choice_box|choice_list|choice_card|"
+    r"branches|next_options|next_actions|suggestions|quick_replies|"
+    r"选项|选项卡|剧情选项|行动选项|分支选项|推荐选项|快速选项|互动选项|小此选项|快捷选项|行动建议)(?=[\s/>]|$)[^>]*>",
+    re.IGNORECASE,
+)
+_LEADING_EMOJI_RE = re.compile(
+    r"^((?:[\U0001F1E6-\U0001F1FF]{2}|[\U0001F300-\U0001FAFF\u2600-\u27BF][\uFE0E\uFE0F]?(?:[\U0001F3FB-\U0001F3FF])?(?:\u200D[\U0001F300-\U0001FAFF\u2600-\u27BF][\uFE0E\uFE0F]?)*))\s*"
+)
+_CHOICE_LIST_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"[-*•·▸▹►➤→]\s+|"
+    r"\d{1,2}\s*[.、)）:：]\s*|"
+    r"[（(]\d{1,2}[)）]\s*|"
+    r"[\[(【](?:选项|分支|行动)?\s*[0-9一二三四五六七八九十A-Za-z]{1,2}[\])】]\s*[:：]?\s*|"
+    r"[①②③④⑤⑥⑦⑧⑨⑩]\s*|"
+    r"(?:选项|分支|行动|Option|Choice)\s*[0-9一二三四五六七八九十A-Za-z]{1,2}\s*[:：.、]\s*|"
+    r"[A-Da-d][.、)）]\s+"
+    r")",
+    re.IGNORECASE,
+)
+_CHOICE_LABEL_PREFIX_RE = re.compile(
+    r"^(?:[\[(【]([^\]\)】]{1,10})[\])】]|\*\*([^*\n]{1,10})\*\*\s*[:：]?)\s*(.+)$"
+)
+_CHOICE_HEADER_LINE_RE = re.compile(
+    r"^(?:#{1,4}\s*)?(?:[\U0001F300-\U0001FAFF\u2600-\u27BF✨✦★☆]+\s*)?"
+    r"(?:【)?([^\n]{2,34}(?:选项|分支|行动|建议|选择|为你准备)[^\n]{0,12})(?:】)?[：:~～!！]*$"
+)
+_CHOICE_GENERIC_SCRIPT_SUFFIX_RE = re.compile(
+    r"(?:美化|正则|脚本|渲染|样式|前端|界面|ui|regex|script|card|box)$",
     re.IGNORECASE,
 )
 _PROSE_WRAPPER_TAGS = {
@@ -292,7 +381,349 @@ def _default_fold_title(script_name: str, source: str) -> str:
         return "摘要"
     if "memory" in low or "记忆" in low:
         return "记忆"
+    if "archive" in low or "记录" in low or "档案" in low or "日志" in low:
+        return "记录 / 档案"
     return "思维链"
+
+
+def _is_choice_card_intent(script_name: str, source: str, replacement: str) -> bool:
+    """判断一条 ST 正则是否为预设自带的互动选项卡（如小此选项/剧情选项按钮卡片）。"""
+    if not replacement or not replacement.strip():
+        return False
+    # 强交互特征：显式包含 ST 点击发送接口（triggerSlash / sendMessageAsUser / #send_textarea 等）或选项按钮类名
+    if _CHOICE_INTERACTIVE_REPL_RE.search(replacement):
+        return True
+    tags = _PATTERN_TAG_RE.findall(source or "")
+    if tags and all(t.lower() in _PROSE_WRAPPER_TAGS for t in tags):
+        return False
+    has_choice_hint = bool(
+        _CHOICE_HINT_RE.search(script_name or "")
+        or any(_CHOICE_HINT_RE.search(t) for t in tags)
+    )
+    if not has_choice_hint:
+        return False
+    # 明确具备思维链/摘要折叠语义且无点击触发器时，保持折叠卡片而非误判成选项卡
+    if _FOLD_HINT_RE.search(script_name or "") and not _CHOICE_INTERACTIVE_REPL_RE.search(replacement):
+        return False
+    if _CHOICE_HTML_MARKUP_RE.search(replacement):
+        return True
+    return any(_CHOICE_HINT_RE.search(t) for t in tags)
+
+
+def _clean_choice_title(raw: str) -> str:
+    cleaned = _ANY_HTML_TAG_RE.sub(" ", raw or "")
+    cleaned = re.sub(r"\$\{[^}]*\}", "", cleaned)
+    cleaned = _PLACEHOLDER_REF_RE.sub("", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = cleaned.strip("✨✦★☆◆◇•·【】[]：: ")
+    if not cleaned or len(cleaned) > 48:
+        return ""
+    return cleaned
+
+
+def _extract_choice_title_from_template(replacement: str, match, trim_strings) -> str:
+    cleaned_tpl = _clean_template_noise(replacement)
+    cleaned_tpl = _TEXTAREA_BLOCK_RE.sub("", cleaned_tpl)
+    for tm in _CHOICE_TITLE_ELEM_RE.finditer(cleaned_tpl):
+        raw_seg = next((g for g in tm.groups() if g is not None), "")
+        if not raw_seg.strip():
+            continue
+        if _PLACEHOLDER_REF_RE.search(raw_seg):
+            expanded = _expand_replacement(raw_seg, match, trim_strings)
+            if "\n" in expanded.strip() or len(expanded.strip()) > 60:
+                continue
+            raw_seg = expanded
+        title = _clean_choice_title(raw_seg)
+        if title and not title.lower().startswith(("function", "const ", "let ", "var ")):
+            return title
+    return ""
+
+
+def _parse_single_choice_item(raw_line: str) -> Optional[Dict[str, str]]:
+    s = _BR_TAG_RE.sub(" ", raw_line or "")
+    s = _ANY_HTML_TAG_RE.sub("", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s or len(s) < 2:
+        return None
+    if re.fullmatch(r"[-=*_~—–·•\s]{2,}", s):
+        return None
+    # 剥离可能的前置编号或前置 emoji（兼容 "1. 😳 ..." 与 "😳 1. ..." 与 "😳 ..."）
+    emoji = ""
+    em = _LEADING_EMOJI_RE.match(s)
+    if em:
+        emoji = em.group(1).strip()
+        s = s[em.end():].strip()
+    s = _CHOICE_LIST_PREFIX_RE.sub("", s).strip()
+    if not emoji:
+        em2 = _LEADING_EMOJI_RE.match(s)
+        if em2:
+            emoji = em2.group(1).strip()
+            s = s[em2.end():].strip()
+    # 剥离外层成对加粗星号或反引号
+    if len(s) > 4 and ((s.startswith("**") and s.endswith("**")) or (s.startswith("`") and s.endswith("`"))):
+        s = s.strip("*`").strip()
+    label = ""
+    lm = _CHOICE_LABEL_PREFIX_RE.match(s)
+    if lm:
+        cand_label = (lm.group(1) or lm.group(2) or "").strip()
+        rest = (lm.group(3) or "").strip()
+        if cand_label and len(rest) >= 2:
+            label = cand_label[:12]
+            s = rest
+    s = s.strip()
+    if len(s) < 2:
+        return None
+    item: Dict[str, str] = {"text": s[:400]}
+    if emoji:
+        item["emoji"] = emoji
+    if label:
+        item["label"] = label
+    return item
+
+
+def _parse_choice_items_from_body(body: str) -> Tuple[str, list[Dict[str, str]]]:
+    """从原始选项区块文本中提取 (可选标题, 选项列表)。"""
+    raw = (body or "").strip()
+    if not raw:
+        return "", []
+    extracted_title = ""
+    items: list[Dict[str, str]] = []
+
+    # 1. JSON 数组 / 对象格式容错
+    if raw.startswith(("[", "{")) and raw.endswith(("]", "}")):
+        try:
+            obj = json.loads(raw)
+            raw_list = None
+            if isinstance(obj, list):
+                raw_list = obj
+            elif isinstance(obj, dict):
+                extracted_title = _clean_choice_title(str(obj.get("title") or ""))
+                for k in ("items", "options", "choices"):
+                    if isinstance(obj.get(k), list):
+                        raw_list = obj[k]
+                        break
+            if isinstance(raw_list, list):
+                for entry in raw_list[:12]:
+                    if isinstance(entry, str):
+                        parsed = _parse_single_choice_item(entry)
+                        if parsed:
+                            items.append(parsed)
+                    elif isinstance(entry, dict):
+                        txt = str(entry.get("text") or entry.get("content") or entry.get("label") or "").strip()
+                        parsed = _parse_single_choice_item(txt)
+                        if parsed:
+                            if entry.get("emoji") and not parsed.get("emoji"):
+                                parsed["emoji"] = str(entry["emoji"]).strip()[:8]
+                            if entry.get("style") and not parsed.get("label"):
+                                parsed["label"] = str(entry["style"]).strip()[:12]
+                            items.append(parsed)
+                if items:
+                    return extracted_title, items
+        except Exception:
+            pass
+
+    # 2. 显式子标签（<option> / <choice> / <button> / <li> 等）
+    sub_matches = list(_CHOICE_SUBTAG_RE.finditer(raw))
+    if sub_matches:
+        for sm in sub_matches[:12]:
+            parsed = _parse_single_choice_item(sm.group(2))
+            if parsed:
+                items.append(parsed)
+        if items:
+            return extracted_title, items
+
+    # 3. 按行切分（兼容竖线单行分隔）
+    raw_lines = [ln.strip() for ln in re.split(r"\r?\n", raw) if ln.strip()]
+    if len(raw_lines) == 1 and ("|" in raw_lines[0] or "｜" in raw_lines[0]):
+        parts = [p.strip() for p in re.split(r"[|｜]", raw_lines[0]) if p.strip()]
+        if 2 <= len(parts) <= 10 and all(len(p) >= 2 for p in parts):
+            raw_lines = parts
+
+    if len(raw_lines) >= 3:
+        first_line = raw_lines[0]
+        hm = _CHOICE_HEADER_LINE_RE.match(first_line)
+        if hm and not _CHOICE_LIST_PREFIX_RE.match(first_line):
+            cand = _clean_choice_title(hm.group(1))
+            if cand:
+                extracted_title = cand
+                raw_lines = raw_lines[1:]
+
+    for ln in raw_lines:
+        if len(items) >= 12:
+            break
+        parsed = _parse_single_choice_item(ln)
+        if parsed:
+            items.append(parsed)
+    return extracted_title, items
+
+
+def _encode_moyu_choices_block(title: str, items: list[Dict[str, str]]) -> str:
+    clean_title = _clean_choice_title(title) or "剧情行动选项"
+    payload = {"title": clean_title, "items": items[:12]}
+    return f"\n<moyu_choices>{json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}</moyu_choices>\n"
+
+
+def _render_choice_card_replacement(
+    replacement: str,
+    match,
+    trim_strings,
+    script_name: str,
+    source: str,
+) -> str:
+    """将 ST 选项美化正则（含 HTML/CSS/JS/triggerSlash/button）归一化为原生 <moyu_choices> 互动选项卡。"""
+    title = _extract_choice_title_from_template(replacement, match, trim_strings)
+    items: list[Dict[str, str]] = []
+
+    # 1. 若模板包含静态 <button>/<li>/<a> 且引用了捕获组，直接展开以保留模板自带 emoji
+    cleaned_tpl = _TEXTAREA_BLOCK_RE.sub("", _clean_template_noise(replacement))
+    tpl_buttons = [
+        bm.group(2)
+        for bm in _CHOICE_BUTTON_TPL_RE.finditer(cleaned_tpl)
+        if _PLACEHOLDER_REF_RE.search(bm.group(2))
+    ]
+    if len(tpl_buttons) >= 2:
+        for btn_tpl in tpl_buttons[:12]:
+            expanded = _expand_replacement(btn_tpl, match, trim_strings)
+            parsed = _parse_single_choice_item(expanded)
+            if parsed:
+                items.append(parsed)
+
+    # 2. 若正则包含多个非标签独立捕获组（如分别捕获选项 1~4），逐组提取
+    if not items:
+        content_groups = [
+            g for g in match.groups()
+            if isinstance(g, str) and g.strip() and not _PURE_TAG_RE.match(g)
+        ]
+        # 去重嵌套子组
+        dedup_groups: list[str] = []
+        for g in content_groups:
+            if any(other != g and g in other for other in content_groups):
+                continue
+            if g not in dedup_groups:
+                dedup_groups.append(g)
+        if len(dedup_groups) >= 2:
+            for g in dedup_groups[:12]:
+                val = g
+                for t in trim_strings:
+                    if t:
+                        val = val.replace(t, "")
+                parsed = _parse_single_choice_item(val)
+                if parsed:
+                    items.append(parsed)
+
+    # 3. 通用单块选项正文提取（覆盖 JS 动态拆分 `$1` 的主流 ST 选项卡模板）
+    if not items:
+        body = _extract_plain_from_match(match, trim_strings, replacement)
+        body_title, body_items = _parse_choice_items_from_body(body)
+        if body_title and not title:
+            title = body_title
+        items = body_items
+
+    if not items:
+        return _extract_plain_from_match(match, trim_strings, replacement)
+
+    if not title:
+        # 尝试从原始匹配开标签属性 title="..." 中提取
+        attr_m = re.search(r'\btitle\s*=\s*["\']([^"\']{1,48})["\']', match.group(0), re.IGNORECASE)
+        if attr_m:
+            title = _clean_choice_title(attr_m.group(1))
+    if not title and script_name:
+        cand = _CHOICE_GENERIC_SCRIPT_SUFFIX_RE.sub("", script_name.strip()).strip(" -_·")
+        if cand and cand.lower() not in ("option", "options", "choice", "choices", "选项"):
+            title = _clean_choice_title(cand)
+    return _encode_moyu_choices_block(title, items)
+
+
+def normalize_choice_blocks_for_display(text: str) -> str:
+    """将尚未被正则转换的原始预设选项标签（<options>/<choices>/<剧情选项>/```options 等）归一化为原生 <moyu_choices> 选项卡。"""
+    if not text:
+        return text
+
+    protected: Dict[str, str] = {}
+
+    def _stash(match: re.Match) -> str:
+        tok = f"\x00MOYU_KEEP_{len(protected)}\x00"
+        protected[tok] = match.group(0)
+        return tok
+
+    def _stash_block(rendered: str) -> str:
+        tok = f"\x00MOYU_KEEP_{len(protected)}\x00"
+        protected[tok] = rendered
+        return tok
+
+    def _stash_or_promote_details(match: re.Match) -> str:
+        raw_det = match.group(0)
+        sum_m = _SUMMARY_BLOCK_RE.search(raw_det)
+        if sum_m:
+            title = _clean_choice_title(sum_m.group(1))
+            if title and re.search(
+                r"(?:为你准备了几个选项|剧情选项|行动选项|分支选项|推荐选项|快速选项|互动选项|小此选项|选项卡片|快捷选项|options?|choices?)",
+                title,
+                re.IGNORECASE,
+            ) and not _FOLD_HINT_RE.search(title):
+                inner = _DETAILS_OPEN_RE.sub("", raw_det)
+                inner = _DETAILS_CLOSE_RE.sub("", inner)
+                inner = _SUMMARY_BLOCK_RE.sub("", inner)
+                _, items = _parse_choice_items_from_body(inner)
+                if len(items) >= 2:
+                    return _stash_block(_encode_moyu_choices_block(title, items))
+        return _stash(match)
+
+    work = _MOYU_CHOICES_BLOCK_RE.sub(_stash, text)
+    work = re.sub(r"<details\b[^>]*>[\s\S]*?</details\s*>", _stash_or_promote_details, work, flags=re.IGNORECASE)
+
+    # 1. 显式 XML 选项容器标签
+    def _replace_xml_choices(m: re.Match) -> str:
+        tag_name = (m.group(1) or "").strip()
+        attrs = m.group(2) or ""
+        inner = m.group(3) or ""
+        title = ""
+        attr_m = re.search(r'\btitle\s*=\s*["\']([^"\']{1,48})["\']', attrs, re.IGNORECASE)
+        if attr_m:
+            title = _clean_choice_title(attr_m.group(1))
+        body_title, items = _parse_choice_items_from_body(inner)
+        if not items:
+            return m.group(0)
+        if not title:
+            title = body_title
+        if not title and tag_name and any("\u4e00" <= ch <= "\u9fff" for ch in tag_name) and tag_name != "选项":
+            title = tag_name
+        return _stash_block(_encode_moyu_choices_block(title, items))
+
+    work = _RAW_CHOICE_XML_BLOCK_RE.sub(_replace_xml_choices, work)
+
+    # 2. ```options / ```choices / ```选项 代码块
+    def _replace_fence_choices(m: re.Match) -> str:
+        body_title, items = _parse_choice_items_from_body(m.group(1) or "")
+        if len(items) < 2:
+            return m.group(0)
+        return _stash_block(_encode_moyu_choices_block(body_title, items))
+
+    work = _RAW_CHOICE_FENCE_RE.sub(_replace_fence_choices, work)
+
+    # 3. 连续独立的 <option>...</option> / <choice>...</choice> 列表
+    def _replace_consecutive_options(m: re.Match) -> str:
+        body_title, items = _parse_choice_items_from_body(m.group(0))
+        if len(items) < 2:
+            return m.group(0)
+        return _stash_block(_encode_moyu_choices_block(body_title, items))
+
+    work = _RAW_CONSECUTIVE_OPTION_TAGS_RE.sub(_replace_consecutive_options, work)
+
+    # 4. 回复最末尾的显式中文选项标题 + 列表（无 XML 标签的纯文本预设兜底）
+    def _replace_tail_header_choices(m: re.Match) -> str:
+        header = _clean_choice_title(m.group(1) or "")
+        _, items = _parse_choice_items_from_body(m.group(2) or "")
+        if len(items) < 2:
+            return m.group(0)
+        return _stash_block(_encode_moyu_choices_block(header, items))
+
+    work = _RAW_TAIL_CHOICE_HEADER_RE.sub(_replace_tail_header_choices, work)
+
+    for tok, orig in protected.items():
+        work = work.replace(tok, orig)
+    work = _MULTI_BLANK_LINE_RE.sub("\n\n", work)
+    return work.strip()
 
 
 def _extract_plain_from_match(match, trim_strings=(), template: str = "") -> str:
@@ -459,10 +890,18 @@ def _flatten_nested_details(text: str) -> str:
 
 
 def strip_web_markup_for_display(text: str) -> str:
-    """清理已闭合的网页样式/脚本块、隐藏 textarea、注释与外壳 HTML 标签，保持单层 <details> 折叠块，绝不跨界吞正文。"""
+    """清理已闭合的网页样式/脚本块、隐藏 textarea、注释与外壳 HTML 标签，保持单层 <details> 与 <moyu_choices>，绝不跨界吞正文。"""
     if not text or ("<" not in text and "```" not in text):
         return text
-    cleaned = _HTML_COMMENT_RE.sub("", text)
+    preserved_choices: Dict[str, str] = {}
+
+    def _stash_choices(m: re.Match) -> str:
+        tok = f"\x00MOYU_CHOICE_SAFE_{len(preserved_choices)}\x00"
+        preserved_choices[tok] = m.group(0)
+        return tok
+
+    cleaned = _MOYU_CHOICES_BLOCK_RE.sub(_stash_choices, text)
+    cleaned = _HTML_COMMENT_RE.sub("", cleaned)
     cleaned = _HTML_NOISE_BLOCK_RE.sub("", cleaned)
     # 移除带有 aria-hidden / stthink-source 等网页脚本数据源的隐藏 textarea
     cleaned = re.sub(
@@ -483,16 +922,18 @@ def strip_web_markup_for_display(text: str) -> str:
             idx = cleaned.lower().rfind("</details>")
             if idx != -1:
                 cleaned = cleaned[:idx] + cleaned[idx + len("</details>"):]
+    for tok, block in preserved_choices.items():
+        cleaned = cleaned.replace(tok, block)
     cleaned = _MULTI_BLANK_LINE_RE.sub("\n\n", cleaned)
     return cleaned.strip()
 
 
 def extract_card_regex_scripts(raw_card_json: str) -> list:
-    """提取角色卡 extensions.regex_scripts 中携带的正则脚本。"""
+    """提取角色卡 extensions.regex_scripts（及 SPreset/RegexBinding）中携带的正则脚本。"""
     if not raw_card_json:
         return []
     try:
-        card = json.loads(raw_card_json)
+        card = json.loads(raw_card_json.lstrip("\ufeff"))
     except (ValueError, TypeError):
         return []
     if not isinstance(card, dict):
@@ -501,8 +942,17 @@ def extract_card_regex_scripts(raw_card_json: str) -> list:
     ext = data.get("extensions") if isinstance(data, dict) else None
     if not isinstance(ext, dict):
         return []
-    scripts = ext.get("regex_scripts")
-    return [s for s in scripts[:32] if isinstance(s, dict)] if isinstance(scripts, list) else []
+    collected = []
+    for key in ("regex_scripts", "regex", "regexes"):
+        val = ext.get(key)
+        if isinstance(val, list):
+            collected.extend(val)
+    spreset = ext.get("SPreset") or ext.get("spreset")
+    if isinstance(spreset, dict):
+        binding = spreset.get("RegexBinding") or spreset.get("regexBinding")
+        if isinstance(binding, dict) and isinstance(binding.get("regexes"), list):
+            collected.extend(binding["regexes"])
+    return [s for s in collected[:64] if isinstance(s, dict)]
 
 
 def _compile_script(find: str):
@@ -553,8 +1003,9 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
     protected_blocks: Dict[str, str] = {}
 
     def _protect_block(rendered: str) -> str:
-        """将已渲染好的标准折叠块隔离进占位符，防止后续正则脚本二次误匹配造成 <details> 嵌套。"""
-        if not rendered or "<details" not in rendered.lower():
+        """将已渲染好的标准折叠块与原生选项卡隔离进占位符，防止后续正则脚本二次误匹配。"""
+        low_rendered = (rendered or "").lower()
+        if not rendered or ("<details" not in low_rendered and "<moyu_choices" not in low_rendered):
             return rendered
         token = f"\x00MOYU_DETAILS_{len(protected_blocks)}\x00"
         protected_blocks[token] = rendered
@@ -600,8 +1051,19 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                 # 类型 1：纯删除规则
                 should_hide_unclosed = True
                 text = pattern.sub("", text, count=sub_count, timeout=1.5)
+            elif _is_choice_card_intent(script_name, source, replacement):
+                # 类型 2A：预设自带互动选项卡（小此选项 / 剧情选项按钮卡片，优先于折叠与网页模板判定）
+                should_hide_unclosed = True
+                text = pattern.sub(
+                    lambda m: _protect_block(
+                        _render_choice_card_replacement(
+                            replacement, m, trim_strings, script_name, source
+                        )
+                    ),
+                    text, count=sub_count, timeout=1.5,
+                )
             elif _DETAILS_OPEN_RE.search(replacement):
-                # 类型 2：折叠卡片规则（优先于网页模板判定，生成后立刻隔离保护防后续正则二次嵌套）
+                # 类型 2B：折叠卡片规则（优先于网页模板判定，生成后立刻隔离保护防后续正则二次嵌套）
                 should_hide_unclosed = True
                 fallback_title = _default_fold_title(script_name, source)
                 text = pattern.sub(
@@ -665,12 +1127,18 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
             continue
 
         if streaming and text and should_hide_unclosed:
-            # 1) 仅对删除规则或明确的 CoT/折叠语义标签隐藏尚未闭合的 <tag> 尾部（绝不阻塞普通正文包裹标签）
+            # 1) 仅对删除规则或明确的 CoT/折叠/选项卡语义标签隐藏尚未闭合的 <tag> 尾部（绝不阻塞普通正文包裹标签）
             is_delete_rule = not replacement.strip()
             tags = [
                 t for t in _PATTERN_TAG_RE.findall(source)
                 if t.lower() not in _PROSE_WRAPPER_TAGS
-                and (is_delete_rule or _FOLD_HINT_RE.search(t) or _FOLD_HINT_RE.search(script_name))
+                and (
+                    is_delete_rule
+                    or _FOLD_HINT_RE.search(t)
+                    or _FOLD_HINT_RE.search(script_name)
+                    or _CHOICE_HINT_RE.search(t)
+                    or _CHOICE_HINT_RE.search(script_name)
+                )
             ]
             for tag in tags:
                 open_m = None
@@ -692,22 +1160,25 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
         text = text.replace(token, block)
     if not for_prompt:
         text = strip_web_markup_for_display(text)
+        if not streaming:
+            text = normalize_choice_blocks_for_display(text)
     return text.strip()
 
 
 def strip_partial_blocks_for_display(streaming_text: str) -> str:
-    """在流式吐字阶段隐藏未闭合或已闭合的 <think>/<status> 及未闭合的 CoT 思考标签尾部，让前端只展示纯净正文。"""
+    """在流式吐字阶段隐藏未闭合或已闭合的 <think>/<status> 及未闭合的 CoT/选项卡标签尾部，让前端只展示纯净正文。"""
     cleaned = _THINK_RE.sub("", streaming_text)
     if "<think>" in cleaned.lower():
         idx = cleaned.lower().find("<think>")
         cleaned = cleaned[:idx]
 
-    # 对常见 CoT 标签，仅隐藏「尚未闭合」的尾部（已闭合的保留给后续正则折叠或前端折叠卡片处理）
-    for m in _STREAM_COT_HIDE_RE.finditer(cleaned):
-        tag_name = m.group(1)
-        if not re.search(rf"</{re.escape(tag_name)}\s*>", cleaned[m.end():], re.IGNORECASE):
-            cleaned = cleaned[:m.start()]
-            break
+    # 对常见 CoT 标签与预设选项标签，仅隐藏「尚未闭合」的尾部（已闭合的保留给后续正则或前端组件处理）
+    for hide_re in (_STREAM_COT_HIDE_RE, _STREAM_CHOICE_HIDE_RE):
+        for m in hide_re.finditer(cleaned):
+            tag_name = m.group(1)
+            if not re.search(rf"</{re.escape(tag_name)}\s*>", cleaned[m.end():], re.IGNORECASE):
+                cleaned = cleaned[:m.start()]
+                break
 
     cleaned = _STATUS_TAG_RE.sub("", cleaned)
     cleaned = _STATUS_FENCE_RE.sub("", cleaned)

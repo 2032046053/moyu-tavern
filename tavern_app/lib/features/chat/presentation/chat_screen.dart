@@ -1445,6 +1445,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               msg.content.trim().isNotEmpty
                           ? () => unawaited(continueMessageWithUndo(msg))
                           : null,
+                      onSelectPresetChoice: msg.role == MessageRole.assistant
+                          ? (choiceText) {
+                              if (!session.isGenerating) {
+                                unawaited(controller.sendUserMessage(choiceText));
+                              }
+                            }
+                          : null,
+                      onFillPresetChoice: msg.role == MessageRole.assistant
+                          ? (choiceText) {
+                              _externalInputSeed.value = null;
+                              _externalInputSeed.value = choiceText;
+                            }
+                          : null,
                       isGeneratingIllustration:
                           imgGenState.isGeneratingForMessage(msg.id),
                       onRegenerateIllustration: (item) => unawaited(

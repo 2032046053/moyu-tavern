@@ -14,6 +14,7 @@ import '../chat_controller.dart';
 import 'character_voice_sheet.dart';
 import 'chat_inspiration_and_lore_sheets.dart';
 import 'context_compiler_and_state_sheets.dart';
+import 'preset_choice_card.dart';
 import 'rich_rp_text.dart';
 import 'status_bar_card.dart';
 import 'styled_message_bubble.dart';
@@ -58,6 +59,8 @@ class ChatMessageItem extends StatelessWidget {
     this.onForkWorldline,
     this.onOpenStoryState,
     this.isSearchHighlighted = false,
+    this.onSelectPresetChoice,
+    this.onFillPresetChoice,
   });
 
   final ChatMessage message;
@@ -96,6 +99,8 @@ class ChatMessageItem extends StatelessWidget {
   final VoidCallback? onForkWorldline;
   final VoidCallback? onOpenStoryState;
   final bool isSearchHighlighted;
+  final ValueChanged<String>? onSelectPresetChoice;
+  final ValueChanged<String>? onFillPresetChoice;
 
   String get _effectiveSpeakerName =>
       (message.speakerName != null && message.speakerName!.trim().isNotEmpty)
@@ -570,6 +575,8 @@ class ChatMessageItem extends StatelessWidget {
                       onUseAsBackground: onUseIllustrationAsBackground,
                       onDeleteIllustration: onDeleteIllustration,
                     ),
+                  if (!message.isStreaming)
+                    ..._buildPresetChoiceCards(),
                   if (!message.isStreaming &&
                       (onPeekInnerThought != null ||
                           message.worldbookHits.isNotEmpty ||
@@ -629,6 +636,30 @@ class ChatMessageItem extends StatelessWidget {
     );
   }
 
+  List<Widget> _buildPresetChoiceCards() {
+    if (message.role != MessageRole.assistant ||
+        message.isStreaming ||
+        message.isVoice) {
+      return const <Widget>[];
+    }
+    final blocks =
+        PresetChoiceParser.extract(message.content, isStreaming: false).blocks;
+    if (blocks.isEmpty) return const <Widget>[];
+    return [
+      for (var i = 0; i < blocks.length; i++)
+        PresetChoiceCard(
+          key: ValueKey('preset_choices_${message.id}_$i'),
+          block: blocks[i],
+          accentColor: _effectiveSpeakerAccent,
+          initiallyExpanded: isLatestAssistant,
+          isInteractive: isLatestAssistant,
+          isGenerating: isGenerating,
+          onSendChoice: onSelectPresetChoice,
+          onFillChoice: onFillPresetChoice,
+        ),
+    ];
+  }
+
   String _resolveVisibleContent() {
     final listenable = streamingPatchListenable;
     if (message.isStreaming && listenable != null) {
@@ -636,10 +667,10 @@ class ChatMessageItem extends StatelessWidget {
       if (patch != null &&
           patch.messageId == message.id &&
           patch.branchIndex == message.activeBranchIndex) {
-        return patch.content;
+        return PresetChoiceParser.stripChoiceBlocks(patch.content);
       }
     }
-    return message.content;
+    return PresetChoiceParser.stripChoiceBlocks(message.content);
   }
 
   Widget _buildBubbleLayout(BuildContext context, bool isUser) {
@@ -794,6 +825,8 @@ class ChatMessageItem extends StatelessWidget {
                               onUseAsBackground: onUseIllustrationAsBackground,
                               onDeleteIllustration: onDeleteIllustration,
                             ),
+                          if (!isUser && !message.isStreaming)
+                            ..._buildPresetChoiceCards(),
                         ],
                       ),
                     );

@@ -25,6 +25,10 @@ class ChatNovelExporter {
     r'<(?:status|状态栏|status_bar)[^>]*>[\s\S]*?</(?:status|状态栏|status_bar)>',
     caseSensitive: false,
   );
+  static final RegExp _choiceTagRx = RegExp(
+    r'<(?:moyu_choices|options|choices|option_box|choice_box|next_options|next_actions|suggestions|quick_replies|选项|剧情选项|行动选项|分支选项|推荐选项|小此选项)[^>]*>[\s\S]*?</(?:moyu_choices|options|choices|option_box|choice_box|next_options|next_actions|suggestions|quick_replies|选项|剧情选项|行动选项|分支选项|推荐选项|小此选项)>',
+    caseSensitive: false,
+  );
   static final RegExp _multiBlankRx = RegExp(r'\n{3,}');
 
   static String cleanMessageText(
@@ -39,6 +43,7 @@ class ChatNovelExporter {
     if (stripStatusTags) {
       out = out.replaceAll(_statusTagRx, '');
     }
+    out = out.replaceAll(_choiceTagRx, '');
     out = out.replaceAll(_multiBlankRx, '\n\n').trim();
     return out;
   }

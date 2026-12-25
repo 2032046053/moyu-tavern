@@ -408,25 +408,29 @@ def normalize_sampling(raw: Any) -> Dict[str, Any]:
 
 
 def normalize_regex_scripts(raw: Any) -> List[Dict[str, Any]]:
-    """清洗预设或角色卡自带的 SillyTavern 正则脚本（兼容 SPreset 与原生格式）。"""
+    """清洗预设或角色卡自带的 SillyTavern 正则脚本（兼容 SPreset 与原生格式，自动去重）。"""
     if not isinstance(raw, list):
         return []
     result: List[Dict[str, Any]] = []
-    for item in raw[:64]:
+    seen_keys = set()
+    for item in raw[:256]:
+        if len(result) >= 128:
+            break
         if not isinstance(item, dict):
             continue
         find = item.get("findRegex")
-        if not isinstance(find, str) or not find.strip() or len(find) > 2000:
+        if not isinstance(find, str) or not find.strip() or len(find) > 4000:
             continue
         places = item.get("placement")
         raw_trims = item.get("trimStrings")
         trim_strings = [str(s)[:200] for s in raw_trims[:20] if isinstance(s, str) and s] if isinstance(raw_trims, list) else []
+        norm_places = [int(x) for x in places if isinstance(x, (int, float))] if isinstance(places, list) else [2]
         entry: Dict[str, Any] = {
             "scriptName": str(item.get("scriptName") or "")[:80],
             "findRegex": find,
             "replaceString": str(item.get("replaceString") or "")[:262144],
             "trimStrings": trim_strings,
-            "placement": [int(x) for x in places if isinstance(x, (int, float))] if isinstance(places, list) else [2],
+            "placement": norm_places,
             "disabled": _as_bool(item.get("disabled"), False),
             "markdownOnly": _as_bool(item.get("markdownOnly"), False),
             "promptOnly": _as_bool(item.get("promptOnly"), False),
@@ -437,37 +441,67 @@ def normalize_regex_scripts(raw: Any) -> List[Dict[str, Any]]:
             val = item.get(depth_key)
             if isinstance(val, (int, float)) and not isinstance(val, bool):
                 entry[depth_key] = int(val)
+        dedupe_key = (
+            entry["scriptName"],
+            entry["findRegex"],
+            tuple(entry["placement"]),
+            entry["markdownOnly"],
+            entry["promptOnly"],
+            entry["replaceString"][:160],
+        )
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
         result.append(entry)
     return result
 
 
 def extract_preset_regex_scripts(data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """从 ST 预设 JSON 的各常见位置收集正则脚本（含 extensions.regex_scripts 与 SPreset.RegexBinding）。"""
+    """从 ST 预设 JSON 的各常见位置收集正则脚本（兼容 extensions.regex_scripts、SPreset、RegexBinding、酒馆助手等）。"""
     found: List[Any] = []
+
+    def _collect(val: Any) -> None:
+        if isinstance(val, list):
+            found.extend(val)
+        elif isinstance(val, dict):
+            if isinstance(val.get("findRegex"), str):
+                found.append(val)
+            else:
+                for sub_key in ("regexes", "regex_scripts", "scripts", "regex"):
+                    if isinstance(val.get(sub_key), list):
+                        found.extend(val[sub_key])
+
     ext = data.get("extensions")
     if isinstance(ext, dict):
-        if isinstance(ext.get("regex_scripts"), list):
-            found += ext["regex_scripts"]
-        if isinstance(ext.get("regex"), list):
-            found += ext["regex"]
+        for key in (
+            "regex_scripts",
+            "regex",
+            "regexes",
+            "preset_regex",
+            "presetRegex",
+            "RegexBinding",
+            "regexBinding",
+            "tavern_helper",
+            "JS-Slash-Runner",
+        ):
+            if key in ext:
+                _collect(ext.get(key))
         spreset = ext.get("SPreset") or ext.get("spreset")
         if isinstance(spreset, dict):
-            binding = spreset.get("RegexBinding") or spreset.get("regexBinding")
-            if isinstance(binding, dict) and isinstance(binding.get("regexes"), list):
-                found += binding["regexes"]
-            if isinstance(spreset.get("regex_scripts"), list):
-                found += spreset["regex_scripts"]
-    if isinstance(data.get("regex_scripts"), list):
-        found += data["regex_scripts"]
+            _collect(spreset.get("RegexBinding") or spreset.get("regexBinding"))
+            _collect(spreset)
+    for top_key in ("regex_scripts", "regexes", "regex"):
+        if top_key in data:
+            _collect(data.get(top_key))
     sampling = data.get("sampling")
-    if isinstance(sampling, dict) and isinstance(sampling.get("regex_scripts"), list):
-        found += sampling["regex_scripts"]
+    if isinstance(sampling, dict):
+        _collect(sampling.get("regex_scripts"))
     return normalize_regex_scripts(found)
 
 
 def parse_imported_regex_json(raw_text: str) -> List[Dict[str, Any]]:
     """解析独立导出的 SillyTavern 正则 JSON（支持单条对象、数组、regex_scripts 包装或预设/角色卡内嵌）。"""
-    data = json.loads(raw_text)
+    data = json.loads((raw_text or "").lstrip("\ufeff"))
     candidates: List[Any] = []
     if isinstance(data, list):
         candidates = data
@@ -603,7 +637,7 @@ def parse_imported_preset_json(
     2. SillyTavern Chat Completion Preset JSON（prompts + prompt_order + top-level sampling 字段）
     返回 (name, description, sampling, prompts)
     """
-    data = json.loads(raw_text)
+    data = json.loads((raw_text or "").lstrip("\ufeff"))
     if not isinstance(data, dict):
         raise ValueError("预设 JSON 根节点必须是对象（{...}）")
 

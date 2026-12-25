@@ -533,16 +533,28 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     return localBook;
   }
 
-  Future<void> removePersonalWorldbook({
+  Future<bool> removePersonalWorldbook({
     required String userId,
     required String bookId,
   }) async {
+    var deletedPermanently = false;
+    int? serverDownloadsCount;
     if (TavernApiClient.instance.hasToken) {
-      try {
-        await TavernApiClient.instance
-            .deleteJson('/api/worldbooks/mine/$bookId');
-      } catch (_) {}
+      final res = await TavernApiClient.instance.deleteJson(
+        '/api/worldbooks/mine/${Uri.encodeComponent(bookId)}',
+      );
+      deletedPermanently = res['deletedPermanently'] == true;
+      final rawCount = res['downloadsCount'];
+      if (rawCount is num) {
+        serverDownloadsCount = rawCount.toInt();
+      }
+    } else {
+      final personal =
+          state.personalBooksByUser[userId] ?? const <WorldbookPackageModel>[];
+      deletedPermanently =
+          personal.any((b) => b.id == bookId && b.isPrivate);
     }
+
     final nextPersonal =
         (state.personalBooksByUser[userId] ?? const <WorldbookPackageModel>[])
             .where((b) => b.id != bookId)
@@ -550,7 +562,26 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     final nextOwned = {
       ...(state.downloadedByUser[userId] ?? const <String>{}),
     }..remove(bookId);
+
+    final nextCatalog = <WorldbookPackageModel>[];
+    for (final b in state.catalog) {
+      if (b.id == bookId) {
+        if (deletedPermanently || b.isPrivate) {
+          continue;
+        }
+        nextCatalog.add(
+          b.copyWith(
+            downloadsCount: serverDownloadsCount ??
+                (b.downloadsCount > 0 ? b.downloadsCount - 1 : 0),
+          ),
+        );
+      } else {
+        nextCatalog.add(b);
+      }
+    }
+
     state = state.copyWith(
+      catalog: nextCatalog,
       downloadedByUser: {
         ...state.downloadedByUser,
         userId: nextOwned,
@@ -560,6 +591,7 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
         userId: nextPersonal,
       },
     );
+    return deletedPermanently;
   }
 
   Future<({bool addedCharacter, String? characterName})> downloadToAccount({

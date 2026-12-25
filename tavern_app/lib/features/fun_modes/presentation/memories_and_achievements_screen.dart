@@ -7,6 +7,7 @@ import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../characters/domain/character.dart';
+import '../../chat/presentation/widgets/preset_choice_card.dart';
 import '../../play_modes/domain/play_mode_models.dart';
 import '../domain/fun_mode_models.dart';
 
@@ -29,7 +30,7 @@ Future<PolaroidMemoryModel?> showCreatePolaroidSheet(
       characterName: characterName,
       accentColor: accentColor,
       portraitUrl: portraitUrl,
-      initialQuote: initialQuote,
+      initialQuote: PresetChoiceParser.stripChoiceBlocks(initialQuote),
       source: source,
     ),
   );

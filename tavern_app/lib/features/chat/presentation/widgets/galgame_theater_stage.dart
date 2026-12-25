@@ -10,6 +10,7 @@ import '../../../play_modes/domain/play_mode_models.dart';
 import '../../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../domain/chat_message.dart';
 import '../chat_controller.dart';
+import 'preset_choice_card.dart';
 import 'rich_rp_text.dart';
 import 'stage_micro_fx.dart';
 
@@ -52,9 +53,11 @@ class GalgameTheaterStage extends StatefulWidget {
 
 class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
   List<GalgameChoiceOption> _choices = const <GalgameChoiceOption>[];
+  String _presetChoiceTitle = '';
   bool _loadingChoices = false;
   bool _choicesExpanded = true;
   String _lastSeedMessageId = '';
+  String _lastPresetChoiceSig = '';
   int _choiceRequestEpoch = 0;
 
   ChatMessage? get _latestAssistant {
@@ -66,10 +69,44 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
     return null;
   }
 
+  bool _syncChoicesFromLatestPresetMessage() {
+    final latest = _latestAssistant;
+    if (latest == null || latest.isStreaming) return false;
+    final parsed =
+        PresetChoiceParser.extract(latest.content, isStreaming: false);
+    if (parsed.blocks.isEmpty) return false;
+    final block = parsed.blocks.last;
+    if (block.items.isEmpty) return false;
+    final sig = '${latest.id}:${block.title}:${block.items.length}';
+    if (sig == _lastPresetChoiceSig) return true;
+    _lastPresetChoiceSig = sig;
+    _presetChoiceTitle = block.title;
+    const tones = ['warm', 'bold', 'playful'];
+    const fallbackEmojis = ['✨', '🚀', '💬', '😈', '🔮', '🌙'];
+    _choices = [
+      for (var i = 0; i < block.items.length; i++)
+        GalgameChoiceOption(
+          style: block.items[i].label.isNotEmpty
+              ? block.items[i].label
+              : '选项 ${i + 1}',
+          emoji: block.items[i].emoji.isNotEmpty
+              ? block.items[i].emoji
+              : fallbackEmojis[i % fallbackEmojis.length],
+          tone: tones[i % tones.length],
+          label: block.items[i].text,
+          content: block.items[i].text,
+        ),
+    ];
+    _choicesExpanded = true;
+    return true;
+  }
+
   @override
   void initState() {
     super.initState();
-    _seedFallbackChoices();
+    if (!_syncChoicesFromLatestPresetMessage()) {
+      _seedFallbackChoices();
+    }
   }
 
   @override
@@ -79,17 +116,26 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
       _choiceRequestEpoch++;
       _loadingChoices = false;
       _lastSeedMessageId = '';
-      _seedFallbackChoices();
+      _lastPresetChoiceSig = '';
+      _presetChoiceTitle = '';
+      if (!_syncChoicesFromLatestPresetMessage()) {
+        _seedFallbackChoices();
+      }
       return;
     }
     final latest = _latestAssistant;
-    if (latest != null &&
-        latest.id != _lastSeedMessageId &&
-        !widget.isGenerating &&
-        !latest.isStreaming) {
-      _lastSeedMessageId = latest.id;
-      if (_choices.isEmpty) {
-        _seedFallbackChoices();
+    if (latest != null && !widget.isGenerating && !latest.isStreaming) {
+      if (_syncChoicesFromLatestPresetMessage()) {
+        _lastSeedMessageId = latest.id;
+        return;
+      }
+      if (latest.id != _lastSeedMessageId) {
+        _lastSeedMessageId = latest.id;
+        _presetChoiceTitle = '';
+        _lastPresetChoiceSig = '';
+        if (_choices.isEmpty) {
+          _seedFallbackChoices();
+        }
       }
     }
   }
@@ -240,7 +286,7 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                msg.content,
+                                PresetChoiceParser.stripChoiceBlocks(msg.content),
                                 style: TextStyle(
                                   fontSize: 13.5,
                                   height: 1.6,
@@ -320,12 +366,19 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
                           color: Colors.white,
                         ),
                         const SizedBox(width: 3),
-                        const Text(
-                          '剧情分支选项',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 180),
+                          child: Text(
+                            _presetChoiceTitle.isNotEmpty
+                                ? _presetChoiceTitle
+                                : '剧情分支选项',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ],

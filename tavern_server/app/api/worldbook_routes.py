@@ -460,13 +460,15 @@ def remove_my_worldbook(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """从当前用户书架移除世界书（若是个人私有导入的书则彻底删除，并解绑各角色会话）。"""
-    db.execute(
+    """从当前用户书架移除世界书（若是个人私有导入的书则彻底删除，并解绑各角色会话与配套引用）。"""
+    wb = db.get(WorldbookPackage, book_id)
+    dl_result = db.execute(
         delete(UserWorldbookDownload).where(
             UserWorldbookDownload.user_id == current_user.id,
             UserWorldbookDownload.worldbook_id == book_id,
         )
     )
+    removed_download = (dl_result.rowcount or 0) > 0
 
     # 清理当前用户所有会话中的绑定引用
     user_sessions = db.scalars(
@@ -485,16 +487,47 @@ def remove_my_worldbook(
         except Exception:
             pass
 
-    wb = db.get(WorldbookPackage, book_id)
+    is_owner_private = bool(wb and wb.is_private and wb.creator_id == current_user.id)
+
+    # 清理当前用户名下角色的配套世界书引用，避免私有配套世界书被删除后在下次打开会话时被旧版内嵌升级逻辑复活
+    linked_chars = db.scalars(
+        select(Character).where(
+            Character.owner_id == current_user.id,
+            Character.companion_worldbook_id == book_id,
+        )
+    ).all()
+    for ch in linked_chars:
+        ch.companion_worldbook_id = ""
+        if is_owner_private:
+            ch.embedded_lorebook_json = "[]"
+
     old_urls: set[str] = set()
-    if wb and wb.is_private and wb.creator_id == current_user.id:
+    deleted_permanently = False
+    remaining_downloads = 0
+    if is_owner_private and wb is not None:
+        # 保险起见一并清理指向该私有世界书的领取记录，避免外键约束异常
+        db.execute(
+            delete(UserWorldbookDownload).where(
+                UserWorldbookDownload.worldbook_id == book_id,
+            )
+        )
         old_urls = extract_worldbook_upload_urls(wb)
         db.delete(wb)
+        deleted_permanently = True
+    elif wb is not None:
+        if removed_download:
+            wb.downloads_count = max(0, int(wb.downloads_count or 0) - 1)
+        remaining_downloads = int(wb.downloads_count or 0)
 
     db.commit()
     if old_urls:
         cleanup_unreferenced_managed_files(db, old_urls, Path(get_settings().upload_dir))
-    return {"ok": True}
+    return {
+        "ok": True,
+        "bookId": book_id,
+        "deletedPermanently": deleted_permanently,
+        "downloadsCount": remaining_downloads,
+    }
 
 
 @router.post("")

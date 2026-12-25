@@ -145,12 +145,72 @@ class PresetLibraryController extends StateNotifier<PresetLibraryState> {
     return saved;
   }
 
+  static List<Map<String, dynamic>> _extractLocalRegexScripts(
+    Map<String, dynamic> decoded,
+  ) {
+    final collected = <Map<String, dynamic>>[];
+    void collect(dynamic raw) {
+      if (raw is List) {
+        for (final item in raw.whereType<Map>()) {
+          if (item['findRegex'] is String) {
+            collected.add(Map<String, dynamic>.from(item));
+          }
+        }
+      } else if (raw is Map) {
+        if (raw['findRegex'] is String) {
+          collected.add(Map<String, dynamic>.from(raw));
+        } else {
+          for (final key in const ['regexes', 'regex_scripts', 'scripts', 'regex']) {
+            if (raw[key] is List) {
+              collect(raw[key]);
+            }
+          }
+        }
+      }
+    }
+
+    final ext = decoded['extensions'];
+    if (ext is Map) {
+      for (final key in const [
+        'regex_scripts',
+        'regex',
+        'regexes',
+        'preset_regex',
+        'presetRegex',
+        'RegexBinding',
+        'regexBinding',
+        'tavern_helper',
+        'JS-Slash-Runner',
+      ]) {
+        collect(ext[key]);
+      }
+      final spreset = ext['SPreset'] ?? ext['spreset'];
+      if (spreset is Map) {
+        collect(spreset['RegexBinding'] ?? spreset['regexBinding']);
+        collect(spreset);
+      }
+    }
+    collect(decoded['regex_scripts']);
+    collect(decoded['regexes']);
+    collect(decoded['regex']);
+    final sampling = decoded['sampling'];
+    if (sampling is Map) {
+      collect(sampling['regex_scripts']);
+    }
+    return collected;
+  }
+
   Future<PromptPresetModel> importPresetJson(
     String rawJson, {
     String? customName,
   }) async {
+    final cleanedRaw = rawJson.replaceFirst('\uFEFF', '');
     if (!TavernApiClient.instance.hasToken) {
-      final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
+      final decoded = jsonDecode(cleanedRaw) as Map<String, dynamic>;
+      final baseSampling = PresetSampling.fromJson(
+        decoded['sampling'] as Map<String, dynamic>? ?? decoded,
+      );
+      final localRegex = _extractLocalRegexScripts(decoded);
       final local = PromptPresetModel(
         id: 'pst_local_${DateTime.now().millisecondsSinceEpoch}',
         name: (customName != null && customName.trim().isNotEmpty)
@@ -160,9 +220,9 @@ class PresetLibraryController extends StateNotifier<PresetLibraryState> {
                 '导入预设'),
         description: decoded['description']?.toString() ?? '本地导入预设',
         isOfficial: false,
-        sampling: PresetSampling.fromJson(
-          decoded['sampling'] as Map<String, dynamic>? ?? decoded,
-        ),
+        sampling: localRegex.isNotEmpty
+            ? baseSampling.copyWith(regexScripts: localRegex)
+            : baseSampling,
         prompts: (decoded['prompts'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()
             .map(PromptEntry.fromJson)
@@ -174,7 +234,7 @@ class PresetLibraryController extends StateNotifier<PresetLibraryState> {
     final resp = await TavernApiClient.instance.postJson(
       '/api/presets/import',
       {
-        'rawJson': rawJson,
+        'rawJson': cleanedRaw,
         if (customName != null && customName.trim().isNotEmpty)
           'name': customName.trim(),
       },

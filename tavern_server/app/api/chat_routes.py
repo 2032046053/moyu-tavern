@@ -24,6 +24,7 @@ from ..engine.macro_and_status import (
     extract_card_regex_scripts,
     extract_clean_reply_and_status,
     extract_inline_image_prompt,
+    normalize_choice_blocks_for_display,
 )
 from ..engine.model_context import (
     estimate_text_tokens,
@@ -1723,6 +1724,8 @@ def commit_local_chat_reply(
                 user_name=player_name,
             )
             clean_prose = cleaned or clean_prose
+        else:
+            clean_prose = normalize_choice_blocks_for_display(clean_prose) or clean_prose
         if state_patch:
             cur_st = normalize_story_state(
                 getattr(session, "story_state_json", "{}"),

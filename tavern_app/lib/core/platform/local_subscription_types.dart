@@ -298,13 +298,29 @@ final RegExp _completeImgPromptBlockRe =
     RegExp(r'<img_prompt\b[^>]*>[\s\S]*?</img_prompt>', caseSensitive: false);
 final RegExp _partialImgPromptTailRe =
     RegExp(r'<img_prompt\b[\s\S]*$', caseSensitive: false);
+final RegExp _partialChoiceTailRe = RegExp(
+  r'<(?:moyu_choices|options|option_box|option_list|choices|choice_box|branches|next_options|next_actions|suggestions|quick_replies|选项|剧情选项|行动选项|分支选项|推荐选项|小此选项)(?=[\s/>]|$)[\s\S]*$',
+  caseSensitive: false,
+);
 
-/// 流式预览阶段剥离已闭合或尾部尚未闭合的 `<status>` / `<img_prompt>` 标签，避免原始协议块闪烁进正文
+/// 流式预览阶段剥离已闭合或尾部尚未闭合的 `<status>` / `<img_prompt>` / 未闭合选项标签，避免原始协议块闪烁进正文
 String stripPartialLocalStatusForDisplay(String raw) {
   if (!raw.contains('<')) return raw;
   var out = raw.replaceAll(_completeStatusBlockRe, '');
   out = out.replaceAll(_partialStatusTailRe, '');
   out = out.replaceAll(_completeImgPromptBlockRe, '');
   out = out.replaceAll(_partialImgPromptTailRe, '');
+  // 仅剥离尾部尚未闭合的选项标签（已闭合的留给 PresetChoiceParser 解析）
+  final tailMatch = _partialChoiceTailRe.firstMatch(out);
+  if (tailMatch != null) {
+    final seg = tailMatch.group(0) ?? '';
+    final tagMatch = RegExp(r'^<([^\s/>]+)').firstMatch(seg);
+    final tagName = tagMatch?.group(1) ?? '';
+    if (tagName.isNotEmpty &&
+        !RegExp('</${RegExp.escape(tagName)}\\s*>', caseSensitive: false)
+            .hasMatch(seg)) {
+      out = out.substring(0, tailMatch.start);
+    }
+  }
   return out.trimRight();
 }

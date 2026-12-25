@@ -236,7 +236,10 @@ class SessionControlDrawer extends ConsumerWidget {
     ChatSessionState session,
   ) async {
     final userId = ref.read(authControllerProvider).user?.id ?? 'u_guest';
-    final ownedBooks = ref.read(worldbookLibraryProvider).booksForUser(userId);
+    var ownedBooks =
+        List<WorldbookPackageModel>.from(
+          ref.read(worldbookLibraryProvider).booksForUser(userId),
+        );
     final alreadyBoundIds =
         session.boundWorldbooks.map((b) => b.worldbookId).toSet();
     final selectedIds = <String>{...alreadyBoundIds};
@@ -384,11 +387,28 @@ class SessionControlDrawer extends ConsumerWidget {
                           itemBuilder: (context, index) {
                             final book = ownedBooks[index];
                             final checked = selectedIds.contains(book.id);
-                            return CheckboxListTile(
-                              value: checked,
-                              activeColor: character.accentColor,
+                            return ListTile(
+                              dense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                              ),
+                              leading: Checkbox(
+                                value: checked,
+                                activeColor: character.accentColor,
+                                onChanged: (val) {
+                                  setSheetState(() {
+                                    if (val == true) {
+                                      selectedIds.add(book.id);
+                                    } else {
+                                      selectedIds.remove(book.id);
+                                    }
+                                  });
+                                },
+                              ),
                               title: Text(
                                 book.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w600,
@@ -397,17 +417,110 @@ class SessionControlDrawer extends ConsumerWidget {
                               ),
                               subtitle: Text(
                                 '${book.isPrivate ? "个人导入" : "书库领取"} | 静态常驻 ${book.constantCount} 条 | 动态触发 ${book.selectiveCount} 条',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 12.6,
+                                  fontSize: 12.2,
                                   color: tokens.secondaryText,
                                 ),
                               ),
-                              onChanged: (val) {
+                              trailing: IconButton(
+                                key: Key('drawer_worldbook_delete_${book.id}'),
+                                tooltip: book.isPrivate
+                                    ? '删除此私有世界书'
+                                    : '从账号书库移出',
+                                visualDensity: VisualDensity.compact,
+                                icon: Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 18,
+                                  color: Colors.redAccent.withOpacityCompat(0.85),
+                                ),
+                                onPressed: () async {
+                                  final confirmed = await showDialog<bool>(
+                                    context: ctx,
+                                    builder: (dCtx) => AlertDialog(
+                                      title: Text(
+                                        book.isPrivate
+                                            ? '删除世界书《${book.title}》？'
+                                            : '移出世界书《${book.title}》？',
+                                      ),
+                                      content: Text(
+                                        book.isPrivate
+                                            ? '此世界书为你的个人导入设定集，删除后将彻底移除并自动解绑，且无法恢复。'
+                                            : '将从你的账号书库移出并自动解绑，需要时可重新在世界书库免费领取。',
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () =>
+                                              Navigator.pop(dCtx, false),
+                                          child: const Text('取消'),
+                                        ),
+                                        FilledButton(
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: Colors.redAccent,
+                                            foregroundColor: Colors.white,
+                                          ),
+                                          onPressed: () =>
+                                              Navigator.pop(dCtx, true),
+                                          child: Text(
+                                            book.isPrivate ? '确认删除' : '确认移出',
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (confirmed != true) return;
+                                  try {
+                                    final deletedPermanently = await ref
+                                        .read(worldbookLibraryProvider.notifier)
+                                        .removePersonalWorldbook(
+                                          userId: userId,
+                                          bookId: book.id,
+                                        );
+                                    if (alreadyBoundIds.contains(book.id)) {
+                                      await ref
+                                          .read(
+                                            chatSessionProvider(character.id)
+                                                .notifier,
+                                          )
+                                          .unbindWorldbook(book.id);
+                                      alreadyBoundIds.remove(book.id);
+                                    }
+                                    if (!ctx.mounted) return;
+                                    setSheetState(() {
+                                      selectedIds.remove(book.id);
+                                      ownedBooks = ownedBooks
+                                          .where((b) => b.id != book.id)
+                                          .toList();
+                                    });
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            deletedPermanently
+                                                ? '已彻底删除世界书《${book.title}》'
+                                                : '已从账号书库移出《${book.title}》',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  } catch (e) {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(content: Text('删除失败：$e')),
+                                      );
+                                    }
+                                  }
+                                },
+                              ),
+                              onTap: () {
                                 setSheetState(() {
-                                  if (val == true) {
-                                    selectedIds.add(book.id);
-                                  } else {
+                                  if (checked) {
                                     selectedIds.remove(book.id);
+                                  } else {
+                                    selectedIds.add(book.id);
                                   }
                                 });
                               },

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/layout/tavern_responsive.dart';
 import '../../../../core/theme/tavern_theme.dart';
+import 'preset_choice_card.dart';
 
 /// 剧情正文分词类型：
 /// - `prose`：普通正文/叙述描写（含 AI 以单星号 `*...*` 包裹的动作/环境叙述，自动剥离外层星号并保留内部对话与重点高亮）
@@ -107,7 +108,7 @@ class RichRpText extends StatelessWidget {
   /// 匹配 `<details>...</details>` 或常见预设/角色卡折叠标签块（兼容中英文标签名，不依赖 ASCII `\b`）
   static final RegExp _collapsibleBlockRe = RegExp(
     r'<details(?=[\s/>])[^>]*>([\s\S]*?)</details\s*>|'
-    r'<(think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场)(?=[\s/>])[^>]*>([\s\S]*?)</\2\s*>',
+    r'<(think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|archive|archive_log|log|record|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场|记录|档案|日志)(?=[\s/>])[^>]*>([\s\S]*?)</\2\s*>',
     caseSensitive: false,
   );
 
@@ -128,7 +129,7 @@ class RichRpText extends StatelessWidget {
   static final RegExp _closeDetailsTagRe =
       RegExp(r'</details\s*>', caseSensitive: false);
   static final RegExp _unclosedTailRe = RegExp(
-    r'<(details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|status|ooc|note|状态栏|小剧场|思考|草稿|审查|记忆|内心|剧场)(?=[\s/>]|$)([^>]*>)?([\s\S]*)$',
+    r'<(details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|status|ooc|note|archive|archive_log|log|record|状态栏|小剧场|思考|草稿|审查|记忆|内心|剧场|记录|档案|日志)(?=[\s/>]|$)([^>]*>)?([\s\S]*)$',
     caseSensitive: false,
   );
 
@@ -145,7 +146,7 @@ class RichRpText extends StatelessWidget {
   static int _proseTokenCacheChars = 0;
 
   static final RegExp _streamingTagScanRe = RegExp(
-    r'<(/?)(details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场|style|script)(?=[\s/>])[^>]*>',
+    r'<(/?)(details|think|thinking|thought|draft|cot|analysis|reasoning|plan|planning|review|check|checklist|scratchpad|memory|summary|update|table_update|stat|status_block|ooc|note|archive|archive_log|log|record|小剧场|状态栏|思考|草稿|审查|记忆|内心|剧场|记录|档案|日志|style|script)(?=[\s/>])[^>]*>',
     caseSensitive: false,
   );
 
@@ -310,6 +311,8 @@ class RichRpText extends StatelessWidget {
       'update' || 'table_update' || 'stat' || 'status_block' || '状态栏' =>
         '状态 / 变量记录',
       'ooc' || 'note' => '作者 / OOC 备注',
+      'archive' || 'archive_log' || 'log' || 'record' || '记录' || '档案' || '日志' =>
+        'ARCHIVE LOG / 记录',
       '小剧场' || '剧场' => '附加小剧场',
       '内心' => '角色内心独白',
       _ => tag,
@@ -656,9 +659,18 @@ class RichRpText extends StatelessWidget {
           isDialogue: false,
         );
 
-        if (text.isEmpty && isStreaming) {
+        // 剥离预设互动选项卡标签（由 ChatMessageItem / GalgameTheaterStage 独立渲染为交互卡片）
+        final choiceParsed = (!isUserMessage &&
+                (text.contains('<') || text.contains('```')))
+            ? PresetChoiceParser.extract(text, isStreaming: isStreaming)
+            : null;
+        final displayText = choiceParsed?.cleanText ?? text;
+        final hasPendingChoices =
+            isStreaming && (choiceParsed?.hasPendingChoiceBlock ?? false);
+
+        if (displayText.isEmpty && isStreaming) {
           return Text(
-            '正在构思回复…',
+            hasPendingChoices ? '正在生成预设互动选项…' : '正在构思回复…',
             locale: const Locale('zh', 'CN'),
             style: resolvedProseStyle.copyWith(
               color: tokens.secondaryText,
@@ -667,24 +679,77 @@ class RichRpText extends StatelessWidget {
           );
         }
 
+        if (displayText.isEmpty &&
+            (choiceParsed?.blocks.isNotEmpty ?? false)) {
+          return const SizedBox.shrink();
+        }
+
+        Widget wrapPendingChoiceBadge(Widget body) {
+          if (!hasPendingChoices) return body;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              body,
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: tokens.accent.withOpacityCompat(
+                    tokens.isDark ? 0.14 : 0.10,
+                  ),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: tokens.accent.withOpacityCompat(0.32),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 13,
+                      color: tokens.accent,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '正在准备预设互动选项…',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        }
+
         // 用户消息或不含任何标签的纯正文走快速路径，零额外开销
-        if (isUserMessage || !text.contains('<')) {
-          return _buildProseRichText(
-            context,
-            text,
-            showStreamingCursor: isStreaming,
-            resolvedProseStyle: resolvedProseStyle,
-            resolvedDialogueStyle: resolvedDialogueStyle,
-            resolvedThoughtStyle: resolvedThoughtStyle,
-            allowTokenCache: !isStreaming,
+        if (isUserMessage || !displayText.contains('<')) {
+          return wrapPendingChoiceBadge(
+            _buildProseRichText(
+              context,
+              displayText,
+              showStreamingCursor: isStreaming && !hasPendingChoices,
+              resolvedProseStyle: resolvedProseStyle,
+              resolvedDialogueStyle: resolvedDialogueStyle,
+              resolvedThoughtStyle: resolvedThoughtStyle,
+              allowTokenCache: !isStreaming,
+            ),
           );
         }
 
         final streamSplit =
-            isStreaming ? splitStreamingPrefixForTest(text) : null;
+            isStreaming ? splitStreamingPrefixForTest(displayText) : null;
         final stableSegments = streamSplit == null
             ? _parseSegmentsCached(
-                text,
+                displayText,
                 allowCache: !isStreaming,
                 trimUnclosedTail: isStreaming,
               )
@@ -709,7 +774,7 @@ class RichRpText extends StatelessWidget {
         if (segments.isEmpty) {
           if (isStreaming) {
             return Text(
-              '正在构思回复…',
+              hasPendingChoices ? '正在生成预设互动选项…' : '正在构思回复…',
               locale: const Locale('zh', 'CN'),
               style: resolvedProseStyle.copyWith(
                 color: tokens.secondaryText,
@@ -719,7 +784,7 @@ class RichRpText extends StatelessWidget {
           }
           return _buildProseRichText(
             context,
-            text,
+            displayText,
             showStreamingCursor: false,
             resolvedProseStyle: resolvedProseStyle,
             resolvedDialogueStyle: resolvedDialogueStyle,
@@ -727,43 +792,46 @@ class RichRpText extends StatelessWidget {
           );
         }
 
-        return ClipRect(
-          child: AnimatedSize(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topLeft,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < segments.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 8),
-                  if (segments[i].isCollapsible)
-                    _CollapsibleRpBlock(
-                      key: ValueKey('rp_fold_${i}_${segments[i].title}'),
-                      title: segments[i].title!,
-                      body: segments[i].content,
-                      fontSize: (resolvedProseStyle.fontSize! - 2.0)
-                          .clamp(12.0, 15.5),
-                      isStreamingPending: segments[i].isStreamingPending,
-                    )
-                  else
-                    KeyedSubtree(
-                      key: ValueKey('rp_prose_$i'),
-                      child: _buildProseRichText(
-                        context,
-                        segments[i].content,
-                        showStreamingCursor:
-                            isStreaming && i == segments.length - 1,
-                        resolvedProseStyle: resolvedProseStyle,
-                        resolvedDialogueStyle: resolvedDialogueStyle,
-                        resolvedThoughtStyle: resolvedThoughtStyle,
-                        allowTokenCache:
-                            !isStreaming || i < stableSegmentCount,
+        return wrapPendingChoiceBadge(
+          ClipRect(
+            child: AnimatedSize(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topLeft,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < segments.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 8),
+                    if (segments[i].isCollapsible)
+                      _CollapsibleRpBlock(
+                        key: ValueKey('rp_fold_${i}_${segments[i].title}'),
+                        title: segments[i].title!,
+                        body: segments[i].content,
+                        fontSize: (resolvedProseStyle.fontSize! - 2.0)
+                            .clamp(12.0, 15.5),
+                        isStreamingPending: segments[i].isStreamingPending,
+                      )
+                    else
+                      KeyedSubtree(
+                        key: ValueKey('rp_prose_$i'),
+                        child: _buildProseRichText(
+                          context,
+                          segments[i].content,
+                          showStreamingCursor: isStreaming &&
+                              !hasPendingChoices &&
+                              i == segments.length - 1,
+                          resolvedProseStyle: resolvedProseStyle,
+                          resolvedDialogueStyle: resolvedDialogueStyle,
+                          resolvedThoughtStyle: resolvedThoughtStyle,
+                          allowTokenCache:
+                              !isStreaming || i < stableSegmentCount,
+                        ),
                       ),
-                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         );

@@ -434,7 +434,10 @@ class GenerationHub:
                     else:
                         raise
 
-            from ..engine.macro_and_status import extract_inline_image_prompt
+            from ..engine.macro_and_status import (
+                extract_inline_image_prompt,
+                normalize_choice_blocks_for_display,
+            )
             from ..engine.story_studio import (
                 apply_story_state_patch,
                 extract_story_state_tag,
@@ -458,6 +461,8 @@ class GenerationHub:
                     user_name=user_name,
                 )
                 clean_prose = cleaned or clean_prose
+            else:
+                clean_prose = normalize_choice_blocks_for_display(clean_prose) or clean_prose
 
             # 若上游模型因长度上限或安全策略提前截断，附带明确提示便于排查
             finish_reason = str(usage_out.get("finish_reason") or "").strip().lower()

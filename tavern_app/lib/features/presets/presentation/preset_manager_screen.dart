@@ -358,9 +358,22 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                         ScaffoldMessenger.of(context)
                                             .showSnackBar(
                                           SnackBar(
+                                            duration:
+                                                const Duration(seconds: 5),
                                             content: Text(
                                               '成功导入预设「${created.name}」（共 ${created.prompts.length} 条目$regexHint）',
                                             ),
+                                            action: widget.characterId != null
+                                                ? SnackBarAction(
+                                                    label: '立即应用',
+                                                    onPressed: () {
+                                                      _selectPreset(created);
+                                                      _saveCurrent(
+                                                        applyToChat: true,
+                                                      );
+                                                    },
+                                                  )
+                                                : null,
                                           ),
                                         );
                                       }

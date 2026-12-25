@@ -33,6 +33,79 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
     super.dispose();
   }
 
+  Future<bool> _confirmAndRemoveBook(
+    BuildContext hostCtx,
+    WorldbookPackageModel targetBook,
+    String userId, {
+    void Function(bool)? setBusy,
+  }) async {
+    final isPrivate = targetBook.isPrivate;
+    final confirmed = await showDialog<bool>(
+      context: hostCtx,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          isPrivate
+              ? '删除世界书《${targetBook.title}》？'
+              : '移出世界书《${targetBook.title}》？',
+        ),
+        content: Text(
+          isPrivate
+              ? '此世界书为你的个人导入设定集，删除后将从账号书库彻底移除，并自动从已绑定的角色会话中解绑，且无法恢复。'
+              : '将从你的「账号已领」书库移出，并自动从已绑定的角色会话中解绑。若以后还需要，可随时在公共书库重新免费领取。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('worldbook_confirm_delete_btn'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(isPrivate ? '确认删除' : '确认移出'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || !context.mounted) return false;
+
+    final messenger = ScaffoldMessenger.of(context);
+    setBusy?.call(true);
+    try {
+      final deletedPermanently = await ref
+          .read(worldbookLibraryProvider.notifier)
+          .removePersonalWorldbook(
+            userId: userId,
+            bookId: targetBook.id,
+          );
+      if (messenger.mounted) {
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              deletedPermanently
+                  ? '已彻底删除世界书《${targetBook.title}》'
+                  : '已从账号书库移出《${targetBook.title}》',
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+      return true;
+    } catch (e) {
+      setBusy?.call(false);
+      if (messenger.mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('删除失败：$e')),
+        );
+      }
+      return false;
+    }
+  }
+
   void _showBookDetailSheet(
     BuildContext context,
     WorldbookPackageModel book,
@@ -56,9 +129,10 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
       WorldbookPackageModel activeBook,
       bool loadingEntries,
       bool loadFailed,
-      bool downloading,
+      bool busyAction,
       VoidCallback? onRetryLoad,
       VoidCallback? onDownloadTap,
+      VoidCallback? onDeleteTap,
       ScrollController? scrollCtrl,
     ) {
       final titleSize = isDesktop ? 19.0 : 17.0;
@@ -420,44 +494,82 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
               Expanded(
                 child: SizedBox(
                   height: 46,
-                  child: FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: isOwned
-                    ? tokens.secondaryText.withOpacityCompat(0.35)
-                    : activeBook.accentColor,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-              ),
-              onPressed: downloading
-                  ? null
-                  : (isOwned ? () => Navigator.pop(sheetCtx) : onDownloadTap),
-              icon: downloading
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : Icon(
-                      isOwned
-                          ? Icons.check_circle_outline_rounded
-                          : Icons.download_rounded,
-                      size: 18,
-                    ),
-              label: Text(
-                downloading
-                    ? '正在下载到账号…'
-                    : (isOwned ? '已收入当前账号' : '免费下载到我的账号'),
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
+                  child: isOwned
+                      ? OutlinedButton.icon(
+                          key: const Key('worldbook_detail_delete_btn'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.redAccent,
+                            backgroundColor:
+                                Colors.redAccent.withOpacityCompat(0.10),
+                            side: BorderSide(
+                              color: Colors.redAccent.withOpacityCompat(0.45),
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          onPressed: busyAction ? null : onDeleteTap,
+                          icon: busyAction
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.redAccent,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 18,
+                                ),
+                          label: Text(
+                            busyAction
+                                ? (activeBook.isPrivate
+                                    ? '正在删除…'
+                                    : '正在移出…')
+                                : (activeBook.isPrivate
+                                    ? '删除世界书'
+                                    : '从书库移出'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        )
+                      : FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: activeBook.accentColor,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          onPressed: busyAction ? null : onDownloadTap,
+                          icon: busyAction
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.download_rounded,
+                                  size: 18,
+                                ),
+                          label: Text(
+                            busyAction ? '正在下载到账号…' : '免费下载到我的账号',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
                 ),
               ),
             ],
@@ -606,6 +718,21 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                               }
                             },
                           ),
+                          () async {
+                            final removed = await _confirmAndRemoveBook(
+                              dialogCtx,
+                              activeBook,
+                              userId,
+                              setBusy: (val) {
+                                if (dialogCtx.mounted) {
+                                  setDialogState(() => downloading = val);
+                                }
+                              },
+                            );
+                            if (removed && dialogCtx.mounted) {
+                              Navigator.pop(dialogCtx);
+                            }
+                          },
                           null,
                         ),
                       );
@@ -673,6 +800,21 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                               }
                             },
                           ),
+                          () async {
+                            final removed = await _confirmAndRemoveBook(
+                              sheetCtx,
+                              activeBook,
+                              userId,
+                              setBusy: (val) {
+                                if (sheetCtx.mounted) {
+                                  setSheetState(() => downloading = val);
+                                }
+                              },
+                            );
+                            if (removed && sheetCtx.mounted) {
+                              Navigator.pop(sheetCtx);
+                            }
+                          },
                           scrollCtrl,
                         ),
                       ),
@@ -1006,6 +1148,13 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                                 isOwned,
                               ),
                               onDownload: () => handleDownload(book),
+                              onDelete: isOwned
+                                  ? () => _confirmAndRemoveBook(
+                                        context,
+                                        book,
+                                        userId,
+                                      )
+                                  : null,
                             );
                           },
                           childCount: books.length,
@@ -1028,6 +1177,13 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                         onTapDetail: () =>
                             _showBookDetailSheet(context, book, userId, isOwned),
                         onDownload: () => handleDownload(book),
+                        onDelete: isOwned
+                            ? () => _confirmAndRemoveBook(
+                                  context,
+                                  book,
+                                  userId,
+                                )
+                            : null,
                       );
                     },
                   ),
@@ -1487,6 +1643,7 @@ class _WorldbookCardItem extends StatefulWidget {
     required this.blur,
     required this.onTapDetail,
     required this.onDownload,
+    this.onDelete,
   });
 
   final WorldbookPackageModel book;
@@ -1495,6 +1652,7 @@ class _WorldbookCardItem extends StatefulWidget {
   final double blur;
   final VoidCallback onTapDetail;
   final VoidCallback onDownload;
+  final VoidCallback? onDelete;
 
   @override
   State<_WorldbookCardItem> createState() => _WorldbookCardItemState();
@@ -1785,7 +1943,40 @@ class _WorldbookCardItemState extends State<_WorldbookCardItem> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            if (isOwned && widget.onDelete != null) ...[
+                              const SizedBox(width: 6),
+                              Tooltip(
+                                message: book.isPrivate
+                                    ? '删除此私有世界书'
+                                    : '从账号书库移出',
+                                child: Material(
+                                  color: Colors.redAccent
+                                      .withOpacityCompat(tokens.isDark ? 0.14 : 0.09),
+                                  shape: CircleBorder(
+                                    side: BorderSide(
+                                      color: Colors.redAccent
+                                          .withOpacityCompat(0.34),
+                                      width: 0.85,
+                                    ),
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    key: Key('worldbook_card_delete_${book.id}'),
+                                    onTap: widget.onDelete,
+                                    child: SizedBox(
+                                      width: isDesktop ? 33 : 30,
+                                      height: isDesktop ? 33 : 30,
+                                      child: Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: isDesktop ? 16.5 : 15.5,
+                                        color: Colors.redAccent,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 6),
                             ConstrainedBox(
                               constraints: BoxConstraints(
                                 minHeight: isDesktop ? 33 : 30,
@@ -1801,7 +1992,7 @@ class _WorldbookCardItemState extends State<_WorldbookCardItem> {
                                       : Colors.white,
                                   elevation: 0,
                                   padding: EdgeInsets.symmetric(
-                                    horizontal: isDesktop ? 14 : 11,
+                                    horizontal: isDesktop ? 13 : 10,
                                     vertical: isDesktop ? 6 : 4,
                                   ),
                                   minimumSize:

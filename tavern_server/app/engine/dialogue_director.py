@@ -31,7 +31,7 @@ _UNCLOSED_THINK_RE = re.compile(
     re.IGNORECASE,
 )
 _STATUS_BLOCK_RE = re.compile(
-    r"<(?:status|status_bar|statusbar|状态栏|属性栏|好感栏|小剧场|记忆|系统提示|system)[^>]*>[\s\S]*?</(?:status|status_bar|statusbar|状态栏|属性栏|好感栏|小剧场|记忆|系统提示|system)>",
+    r"<(?:status|status_bar|statusbar|moyu_choices|options|choices|option_box|choice_box|next_options|next_actions|suggestions|quick_replies|状态栏|属性栏|好感栏|小剧场|记忆|系统提示|system|选项|剧情选项|行动选项|分支选项|推荐选项|小此选项)[^>]*>[\s\S]*?</(?:status|status_bar|statusbar|moyu_choices|options|choices|option_box|choice_box|next_options|next_actions|suggestions|quick_replies|状态栏|属性栏|好感栏|小剧场|记忆|系统提示|system|选项|剧情选项|行动选项|分支选项|推荐选项|小此选项)>",
     re.IGNORECASE,
 )
 _CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
