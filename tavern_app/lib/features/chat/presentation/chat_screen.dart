@@ -20,6 +20,7 @@ import '../../image_gen/presentation/image_gen_controller.dart';
 import '../../image_gen/presentation/image_gen_studio_widgets.dart';
 import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../plugins/presentation/plugin_controller.dart';
+import '../../plugins/presentation/widgets/floating_plugin_overlay.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
 import '../domain/chat_studio_models.dart';
@@ -674,7 +675,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               : (ambientState.autoSceneWeather && detectedScene != null
                   ? '${detectedScene.emoji} ${detectedScene.label}'
                   : null);
-          return PortraitBackdrop(
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              PortraitBackdrop(
         character: activeChar,
         dimOpacity: hideDialogueForPortrait ? 0.0 : prefs.backdropDim,
         customBackgroundUrl: prefs.resolveChatBackground(activeChar.id),
@@ -1764,7 +1768,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         ),
         ),
         ),
-      );
+      ),
+              FloatingPluginOverlay(
+                characterId: activeChar.id,
+                topClearance: 72,
+                bottomClearance: 98,
+              ),
+            ],
+          );
         },
       ),
     );

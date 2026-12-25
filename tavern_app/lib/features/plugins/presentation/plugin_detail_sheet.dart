@@ -1,4 +1,7 @@
+import 'dart:convert';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/layout/tavern_responsive.dart';
@@ -6,6 +9,7 @@ import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../domain/tavern_plugin.dart';
 import 'plugin_controller.dart';
+import 'widgets/floating_plugin_overlay.dart';
 import 'widgets/plugin_sandbox_view.dart';
 
 /// 打开第三方插件交互面板（支持 SillyTavern JS 隔离沙盒、原生思考与快捷槽位面板、声明式钩子编辑与运行日志）
@@ -178,6 +182,90 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
     }
   }
 
+  Future<void> _importSettingsFromFile() async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+        withData: true,
+      );
+      if (picked == null || picked.files.isEmpty || !mounted) return;
+      final bytes = picked.files.first.bytes;
+      if (bytes == null || bytes.isEmpty) return;
+      final rawJson = utf8.decode(bytes, allowMalformed: true);
+      setState(() => _saving = true);
+      final updated = await ref
+          .read(pluginCenterProvider.notifier)
+          .importSettingsBackup(_plugin.id, rawJson: rawJson, merge: true);
+      if (!mounted) return;
+      setState(() {
+        _plugin = updated;
+        _draftHooks = updated.hooks;
+        _draftSettings = Map<String, dynamic>.from(updated.settings);
+        _sandboxReloadNonce++;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已将配置备份导入至「${updated.name}」并刷新沙盒')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导入配置备份失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _exportSettingsToClipboard() async {
+    try {
+      String jsonText;
+      if (TavernApiClient.instance.hasToken) {
+        final res = await ref
+            .read(pluginCenterProvider.notifier)
+            .exportSettingsBackup(_plugin.id);
+        jsonText = res.exportJson;
+      } else {
+        jsonText = const JsonEncoder.withIndent('  ').convert(_draftSettings);
+      }
+      await Clipboard.setData(ClipboardData(text: jsonText));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已复制「${_plugin.name}」配置备份 JSON 到剪贴板')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导出配置失败：$e')),
+      );
+    }
+  }
+
+  Future<void> _migrateBackupToTargetPlugin(TavernPluginModel target) async {
+    if (_saving || _draftSettings.isEmpty) return;
+    setState(() => _saving = true);
+    try {
+      await ref.read(pluginCenterProvider.notifier).importSettingsBackup(
+            target.id,
+            settings: _draftSettings,
+            merge: true,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已将配置备份同步到「${target.name}」（原备份条目可按需卸载清理）'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('同步配置失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
   void _applyQuickSlot({
     required String slotId,
     required String thinkingMode,
@@ -188,6 +276,7 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
       _draftSettings['activeSlot'] = slotId;
       _draftHooks = _draftHooks.copyWith(
         requestOverrides: _draftHooks.requestOverrides.copyWith(
+          respectTavernSettings: false,
           thinkingMode: thinkingMode,
           reasoningEffort: effort,
           stream: stream,
@@ -470,6 +559,261 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
     tplCtrl.dispose();
   }
 
+  Widget _buildRespectTavernBanner(TavernThemeTokens tokens) {
+    final ov = _draftHooks.requestOverrides;
+    final respecting = ov.respectTavernSettings;
+    return Material(
+      key: const Key('plugin_respect_tavern_card'),
+      color: respecting
+          ? const Color(0xFF38BDF8).withOpacityCompat(0.10)
+          : const Color(0xFFF59E0B).withOpacityCompat(0.11),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: respecting
+              ? const Color(0xFF38BDF8).withOpacityCompat(0.32)
+              : const Color(0xFFF59E0B).withOpacityCompat(0.42),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: Text(
+            respecting ? '尊重酒馆原生参数（避免设置重叠）' : '已允许本插件覆盖酒馆参数',
+            style: TextStyle(
+              fontSize: 13.2,
+              fontWeight: FontWeight.w700,
+              color: tokens.primaryText,
+            ),
+          ),
+          subtitle: Text(
+            respecting
+                ? '仅生效本插件的提示词注入、正则、宏与指令；温度、思考档位与流式设置统一由酒馆右侧抽屉与预设控制，绝不重叠冲突。'
+                : '当前开启了本插件的思考/流式/采样覆盖，将优先于酒馆默认预设生效。',
+            style: TextStyle(
+              fontSize: 11.8,
+              height: 1.4,
+              color: tokens.secondaryText,
+            ),
+          ),
+          value: respecting,
+          onChanged: (v) {
+            setState(() {
+              _draftHooks = _draftHooks.copyWith(
+                requestOverrides: ov.copyWith(respectTavernSettings: v),
+              );
+            });
+          },
+        ),
+      ),
+    );
+  }
+
+  /// 通用原生规则 / 配置备份插件概览面板（不强行展示酒馆自带思考/流式/槽位控件，彻底避免设置重叠）
+  Widget _buildGeneralOverviewPanel(TavernThemeTokens tokens) {
+    final allPlugins = ref.watch(pluginCenterProvider).plugins;
+    final targetSandboxPlugins = allPlugins
+        .where((p) => p.id != _plugin.id && p.hasSandboxUi)
+        .toList();
+    final settingKeys = _draftSettings.keys.toList();
+    final ruleSummary = <String>[
+      '提示词注入 ${_draftHooks.promptInjections.length} 条',
+      '正则脚本 ${_draftHooks.regexRules.length} 条',
+      '自定义宏 ${_draftHooks.macros.length} 项',
+      '斜杠指令 ${_draftHooks.slashCommands.length} 条',
+    ];
+
+    return ListView(
+      key: const Key('plugin_general_overview_panel'),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+      children: [
+        // 插件总开关
+        Material(
+          color: _plugin.isEnabled
+              ? const Color(0xFF10B981).withOpacityCompat(0.11)
+              : tokens.surfaceGlass,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(
+              color: _plugin.isEnabled
+                  ? const Color(0xFF10B981).withOpacityCompat(0.36)
+                  : tokens.glassBorder,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                _plugin.isEnabled ? '插件总开关 已开启' : '插件总开关 已关闭',
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                  color: tokens.primaryText,
+                ),
+              ),
+              subtitle: Text(
+                _plugin.description.isNotEmpty
+                    ? _plugin.description
+                    : '开启后仅执行本插件自身的规则与配置，不会干扰酒馆原生采样参数。',
+                style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+              ),
+              value: _plugin.isEnabled,
+              onChanged: (v) => _saveChanges(toggleEnabled: v),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 与酒馆原生参数隔离防重叠开关
+        _buildRespectTavernBanner(tokens),
+        const SizedBox(height: 12),
+
+        // 规则统计卡
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: tokens.scaffoldBg.withOpacityCompat(0.55),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: tokens.glassBorder),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '当前插件能力摘要',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: tokens.primaryText,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: ruleSummary.map((txt) {
+                  return Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.accent.withOpacityCompat(0.12),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      txt,
+                      style: TextStyle(
+                        fontSize: 11.8,
+                        fontWeight: FontWeight.w600,
+                        color: tokens.accent,
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+
+        // 若为设置备份 JSON 或包含自定义配置键，展示配置内容并支持一键迁移导入到对应沙盒插件
+        if (_plugin.isSettingsBackup || settingKeys.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: tokens.scaffoldBg.withOpacityCompat(0.55),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: tokens.accent.withOpacityCompat(0.28)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.settings_backup_restore_rounded,
+                      size: 16,
+                      color: tokens.accent,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _plugin.isSettingsBackup
+                            ? '识别为插件设置备份（含 ${settingKeys.length} 项配置键）'
+                            : '已存储插件配置项（${settingKeys.length} 项）',
+                        style: TextStyle(
+                          fontSize: 13.2,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: _exportSettingsToClipboard,
+                      icon: const Icon(Icons.copy_rounded, size: 15),
+                      label: const Text('复制 JSON', style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+                if (targetSandboxPlugins.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '可直接将此配置备份一键同步至已安装的对应脚本插件：',
+                    style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: targetSandboxPlugins.map((target) {
+                      return FilledButton.tonalIcon(
+                        key: Key('plugin_migrate_to_${target.slug}'),
+                        onPressed: _saving
+                            ? null
+                            : () => _migrateBackupToTargetPlugin(target),
+                        icon: const Icon(Icons.drive_file_move_rounded, size: 15),
+                        label: Text(
+                          '导入到「${target.name}」',
+                          style: const TextStyle(fontSize: 12.2),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  constraints: const BoxConstraints(maxHeight: 180),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacityCompat(tokens.isDark ? 0.25 : 0.05),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      const JsonEncoder.withIndent('  ').convert(_draftSettings),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontFamily: 'monospace',
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _buildNativeControlPanel(TavernThemeTokens tokens, String activeModel) {
     final ov = _draftHooks.requestOverrides;
     final activeSlot = (_draftSettings['activeSlot'] ?? '').toString();
@@ -566,6 +910,8 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
             ),
           ),
         ),
+        const SizedBox(height: 12),
+        _buildRespectTavernBanner(tokens),
         const SizedBox(height: 14),
 
         // 快捷档位
@@ -768,6 +1114,8 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
       children: [
+        _buildRespectTavernBanner(tokens),
+        const SizedBox(height: 14),
         // 1. 提示词注入
         Row(
           children: [
@@ -1051,20 +1399,21 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 10, 8),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
+                        spacing: 6,
+                        runSpacing: 5,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
                             _plugin.name,
                             style: TextStyle(
-                              fontSize: 16.5,
+                              fontSize: 16.2,
                               fontWeight: FontWeight.w800,
                               color: tokens.primaryText,
                             ),
@@ -1106,13 +1455,37 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
                           ),
                         ],
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 3),
                       Text(
                         '${_plugin.runtimeLabel} | 作者：${_plugin.author}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 11.8, color: tokens.secondaryText),
                       ),
                     ],
                   ),
+                ),
+                if (_plugin.hasSandboxUi && sandboxUrl.isNotEmpty)
+                  IconButton(
+                    key: const Key('plugin_popout_floating_btn'),
+                    tooltip: '以聊天悬浮窗打开（边聊边调）',
+                    onPressed: () {
+                      ref
+                          .read(floatingPluginProvider.notifier)
+                          .openPlugin(_plugin.id);
+                      Navigator.of(context).pop();
+                    },
+                    icon: Icon(
+                      Icons.picture_in_picture_alt_rounded,
+                      size: 19,
+                      color: tokens.accent,
+                    ),
+                  ),
+                IconButton(
+                  key: const Key('plugin_import_settings_btn'),
+                  tooltip: '导入配置备份 (.json)',
+                  onPressed: _saving ? null : _importSettingsFromFile,
+                  icon: const Icon(Icons.upload_file_rounded, size: 19),
                 ),
                 if (_plugin.sourceType == 'git_url')
                   IconButton(
@@ -1124,7 +1497,7 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
                             height: 16,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(Icons.system_update_alt_rounded, size: 20),
+                        : const Icon(Icons.system_update_alt_rounded, size: 19),
                   ),
                 IconButton(
                   tooltip: '关闭',
@@ -1141,7 +1514,11 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
             labelColor: tokens.primaryText,
             unselectedLabelColor: tokens.secondaryText,
             tabs: [
-              Tab(text: _plugin.hasSandboxUi ? '插件面板（沙盒）' : '控制面板'),
+              Tab(
+                text: _plugin.hasSandboxUi
+                    ? '插件面板（沙盒）'
+                    : (_plugin.supportsRequestOverrides ? '思考与流式控制' : '插件概览'),
+              ),
               const Tab(text: '钩子与规则'),
               Tab(text: '日志 (${_plugin.logs.length})'),
             ],
@@ -1160,7 +1537,7 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
                               children: [
                                 Expanded(
                                   child: Text(
-                                    'SillyTavern 扩展隔离沙盒（JS 仅可读写本插件设置与钩子）',
+                                    'SillyTavern 扩展隔离沙盒（支持自带浮窗与 TavernHelper 预设接口）',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -1186,7 +1563,9 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
                           ),
                         ],
                       )
-                    : _buildNativeControlPanel(tokens, activeModel),
+                    : (_plugin.supportsRequestOverrides
+                        ? _buildNativeControlPanel(tokens, activeModel)
+                        : _buildGeneralOverviewPanel(tokens)),
                 _buildHooksEditorTab(tokens),
                 _buildLogsTab(tokens),
               ],

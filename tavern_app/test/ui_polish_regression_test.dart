@@ -4,7 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tavern_app/core/theme/tavern_theme.dart';
 import 'package:tavern_app/features/auth/presentation/auth_screen.dart';
+import 'package:tavern_app/features/characters/data/mock_character_repository.dart';
 import 'package:tavern_app/features/characters/presentation/create_tavern_screen.dart';
+import 'package:tavern_app/features/chat/presentation/widgets/session_control_drawer.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/styled_message_bubble.dart';
 import 'package:tavern_app/features/companion/domain/companion_models.dart';
 import 'package:tavern_app/features/companion/presentation/companion_controller.dart';
@@ -252,6 +254,77 @@ void main() {
               isNull,
               reason: '${page.name} 在 ${vp.label} 出现渲染异常或溢出',
             );
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pump();
+            container.dispose();
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'SessionControlDrawer 在极简暗夜与音律樱粉、桌面嵌入与网页抽屉模式下展示完全一致的 6 项视觉与成文工具',
+      (tester) async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+        tester.view.physicalSize = const Size(420, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final presets = <TavernThemePreset>[
+          TavernThemePreset.midnight,
+          TavernThemePreset.bilibiliSakura,
+        ];
+        for (final preset in presets) {
+          for (final embedded in const [true, false]) {
+            final container = ProviderContainer();
+            container.read(uiPreferencesProvider.notifier).setPreset(preset);
+            final sampleChar =
+                container.read(characterListProvider).first;
+
+            await tester.pumpWidget(
+              UncontrolledProviderScope(
+                container: container,
+                child: MaterialApp(
+                  theme: buildTavernTheme(preset),
+                  home: Scaffold(
+                    body: SizedBox(
+                      width: 310,
+                      height: 920,
+                      child: SessionControlDrawer(
+                        character: sampleChar,
+                        embedded: embedded,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pump(const Duration(milliseconds: 120));
+
+            final scrollable = find.byType(Scrollable).first;
+            await tester.scrollUntilVisible(
+              find.byKey(const Key('drawer_cinematic_reveal_switch')),
+              120,
+              scrollable: scrollable,
+            );
+            for (final label in const [
+              '聊天舞台底纱（0%直看立绘）',
+              '背景遮罩浓度（可拉至0%）',
+              '毛玻璃模糊度',
+              '氛围特效',
+              '静态立绘 2.5D 微呼吸',
+              '静谧赏画·成文浮现',
+            ]) {
+              expect(
+                find.text(label),
+                findsOneWidget,
+                reason:
+                    'SessionControlDrawer (${preset.name}, embedded=$embedded) 缺少控件: $label',
+              );
+            }
+
+            expect(tester.takeException(), isNull);
             await tester.pumpWidget(const SizedBox.shrink());
             await tester.pump();
             container.dispose();

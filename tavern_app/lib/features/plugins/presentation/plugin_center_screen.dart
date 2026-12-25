@@ -57,7 +57,7 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                '支持 SillyTavern 第三方扩展 GitHub 仓库链接（自动识别 manifest.json + index.js + style.css）、.zip 直链或 .json 规则包。',
+                '支持 SillyTavern 第三方扩展 GitHub / Gitee / GitCode / GitLab 仓库链接（自动识别默认分支与子目录、兼容镜像加速）、.zip / .js 直链或 .json 规则包。',
                 style: TextStyle(fontSize: 12.5, height: 1.45),
               ),
               const SizedBox(height: 12),
@@ -117,7 +117,7 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
     try {
       final picked = await FilePicker.platform.pickFiles(
         type: FileType.custom,
-        allowedExtensions: const ['zip', 'json'],
+        allowedExtensions: const ['zip', 'json', 'js', 'mjs'],
         withData: true,
       );
       if (picked == null || picked.files.isEmpty || !mounted) return;
@@ -126,14 +126,18 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
       if (bytes == null || bytes.isEmpty) return;
 
       setState(() => _installing = true);
-      final installed = await ref
+      final result = await ref
           .read(pluginCenterProvider.notifier)
-          .installFromFile(bytes, filename: file.name);
+          .installFromFileDetailed(bytes, filename: file.name);
       if (!mounted) return;
       _tabCtrl.animateTo(0);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('已安装插件「${installed.name}」（${installed.runtimeLabel}）'),
+          content: Text(
+            result.mergedIntoPlugin
+                ? '已识别为设置备份，并自动合并至「${result.mergedPluginName ?? result.plugin.name}」配置中！'
+                : '已安装插件「${result.plugin.name}」（${result.plugin.runtimeLabel}）',
+          ),
         ),
       );
     } catch (e) {
@@ -267,7 +271,7 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
                 key: const Key('plugin_install_file_btn'),
                 onPressed: _installing ? null : _pickAndInstallFile,
                 icon: const Icon(Icons.folder_zip_rounded, size: 17),
-                label: const Text('上传 .zip / .json 插件包'),
+                label: const Text('上传 .zip / .js / .json'),
               ),
               if (_installing)
                 const Padding(
@@ -341,8 +345,9 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
           if (p.hooks.regexRules.isNotEmpty) '正则 ${p.hooks.regexRules.length}',
           if (p.hooks.slashCommands.isNotEmpty)
             '指令 ${p.hooks.slashCommands.length}',
-          if (ov.thinkingMode != 'follow') '思考:${ov.thinkingMode}',
-          if (ov.stream == false) '非流式',
+          if (ov.hasActiveOverrides && ov.thinkingMode != 'follow')
+            '接管思考:${ov.thinkingMode}',
+          if (ov.hasActiveOverrides && ov.stream == false) '接管非流式',
         ];
         return Card(
           key: Key('plugin_card_${p.slug}'),

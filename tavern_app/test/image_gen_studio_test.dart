@@ -322,5 +322,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
+
+    test('6. sanitizeSceneTextForImagePrompt 彻底剥离预设思维链、选项、状态栏与 OOC 并安全控长', () {
+      final rawWithPresetCot = '''
+<details><summary>◆ 小此思考中...</summary>
+<tucao>这次通过思考了Master的指令，绝不踩ban词雷区！</tucao>
+<konatan_planning~>
+${'- 规则校验与剧情大纲：避免禁用词，输出 1500 字。\n' * 80}
+</konatan_planning~>
+</details>
+<think>hidden chain of thought</think>
+防弹玻璃单间内部弥漫着浓稠的淡粉色雾气，微弱的暖光落在银白色发丝与精致礼服肩带上。
+<moyu_choices><option>选项一</option><option>选项二</option></moyu_choices>
+<status>{"time":"23:40","location":"地下舞台"}</status>
+((OOC: 下轮保持节奏))
+''';
+      expect(rawWithPresetCot.length, greaterThan(2400));
+
+      final cleaned = sanitizeSceneTextForImagePrompt(rawWithPresetCot);
+      expect(cleaned.length, lessThanOrEqualTo(2000));
+      expect(cleaned, contains('防弹玻璃单间内部弥漫着浓稠的淡粉色雾气'));
+      expect(cleaned, isNot(contains('小此思考中')));
+      expect(cleaned, isNot(contains('Master的指令')));
+      expect(cleaned, isNot(contains('konatan_planning')));
+      expect(cleaned, isNot(contains('hidden chain of thought')));
+      expect(cleaned, isNot(contains('选项一')));
+      expect(cleaned, isNot(contains('地下舞台')));
+      expect(cleaned, isNot(contains('OOC')));
+    });
   });
 }

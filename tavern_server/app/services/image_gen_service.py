@@ -105,14 +105,14 @@ DEFAULT_WRITER_SYSTEM_PROMPT_NATURAL = (
     "You are an expert anime & cinematic visual novel illustrator prompt engineer.\n"
     "Read the character appearance anchor, scene context, and latest story moment, then output ONE concise, vivid English image-generation prompt (60~140 words).\n"
     "Include: subject appearance & outfit (strictly honoring the appearance anchor), pose/action, facial expression, camera framing, environment details, lighting, and atmosphere.\n"
-    "Rules: Output ONLY the final English prompt text. No markdown, no quotes, no commentary, no Chinese explanation."
+    "Rules: Ignore any OOC notes, preset rules, chain-of-thought, summaries, or option lists; depict ONLY the visual story scene. Output ONLY the final English prompt text. No markdown, no quotes, no commentary, no Chinese explanation."
 )
 
 DEFAULT_WRITER_SYSTEM_PROMPT_TAGS = (
     "You are an expert Danbooru / Stable Diffusion / NovelAI anime prompt tagger.\n"
     "Convert the character appearance anchor, scene context, and latest story moment into a clean comma-separated English tag list (25~50 tags).\n"
     "Order: subject count & character appearance tags, outfit, expression & pose, interaction/action, background & setting, lighting & camera angle.\n"
-    "Rules: Output ONLY comma-separated English tags. No explanations, no quotes, no markdown."
+    "Rules: Ignore any OOC notes, preset rules, chain-of-thought, summaries, or option lists; depict ONLY the visual story scene. Output ONLY comma-separated English tags. No explanations, no quotes, no markdown."
 )
 
 INLINE_IMG_PROMPT_PROTOCOL = (
@@ -190,13 +190,35 @@ DEFAULT_IMAGE_GEN_CONFIG: Dict[str, Any] = {
 }
 
 _THINK_BLOCK_RE = re.compile(
-    r"<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?</(?:think|thinking|thought|reasoning)>",
+    r"<(?:think|thinking|thought|reasoning|cot|scratchpad|reflection|analysis)\b[^>]*>[\s\S]*?</(?:think|thinking|thought|reasoning|cot|scratchpad|reflection|analysis)\s*>",
     re.IGNORECASE,
 )
 _THINK_UNCLOSED_RE = re.compile(
-    r"<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*$",
+    r"<(?:think|thinking|thought|reasoning|cot|scratchpad|reflection)\b[^>]*>[\s\S]*$",
     re.IGNORECASE,
 )
+_DETAILS_BLOCK_RE = re.compile(
+    r"<details\b[^>]*>[\s\S]*?</details\s*>",
+    re.IGNORECASE,
+)
+_PRESET_META_BLOCK_RE = re.compile(
+    r"<(?P<tag>[A-Za-z0-9_~-]*?(?:tucao|planning|plan|plot_guidance|advice|options|choices|moyu_choices|summary_format|summary|archive_log|archive|status_bar|moyu_status|status|memory|img_prompt|ooc|system|meta|style|script)[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*?</(?P=tag)\s*>",
+    re.IGNORECASE,
+)
+_PRESET_UNCLOSED_TAIL_RE = re.compile(
+    r"<(?:details|status|status_bar|moyu_status|img_prompt|moyu_choices|options|choices|summary_format|archive_log|tucao|[A-Za-z0-9_~-]*planning[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*$",
+    re.IGNORECASE,
+)
+_FENCED_META_BLOCK_RE = re.compile(
+    r"```(?:status|json|yaml|yml|xml|html|thinking|thought|plan|summary|archive)\b[\s\S]*?```",
+    re.IGNORECASE,
+)
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+_OOC_INLINE_RE = re.compile(
+    r"(?:\(\(\s*OOC[\s\S]*?\)\)|（（\s*OOC[\s\S]*?））)",
+    re.IGNORECASE,
+)
+_HTML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9_~:-]*(?:\s[^>\n]{0,160})?>")
 _DATA_URI_IMG_RE = re.compile(
     r"data:image/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)",
     re.IGNORECASE,
@@ -322,11 +344,48 @@ def resolve_character_appearance(
     return str(getattr(character, "image_appearance_prompt", "") or "").strip()
 
 
+def strip_non_story_for_image_prompt(raw: str, max_chars: int = 1600) -> str:
+    """剥离预设思维链（<details>/<think>/<tucao>/<konatan_planning~> 等）、选项、摘要、状态栏、OOC 与 HTML 外壳，
+    仅保留纯净剧情正文并智能裁剪到安全长度，防止生图写词超长报错或被预设指令污染画面。"""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    for _ in range(4):
+        updated = _DETAILS_BLOCK_RE.sub("\n", text)
+        if updated == text:
+            break
+        text = updated
+    text = _THINK_BLOCK_RE.sub("\n", text)
+    for _ in range(3):
+        updated = _PRESET_META_BLOCK_RE.sub("\n", text)
+        if updated == text:
+            break
+        text = updated
+    text = _FENCED_META_BLOCK_RE.sub("\n", text)
+    text = _HTML_COMMENT_RE.sub("", text)
+    text = _OOC_INLINE_RE.sub("", text)
+    text = _PRESET_UNCLOSED_TAIL_RE.sub("", text)
+    text = _THINK_UNCLOSED_RE.sub("", text)
+    text = _HTML_TAG_RE.sub("", text)
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if max_chars > 0 and len(text) > max_chars:
+        if max_chars >= 400:
+            head_len = max_chars // 3
+            tail_len = max_chars - head_len - 5
+            text = f"{text[:head_len].rstrip()}\n...\n{text[-tail_len:].lstrip()}"
+        else:
+            text = text[-max_chars:].lstrip()
+    return text.strip()
+
+
 def _clean_prompt_output(raw: str) -> str:
     text = (raw or "").strip()
     if not text:
         return ""
+    text = _DETAILS_BLOCK_RE.sub("", text)
     text = _THINK_BLOCK_RE.sub("", text)
+    text = _PRESET_META_BLOCK_RE.sub("", text)
     text = _THINK_UNCLOSED_RE.sub("", text)
     text = text.strip()
     if text.startswith("```"):
@@ -393,7 +452,12 @@ async def compose_story_image_prompt(
 
     char_name = character.name if character else "anime character"
     char_title = character.title if character else ""
-    char_persona = (character.system_persona[:360] if character and character.system_persona else "")
+    char_persona = (
+        strip_non_story_for_image_prompt(character.system_persona, max_chars=360)
+        if character and character.system_persona
+        else ""
+    )
+    clean_excerpt = strip_non_story_for_image_prompt(scene_excerpt, max_chars=1600)
 
     status_bits: List[str] = []
     if isinstance(status_data, dict):
@@ -413,8 +477,8 @@ async def compose_story_image_prompt(
         user_parts.append(f"Character Persona Reference: {char_persona}")
     if status_bits:
         user_parts.append("Scene Metadata: " + " | ".join(status_bits))
-    if scene_excerpt.strip():
-        user_parts.append("Latest Story Scene:\n" + scene_excerpt.strip()[:1400])
+    if clean_excerpt:
+        user_parts.append("Latest Story Scene:\n" + clean_excerpt)
     if extra_instruction.strip():
         user_parts.append("User Extra Visual Direction: " + extra_instruction.strip()[:300])
 

@@ -95,7 +95,9 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
   @override
   void dispose() {
     _msgSub?.cancel();
-    unawaited(_ctrl.dispose());
+    if (_ready) {
+      unawaited(_ctrl.dispose().catchError((_) {}));
+    }
     super.dispose();
   }
 

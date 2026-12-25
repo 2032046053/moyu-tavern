@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/domain/portrait_media.dart';
 import '../domain/worldbook_package.dart';
+import 'import_worldbook_screen.dart';
 import 'worldbook_controller.dart';
 import 'widgets/worldbook_simulator_dialog.dart';
 
@@ -31,6 +33,21 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _openImportWorldbook() async {
+    final router = GoRouter.maybeOf(context);
+    if (router != null) {
+      await router.push('/import-worldbook');
+    } else {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const ImportWorldbookScreen(),
+        ),
+      );
+    }
+    if (!mounted) return;
+    await ref.read(worldbookLibraryProvider.notifier).syncFromServer();
   }
 
   Future<bool> _confirmAndRemoveBook(
@@ -963,33 +980,65 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                 topTags: topTags,
                 selectedTag: activeTag,
                 onSelectTag: (tag) => setState(() => _selectedTag = tag),
+                onImportWorldbook: _openImportWorldbook,
               ),
             ),
           )
         else ...[
-          // 移动端 & 平板竖屏：单行紧凑圆角胶囊筛选栏 + 搜索栏
+          // 移动端 & 平板竖屏：单行紧凑圆角胶囊筛选栏 + 醒目「导入世界书」主按钮 + 搜索栏
           SliverToBoxAdapter(
             child: Padding(
               padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 10),
-              child: SingleChildScrollView(
-                key: const Key('worldbook_filter_bar'),
-                scrollDirection: Axis.horizontal,
-                physics: const BouncingScrollPhysics(),
-                child: Row(
-                  children: [
-                    TavernFilterPill(
-                      label: sectionChipLabel,
-                      selected: !_onlyOwned,
-                      onTap: () => setState(() => _onlyOwned = false),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      key: const Key('worldbook_filter_bar'),
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      child: Row(
+                        children: [
+                          TavernFilterPill(
+                            label: sectionChipLabel,
+                            selected: !_onlyOwned,
+                            onTap: () => setState(() => _onlyOwned = false),
+                          ),
+                          const SizedBox(width: 8),
+                          TavernFilterPill(
+                            label: '账号已领 ($ownedCount)',
+                            selected: _onlyOwned,
+                            onTap: () => setState(() => _onlyOwned = true),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    TavernFilterPill(
-                      label: '账号已领 ($ownedCount)',
-                      selected: _onlyOwned,
-                      onTap: () => setState(() => _onlyOwned = true),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    key: const Key('worldbook_import_btn'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: tokens.accent,
+                      foregroundColor: Colors.white,
+                      visualDensity: VisualDensity.compact,
+                      minimumSize: const Size(0, 34),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 0,
+                      ),
+                      shape: const StadiumBorder(),
+                      elevation: 1,
                     ),
-                  ],
-                ),
+                    onPressed: _openImportWorldbook,
+                    icon: const Icon(Icons.upload_file_rounded, size: 15),
+                    label: const Text(
+                      '导入世界书',
+                      style: TextStyle(
+                        fontSize: 12.2,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1060,6 +1109,18 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
           ),
         ],
 
+        // 醒目自定义导入世界书快捷横幅（全端一眼可见，支持 ST JSON 上传与粘贴）
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(hPad, 0, hPad, isDesktop ? 14 : 12),
+            child: _WorldbookImportCalloutBanner(
+              tokens: tokens,
+              isDesktop: isDesktop,
+              onImport: _openImportWorldbook,
+            ),
+          ),
+        ),
+
         // 书库列表
         if (books.isEmpty)
           SliverToBoxAdapter(
@@ -1086,13 +1147,36 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                     ),
                     const SizedBox(height: 14),
                     Text(
-                      _onlyOwned ? '当前账号暂无已领或导入的世界书，可免费领取或导入角色卡自带世界书' : '暂无匹配的世界书',
+                      _onlyOwned ? '当前账号暂无已领或导入的世界书，可免费领取或直接导入自定义世界书' : '暂无匹配的世界书',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: isDesktop ? 14.5 : 13.5,
                         color: tokens.secondaryText,
                       ),
                     ),
+                    if (_onlyOwned) ...[
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        key: const Key('worldbook_empty_import_btn'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: tokens.accent,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 11,
+                          ),
+                        ),
+                        onPressed: _openImportWorldbook,
+                        icon: const Icon(Icons.upload_file_rounded, size: 18),
+                        label: const Text(
+                          '导入自定义世界书 (.json)',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
                     if (activeTag != null || _searchQuery.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       TextButton.icon(
@@ -1211,6 +1295,7 @@ class _DesktopWorldbookConsole extends StatelessWidget {
     required this.topTags,
     required this.selectedTag,
     required this.onSelectTag,
+    required this.onImportWorldbook,
   });
 
   final TavernThemeTokens tokens;
@@ -1228,6 +1313,7 @@ class _DesktopWorldbookConsole extends StatelessWidget {
   final List<MapEntry<String, int>> topTags;
   final String? selectedTag;
   final ValueChanged<String?> onSelectTag;
+  final VoidCallback onImportWorldbook;
 
   @override
   Widget build(BuildContext context) {
@@ -1264,166 +1350,228 @@ class _DesktopWorldbookConsole extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 第一行：左侧一体化分段轨 + 右侧收拢搜索胶囊、排序按钮与书卷计数
+          // 第一行：左侧一体化分段轨 + 右侧收拢搜索胶囊、排序按钮、书卷计数与醒目「导入世界书」按钮
           LayoutBuilder(
             builder: (ctx, box) {
-              final searchWidth = box.maxWidth >= 980 ? 310.0 : 220.0;
-              return Row(
-                children: [
-                  // 一体化分段切换轨道（保留 worldbook_filter_bar Key 且高度 <= 40）
-                  Container(
-                    key: const Key('worldbook_filter_bar'),
-                    height: 36,
-                    padding: const EdgeInsets.all(3),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? Colors.white.withOpacityCompat(0.06)
-                          : tokens.accent.withOpacityCompat(0.07),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: tokens.glassBorder.withOpacityCompat(0.45),
-                        width: 0.75,
-                      ),
+              final searchWidth = box.maxWidth >= 1120
+                  ? 260.0
+                  : (box.maxWidth >= 920 ? 196.0 : 156.0);
+              final filterBar = Container(
+                key: const Key('worldbook_filter_bar'),
+                height: 36,
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? Colors.white.withOpacityCompat(0.06)
+                      : tokens.accent.withOpacityCompat(0.07),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: tokens.glassBorder.withOpacityCompat(0.45),
+                    width: 0.75,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ConsoleSegmentTab(
+                      label: sectionLabel,
+                      icon: Icons.auto_stories_rounded,
+                      selected: !onlyOwned,
+                      tokens: tokens,
+                      onTap: () => onSelectOwned(false),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _ConsoleSegmentTab(
-                          label: sectionLabel,
-                          icon: Icons.auto_stories_rounded,
-                          selected: !onlyOwned,
-                          tokens: tokens,
-                          onTap: () => onSelectOwned(false),
-                        ),
-                        const SizedBox(width: 2),
-                        _ConsoleSegmentTab(
-                          label: '账号已领 ($ownedCount)',
-                          icon: Icons.inventory_2_outlined,
-                          selected: onlyOwned,
-                          tokens: tokens,
-                          onTap: () => onSelectOwned(true),
-                        ),
-                      ],
+                    const SizedBox(width: 2),
+                    _ConsoleSegmentTab(
+                      label: '账号已领 ($ownedCount)',
+                      icon: Icons.inventory_2_outlined,
+                      selected: onlyOwned,
+                      tokens: tokens,
+                      onTap: () => onSelectOwned(true),
+                    ),
+                  ],
+                ),
+              );
+              final searchPill = SizedBox(
+                height: 36,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? Colors.black.withOpacityCompat(0.28)
+                        : Colors.white.withOpacityCompat(0.86),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: searchQuery.isNotEmpty
+                          ? tokens.accent.withOpacityCompat(0.55)
+                          : tokens.glassBorder.withOpacityCompat(0.65),
+                      width: 0.85,
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  const Spacer(),
-                  // 精致收拢的圆角搜索胶囊
-                  SizedBox(
-                    width: searchWidth,
-                    height: 36,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? Colors.black.withOpacityCompat(0.28)
-                            : Colors.white.withOpacityCompat(0.86),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: searchQuery.isNotEmpty
-                              ? tokens.accent.withOpacityCompat(0.55)
-                              : tokens.glassBorder.withOpacityCompat(0.65),
-                          width: 0.85,
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.search_rounded,
+                        size: 16.5,
+                        color: searchQuery.isNotEmpty
+                            ? tokens.accent
+                            : tokens.secondaryText,
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: TextField(
+                          controller: searchController,
+                          onChanged: onSearchChanged,
+                          style: TextStyle(
+                            fontSize: 13.0,
+                            color: tokens.primaryText,
+                          ),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            contentPadding: EdgeInsets.zero,
+                            hintText: '搜索书名、角色或设定词…',
+                            hintStyle: TextStyle(
+                              fontSize: 12.6,
+                              color: tokens.secondaryText
+                                  .withOpacityCompat(0.75),
+                            ),
+                            border: InputBorder.none,
+                          ),
                         ),
                       ),
+                      if (searchQuery.isNotEmpty)
+                        Tooltip(
+                          message: '清空搜索',
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: onClearSearch,
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.cancel_rounded,
+                                  size: 15.5,
+                                  color: tokens.secondaryText,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+              final sortPill = Material(
+                color: isDark
+                    ? Colors.white.withOpacityCompat(0.06)
+                    : Colors.white.withOpacityCompat(0.72),
+                shape: StadiumBorder(
+                  side: BorderSide(
+                    color: tokens.glassBorder.withOpacityCompat(0.6),
+                    width: 0.8,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const Key('worldbook_sort_btn'),
+                  onTap: onCycleSort,
+                  child: SizedBox(
+                    height: 36,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
                       child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
-                            Icons.search_rounded,
-                            size: 16.5,
-                            color: searchQuery.isNotEmpty
-                                ? tokens.accent
-                                : tokens.secondaryText,
+                            Icons.sort_rounded,
+                            size: 15,
+                            color: tokens.accent,
                           ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: TextField(
-                              controller: searchController,
-                              onChanged: onSearchChanged,
-                              style: TextStyle(
-                                fontSize: 13.0,
-                                color: tokens.primaryText,
-                              ),
-                              decoration: InputDecoration(
-                                isDense: true,
-                                contentPadding: EdgeInsets.zero,
-                                hintText: '搜索书名、角色或设定词…',
-                                hintStyle: TextStyle(
-                                  fontSize: 12.6,
-                                  color: tokens.secondaryText
-                                      .withOpacityCompat(0.75),
-                                ),
-                                border: InputBorder.none,
-                              ),
+                          const SizedBox(width: 5),
+                          Text(
+                            sortLabel,
+                            style: TextStyle(
+                              fontSize: 12.4,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.primaryText,
                             ),
                           ),
-                          if (searchQuery.isNotEmpty)
-                            Tooltip(
-                              message: '清空搜索',
-                              child: MouseRegion(
-                                cursor: SystemMouseCursors.click,
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: onClearSearch,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(2),
-                                    child: Icon(
-                                      Icons.cancel_rounded,
-                                      size: 15.5,
-                                      color: tokens.secondaryText,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
                         ],
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  // 排序切换轻量胶囊
-                  Material(
-                    color: isDark
-                        ? Colors.white.withOpacityCompat(0.06)
-                        : Colors.white.withOpacityCompat(0.72),
-                    shape: StadiumBorder(
-                      side: BorderSide(
-                        color: tokens.glassBorder.withOpacityCompat(0.6),
-                        width: 0.8,
-                      ),
+                ),
+              );
+              final importBtn = Tooltip(
+                message: '导入自定义世界书（支持 SillyTavern JSON / 粘贴导入）',
+                child: FilledButton.icon(
+                  key: const Key('worldbook_import_btn'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: tokens.accent,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 36),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 0,
                     ),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      key: const Key('worldbook_sort_btn'),
-                      onTap: onCycleSort,
-                      child: SizedBox(
-                        height: 36,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.sort_rounded,
-                                size: 15,
-                                color: tokens.accent,
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                sortLabel,
-                                style: TextStyle(
-                                  fontSize: 12.4,
-                                  fontWeight: FontWeight.w600,
-                                  color: tokens.primaryText,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                    shape: const StadiumBorder(),
+                    elevation: 1.5,
+                  ),
+                  onPressed: onImportWorldbook,
+                  icon: const Icon(Icons.upload_file_rounded, size: 16),
+                  label: const Text(
+                    '导入世界书',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                  if (box.maxWidth >= 820) ...[
+                ),
+              );
+
+              if (box.maxWidth < 700) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: filterBar,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        importBtn,
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(child: searchPill),
+                        const SizedBox(width: 8),
+                        sortPill,
+                      ],
+                    ),
+                  ],
+                );
+              }
+
+              return Row(
+                children: [
+                  filterBar,
+                  const SizedBox(width: 10),
+                  if (box.maxWidth >= 880) const Spacer(),
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: searchWidth),
+                      child: searchPill,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  sortPill,
+                  if (box.maxWidth >= 980) ...[
                     const SizedBox(width: 8),
                     Container(
                       height: 36,
@@ -1445,6 +1593,8 @@ class _DesktopWorldbookConsole extends StatelessWidget {
                       ),
                     ),
                   ],
+                  const SizedBox(width: 8),
+                  importBtn,
                 ],
               );
             },
@@ -2038,6 +2188,123 @@ class _WorldbookCardItemState extends State<_WorldbookCardItem> {
         child: TavernPressScale(
           pressedScale: 0.985,
           child: cardContent,
+        ),
+      ),
+    );
+  }
+}
+
+/// 世界书库顶部醒目自定义导入快捷横幅（全端可见，零遮挡，兼容 SillyTavern 世界书 JSON 与纯文本粘贴）
+class _WorldbookImportCalloutBanner extends StatelessWidget {
+  const _WorldbookImportCalloutBanner({
+    required this.tokens,
+    required this.isDesktop,
+    required this.onImport,
+  });
+
+  final TavernThemeTokens tokens;
+  final bool isDesktop;
+  final VoidCallback onImport;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = tokens.isDark;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        key: const Key('worldbook_import_banner'),
+        onTap: onImport,
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: isDesktop ? 16 : 13,
+            vertical: isDesktop ? 12 : 10,
+          ),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+              colors: [
+                tokens.accent.withOpacityCompat(isDark ? 0.22 : 0.14),
+                tokens.secondaryAccent.withOpacityCompat(isDark ? 0.14 : 0.08),
+              ],
+            ),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: tokens.accent.withOpacityCompat(isDark ? 0.46 : 0.34),
+              width: 1.0,
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: isDesktop ? 40 : 36,
+                height: isDesktop ? 40 : 36,
+                decoration: BoxDecoration(
+                  color: tokens.accent.withOpacityCompat(isDark ? 0.28 : 0.18),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  Icons.library_add_rounded,
+                  size: isDesktop ? 21 : 19,
+                  color: tokens.accent,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '自定义导入世界书',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: isDesktop ? 14.5 : 13.6,
+                        fontWeight: FontWeight.w700,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '支持 SillyTavern 世界书 .json 上传或粘贴，导入后可在任意角色聊天中直接绑定启用',
+                      maxLines: isDesktop ? 1 : 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: isDesktop ? 12.2 : 11.4,
+                        height: 1.35,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              FilledButton.icon(
+                key: const Key('worldbook_banner_import_btn'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: tokens.accent,
+                  foregroundColor: Colors.white,
+                  visualDensity: VisualDensity.compact,
+                  minimumSize: Size(0, isDesktop ? 36 : 34),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isDesktop ? 14 : 11,
+                    vertical: 0,
+                  ),
+                  shape: const StadiumBorder(),
+                ),
+                onPressed: onImport,
+                icon: const Icon(Icons.upload_file_rounded, size: 15),
+                label: Text(
+                  isDesktop ? '立即导入 JSON' : '立即导入',
+                  style: const TextStyle(
+                    fontSize: 12.2,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

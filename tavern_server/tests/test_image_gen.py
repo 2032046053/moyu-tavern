@@ -674,3 +674,99 @@ def test_query_image_models_user_admin_and_unsynced_opening_message(monkeypatch)
         assert adm_q.status_code == 200, adm_q.text
         assert any(m["id"] == "gemini-2.5-flash-image" for m in adm_q.json()["models"])
         client.delete(f"/api/admin/official-image-models/{created_oim['id']}", headers=admin_headers)
+
+
+def test_strip_preset_cot_and_long_scene_text_for_image_prompt(monkeypatch):
+    """验证生图写词彻底剥离预设思维链（<details>/<tucao>/<konatan_planning~>/<think>/<options>/<status>），
+    超 3000 字也不再报 422 string_too_long，且写词模型只收到纯净可视化剧情正文。"""
+    giant_cot = (
+        "<details><summary>◆ 小此思考中...</summary>\n"
+        "<tucao>这次通过思考了Master的指令，绝不踩ban词和转折句雷区！</tucao>\n"
+        "<konatan_planning~>\n"
+        + ("- 考虑规则与伏笔规划：保持冷峻氛围、不要使用禁用词、输出至少1500字。\n" * 60)
+        + "</konatan_planning~>\n"
+        "</details>\n"
+        "雨夜的霓虹灯映在玻璃幕墙上，银发少女披着黑色风衣缓步走过回廊，手里提着一盏暖金色提灯。\n"
+        "<moyu_choices><option>推门走进去</option><option>留在走廊观望</option></moyu_choices>\n"
+        "<status>{\"time\":\"23:40\",\"location\":\"雨夜长廊\",\"mood\":\"沉静\",\"affinity\":86}</status>\n"
+        "((OOC: 本轮保持紧凑节奏))"
+    )
+    assert len(giant_cot) > 2400
+
+    cleaned = image_gen_service.strip_non_story_for_image_prompt(giant_cot)
+    assert "小此思考中" not in cleaned
+    assert "Master的指令" not in cleaned
+    assert "konatan_planning" not in cleaned
+    assert "推门走进去" not in cleaned
+    assert "OOC" not in cleaned
+    assert "银发少女披着黑色风衣缓步走过回廊" in cleaned
+
+    captured_user_prompt: list[str] = []
+
+    class _FakeWriterResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "<think>plan</think>1girl, silver hair, black trench coat, holding warm golden lantern in rainy neon corridor"
+                        }
+                    }
+                ]
+            }
+
+    class _FakeWriterClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            if isinstance(json, dict) and isinstance(json.get("messages"), list):
+                for m in json["messages"]:
+                    if m.get("role") == "user":
+                        captured_user_prompt.append(str(m.get("content") or ""))
+            return _FakeWriterResp()
+
+    with TestClient(app) as client:
+        _, user_headers = _create_user(is_admin=False, balance=10.0)
+        char_id = _first_character_id(client, user_headers)
+
+        client.put(
+            "/api/image-gen/config",
+            headers=user_headers,
+            json={
+                "promptWriterMode": "separate",
+                "promptWriterChannel": "custom",
+                "writerBaseUrl": "https://writer.example.com/v1",
+                "writerApiKey": "sk-writer-test",
+                "writerModel": "deepseek-chat",
+            },
+        )
+        monkeypatch.setattr(image_gen_service.httpx, "AsyncClient", _FakeWriterClient)
+
+        res = client.post(
+            "/api/image-gen/prompt-draft",
+            headers=user_headers,
+            json={
+                "characterId": char_id,
+                "sceneText": giant_cot,
+                "extraInstruction": "电影广角镜头",
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert "warm golden lantern" in body["prompt"]
+        assert "<think>" not in body["prompt"]
+        assert captured_user_prompt
+        sent = captured_user_prompt[-1]
+        assert "小此思考中" not in sent
+        assert "Master的指令" not in sent
+        assert "konatan_planning" not in sent
+        assert "银发少女披着黑色风衣缓步走过回廊" in sent

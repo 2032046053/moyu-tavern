@@ -7,6 +7,8 @@ import 'package:tavern_app/features/chat/presentation/widgets/chat_input_bar.dar
 import 'package:tavern_app/features/plugins/domain/tavern_plugin.dart';
 import 'package:tavern_app/features/plugins/presentation/plugin_center_screen.dart';
 import 'package:tavern_app/features/plugins/presentation/plugin_controller.dart';
+import 'package:tavern_app/features/plugins/presentation/plugin_detail_sheet.dart';
+import 'package:tavern_app/features/plugins/presentation/widgets/floating_plugin_overlay.dart';
 
 class _FakePluginCenterNotifier extends PluginCenterNotifier {
   _FakePluginCenterNotifier(this._seed);
@@ -118,12 +120,15 @@ void main() {
         'entryJs': '',
         'entryCss': '',
         'hasSandboxUi': false,
+        'supportsRequestOverrides': true,
+        'isSettingsBackup': false,
         'sandboxUrl': '',
         'isEnabled': true,
         'loadOrder': 100,
         'settings': {'activeSlot': 'slot_stream_med'},
         'hooks': {
           'requestOverrides': {
+            'respectTavernSettings': false,
             'thinkingMode': 'control',
             'reasoningEffort': 'medium',
             'stream': true,
@@ -254,6 +259,193 @@ void main() {
       await tester.tap(find.text('/plugins'));
       await tester.pumpAndSettle();
       expect(openedPlugins, isTrue);
+    });
+
+    testWidgets('设置备份 JSON 插件详情不渲染重叠的酒馆思考/流式档位，并提供一键迁移到主插件',
+        (tester) async {
+      final nyMainPlugin = TavernPluginModel.fromJson({
+        'id': 'plg_ny_main',
+        'slug': 'ny-bagu-remover',
+        'name': 'Ny八股去除器',
+        'version': '1.0.5',
+        'author': 'Naya1-1',
+        'description': '自动去除常见 AI 八股',
+        'sourceType': 'git_url',
+        'sourceUrl': 'https://github.com/Naya1-1/Ny-bagu-remover',
+        'runtimeType': 'sillytavern_js',
+        'entryJs': 'index.js',
+        'hasSandboxUi': true,
+        'supportsRequestOverrides': false,
+        'isSettingsBackup': false,
+        'sandboxUrl': '/api/plugins/sandbox/plg_ny_main/host.html?stoken=demo',
+        'isEnabled': true,
+        'loadOrder': 100,
+        'settings': {},
+        'hooks': {},
+      });
+      final nyBackupPlugin = TavernPluginModel.fromJson({
+        'id': 'plg_ny_bak',
+        'slug': 'ny-bagu-backup',
+        'name': 'Ny八股去除器-设置备份',
+        'version': '1.0.0',
+        'author': '第三方作者',
+        'description': '设置备份文件',
+        'sourceType': 'json',
+        'runtimeType': 'declarative',
+        'entryJs': '',
+        'hasSandboxUi': false,
+        'supportsRequestOverrides': false,
+        'isSettingsBackup': true,
+        'sandboxUrl': '',
+        'isEnabled': true,
+        'loadOrder': 100,
+        'settings': {'autoClean': true, 'threshold': 3},
+        'hooks': {},
+      });
+      final seedState = PluginCenterState(
+        activeModel: 'gemini-4-hydrogen',
+        plugins: [nyMainPlugin, nyBackupPlugin],
+      );
+
+      tester.view.physicalSize = const Size(420, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            pluginCenterProvider.overrideWith(
+              () => _FakePluginCenterNotifier(seedState),
+            ),
+          ],
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.values.first),
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => Center(
+                  child: FilledButton(
+                    key: const Key('open_backup_detail_btn'),
+                    onPressed: () => showPluginDetailDialog(
+                      ctx,
+                      plugin: nyBackupPlugin,
+                    ),
+                    child: const Text('打开备份详情'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('open_backup_detail_btn')));
+      await tester.pumpAndSettle();
+
+      // 关键断言：普通脚本/设置备份卡片绝不能再强行挂载酒馆重叠的快捷档位/原生思考模式
+      expect(find.text('快捷档位'), findsNothing);
+      expect(find.text('原生思考模式'), findsNothing);
+      expect(find.text('输出传输模式'), findsNothing);
+      expect(find.textContaining('识别为插件设置备份'), findsOneWidget);
+      expect(find.text('导入到「Ny八股去除器」'), findsOneWidget);
+    });
+
+    testWidgets('FloatingPluginOverlay 在窄屏与桌面端展示可拖拽悬浮球并支持展开/收起非模态脚本浮窗',
+        (tester) async {
+      final sbPluginA = TavernPluginModel.fromJson({
+        'id': 'plg_twintail',
+        'slug': 'twintail',
+        'name': '双马尾插件',
+        'version': '5.5.22',
+        'author': '社区开发者',
+        'sourceType': 'zip',
+        'runtimeType': 'sillytavern_js',
+        'entryJs': 'index.js',
+        'hasSandboxUi': true,
+        'supportsRequestOverrides': false,
+        'isSettingsBackup': false,
+        'sandboxUrl': '/api/plugins/sandbox/plg_twintail/host.html?stoken=demo1',
+        'isEnabled': true,
+        'loadOrder': 50,
+        'settings': {},
+        'hooks': {},
+      });
+      final sbPluginB = TavernPluginModel.fromJson({
+        'id': 'plg_izumi',
+        'slug': 'izumi',
+        'name': '泉此方设置',
+        'version': '1.2.0',
+        'author': 'Izumi_0923',
+        'sourceType': 'zip',
+        'runtimeType': 'sillytavern_js',
+        'entryJs': 'index.js',
+        'hasSandboxUi': true,
+        'supportsRequestOverrides': false,
+        'isSettingsBackup': false,
+        'sandboxUrl': '/api/plugins/sandbox/plg_izumi/host.html?stoken=demo2',
+        'isEnabled': true,
+        'loadOrder': 60,
+        'settings': {},
+        'hooks': {},
+      });
+      final seedState = PluginCenterState(
+        activeModel: 'gemini-4-hydrogen',
+        plugins: [sbPluginA, sbPluginB],
+      );
+
+      for (final size in const [Size(360, 780), Size(1280, 820)]) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              pluginCenterProvider.overrideWith(
+                () => _FakePluginCenterNotifier(seedState),
+              ),
+            ],
+            child: MaterialApp(
+              theme: buildTavernTheme(TavernThemePreset.values.first),
+              home: const Scaffold(
+                body: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Center(child: Text('聊天正文舞台')),
+                    FloatingPluginOverlay(
+                      characterId: 'char_demo',
+                      topClearance: 68,
+                      bottomClearance: 98,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('floating_plugin_dock_pill')), findsOneWidget);
+        expect(find.text('脚本浮窗 (2)'), findsOneWidget);
+
+        // 点击悬浮球展开非模态脚本浮窗
+        await tester.tap(find.byKey(const Key('floating_plugin_dock_pill')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(find.byKey(const Key('floating_plugin_window')), findsOneWidget);
+        expect(find.text('双马尾插件 v5.5.22'), findsOneWidget);
+        expect(find.text('泉此方设置'), findsOneWidget);
+
+        // 点击最小化按钮收起回悬浮球
+        await tester.tap(find.byKey(const Key('floating_plugin_minimize_btn')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('floating_plugin_window')), findsNothing);
+        expect(find.byKey(const Key('floating_plugin_dock_pill')), findsOneWidget);
+      }
+
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
     });
   });
 }

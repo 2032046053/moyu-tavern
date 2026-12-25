@@ -25,10 +25,10 @@ from sqlalchemy.orm import Session
 from ..models.entities import UserPlugin
 from .macro_and_status import apply_regex_scripts, expand_macros
 
-_MAX_ZIP_BYTES = 15 * 1024 * 1024
-_MAX_TOTAL_UNCOMPRESSED = 25 * 1024 * 1024
-_MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024
-_MAX_FILE_COUNT = 250
+_MAX_ZIP_BYTES = 25 * 1024 * 1024
+_MAX_TOTAL_UNCOMPRESSED = 45 * 1024 * 1024
+_MAX_SINGLE_FILE_BYTES = 8 * 1024 * 1024
+_MAX_FILE_COUNT = 600
 _MAX_PLUGIN_LOGS = 50
 
 _ALLOWED_POSITIONS = (
@@ -42,8 +42,33 @@ _ALLOWED_THINKING_MODES = ("follow", "control", "disable")
 _ALLOWED_REASONING_EFFORTS = ("", "none", "minimal", "low", "medium", "high")
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
-_GITHUB_REPO_RE = re.compile(
-    r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/tree/([A-Za-z0-9_./-]+))?/?$"
+_GITHUB_MIRROR_PREFIX_RE = re.compile(
+    r"^https://(?:ghproxy\.net|gh-proxy\.com|mirror\.ghproxy\.com|ghfast\.top|ghp\.ci|gh\.llkk\.cc)/(https://.+)$",
+    re.IGNORECASE,
+)
+_GITHUB_URL_RE = re.compile(
+    r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/(tree|blob|releases|archive)(?:/(.+))?)?/?$",
+    re.IGNORECASE,
+)
+_SSH_GIT_URL_RE = re.compile(
+    r"^git@(github\.com|gitee\.com|gitcode\.com|gitlab\.com):([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+_BARE_GIT_HOST_RE = re.compile(
+    r"^(github\.com|gitee\.com|gitcode\.com|gitlab\.com|raw\.githubusercontent\.com|codeload\.github\.com)/.+",
+    re.IGNORECASE,
+)
+_GITEE_URL_RE = re.compile(
+    r"^https://gitee\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/tree/([A-Za-z0-9_.-]+)(?:/(.+))?)?/?$",
+    re.IGNORECASE,
+)
+_GITCODE_OR_GITLAB_URL_RE = re.compile(
+    r"^https://(gitcode\.com|gitlab\.com)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/-/tree/([A-Za-z0-9_.-]+)(?:/(.+))?)?/?$",
+    re.IGNORECASE,
+)
+_SETTINGS_BACKUP_NAME_RE = re.compile(
+    r"(?:设置备份|配置备份|设置|配置|backup|settings|config)",
+    re.IGNORECASE,
 )
 
 
@@ -153,8 +178,31 @@ def normalize_plugin_hooks(raw: Any) -> Dict[str, Any]:
         reasoning_effort = ""
     stream_raw = raw_ov.get("stream")
     stream_val: Optional[bool] = stream_raw if isinstance(stream_raw, bool) else None
+    has_explicit_override = (
+        thinking_mode != "follow"
+        or bool(reasoning_effort)
+        or stream_val is not None
+        or any(
+            raw_ov.get(k) is not None
+            for k in (
+                "temperature",
+                "top_p",
+                "max_tokens",
+                "frequency_penalty",
+                "presence_penalty",
+                "top_k",
+                "min_p",
+            )
+        )
+    )
+    raw_respect = raw_ov.get("respectTavernSettings")
+    if isinstance(raw_respect, bool):
+        respect_tavern = raw_respect
+    else:
+        respect_tavern = not has_explicit_override
 
     overrides: Dict[str, Any] = {
+        "respectTavernSettings": respect_tavern,
         "thinkingMode": thinking_mode,
         "reasoningEffort": reasoning_effort,
         "stream": stream_val,
@@ -244,21 +292,142 @@ def validate_public_https_url(raw_url: str) -> str:
     return url
 
 
-def resolve_remote_install_candidates(raw_url: str) -> List[Tuple[str, str]]:
-    """将用户输入的 GitHub 仓库链接或直链解析为候选下载列表 [(download_url, kind)]。"""
-    clean = validate_public_https_url(raw_url)
-    gh_match = _GITHUB_REPO_RE.match(clean)
-    if gh_match:
-        owner, repo, branch = gh_match.group(1), gh_match.group(2), gh_match.group(3)
+def _strip_url_query_fragment(url: str) -> str:
+    return (url or "").strip().split("#", 1)[0].split("?", 1)[0].rstrip("/")
+
+
+def _normalize_user_repo_url(raw_url: str) -> str:
+    """规范化常见仓库粘贴格式（git@github.com:owner/repo.git、省略 https:// 的主流托管地址等），不放宽 http:// 拦截。"""
+    s = (raw_url or "").strip()
+    if not s:
+        return s
+    ssh_m = _SSH_GIT_URL_RE.match(s)
+    if ssh_m:
+        return f"https://{ssh_m.group(1)}/{ssh_m.group(2)}/{ssh_m.group(3)}"
+    if _BARE_GIT_HOST_RE.match(s):
+        return f"https://{s}"
+    return s
+
+
+def resolve_remote_install_candidates(raw_url: str) -> List[Tuple[str, str, str]]:
+    """将用户输入的 GitHub / Gitee / GitCode / GitLab / 镜像 / 直链解析为候选下载列表 [(download_url, kind, subdir)]。"""
+    clean = validate_public_https_url(_normalize_user_repo_url(raw_url))
+    # 若用户粘贴了常见 GitHub 镜像前缀（如 https://ghproxy.net/https://github.com/...），同时解析原仓库与镜像
+    mirror_m = _GITHUB_MIRROR_PREFIX_RE.match(clean)
+    mirror_prefix = ""
+    canonical = clean
+    if mirror_m:
+        inner_url = mirror_m.group(1)
+        mirror_prefix = clean[: len(clean) - len(inner_url)]
+        canonical = validate_public_https_url(inner_url)
+
+    no_qf = _strip_url_query_fragment(canonical)
+    lower_no_qf = no_qf.lower()
+    candidates: List[Tuple[str, str, str]] = []
+    seen: set[str] = set()
+
+    def _add(u: str, kind: str, subdir: str = "") -> None:
+        if u and u not in seen:
+            seen.add(u)
+            candidates.append((u, kind, subdir))
+
+    # 1. GitHub 仓库（支持根仓库、.git、/tree/branch[/subdir]、/blob/branch/path、/releases、/archive）
+    gh_m = _GITHUB_URL_RE.match(no_qf)
+    if gh_m:
+        owner, repo, section, rest = gh_m.group(1), gh_m.group(2), (gh_m.group(3) or "").lower(), (gh_m.group(4) or "").strip("/")
+        if section == "archive":
+            _add(canonical, "zip", "")
+            if mirror_prefix:
+                _add(mirror_prefix + canonical, "zip", "")
+            return candidates
+        if section == "releases" and lower_no_qf.endswith(".zip"):
+            if mirror_prefix:
+                _add(mirror_prefix + canonical, "zip", "")
+            _add(canonical, "zip", "")
+            _add(f"https://codeload.github.com/{owner}/{repo}/zip/HEAD", "zip", "")
+            return candidates
+        if section == "blob" and rest:
+            parts = rest.split("/", 1)
+            branch = parts[0]
+            rel_path = parts[1] if len(parts) > 1 else ""
+            if rel_path.lower().endswith((".js", ".mjs", ".json")) and not rel_path.lower().endswith("manifest.json"):
+                raw_direct = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{rel_path}"
+                kind = "json" if rel_path.lower().endswith(".json") else "js"
+                _add(raw_direct, kind, "")
+                if mirror_prefix:
+                    _add(mirror_prefix + raw_direct, kind, "")
+                return candidates
+            subdir = rel_path.rsplit("/", 1)[0] if "/" in rel_path else ""
+            zip_u = f"https://codeload.github.com/{owner}/{repo}/zip/refs/heads/{branch}"
+            _add(zip_u, "zip", subdir)
+            _add(f"https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.zip", "zip", subdir)
+            if mirror_prefix:
+                _add(mirror_prefix + f"https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.zip", "zip", subdir)
+            return candidates
+
+        branch = ""
+        subdir = ""
+        if section == "tree" and rest:
+            parts = rest.split("/", 1)
+            branch = parts[0]
+            subdir = parts[1] if len(parts) > 1 else ""
+
+        if branch:
+            branch_urls = [
+                f"https://codeload.github.com/{owner}/{repo}/zip/refs/heads/{branch}",
+                f"https://codeload.github.com/{owner}/{repo}/zip/refs/tags/{branch}",
+                f"https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.zip",
+            ]
+        else:
+            # codeload /zip/HEAD 无需调用 GitHub API 即可自动拉取仓库默认分支（兼容 main / master / dev / v2 等任意默认分支）
+            branch_urls = [
+                f"https://codeload.github.com/{owner}/{repo}/zip/HEAD",
+                f"https://codeload.github.com/{owner}/{repo}/zip/refs/heads/main",
+                f"https://codeload.github.com/{owner}/{repo}/zip/refs/heads/master",
+                f"https://github.com/{owner}/{repo}/archive/HEAD.zip",
+            ]
+
+        if mirror_prefix:
+            for u in branch_urls:
+                if u.startswith("https://github.com/"):
+                    _add(mirror_prefix + u, "zip", subdir)
+        for u in branch_urls:
+            _add(u, "zip", subdir)
+        return candidates
+
+    # 2. Gitee 仓库
+    gt_m = _GITEE_URL_RE.match(no_qf)
+    if gt_m:
+        owner, repo, branch, subdir = gt_m.group(1), gt_m.group(2), gt_m.group(3) or "", (gt_m.group(4) or "").strip("/")
+        branches = [branch] if branch else ["master", "main"]
+        for br in branches:
+            _add(f"https://gitee.com/{owner}/{repo}/repository/archive/{br}.zip", "zip", subdir)
+        return candidates
+
+    # 3. GitCode / GitLab 仓库
+    gl_m = _GITCODE_OR_GITLAB_URL_RE.match(no_qf)
+    if gl_m:
+        host, owner, repo, branch, subdir = gl_m.group(1), gl_m.group(2), gl_m.group(3), gl_m.group(4) or "", (gl_m.group(5) or "").strip("/")
         branches = [branch] if branch else ["main", "master"]
-        return [
-            (f"https://codeload.github.com/{owner}/{repo}/zip/refs/heads/{br}", "zip")
-            for br in branches
-        ]
-    lower = clean.lower().split("?", 1)[0]
-    if lower.endswith(".json"):
-        return [(clean, "json")]
-    return [(clean, "zip")]
+        for br in branches:
+            _add(f"https://{host}/{owner}/{repo}/-/archive/{br}/{repo}-{br}.zip", "zip", subdir)
+        return candidates
+
+    # 4. 直链文件（.json / .js / .mjs / .zip）
+    if lower_no_qf.endswith(".json"):
+        _add(clean, "json", "")
+        if canonical != clean:
+            _add(canonical, "json", "")
+        return candidates
+    if lower_no_qf.endswith((".js", ".mjs")):
+        _add(clean, "js", "")
+        if canonical != clean:
+            _add(canonical, "js", "")
+        return candidates
+    _add(clean, "zip", "")
+    if canonical != clean:
+        _add(canonical, "zip", "")
+    return candidates
 
 
 def _safe_rel_posix(raw_name: str) -> Optional[str]:
@@ -276,6 +445,7 @@ def extract_safe_plugin_zip(
     target_dir: Path,
     *,
     fallback_name: str = "导入插件",
+    subdir: str = "",
 ) -> Dict[str, Any]:
     """安全解压 SillyTavern / 墨屿插件 ZIP 包并解析 manifest.json（防 Zip-Slip 与软链逃逸）。"""
     if not zip_bytes:
@@ -286,7 +456,7 @@ def extract_safe_plugin_zip(
     try:
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
     except zipfile.BadZipFile as exc:
-        raise ValueError("不是有效的 .zip 插件压缩包") from exc
+        raise ValueError("不是有效的 .zip 插件压缩包（请检查链接是否为公开仓库或有效 ZIP 直链）") from exc
 
     members: List[Tuple[zipfile.ZipInfo, str]] = []
     total_size = 0
@@ -307,10 +477,10 @@ def extract_safe_plugin_zip(
                 raise ValueError(f"插件内单文件过大：{rel}")
             total_size += info.file_size
             if total_size > _MAX_TOTAL_UNCOMPRESSED:
-                raise ValueError("插件解压后总大小超过 25 MB 限制")
+                raise ValueError("插件解压后总大小超过 45 MB 限制")
             members.append((info, rel))
             if len(members) > _MAX_FILE_COUNT:
-                raise ValueError("插件内文件数量过多（上限 250 个）")
+                raise ValueError(f"插件内文件数量过多（上限 {_MAX_FILE_COUNT} 个）")
 
         if not members:
             raise ValueError("压缩包中未发现有效插件文件")
@@ -328,23 +498,40 @@ def extract_safe_plugin_zip(
             if sub:
                 normalized_files.append((info, sub))
 
-        # 查找 manifest.json（优先根目录，其次一级子目录）
+        # 若用户指定了 GitHub /tree/branch/subdir 子目录，优先切入该子目录
+        clean_subdir = (subdir or "").strip().replace("\\", "/").strip("/")
+        if clean_subdir:
+            sub_pfx = clean_subdir + "/"
+            scoped = [
+                (i, r[len(sub_pfx) :])
+                for i, r in normalized_files
+                if r.startswith(sub_pfx) and len(r) > len(sub_pfx)
+            ]
+            if scoped:
+                normalized_files = scoped
+
+        # 查找 manifest.json（优先根目录，其次最多 2 层子目录）
         manifest_entry = None
         for info, rel in normalized_files:
             if rel.lower() == "manifest.json":
                 manifest_entry = (info, rel)
                 break
         if manifest_entry is None:
-            for info, rel in normalized_files:
-                if rel.lower().endswith("/manifest.json") and rel.count("/") == 1:
-                    sub_prefix = rel.rsplit("/", 1)[0] + "/"
-                    normalized_files = [
-                        (i, r[len(sub_prefix) :])
-                        for i, r in normalized_files
-                        if r.startswith(sub_prefix)
-                    ]
-                    manifest_entry = (info, "manifest.json")
-                    break
+            nested_manifests = [
+                (info, rel)
+                for info, rel in normalized_files
+                if rel.lower().endswith("/manifest.json") and rel.count("/") <= 2
+            ]
+            nested_manifests.sort(key=lambda pair: pair[1].count("/"))
+            if nested_manifests:
+                info, rel = nested_manifests[0]
+                sub_prefix = rel.rsplit("/", 1)[0] + "/"
+                normalized_files = [
+                    (i, r[len(sub_prefix) :])
+                    for i, r in normalized_files
+                    if r.startswith(sub_prefix)
+                ]
+                manifest_entry = (info, "manifest.json")
 
         manifest: Dict[str, Any] = {}
         if manifest_entry is not None:
@@ -364,17 +551,27 @@ def extract_safe_plugin_zip(
         if entry_js and entry_js not in rel_set:
             entry_js = rel_lower_map.get(entry_js.lower(), "")
         if not entry_js:
-            for candidate in ("index.js", "main.js", "plugin.js"):
+            for candidate in ("index.js", "main.js", "plugin.js", "script.js", "extension.js", "index.mjs"):
                 if candidate in rel_lower_map:
                     entry_js = rel_lower_map[candidate]
                     break
+        if not entry_js:
+            root_js = [
+                rel for _, rel in normalized_files
+                if "/" not in rel and rel.lower().endswith((".js", ".mjs"))
+            ]
+            if len(root_js) == 1:
+                entry_js = root_js[0]
         if entry_css and entry_css not in rel_set:
             entry_css = rel_lower_map.get(entry_css.lower(), "")
-        if not entry_css and "style.css" in rel_lower_map:
-            entry_css = rel_lower_map["style.css"]
+        if not entry_css:
+            for css_cand in ("style.css", "styles.css", "index.css"):
+                if css_cand in rel_lower_map:
+                    entry_css = rel_lower_map[css_cand]
+                    break
 
         if not manifest and not entry_js:
-            raise ValueError("压缩包缺少 SillyTavern manifest.json 或入口 index.js 文件")
+            raise ValueError("压缩包缺少 SillyTavern manifest.json 或入口 JS 文件")
 
         # 原子写入目标目录
         if target_dir.exists():
@@ -399,8 +596,13 @@ def extract_safe_plugin_zip(
         or hooks["regexRules"]
         or hooks["macros"]
         or hooks["slashCommands"]
-        or hooks["requestOverrides"].get("thinkingMode") != "follow"
-        or hooks["requestOverrides"].get("stream") is not None
+        or (
+            not hooks["requestOverrides"].get("respectTavernSettings", True)
+            and (
+                hooks["requestOverrides"].get("thinkingMode") != "follow"
+                or hooks["requestOverrides"].get("stream") is not None
+            )
+        )
     )
     runtime_type = (
         "hybrid"
@@ -431,8 +633,79 @@ def extract_safe_plugin_zip(
     }
 
 
+def extract_single_js_plugin(
+    js_bytes: bytes,
+    target_dir: Path,
+    *,
+    filename: str = "script.js",
+) -> Dict[str, Any]:
+    """将单文件远程或本地 .js / .mjs 脚本封装为可运行的 SillyTavern 沙盒插件。"""
+    if not js_bytes or not js_bytes.strip():
+        raise ValueError("脚本文件为空")
+    if len(js_bytes) > _MAX_SINGLE_FILE_BYTES:
+        raise ValueError("单文件脚本体积超过 8 MB 上限")
+    text = js_bytes.decode("utf-8-sig", errors="replace")
+    stem = Path(filename or "script.js").stem.strip() or "第三方脚本"
+    if target_dir.exists():
+        shutil.rmtree(target_dir, ignore_errors=True)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / "index.js").write_text(text, encoding="utf-8")
+    manifest = {
+        "display_name": stem[:160],
+        "js": "index.js",
+        "version": "1.0.0",
+        "author": "第三方脚本",
+        "description": f"单文件脚本插件（{filename}）",
+    }
+    (target_dir / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return {
+        "name": stem[:160],
+        "slug": make_plugin_slug(stem, fallback="js-script"),
+        "version": "1.0.0",
+        "author": "第三方脚本",
+        "description": manifest["description"],
+        "home_page": "",
+        "manifest": manifest,
+        "entry_js": "index.js",
+        "entry_css": "",
+        "runtime_type": "sillytavern_js",
+        "hooks": normalize_plugin_hooks({}),
+        "settings": {},
+        "load_order": 100,
+        "files": ["manifest.json", "index.js"],
+    }
+
+
+def is_settings_backup_json(decoded: Any, filename: str = "") -> bool:
+    """判断一份 JSON 是否为某个插件导出的设置备份文件（而非独立规则/插件包）。"""
+    if not isinstance(decoded, dict):
+        return False
+    # 明确包含插件包/正则脚本关键结构字段的，不视为纯设置备份
+    plugin_structural_keys = {
+        "findRegex",
+        "promptInjections",
+        "regexRules",
+        "slashCommands",
+        "moyu_hooks",
+        "hooks",
+        "js",
+        "loading_order",
+    }
+    if any(k in decoded for k in plugin_structural_keys):
+        return False
+    if _SETTINGS_BACKUP_NAME_RE.search(filename or ""):
+        return True
+    # 常见插件配置备份不含 display_name / entry_js，而是直接存放配置项键值
+    if "display_name" not in decoded and "prompts" not in decoded:
+        return True
+    return False
+
+
 def parse_plugin_json_package(raw_bytes: bytes, filename: str = "plugin.json") -> Dict[str, Any]:
-    """解析墨屿声明式插件 JSON 或 SillyTavern 正则脚本包 JSON。"""
+    """解析墨屿声明式插件 JSON、SillyTavern 正则脚本包 JSON 或插件设置备份 JSON。"""
     try:
         decoded = json.loads(raw_bytes.decode("utf-8-sig"))
     except Exception as exc:
@@ -457,6 +730,7 @@ def parse_plugin_json_package(raw_bytes: bytes, filename: str = "plugin.json") -
             "hooks": hooks,
             "settings": {},
             "load_order": 100,
+            "is_settings_backup": False,
         }
 
     if isinstance(decoded, dict) and "findRegex" in decoded:
@@ -476,17 +750,31 @@ def parse_plugin_json_package(raw_bytes: bytes, filename: str = "plugin.json") -
             "hooks": hooks,
             "settings": {},
             "load_order": 100,
+            "is_settings_backup": False,
         }
 
     if not isinstance(decoded, dict):
         raise ValueError("不支持的插件 JSON 结构")
 
+    backup_flag = is_settings_backup_json(decoded, filename=filename)
     name = str(decoded.get("display_name") or decoded.get("name") or stem).strip()[:160]
-    raw_hooks = decoded.get("hooks") or decoded.get("moyu_hooks") or decoded
+    raw_hooks = decoded.get("hooks") or decoded.get("moyu_hooks") or ({} if backup_flag else decoded)
     hooks = normalize_plugin_hooks(raw_hooks)
-    settings = decoded.get("settings") or decoded.get("default_settings") or {}
-    if not isinstance(settings, dict):
-        settings = {}
+    if backup_flag:
+        settings = dict(decoded)
+        manifest_obj = {
+            "display_name": name,
+            "type": "settings_backup",
+            "_isSettingsBackup": True,
+            "sourceFilename": filename,
+        }
+        desc = f"插件配置备份（共 {len(settings)} 项配置键），可在详情页一键导入至对应已安装插件。"
+    else:
+        settings = decoded.get("settings") or decoded.get("default_settings") or {}
+        if not isinstance(settings, dict):
+            settings = {}
+        manifest_obj = decoded
+        desc = str(decoded.get("description") or "").strip()[:1000]
     try:
         order = int(decoded.get("loading_order") or decoded.get("loadOrder") or 100)
     except (TypeError, ValueError):
@@ -496,16 +784,17 @@ def parse_plugin_json_package(raw_bytes: bytes, filename: str = "plugin.json") -
         "name": name,
         "slug": make_plugin_slug(decoded.get("slug") or name, fallback="json-plugin"),
         "version": str(decoded.get("version") or "1.0.0").strip()[:40],
-        "author": str(decoded.get("author") or "第三方作者").strip()[:120],
-        "description": str(decoded.get("description") or "").strip()[:1000],
+        "author": str(decoded.get("author") or ("配置备份" if backup_flag else "第三方作者")).strip()[:120],
+        "description": desc,
         "home_page": str(decoded.get("homePage") or decoded.get("homepage") or "").strip()[:512],
-        "manifest": decoded,
+        "manifest": manifest_obj,
         "entry_js": "",
         "entry_css": "",
         "runtime_type": "declarative",
         "hooks": hooks,
         "settings": settings,
         "load_order": max(0, min(9999, order)),
+        "is_settings_backup": backup_flag,
     }
 
 
@@ -665,6 +954,7 @@ BUILTIN_PLUGIN_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "defaultHooks": normalize_plugin_hooks(
             {
                 "requestOverrides": {
+                    "respectTavernSettings": False,
                     "thinkingMode": "control",
                     "reasoningEffort": "medium",
                     "stream": True,
@@ -895,22 +1185,23 @@ def apply_user_plugins_to_turn(
                     item["content"] = transformed
             changes.append(f"正则 {len(active_rx)} 条")
 
-        # 4. Request / thinking / stream overrides
+        # 4. Request / thinking / stream overrides（尊重酒馆原生参数时不覆盖温度/思考/流式，避免设置重叠冲突）
         ov = hooks["requestOverrides"]
         ov_applied: List[str] = []
-        if ov.get("thinkingMode") in ("control", "disable"):
-            out_sampling["thinking_mode"] = ov["thinkingMode"]
-            ov_applied.append(f"思考={ov['thinkingMode']}")
-        if ov.get("reasoningEffort"):
-            out_sampling["reasoning_effort"] = ov["reasoningEffort"]
-            ov_applied.append(f"effort={ov['reasoningEffort']}")
-        if ov.get("stream") is not None:
-            out_sampling["stream"] = ov["stream"]
-            ov_applied.append("流式" if ov["stream"] else "非流式")
-        for key in ("temperature", "top_p", "max_tokens", "frequency_penalty", "presence_penalty", "top_k", "min_p"):
-            if ov.get(key) is not None:
-                out_sampling[key] = ov[key]
-                ov_applied.append(f"{key}={ov[key]}")
+        if not ov.get("respectTavernSettings", False):
+            if ov.get("thinkingMode") in ("control", "disable"):
+                out_sampling["thinking_mode"] = ov["thinkingMode"]
+                ov_applied.append(f"思考={ov['thinkingMode']}")
+            if ov.get("reasoningEffort"):
+                out_sampling["reasoning_effort"] = ov["reasoningEffort"]
+                ov_applied.append(f"effort={ov['reasoningEffort']}")
+            if ov.get("stream") is not None:
+                out_sampling["stream"] = ov["stream"]
+                ov_applied.append("流式" if ov["stream"] else "非流式")
+            for key in ("temperature", "top_p", "max_tokens", "frequency_penalty", "presence_penalty", "top_k", "min_p"):
+                if ov.get(key) is not None:
+                    out_sampling[key] = ov[key]
+                    ov_applied.append(f"{key}={ov[key]}")
         if ov_applied:
             changes.append("参数(" + ", ".join(ov_applied) + ")")
 

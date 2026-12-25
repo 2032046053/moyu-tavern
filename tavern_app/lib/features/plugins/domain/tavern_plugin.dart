@@ -134,6 +134,7 @@ class PluginRegexRule {
 @immutable
 class PluginRequestOverrides {
   const PluginRequestOverrides({
+    this.respectTavernSettings = true,
     this.thinkingMode = 'follow',
     this.reasoningEffort = '',
     this.stream,
@@ -142,6 +143,7 @@ class PluginRequestOverrides {
     this.maxTokens,
   });
 
+  final bool respectTavernSettings; // true 时尊重酒馆与预设原生参数，不重叠覆盖温度/思考/流式
   final String thinkingMode; // follow | control | disable
   final String reasoningEffort; // '' | none | minimal | low | medium | high
   final bool? stream;
@@ -149,19 +151,45 @@ class PluginRequestOverrides {
   final double? topP;
   final int? maxTokens;
 
+  bool get hasActiveOverrides =>
+      !respectTavernSettings &&
+      (thinkingMode != 'follow' ||
+          reasoningEffort.isNotEmpty ||
+          stream != null ||
+          temperature != null ||
+          topP != null ||
+          maxTokens != null);
+
   factory PluginRequestOverrides.fromJson(Map<String, dynamic>? j) {
     if (j == null) return const PluginRequestOverrides();
+    final mode = (j['thinkingMode'] ?? j['thinking_mode'] ?? 'follow').toString();
+    final effort = (j['reasoningEffort'] ?? j['reasoning_effort'] ?? '').toString();
+    final stream = j['stream'] is bool ? j['stream'] as bool : null;
+    final temp = (j['temperature'] as num?)?.toDouble();
+    final topP = (j['top_p'] as num?)?.toDouble();
+    final maxTok = (j['max_tokens'] as num?)?.toInt();
+    final hasAny = mode != 'follow' ||
+        effort.isNotEmpty ||
+        stream != null ||
+        temp != null ||
+        topP != null ||
+        maxTok != null;
+    final respect = j['respectTavernSettings'] is bool
+        ? j['respectTavernSettings'] as bool
+        : !hasAny;
     return PluginRequestOverrides(
-      thinkingMode: (j['thinkingMode'] ?? j['thinking_mode'] ?? 'follow').toString(),
-      reasoningEffort: (j['reasoningEffort'] ?? j['reasoning_effort'] ?? '').toString(),
-      stream: j['stream'] is bool ? j['stream'] as bool : null,
-      temperature: (j['temperature'] as num?)?.toDouble(),
-      topP: (j['top_p'] as num?)?.toDouble(),
-      maxTokens: (j['max_tokens'] as num?)?.toInt(),
+      respectTavernSettings: respect,
+      thinkingMode: mode,
+      reasoningEffort: effort,
+      stream: stream,
+      temperature: temp,
+      topP: topP,
+      maxTokens: maxTok,
     );
   }
 
   Map<String, dynamic> toJson() => {
+        'respectTavernSettings': respectTavernSettings,
         'thinkingMode': thinkingMode,
         'reasoningEffort': reasoningEffort,
         'stream': stream,
@@ -171,6 +199,7 @@ class PluginRequestOverrides {
       };
 
   PluginRequestOverrides copyWith({
+    bool? respectTavernSettings,
     String? thinkingMode,
     String? reasoningEffort,
     bool? stream,
@@ -182,6 +211,8 @@ class PluginRequestOverrides {
     bool clearMaxTokens = false,
   }) {
     return PluginRequestOverrides(
+      respectTavernSettings:
+          respectTavernSettings ?? this.respectTavernSettings,
       thinkingMode: thinkingMode ?? this.thinkingMode,
       reasoningEffort: reasoningEffort ?? this.reasoningEffort,
       stream: clearStream ? null : (stream ?? this.stream),
@@ -343,6 +374,8 @@ class TavernPluginModel {
     required this.entryCss,
     required this.hasSandboxUi,
     required this.sandboxUrl,
+    this.supportsRequestOverrides = false,
+    this.isSettingsBackup = false,
     required this.isEnabled,
     required this.loadOrder,
     required this.hooks,
@@ -359,13 +392,15 @@ class TavernPluginModel {
   final String author;
   final String description;
   final String homePage;
-  final String sourceType; // git_url | zip | json | builtin_template
+  final String sourceType; // git_url | zip | json | js | builtin_template
   final String sourceUrl;
   final String runtimeKind; // sillytavern_js | declarative | hybrid
   final String entryJs;
   final String entryCss;
   final bool hasSandboxUi;
   final String sandboxUrl;
+  final bool supportsRequestOverrides;
+  final bool isSettingsBackup;
   final bool isEnabled;
   final int loadOrder;
   final PluginHooksConfig hooks;
@@ -375,6 +410,7 @@ class TavernPluginModel {
   final List<String> files;
 
   String get runtimeLabel {
+    if (isSettingsBackup) return '配置备份包';
     switch (runtimeKind) {
       case 'sillytavern_js':
         return 'ST JS 沙盒';
@@ -388,9 +424,19 @@ class TavernPluginModel {
   factory TavernPluginModel.fromJson(Map<String, dynamic> j) {
     final rawLogs = j['logs'];
     final rawFiles = j['files'];
+    final slug = (j['slug'] ?? '').toString();
+    final hooks = PluginHooksConfig.fromJson(
+      j['hooks'] is Map<String, dynamic>
+          ? j['hooks'] as Map<String, dynamic>
+          : null,
+    );
+    final supportsOv = j['supportsRequestOverrides'] is bool
+        ? j['supportsRequestOverrides'] == true
+        : (slug == 'thinking-effort-studio' ||
+            hooks.requestOverrides.hasActiveOverrides);
     return TavernPluginModel(
       id: (j['id'] ?? '').toString(),
-      slug: (j['slug'] ?? '').toString(),
+      slug: slug,
       name: (j['name'] ?? '未命名插件').toString(),
       version: (j['version'] ?? '1.0.0').toString(),
       author: (j['author'] ?? '第三方作者').toString(),
@@ -403,13 +449,11 @@ class TavernPluginModel {
       entryCss: (j['entryCss'] ?? '').toString(),
       hasSandboxUi: j['hasSandboxUi'] == true,
       sandboxUrl: (j['sandboxUrl'] ?? '').toString(),
+      supportsRequestOverrides: supportsOv,
+      isSettingsBackup: j['isSettingsBackup'] == true,
       isEnabled: j['isEnabled'] != false,
       loadOrder: (j['loadOrder'] as num?)?.toInt() ?? 100,
-      hooks: PluginHooksConfig.fromJson(
-        j['hooks'] is Map<String, dynamic>
-            ? j['hooks'] as Map<String, dynamic>
-            : null,
-      ),
+      hooks: hooks,
       settings: j['settings'] is Map<String, dynamic>
           ? Map<String, dynamic>.from(j['settings'] as Map<String, dynamic>)
           : const {},
@@ -432,6 +476,8 @@ class TavernPluginModel {
     Map<String, dynamic>? settings,
     List<PluginLogEntry>? logs,
     int? logsCount,
+    bool? supportsRequestOverrides,
+    bool? isSettingsBackup,
   }) {
     return TavernPluginModel(
       id: id,
@@ -448,6 +494,9 @@ class TavernPluginModel {
       entryCss: entryCss,
       hasSandboxUi: hasSandboxUi,
       sandboxUrl: sandboxUrl,
+      supportsRequestOverrides:
+          supportsRequestOverrides ?? this.supportsRequestOverrides,
+      isSettingsBackup: isSettingsBackup ?? this.isSettingsBackup,
       isEnabled: isEnabled ?? this.isEnabled,
       loadOrder: loadOrder ?? this.loadOrder,
       hooks: hooks ?? this.hooks,

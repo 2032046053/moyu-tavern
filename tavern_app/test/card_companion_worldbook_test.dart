@@ -325,5 +325,51 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'WorldbookLibraryView 在 360px 窄屏、760px 紧凑桌面与 1280px 宽屏均醒目展示自定义导入世界书入口且可点击跳转',
+      (tester) async {
+        SharedPreferences.setMockInitialValues(<String, Object>{});
+
+        for (final size in const [
+          Size(360, 780),
+          Size(760, 720),
+          Size(1280, 860),
+        ]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+
+          await tester.pumpWidget(
+            ProviderScope(
+              child: MaterialApp(
+                theme: buildTavernTheme(TavernThemePreset.values.first),
+                home: const Scaffold(body: WorldbookLibraryView()),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          expect(find.byKey(const Key('worldbook_import_btn')), findsOneWidget);
+          expect(
+            find.byKey(const Key('worldbook_import_banner')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const Key('worldbook_banner_import_btn')),
+            findsOneWidget,
+          );
+        }
+
+        // 点击「导入世界书」按钮直接打开 ImportWorldbookScreen
+        await tester.tap(find.byKey(const Key('worldbook_import_btn')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.textContaining('导入'), findsWidgets);
+
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      },
+    );
   });
 }

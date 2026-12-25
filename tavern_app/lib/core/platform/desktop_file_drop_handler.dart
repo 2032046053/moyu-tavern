@@ -90,6 +90,7 @@ class _DesktopFileDropObserverState
       final isJson = lower.endsWith('.json');
       final isCharx = lower.endsWith('.charx');
       final isZip = lower.endsWith('.zip');
+      final isScript = lower.endsWith('.js') || lower.endsWith('.mjs');
       final isMedia = lower.endsWith('.mp4') ||
           lower.endsWith('.webm') ||
           lower.endsWith('.webp') ||
@@ -98,7 +99,7 @@ class _DesktopFileDropObserverState
           lower.endsWith('.jpeg') ||
           isPng;
 
-      if (!isJson && !isCharx && !isZip && !isMedia) {
+      if (!isJson && !isCharx && !isZip && !isScript && !isMedia) {
         ScaffoldMessenger.of(navCtx).showSnackBar(
           SnackBar(content: Text('暂不支持拖入该格式：$fileName')),
         );
@@ -120,7 +121,7 @@ class _DesktopFileDropObserverState
             Navigator.of(ctx).pop();
             await _doImportCharacterCard(navCtx, bytes, fileName);
           },
-          onInstallPlugin: (isZip || isJson)
+          onInstallPlugin: (isZip || isJson || isScript)
               ? () async {
                   Navigator.of(ctx).pop();
                   await _doInstallPlugin(navCtx, bytes, fileName);
@@ -242,15 +243,19 @@ class _DesktopFileDropObserverState
   ) async {
     final messenger = ScaffoldMessenger.maybeOf(ctx);
     messenger?.showSnackBar(
-      SnackBar(content: Text('正在安装第三方插件「$fileName」…')),
+      SnackBar(content: Text('正在安装第三方插件或配置备份「$fileName」…')),
     );
     try {
-      final installed = await ref
+      final result = await ref
           .read(pluginCenterProvider.notifier)
-          .installFromFile(bytes, filename: fileName);
+          .installFromFileDetailed(bytes, filename: fileName);
       messenger?.showSnackBar(
         SnackBar(
-          content: Text('已安装第三方插件「${installed.name}」（${installed.runtimeLabel}）'),
+          content: Text(
+            result.mergedIntoPlugin
+                ? '已识别为设置备份，并自动合并至「${result.mergedPluginName ?? result.plugin.name}」配置中！'
+                : '已安装第三方插件「${result.plugin.name}」（${result.plugin.runtimeLabel}）',
+          ),
         ),
       );
     } catch (e) {

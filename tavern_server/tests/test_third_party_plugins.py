@@ -294,3 +294,297 @@ async def test_plugin_hooks_prompt_regex_thinking_effort_ssrf_and_non_stream():
         )
         assert payload_off["reasoning_effort"] == "none"
         assert payload_off["stream"] is True
+
+
+def test_remote_repo_url_resolution_mirrors_subdirs_and_single_js(monkeypatch, tmp_path):
+    """验证 GitHub/Gitee/GitCode/GitLab、SSH/裸域名、子目录、镜像、单文件 JS 的远程解析与安全解压。"""
+    import socket as _socket
+    from app.engine import plugin_engine as pe
+
+    monkeypatch.setattr(
+        _socket,
+        "getaddrinfo",
+        lambda host, port, type=0: [
+            (_socket.AF_INET, _socket.SOCK_STREAM, 6, "", ("140.82.121.4", int(port or 443)))
+        ],
+    )
+
+    # 1. GitHub 根仓库自动支持 /zip/HEAD 默认分支（不再硬编码 main/master 导致非默认分支 404）
+    cands = pe.resolve_remote_install_candidates("https://github.com/Naya1-1/Ny-bagu-remover?tab=readme-ov-file#top")
+    assert cands[0] == ("https://codeload.github.com/Naya1-1/Ny-bagu-remover/zip/HEAD", "zip", "")
+    assert any("/zip/refs/heads/main" in u for u, _, _ in cands)
+
+    # 2. SSH 与省略 https:// 的主流仓库粘贴格式
+    ssh_cands = pe.resolve_remote_install_candidates("git@github.com:Naya1-1/Ny-bagu-remover.git")
+    assert ssh_cands[0][0] == "https://codeload.github.com/Naya1-1/Ny-bagu-remover/zip/HEAD"
+    bare_cands = pe.resolve_remote_install_candidates("github.com/Naya1-1/Ny-bagu-remover/releases")
+    assert bare_cands[0][0] == "https://codeload.github.com/Naya1-1/Ny-bagu-remover/zip/HEAD"
+
+    # 3. GitHub /tree/branch/subdir 子目录
+    sub_cands = pe.resolve_remote_install_candidates("https://github.com/org/monorepo/tree/dev/extensions/twintail")
+    assert sub_cands[0] == ("https://codeload.github.com/org/monorepo/zip/refs/heads/dev", "zip", "extensions/twintail")
+
+    # 4. GitHub /blob 单文件脚本 -> raw.githubusercontent.com
+    blob_cands = pe.resolve_remote_install_candidates("https://github.com/org/repo/blob/main/izumi.js")
+    assert blob_cands[0] == ("https://raw.githubusercontent.com/org/repo/main/izumi.js", "js", "")
+
+    # 5. GitHub Release ZIP 资产直链优先
+    rel_cands = pe.resolve_remote_install_candidates("https://github.com/org/repo/releases/download/v2.0/ext.zip")
+    assert rel_cands[0] == ("https://github.com/org/repo/releases/download/v2.0/ext.zip", "zip", "")
+
+    # 6. GitHub 加速镜像前缀解包 + 回退直连
+    mir_cands = pe.resolve_remote_install_candidates("https://ghproxy.net/https://github.com/org/repo")
+    assert any(u.startswith("https://ghproxy.net/https://github.com/org/repo/archive/") for u, _, _ in mir_cands)
+    assert any(u == "https://codeload.github.com/org/repo/zip/HEAD" for u, _, _ in mir_cands)
+
+    # 7. Gitee / GitCode / GitLab
+    assert pe.resolve_remote_install_candidates("https://gitee.com/u/p")[0][0].startswith("https://gitee.com/u/p/repository/archive/")
+    assert pe.resolve_remote_install_candidates("https://gitcode.com/u/p")[0][0].startswith("https://gitcode.com/u/p/-/archive/")
+    assert pe.resolve_remote_install_candidates("https://gitlab.com/u/p/-/tree/v2/sub")[0] == (
+        "https://gitlab.com/u/p/-/archive/v2/p-v2.zip",
+        "zip",
+        "sub",
+    )
+
+    # 8. 子目录 ZIP 解压与单文件 JS 解压
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("monorepo-dev/extensions/twintail/manifest.json", json.dumps({"display_name": "子目录双马尾", "js": "main.js"}))
+        zf.writestr("monorepo-dev/extensions/twintail/main.js", "console.log('ok');")
+    parsed_sub = pe.extract_safe_plugin_zip(buf.getvalue(), tmp_path / "sub_ext", subdir="extensions/twintail")
+    assert parsed_sub["name"] == "子目录双马尾"
+    assert parsed_sub["entry_js"] == "main.js"
+
+    parsed_js = pe.extract_single_js_plugin(b"console.log('single');", tmp_path / "single_ext", filename="izumi_helper.js")
+    assert parsed_js["runtime_type"] == "sillytavern_js"
+    assert parsed_js["entry_js"] == "index.js"
+    assert (tmp_path / "single_ext" / "index.js").is_file()
+
+
+@pytest.mark.asyncio
+async def test_sandbox_floating_ui_extension_types_and_preset_bridge():
+    """验证 Ny八股去除器 / 泉此方等脚本所需的 extensionTypes、可见 DOM 锚点、绝对导入重写、TavernHelper 与预设读写桥。"""
+    Base.metadata.create_all(bind=engine)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://plugin3.test") as client:
+        _, hdr = await _register(client, "浮窗桥测试员")
+
+        buf = io.BytesIO()
+        manifest = {
+            "display_name": "Ny八股去除器",
+            "js": "index.js",
+            "version": "1.0.5",
+            "author": "Naya1-1",
+        }
+        index_js = (
+            "import { extensionTypes, extension_settings, getContext } from '../../../extensions.js';\n"
+            "import { getPresetManager } from '/scripts/preset-manager.js';\n"
+            "import _ from '../../../../lib/lodash.min.js';\n"
+            "console.log(extensionTypes.THIRD_PARTY, typeof getPresetManager, typeof _.debounce);\n"
+        )
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Ny-bagu-remover-main/manifest.json", json.dumps(manifest, ensure_ascii=False))
+            zf.writestr("Ny-bagu-remover-main/index.js", index_js)
+
+        imp = await client.post(
+            "/api/plugins/install-file",
+            headers=hdr,
+            files={"file": ("Ny-bagu-remover.zip", buf.getvalue(), "application/zip")},
+        )
+        assert imp.status_code == 200, imp.text
+        plugin = imp.json()["plugin"]
+        pid = plugin["id"]
+        slug = plugin["slug"]
+        assert plugin["supportsRequestOverrides"] is False
+        assert plugin["isSettingsBackup"] is False
+
+        stoken = parse_qs(urlparse(plugin["sandboxUrl"]).query)["stoken"][0]
+        st_hdr = {"X-Plugin-Sandbox-Token": stoken}
+
+        # 1. 核心虚拟模块必须导出 extensionTypes、preset-manager、lodash
+        ext_js = await client.get(f"/api/plugins/sandbox/{pid}/scripts/extensions.js", headers=st_hdr)
+        assert ext_js.status_code == 200
+        assert "export const extensionTypes" in ext_js.text
+
+        pm_js = await client.get(f"/api/plugins/sandbox/{pid}/scripts/preset-manager.js", headers=st_hdr)
+        assert pm_js.status_code == 200
+        assert "export const getPresetManager" in pm_js.text
+
+        lodash_js = await client.get(f"/api/plugins/sandbox/{pid}/lib/lodash.min.js", headers=st_hdr)
+        assert lodash_js.status_code == 200
+        assert "debounce" in lodash_js.text
+
+        # 2. 插件源码中的根路径 /scripts/... 导入必须自动重写为当前沙盒路径
+        entry_resp = await client.get(
+            f"/api/plugins/sandbox/{pid}/scripts/extensions/third-party/{slug}/index.js",
+            headers=st_hdr,
+        )
+        assert entry_resp.status_code == 200
+        assert f"/api/plugins/sandbox/{pid}/scripts/preset-manager.js" in entry_resp.text
+
+        # 3. 浮窗模式 host.html：关键 ST 挂载锚点可见、MoyuJq.appendTo 与 TavernHelper 齐全
+        host_resp = await client.get(f"{plugin['sandboxUrl']}&floating=1")
+        assert host_resp.status_code == 200
+        assert "window.TavernHelper" in host_resp.text
+        assert "appendTo(" in host_resp.text
+        assert 'id="send_form"' in host_resp.text
+        assert "#moyu_virtual_st_dom { display: none" not in host_resp.text
+
+        # 4. 沙盒预设读写接口（供泉此方等脚本同步酒馆预设）
+        pr_list = await client.get(f"/api/plugins/sandbox/{pid}/presets", headers=st_hdr)
+        assert pr_list.status_code == 200
+        presets = pr_list.json()["presets"]
+        if presets:
+            target_pid = presets[0]["id"]
+            upd = await client.put(
+                f"/api/plugins/sandbox/{pid}/presets/{target_pid}",
+                headers=st_hdr,
+                json={"name": "泉此方同步预设", "sampling": {"temperature": 0.9}},
+            )
+            assert upd.status_code == 200, upd.text
+            assert upd.json()["preset"]["name"] == "泉此方同步预设"
+
+
+@pytest.mark.asyncio
+async def test_settings_backup_auto_merge_and_respect_tavern_settings():
+    """验证设置备份 JSON 自动合并至已安装插件，以及 respectTavernSettings 避免与酒馆自带设置重叠冲突。"""
+    from app.core.database import SessionLocal
+    from app.engine.plugin_engine import apply_user_plugins_to_turn
+
+    Base.metadata.create_all(bind=engine)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://plugin4.test") as client:
+        uid, hdr = await _register(client, "防重叠验收员")
+
+        # 1. 先安装 Ny八股去除器
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr(
+                "manifest.json",
+                json.dumps({"display_name": "Ny八股去除器", "js": "index.js", "version": "1.0.5"}, ensure_ascii=False),
+            )
+            zf.writestr("index.js", "console.log('ny');")
+        base_imp = await client.post(
+            "/api/plugins/install-file",
+            headers=hdr,
+            files={"file": ("ny.zip", buf.getvalue(), "application/zip")},
+        )
+        assert base_imp.status_code == 200
+        ny_id = base_imp.json()["plugin"]["id"]
+
+        # 2. 上传 Ny八股去除器-设置备份.json -> 自动合并到已安装的 Ny八股去除器，不再多出一个空壳插件
+        backup_payload = {"enabled": True, "baguWords": ["不禁", "微微一怔"], "autoClean": True}
+        merged_imp = await client.post(
+            "/api/plugins/install-file",
+            headers=hdr,
+            files={
+                "file": (
+                    "Ny八股去除器-设置备份.json",
+                    json.dumps(backup_payload, ensure_ascii=False).encode("utf-8"),
+                    "application/json",
+                )
+            },
+        )
+        assert merged_imp.status_code == 200, merged_imp.text
+        assert merged_imp.json()["mergedIntoPlugin"] is True
+        assert merged_imp.json()["plugin"]["id"] == ny_id
+        assert merged_imp.json()["plugin"]["settings"]["baguWords"] == ["不禁", "微微一怔"]
+
+        # 3. 导出配置备份接口与显式导入配置备份接口
+        exp_r = await client.get(f"/api/plugins/{ny_id}/export-settings", headers=hdr)
+        assert exp_r.status_code == 200
+        assert "微微一怔" in exp_r.json()["exportJson"]
+
+        imp_set = await client.post(
+            f"/api/plugins/{ny_id}/import-settings",
+            headers=hdr,
+            json={"settings": {"extraKey": 42}, "merge": True},
+        )
+        assert imp_set.status_code == 200
+        assert imp_set.json()["plugin"]["settings"]["extraKey"] == 42
+        assert imp_set.json()["plugin"]["settings"]["autoClean"] is True
+
+        # 4. 上传未匹配到目标插件的独立设置备份 JSON -> 标记 isSettingsBackup=True 且 supportsRequestOverrides=False
+        orphan_imp = await client.post(
+            "/api/plugins/install-file",
+            headers=hdr,
+            files={
+                "file": (
+                    "未知脚本-设置备份.json",
+                    json.dumps({"threshold": 3, "mode": "safe"}).encode("utf-8"),
+                    "application/json",
+                )
+            },
+        )
+        assert orphan_imp.status_code == 200, orphan_imp.text
+        assert orphan_imp.json()["mergedIntoPlugin"] is False
+        orphan_plg = orphan_imp.json()["plugin"]
+        assert orphan_plg["isSettingsBackup"] is True
+        assert orphan_plg["supportsRequestOverrides"] is False
+
+        # 5. respectTavernSettings=True 时绝不覆盖酒馆原生的 temperature / stream / thinking_mode
+        await client.patch(
+            f"/api/plugins/{ny_id}",
+            headers=hdr,
+            json={
+                "hooks": {
+                    "promptInjections": [
+                        {
+                            "id": "inj_clean",
+                            "name": "去八股提示",
+                            "position": "system_suffix",
+                            "role": "system",
+                            "content": "禁止重复套话",
+                            "enabled": True,
+                        }
+                    ],
+                    "requestOverrides": {
+                        "respectTavernSettings": True,
+                        "thinkingMode": "disable",
+                        "stream": False,
+                        "temperature": 0.15,
+                    },
+                }
+            },
+        )
+        with SessionLocal() as db:
+            msgs_respect, samp_respect, _ = apply_user_plugins_to_turn(
+                db,
+                uid,
+                messages=[{"role": "system", "content": "base"}, {"role": "user", "content": "hi"}],
+                sampling={"temperature": 0.85, "stream": True, "thinking_mode": "follow"},
+                char_name="艾琳",
+                user_name="旅人",
+            )
+            assert any("禁止重复套话" in m["content"] for m in msgs_respect)
+            assert samp_respect["temperature"] == 0.85
+            assert samp_respect["stream"] is True
+            assert samp_respect["thinking_mode"] == "follow"
+
+        # 显式关闭 respectTavernSettings 后，才允许接管思考/流式/温度
+        await client.patch(
+            f"/api/plugins/{ny_id}",
+            headers=hdr,
+            json={
+                "hooks": {
+                    "requestOverrides": {
+                        "respectTavernSettings": False,
+                        "thinkingMode": "disable",
+                        "stream": False,
+                        "temperature": 0.35,
+                    }
+                }
+            },
+        )
+        with SessionLocal() as db:
+            _, samp_override, _ = apply_user_plugins_to_turn(
+                db,
+                uid,
+                messages=[{"role": "system", "content": "base"}, {"role": "user", "content": "hi"}],
+                sampling={"temperature": 0.85, "stream": True, "thinking_mode": "follow"},
+                char_name="艾琳",
+                user_name="旅人",
+            )
+            assert samp_override["temperature"] == 0.35
+            assert samp_override["stream"] is False
+            assert samp_override["thinking_mode"] == "disable"

@@ -4,6 +4,70 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../domain/image_gen_models.dart';
 
+final _detailsBlockRe = RegExp(
+  r'<details\b[^>]*>[\s\S]*?</details\s*>',
+  caseSensitive: false,
+);
+final _thinkBlockRe = RegExp(
+  r'<(?:think|thinking|thought|reasoning|cot|scratchpad|reflection|analysis)\b[^>]*>[\s\S]*?</(?:think|thinking|thought|reasoning|cot|scratchpad|reflection|analysis)\s*>',
+  caseSensitive: false,
+);
+final _presetMetaBlockRe = RegExp(
+  r'<([A-Za-z0-9_~-]*?(?:tucao|planning|plan|plot_guidance|advice|options|choices|moyu_choices|summary_format|summary|archive_log|archive|status_bar|moyu_status|status|memory|img_prompt|ooc|system|meta|style|script)[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*?</\1\s*>',
+  caseSensitive: false,
+);
+final _presetUnclosedTailRe = RegExp(
+  r'<(?:details|think|thinking|thought|reasoning|cot|scratchpad|status|status_bar|moyu_status|img_prompt|moyu_choices|options|choices|summary_format|archive_log|tucao|[A-Za-z0-9_~-]*planning[A-Za-z0-9_~-]*)(?:\s[^>]*)?>[\s\S]*$',
+  caseSensitive: false,
+);
+final _fencedMetaBlockRe = RegExp(
+  r'```(?:status|json|yaml|yml|xml|html|thinking|thought|plan|summary|archive)\b[\s\S]*?```',
+  caseSensitive: false,
+);
+final _htmlCommentRe = RegExp(r'<!--[\s\S]*?-->');
+final _oocInlineRe = RegExp(
+  r'(?:\(\(\s*OOC[\s\S]*?\)\)|（（\s*OOC[\s\S]*?））)',
+  caseSensitive: false,
+);
+final _htmlTagRe = RegExp(r'</?[A-Za-z][A-Za-z0-9_~:-]*(?:\s[^>\n]{0,160})?>');
+
+/// 清洗送往生图写词模块的剧情正文：
+/// 彻底剥离预设思维链（<details>/<think>/<tucao>/<konatan_planning~> 等）、选项、摘要、状态栏、OOC 与 HTML 标签，
+/// 仅保留纯净可视化剧情文本并安全限长，避免超长 422 报错与画风污染。
+String sanitizeSceneTextForImagePrompt(String raw, {int maxChars = 2000}) {
+  var text = raw.trim();
+  if (text.isEmpty) return '';
+  for (var i = 0; i < 4; i++) {
+    final next = text.replaceAll(_detailsBlockRe, '\n');
+    if (next == text) break;
+    text = next;
+  }
+  text = text.replaceAll(_thinkBlockRe, '\n');
+  for (var i = 0; i < 3; i++) {
+    final next = text.replaceAll(_presetMetaBlockRe, '\n');
+    if (next == text) break;
+    text = next;
+  }
+  text = text.replaceAll(_fencedMetaBlockRe, '\n');
+  text = text.replaceAll(_htmlCommentRe, '');
+  text = text.replaceAll(_oocInlineRe, '');
+  text = text.replaceAll(_presetUnclosedTailRe, '');
+  text = text.replaceAll(_htmlTagRe, '');
+  text = text.replaceAll(RegExp(r'[ \t]+\n'), '\n');
+  text = text.replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
+  if (maxChars > 0 && text.length > maxChars) {
+    if (maxChars >= 400) {
+      final headLen = maxChars ~/ 3;
+      final tailLen = maxChars - headLen - 5;
+      text =
+          '${text.substring(0, headLen).trimRight()}\n...\n${text.substring(text.length - tailLen).trimLeft()}';
+    } else {
+      text = text.substring(text.length - maxChars).trimLeft();
+    }
+  }
+  return text.trim();
+}
+
 @immutable
 class ImageGenState {
   const ImageGenState({
@@ -378,13 +442,14 @@ class ImageGenController extends StateNotifier<ImageGenState> {
         source: 'local_preview',
       );
     }
+    final cleanScene = sanitizeSceneTextForImagePrompt(sceneText);
     final res = await TavernApiClient.instance.postJson(
       '/api/image-gen/prompt-draft',
       {
         'chatId': chatId,
         'messageId': messageId,
         'characterId': characterId,
-        'sceneText': sceneText,
+        'sceneText': cleanScene,
         'extraInstruction': extraInstruction,
       },
       timeout: const Duration(seconds: 60),
@@ -410,6 +475,7 @@ class ImageGenController extends StateNotifier<ImageGenState> {
       state = state.copyWith(generatingMessageIds: next);
     }
     try {
+      final cleanScene = sanitizeSceneTextForImagePrompt(sceneText);
       final res = await TavernApiClient.instance.postJson(
         '/api/image-gen/generate',
         {
@@ -418,7 +484,7 @@ class ImageGenController extends StateNotifier<ImageGenState> {
           'characterId': characterId,
           'prompt': prompt,
           'negativePrompt': negativePrompt,
-          'sceneText': sceneText,
+          'sceneText': cleanScene,
           'extraInstruction': extraInstruction,
           'size': size,
           'channelMode': channelMode,

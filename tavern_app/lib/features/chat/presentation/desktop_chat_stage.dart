@@ -27,6 +27,8 @@ import '../../image_gen/domain/image_gen_models.dart';
 import '../../image_gen/presentation/image_gen_controller.dart';
 import '../../image_gen/presentation/image_gen_studio_widgets.dart';
 import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
+import '../../plugins/presentation/plugin_controller.dart';
+import '../../plugins/presentation/widgets/floating_plugin_overlay.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
@@ -2476,6 +2478,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                 },
                                 onOpenPhonePeek: openPhonePeek,
                                 onOpenImpersonate: openImpersonateSheet,
+                                onOpenPlugins: () => context.push(
+                                  '/plugins?characterId=${activeChar.id}',
+                                ),
+                                pluginSlashCommands: ref
+                                    .watch(pluginCenterProvider)
+                                    .slashCommands,
                                 onContinueLatest: continueLatestAssistant,
                                 externalInputSeed: _externalInputSeed,
                                 ambientBadgeText: ambientBadgeText,
@@ -2572,6 +2580,13 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                 ],
               ),
             ),
+          ),
+
+          // 2.8. 第三方脚本可拖拽悬浮球与非模态脚本浮窗（不遮挡对话与输入框）
+          FloatingPluginOverlay(
+            characterId: activeChar.id,
+            topClearance: 68,
+            bottomClearance: 102,
           ),
 
           // 3. 桌面端专属：主题换装星穹光波转场 + 顶部高定琉璃铭牌浮岛

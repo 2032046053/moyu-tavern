@@ -34,6 +34,7 @@ from ..services.image_gen_service import (
     query_image_gen_models,
     render_image_bytes,
     resolve_character_appearance,
+    strip_non_story_for_image_prompt,
 )
 from ..services.storage_manager import save_deduplicated_upload
 
@@ -98,7 +99,8 @@ class DraftImagePromptRequest(BaseModel):
     chatId: str = ""
     messageId: str = ""
     characterId: str = ""
-    sceneText: str = Field(default="", max_length=2400)
+    # 允许旧版客户端或长剧情携带较长原文，由服务端剥离预设思维链/选项/状态栏后安全裁剪
+    sceneText: str = Field(default="", max_length=40000)
     extraInstruction: str = Field(default="", max_length=320)
 
 
@@ -108,7 +110,7 @@ class GenerateStoryImageRequest(BaseModel):
     characterId: str = ""
     prompt: str = Field(default="", max_length=2000)
     negativePrompt: str = Field(default="", max_length=600)
-    sceneText: str = Field(default="", max_length=2400)
+    sceneText: str = Field(default="", max_length=40000)
     extraInstruction: str = Field(default="", max_length=320)
     size: str = Field(default="", max_length=32)
     channelMode: str = ""  # 可选临时覆盖 official | custom
@@ -319,12 +321,13 @@ def _collect_story_context(
                 try:
                     branches = json.loads(m.branches_json or '[""]')
                     idx = max(0, min(len(branches) - 1, int(m.active_branch_index or 0)))
-                    txt = str(branches[idx] or "").strip()
+                    raw_txt = str(branches[idx] or "").strip()
                 except Exception:
-                    txt = ""
+                    raw_txt = ""
+                txt = strip_non_story_for_image_prompt(raw_txt, max_chars=480)
                 if txt:
                     role_label = "User" if m.role == "user" else (character.name if character else "Character")
-                    excerpt_parts.append(f"{role_label}: {txt[:420]}")
+                    excerpt_parts.append(f"{role_label}: {txt}")
                 if m.status_data_json:
                     try:
                         parsed_st = json.loads(m.status_data_json)
@@ -340,8 +343,11 @@ def _collect_story_context(
         if ch and (ch.is_official or ch.owner_id == current_user.id):
             character = ch
 
-    if scene_text.strip():
-        excerpt_parts.append(scene_text.strip())
+    clean_scene = strip_non_story_for_image_prompt(scene_text, max_chars=1800)
+    if clean_scene:
+        # 避免与数据库最后一条已清洗的剧情消息重复拼接
+        if not excerpt_parts or clean_scene[:120] not in excerpt_parts[-1]:
+            excerpt_parts.append(clean_scene)
 
     return session, target_msg, character, "\n".join(excerpt_parts), status_data
 

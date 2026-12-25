@@ -1650,6 +1650,7 @@ class _StoryIllustrationComposerSheetState
                         const SizedBox(height: 10),
                         Container(
                           width: double.infinity,
+                          constraints: const BoxConstraints(maxHeight: 120),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 11,
                             vertical: 8,
@@ -1661,12 +1662,14 @@ class _StoryIllustrationComposerSheetState
                               color: Colors.redAccent.withValues(alpha: 0.40),
                             ),
                           ),
-                          child: Text(
-                            _composerError!,
-                            style: const TextStyle(
-                              fontSize: 12.2,
-                              color: Colors.redAccent,
-                              fontWeight: FontWeight.w600,
+                          child: SingleChildScrollView(
+                            child: Text(
+                              _composerError!,
+                              style: const TextStyle(
+                                fontSize: 12.2,
+                                color: Colors.redAccent,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ),

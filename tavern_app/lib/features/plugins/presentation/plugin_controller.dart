@@ -93,6 +93,7 @@ class PluginCenterNotifier extends Notifier<PluginCenterState> {
     final res = await TavernApiClient.instance.postJson(
       '/api/plugins/install-url',
       {'url': url.trim()},
+      timeout: const Duration(seconds: 90),
     );
     final raw = res['plugin'];
     if (raw is! Map<String, dynamic>) {
@@ -103,7 +104,8 @@ class PluginCenterNotifier extends Notifier<PluginCenterState> {
     return installed;
   }
 
-  Future<TavernPluginModel> installFromFile(
+  Future<({TavernPluginModel plugin, bool mergedIntoPlugin, String? mergedPluginName})>
+      installFromFileDetailed(
     Uint8List bytes, {
     required String filename,
   }) async {
@@ -117,7 +119,55 @@ class PluginCenterNotifier extends Notifier<PluginCenterState> {
     }
     final installed = TavernPluginModel.fromJson(raw);
     await syncFromServer();
-    return installed;
+    return (
+      plugin: installed,
+      mergedIntoPlugin: res['mergedIntoPlugin'] == true,
+      mergedPluginName: res['mergedPluginName']?.toString(),
+    );
+  }
+
+  Future<TavernPluginModel> installFromFile(
+    Uint8List bytes, {
+    required String filename,
+  }) async {
+    final res = await installFromFileDetailed(bytes, filename: filename);
+    return res.plugin;
+  }
+
+  Future<TavernPluginModel> importSettingsBackup(
+    String pluginId, {
+    String? rawJson,
+    Map<String, dynamic>? settings,
+    bool merge = true,
+  }) async {
+    final res = await TavernApiClient.instance.postJson(
+      '/api/plugins/$pluginId/import-settings',
+      {
+        if (rawJson != null) 'rawJson': rawJson,
+        if (settings != null) 'settings': settings,
+        'merge': merge,
+      },
+      timeout: const Duration(seconds: 40),
+    );
+    final raw = res['plugin'];
+    if (raw is! Map<String, dynamic>) {
+      throw const ApiException('导入插件配置失败');
+    }
+    final updated = TavernPluginModel.fromJson(raw);
+    await syncFromServer();
+    return updated;
+  }
+
+  Future<({String filename, String exportJson})> exportSettingsBackup(
+    String pluginId,
+  ) async {
+    final res = await TavernApiClient.instance.getJson(
+      '/api/plugins/$pluginId/export-settings',
+    );
+    return (
+      filename: (res['filename'] ?? 'plugin-settings.json').toString(),
+      exportJson: (res['exportJson'] ?? '{}').toString(),
+    );
   }
 
   Future<TavernPluginModel> installTemplate(String templateId) async {
@@ -194,6 +244,7 @@ class PluginCenterNotifier extends Notifier<PluginCenterState> {
     final res = await TavernApiClient.instance.postJson(
       '/api/plugins/$pluginId/check-update',
       const {},
+      timeout: const Duration(seconds: 90),
     );
     final raw = res['plugin'];
     if (raw is! Map<String, dynamic>) {

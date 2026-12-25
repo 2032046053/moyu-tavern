@@ -19,6 +19,7 @@ import '../../../image_gen/presentation/image_gen_controller.dart';
 import '../../../image_gen/presentation/image_gen_studio_widgets.dart';
 import '../../../plugins/presentation/plugin_controller.dart';
 import '../../../plugins/presentation/plugin_detail_sheet.dart';
+import '../../../plugins/presentation/widgets/floating_plugin_overlay.dart';
 import '../../../presets/presentation/preset_controller.dart';
 import '../../../settings/presentation/custom_background_sheet.dart';
 import '../../../settings/presentation/font_picker_sheet.dart';
@@ -1190,7 +1191,7 @@ class SessionControlDrawer extends ConsumerWidget {
 
               const SizedBox(height: 14),
 
-              // 3. 细节微调滑块
+              // 3. 细节微调滑块与视觉氛围开关（全主题、Web / Windows / 移动端侧边栏完全统一展示）
               _SliderRow(
                 label: '正文字号',
                 valueText: prefs.fontSize.toStringAsFixed(1),
@@ -1200,115 +1201,112 @@ class SessionControlDrawer extends ConsumerWidget {
                 accentColor: character.accentColor,
                 onChanged: prefsNotifier.setFontSize,
               ),
-              if (tokens.usePortraitBackdrop ||
-                  prefs.resolveChatBackground(character.id) != null) ...[
-                _SliderRow(
-                  label: '聊天舞台底纱（0%直看立绘）',
-                  valueText: prefs.chatStageOpacity <= 0.02
-                      ? '0% 纯透'
-                      : '${(prefs.chatStageOpacity * 100).round()}%',
-                  value: prefs.chatStageOpacity.clamp(0.0, 1.0),
-                  min: 0.0,
-                  max: 1.0,
-                  accentColor: character.accentColor,
-                  onChanged: prefsNotifier.setChatStageOpacity,
-                ),
-                _SliderRow(
-                  label: '背景遮罩浓度（可拉至0%）',
-                  valueText: prefs.backdropDim <= 0.01
-                      ? '0% 原画'
-                      : '${(prefs.backdropDim * 100).round()}%',
-                  value: prefs.backdropDim.clamp(0.0, 0.85),
-                  min: 0.0,
-                  max: 0.85,
-                  accentColor: character.accentColor,
-                  onChanged: prefsNotifier.setBackdropDim,
-                ),
-                _SliderRow(
-                  label: '毛玻璃模糊度',
-                  valueText: prefs.glassBlur.toStringAsFixed(0),
-                  value: prefs.glassBlur.clamp(0.0, 28.0),
-                  min: 0.0,
-                  max: 28.0,
-                  accentColor: character.accentColor,
-                  onChanged: prefsNotifier.setGlassBlur,
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Text(
-                      '氛围特效',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: tokens.secondaryText,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        alignment: WrapAlignment.end,
-                        children: AmbientEffectLevel.values.map((lv) {
-                          final sel = prefs.effectLevel == lv;
-                          return ChoiceChip(
-                            label: Text(
-                              lv.label,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
-                                color: sel ? Colors.white : tokens.primaryText,
-                              ),
-                            ),
-                            selected: sel,
-                            showCheckmark: false,
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            selectedColor: character.accentColor,
-                            onSelected: (_) => prefsNotifier.setEffectLevel(lv),
-                          );
-                        }).toList(),
-                      ),
-                    ),
-                  ],
-                ),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  activeThumbColor: character.accentColor,
-                  title: Text(
-                    '静态立绘 2.5D 微呼吸',
+              _SliderRow(
+                label: '聊天舞台底纱（0%直看立绘）',
+                valueText: prefs.chatStageOpacity <= 0.02
+                    ? '0% 纯透'
+                    : '${(prefs.chatStageOpacity * 100).round()}%',
+                value: prefs.chatStageOpacity.clamp(0.0, 1.0),
+                min: 0.0,
+                max: 1.0,
+                accentColor: character.accentColor,
+                onChanged: prefsNotifier.setChatStageOpacity,
+              ),
+              _SliderRow(
+                label: '背景遮罩浓度（可拉至0%）',
+                valueText: prefs.backdropDim <= 0.01
+                    ? '0% 原画'
+                    : '${(prefs.backdropDim * 100).round()}%',
+                value: prefs.backdropDim.clamp(0.0, 0.85),
+                min: 0.0,
+                max: 0.85,
+                accentColor: character.accentColor,
+                onChanged: prefsNotifier.setBackdropDim,
+              ),
+              _SliderRow(
+                label: '毛玻璃模糊度',
+                valueText: prefs.glassBlur.toStringAsFixed(0),
+                value: prefs.glassBlur.clamp(0.0, 28.0),
+                min: 0.0,
+                max: 28.0,
+                accentColor: character.accentColor,
+                onChanged: prefsNotifier.setGlassBlur,
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Text(
+                    '氛围特效',
                     style: TextStyle(
-                      fontSize: 13.2,
-                      color: tokens.primaryText,
-                    ),
-                  ),
-                  value: prefs.portraitBreathing,
-                  onChanged: prefsNotifier.setPortraitBreathing,
-                ),
-                SwitchListTile.adaptive(
-                  key: const Key('drawer_cinematic_reveal_switch'),
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: Text(
-                    '静谧赏画·成文浮现',
-                    style: TextStyle(
-                      fontSize: 13.2,
-                      fontWeight: FontWeight.w600,
-                      color: tokens.primaryText,
-                    ),
-                  ),
-                  subtitle: Text(
-                    '生成时隐去文字赏立绘，生成完毕优雅浮现',
-                    style: TextStyle(
-                      fontSize: 11.4,
+                      fontSize: 13,
                       color: tokens.secondaryText,
                     ),
                   ),
-                  value: prefs.cinematicRevealGeneration,
-                  onChanged: prefsNotifier.setCinematicRevealGeneration,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      alignment: WrapAlignment.end,
+                      children: AmbientEffectLevel.values.map((lv) {
+                        final sel = prefs.effectLevel == lv;
+                        return ChoiceChip(
+                          label: Text(
+                            lv.label,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
+                              color: sel ? Colors.white : tokens.primaryText,
+                            ),
+                          ),
+                          selected: sel,
+                          showCheckmark: false,
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          selectedColor: character.accentColor,
+                          onSelected: (_) => prefsNotifier.setEffectLevel(lv),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ],
+              ),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                activeThumbColor: character.accentColor,
+                title: Text(
+                  '静态立绘 2.5D 微呼吸',
+                  style: TextStyle(
+                    fontSize: 13.2,
+                    color: tokens.primaryText,
+                  ),
                 ),
-              ],
+                value: prefs.portraitBreathing,
+                onChanged: prefsNotifier.setPortraitBreathing,
+              ),
+              SwitchListTile.adaptive(
+                key: const Key('drawer_cinematic_reveal_switch'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  '静谧赏画·成文浮现',
+                  style: TextStyle(
+                    fontSize: 13.2,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                subtitle: Text(
+                  '生成时隐去文字赏立绘，生成完毕优雅浮现',
+                  style: TextStyle(
+                    fontSize: 11.4,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+                value: prefs.cinematicRevealGeneration,
+                onChanged: prefsNotifier.setCinematicRevealGeneration,
+              ),
 
               const Divider(height: 28),
 
@@ -1445,9 +1443,9 @@ class SessionControlDrawer extends ConsumerWidget {
 
               // 5. 提示词预设 (Chat Completion Preset)
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const _SectionTitle(title: '提示词预设 (Preset)'),
+                  const Expanded(child: _SectionTitle(title: '提示词预设 (Preset)')),
+                  const SizedBox(width: 6),
                   TextButton.icon(
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
@@ -1476,6 +1474,9 @@ class SessionControlDrawer extends ConsumerWidget {
                   final pluginState = ref.watch(pluginCenterProvider);
                   final activePlugins =
                       pluginState.plugins.where((p) => p.isEnabled).toList();
+                  final overridePlugins = activePlugins
+                      .where((p) => p.hooks.requestOverrides.hasActiveOverrides)
+                      .toList();
                   return Container(
                     margin: const EdgeInsets.only(bottom: 10),
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -1528,31 +1529,63 @@ class SessionControlDrawer extends ConsumerWidget {
                             ),
                           ],
                         ),
+                        if (overridePlugins.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Text(
+                            '提示：${overridePlugins.map((e) => e.name).take(2).join('、')} 正在接管部分请求参数，可在插件详情开启「尊重酒馆原生参数」避免冲突',
+                            style: TextStyle(
+                              fontSize: 11,
+                              height: 1.35,
+                              color: Colors.amber.shade700,
+                            ),
+                          ),
+                        ],
                         if (activePlugins.isNotEmpty) ...[
                           const SizedBox(height: 6),
                           Wrap(
                             spacing: 6,
                             runSpacing: 6,
-                            children: activePlugins.take(4).map((p) {
-                              return ActionChip(
-                                visualDensity: VisualDensity.compact,
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                avatar: Icon(
-                                  p.hasSandboxUi
-                                      ? Icons.web_asset_rounded
-                                      : Icons.tune_rounded,
-                                  size: 13,
-                                  color: character.accentColor,
-                                ),
-                                label: Text(
-                                  p.name,
-                                  style: const TextStyle(fontSize: 11.6),
-                                ),
-                                onPressed: () => showPluginDetailDialog(
+                            children: activePlugins.take(6).map((p) {
+                              return GestureDetector(
+                                onLongPress: () => showPluginDetailDialog(
                                   context,
                                   plugin: p,
                                   activeCharacterId: character.id,
+                                ),
+                                child: ActionChip(
+                                  tooltip: p.hasSandboxUi
+                                      ? '轻点在聊天室展开悬浮窗（长按查看插件设置）'
+                                      : '查看或调整插件规则',
+                                  visualDensity: VisualDensity.compact,
+                                  materialTapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  avatar: Icon(
+                                    p.hasSandboxUi
+                                        ? Icons.picture_in_picture_alt_rounded
+                                        : Icons.tune_rounded,
+                                    size: 13,
+                                    color: character.accentColor,
+                                  ),
+                                  label: Text(
+                                    p.name,
+                                    style: const TextStyle(fontSize: 11.6),
+                                  ),
+                                  onPressed: () {
+                                    if (p.hasSandboxUi) {
+                                      ref
+                                          .read(floatingPluginProvider.notifier)
+                                          .openPlugin(p.id);
+                                      if (!embedded) {
+                                        Navigator.pop(context);
+                                      }
+                                    } else {
+                                      showPluginDetailDialog(
+                                        context,
+                                        plugin: p,
+                                        activeCharacterId: character.id,
+                                      );
+                                    }
+                                  },
                                 ),
                               );
                             }).toList(),
@@ -1616,11 +1649,11 @@ class SessionControlDrawer extends ConsumerWidget {
               // 6. 当前会话世界书（单角色支持绑定多本，区分静态区常驻与动态区按需触发）
               Row(
                 children: [
-                  const _SectionTitle(title: '当前会话世界书'),
-                  const SizedBox(width: 6),
+                  const Flexible(child: _SectionTitle(title: '当前会话世界书')),
+                  const SizedBox(width: 5),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
+                      horizontal: 6,
                       vertical: 1.5,
                     ),
                     decoration: BoxDecoration(
@@ -1630,7 +1663,7 @@ class SessionControlDrawer extends ConsumerWidget {
                     child: Text(
                       '${session.boundWorldbooks.length} 本',
                       style: TextStyle(
-                        fontSize: 11.6,
+                        fontSize: 11.4,
                         fontWeight: FontWeight.w700,
                         color: character.accentColor,
                       ),
@@ -1640,17 +1673,21 @@ class SessionControlDrawer extends ConsumerWidget {
                   TextButton.icon(
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     onPressed: () =>
                         _openBindWorldbookSheet(context, ref, session),
-                    icon: const Icon(Icons.add_link_rounded, size: 16),
+                    icon: const Icon(Icons.add_link_rounded, size: 15),
                     label: const Text('绑定', style: TextStyle(fontSize: 12)),
                   ),
                   TextButton.icon(
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     onPressed: () async {
                       if (!embedded) Navigator.pop(context);
@@ -1659,7 +1696,7 @@ class SessionControlDrawer extends ConsumerWidget {
                       );
                       sessionNotifier.refreshRemoteSession();
                     },
-                    icon: const Icon(Icons.upload_file_rounded, size: 15),
+                    icon: const Icon(Icons.upload_file_rounded, size: 14.5),
                     label: const Text('导入', style: TextStyle(fontSize: 12)),
                   ),
                 ],
@@ -1964,6 +2001,8 @@ class _SectionTitle extends StatelessWidget {
     final tokens = context.tavernTokens;
     return Text(
       title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
       style: TextStyle(
         fontSize: 13.6,
         fontWeight: FontWeight.w600,
