@@ -869,10 +869,28 @@ class _ChatInputBarState extends State<ChatInputBar> {
   }) async {
     if (_isSubmitting || widget.isGenerating) return;
     final keyAtSubmit = _loadedDraftKey;
-    if (keyAtSubmit != null && keyAtSubmit.isNotEmpty && clearInputIfMatch) {
-      // 发送前立刻落盘兜底，避免中途崩溃或网络断开丢失玩家长段输入
-      ChatDraftStore.instance.flushImmediately(keyAtSubmit, _controller.text);
+    final rawInputSnapshot = clearInputIfMatch ? _controller.text : '';
+    final clearedOptimistically =
+        clearInputIfMatch && rawInputSnapshot.trim() == text;
+
+    if (clearedOptimistically) {
+      // 发送瞬间立即清空输入框与会话草稿（含清空 IME composing 态），
+      // 避免网络往返或进入静谧赏画生成态期间已发送文本滞留在输入框中。
+      _draftRevision++;
+      _draftChanged = false;
+      _controller.removeListener(_onDraftChanged);
+      _controller.value = TextEditingValue.empty;
+      _controller.addListener(_onDraftChanged);
+      if (_activeSlashQuery != null) {
+        _activeSlashQuery = null;
+        _slashDismissed = false;
+      }
+      widget.onDraftChanged?.call('');
+      if (keyAtSubmit != null && keyAtSubmit.isNotEmpty) {
+        unawaited(ChatDraftStore.instance.remove(keyAtSubmit));
+      }
     }
+
     setState(() => _isSubmitting = true);
     var accepted = true;
     try {
@@ -889,21 +907,57 @@ class _ChatInputBarState extends State<ChatInputBar> {
     }
 
     if (!accepted) {
-      // P0-3：发送未成功时绝不清空输入框，保持草稿完整可继续编辑或重试
-      if (keyAtSubmit != null && keyAtSubmit.isNotEmpty) {
+      // P0-3 防丢稿回滚：若发送失败或被拦截，只要用户尚未键入新内容，立即完整恢复原文与持久化草稿
+      final restoreText =
+          rawInputSnapshot.isNotEmpty ? rawInputSnapshot : text;
+      if (clearedOptimistically) {
+        if (mounted && _controller.text.isEmpty) {
+          _controller.removeListener(_onDraftChanged);
+          _controller.value = TextEditingValue(
+            text: restoreText,
+            selection: TextSelection.collapsed(offset: restoreText.length),
+          );
+          _controller.addListener(_onDraftChanged);
+          _draftChanged = true;
+          widget.onDraftChanged?.call(restoreText);
+        }
+        if (keyAtSubmit != null && keyAtSubmit.isNotEmpty) {
+          final currentDraft = await ChatDraftStore.instance.read(keyAtSubmit);
+          if (currentDraft.isEmpty) {
+            ChatDraftStore.instance.flushImmediately(keyAtSubmit, restoreText);
+          }
+        }
+      } else if (keyAtSubmit != null &&
+          keyAtSubmit.isNotEmpty &&
+          clearInputIfMatch) {
         ChatDraftStore.instance.flushImmediately(
           keyAtSubmit,
-          _controller.text.isNotEmpty ? _controller.text : text,
+          _controller.text.isNotEmpty ? _controller.text : restoreText,
         );
       }
       return;
     }
 
-    if (!mounted) return;
-    if (!clearInputIfMatch || _controller.text.trim() == text) {
-      _controller.clear();
-      if (keyAtSubmit != null && keyAtSubmit.isNotEmpty) {
+    if (clearInputIfMatch) {
+      if (mounted && _controller.text.trim() == text) {
+        _controller.removeListener(_onDraftChanged);
+        _controller.value = TextEditingValue.empty;
+        _controller.addListener(_onDraftChanged);
         _draftChanged = false;
+        widget.onDraftChanged?.call('');
+      }
+      if (keyAtSubmit != null && keyAtSubmit.isNotEmpty) {
+        final currentDraft = await ChatDraftStore.instance.read(keyAtSubmit);
+        if (currentDraft.trim() == text) {
+          await ChatDraftStore.instance.remove(keyAtSubmit);
+        }
+      }
+    } else if (mounted && _controller.text.trim() == text) {
+      _controller.removeListener(_onDraftChanged);
+      _controller.value = TextEditingValue.empty;
+      _controller.addListener(_onDraftChanged);
+      _draftChanged = false;
+      if (keyAtSubmit != null && keyAtSubmit.isNotEmpty) {
         unawaited(ChatDraftStore.instance.remove(keyAtSubmit));
       }
     }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -107,6 +108,86 @@ void main() {
       );
       keyNotifier.dispose();
     });
+
+    testWidgets(
+      '发送瞬间立即清空输入框且在 GlassSurface 动态切换 enableBlur（静谧赏画生成态）期间绝不回填已发送文本',
+      (WidgetTester tester) async {
+        final sendCompleter = Completer<bool>();
+        final blurEnabled = ValueNotifier<bool>(true);
+        final generating = ValueNotifier<bool>(false);
+        addTearDown(blurEnabled.dispose);
+        addTearDown(generating.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.midnight),
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.bottomCenter,
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: blurEnabled,
+                  builder: (_, enableBlur, __) => GlassSurface(
+                    enableBlur: enableBlur,
+                    blur: enableBlur ? 12.0 : 0.0,
+                    color: enableBlur
+                        ? const Color(0xCC141720)
+                        : Colors.transparent,
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: generating,
+                      builder: (_, isGen, __) => ChatInputBar(
+                        draftKey: 'usr_1::char_vtb::chat_42',
+                        isGenerating: isGen,
+                        accentColor: Colors.pinkAccent,
+                        blur: 8,
+                        onSend: (text) async {
+                          // 模拟真实聊天室：进入生成态立刻触发静谧赏画（isGenerating=true 且 GlassSurface enableBlur=false）
+                          generating.value = true;
+                          blurEnabled.value = false;
+                          return sendCompleter.future;
+                        },
+                        onSendVoice: (_, __) {},
+                        onStop: () {},
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextField), '都是谁啊 介绍一下');
+        await tester.pump();
+
+        // 点击发送：输入框在请求仍在飞行且 GlassSurface 切掉模糊的瞬间就必须立刻清空，绝不滞留或被草稿回填
+        await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final fieldDuringGen =
+            tester.widget<TextField>(find.byType(TextField));
+        expect(fieldDuringGen.controller?.text, '');
+        expect(
+          await ChatDraftStore.instance.read('usr_1::char_vtb::chat_42'),
+          '',
+        );
+
+        // 请求返回成功、随后生成结束恢复 GlassSurface 模糊，输入框仍必须保持干净为空
+        sendCompleter.complete(true);
+        await tester.pump();
+        generating.value = false;
+        blurEnabled.value = true;
+        await tester.pumpAndSettle();
+
+        final fieldAfterGen = tester.widget<TextField>(find.byType(TextField));
+        expect(fieldAfterGen.controller?.text, '');
+        expect(
+          await ChatDraftStore.instance.read('usr_1::char_vtb::chat_42'),
+          '',
+        );
+      },
+    );
 
     test('P0-2 加权定位估算相比线性索引能区分超长回复与短气泡', () {
       final shortMsg = ChatMessage(

@@ -2279,7 +2279,9 @@ class GlassSurface extends StatelessWidget {
       );
     }
 
-    if (!shouldBlur) {
+    // 手机网页端（尤其微信 XWeb / iOS Safari CanvasKit）始终跳过 BackdropFilter，
+    // 彻底避免离屏 FBO 峰值内存开销。
+    if (mobileWeb) {
       return ClipRRect(
         borderRadius: borderRadius,
         child: buildBox(effectiveColor, materialChild),
@@ -2287,15 +2289,15 @@ class GlassSurface extends StatelessWidget {
     }
 
     if (isWinDesktop) {
-      // Windows 桌面端窗口缩放/最大化过渡期间保持同一 BackdropFilter 节点结构，
-      // 通过 enabled 开关暂停离屏 FBO 模糊并温和补偿玻璃不透明度，
-      // 既消除换链掉帧，又绝不会因为替换父节点而摧毁下方聊天输入焦点/状态子树。
+      // Windows 桌面端始终保持固定节点拓扑（无论 enableBlur / blur / 透明度 / 缩放如何动态切换，
+      // 均只切换 BackdropFilter.enabled，绝不替换父节点，防止摧毁下方聊天输入焦点、草稿或表单子树）。
       return RepaintBoundary(
         child: ValueListenableBuilder<bool>(
           valueListenable: desktopResizingNotifier,
           child: materialChild,
           builder: (context, isResizing, staticChild) {
-            final fill = isResizing
+            final activeBlur = shouldBlur && !isResizing;
+            final fill = (shouldBlur && isResizing)
                 ? effectiveColor.withOpacityCompat(
                     (effectiveColor.a + 0.09).clamp(0.0, 0.92),
                   )
@@ -2303,10 +2305,10 @@ class GlassSurface extends StatelessWidget {
             return ClipRRect(
               borderRadius: borderRadius,
               child: BackdropFilter(
-                enabled: !isResizing,
+                enabled: activeBlur,
                 filter: ImageFilter.blur(
-                  sigmaX: effectiveSigma,
-                  sigmaY: effectiveSigma,
+                  sigmaX: activeBlur ? effectiveSigma : 0.0,
+                  sigmaY: activeBlur ? effectiveSigma : 0.0,
                 ),
                 child: buildBox(fill, staticChild!),
               ),
@@ -2316,13 +2318,16 @@ class GlassSurface extends StatelessWidget {
       );
     }
 
+    // 桌面网页端 / 原生移动端同样保持固定 BackdropFilter 节点拓扑，
+    // 切换静谧赏画 0% 透明态或拖动毛玻璃滑块时仅开关 enabled，绝不卸载重挂载子状态树。
     return RepaintBoundary(
       child: ClipRRect(
         borderRadius: borderRadius,
         child: BackdropFilter(
+          enabled: shouldBlur,
           filter: ImageFilter.blur(
-            sigmaX: effectiveSigma,
-            sigmaY: effectiveSigma,
+            sigmaX: shouldBlur ? effectiveSigma : 0.0,
+            sigmaY: shouldBlur ? effectiveSigma : 0.0,
           ),
           child: buildBox(effectiveColor, materialChild),
         ),
