@@ -1,19 +1,23 @@
 """墨屿酒馆 · 剧情插画与生图提示词模块路由（/api/image-gen/*）。"""
 from __future__ import annotations
 
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Callable, Dict, List, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from ..core.config import get_settings
-from ..core.database import get_db
+from ..core.database import SessionLocal, get_db
 from ..core.security import get_current_user
 from ..models.entities import (
     Character,
@@ -397,13 +401,107 @@ async def draft_story_image_prompt(
     return draft
 
 
-@router.post("/generate")
-async def generate_story_image(
+@dataclass
+class _PreparedImageGenJob:
+    user_id: str
+    session_id: Optional[str]
+    target_message_id: Optional[str]
+    character_id: Optional[str]
+    excerpt: str
+    status_data: Optional[Dict[str, Any]]
+    cfg: Dict[str, Any]
+    extra_instruction: str
+    explicit_prompt: str
+    explicit_negative: str
+    inline_prompt_candidate: str
+    appearance_prompt: str
+    provider: str
+    base_url: str
+    api_key: str
+    model_name: str
+    display_model_label: str
+    effective_size: str
+    official_model_id: Optional[str]
+    price_per_image: float
+
+
+@dataclass
+class _ImageGenTaskState:
+    task_id: str
+    user_id: str
+    chat_id: str = ""
+    message_id: str = ""
+    status: str = "queued"  # queued | writing_prompt | rendering | saving | done | failed
+    stage_text: str = "正在准备剧情插画..."
+    prompt: str = ""
+    negative_prompt: str = ""
+    illustration: Optional[Dict[str, Any]] = None
+    cost: float = 0.0
+    balance_after: Optional[float] = None
+    error: Optional[str] = None
+    status_code: int = 200
+    created_at_ts: float = 0.0
+    finished_at_ts: float = 0.0
+
+
+_IMAGE_GEN_TASKS: "OrderedDict[str, _ImageGenTaskState]" = OrderedDict()
+_ACTIVE_IMAGE_GEN_BG_TASKS: set[asyncio.Task[Any]] = set()
+_MAX_STORED_IMAGE_GEN_TASKS = 256
+_IMAGE_GEN_TASK_TTL_SECONDS = 1800.0
+
+
+def _prune_image_gen_tasks() -> None:
+    now = time.monotonic()
+    expired = [
+        tid
+        for tid, item in _IMAGE_GEN_TASKS.items()
+        if item.finished_at_ts > 0 and (now - item.finished_at_ts) > _IMAGE_GEN_TASK_TTL_SECONDS
+    ]
+    for tid in expired:
+        _IMAGE_GEN_TASKS.pop(tid, None)
+    while len(_IMAGE_GEN_TASKS) > _MAX_STORED_IMAGE_GEN_TASKS:
+        evicted = False
+        for tid, item in list(_IMAGE_GEN_TASKS.items()):
+            if item.status in ("done", "failed"):
+                _IMAGE_GEN_TASKS.pop(tid, None)
+                evicted = True
+                break
+        if not evicted:
+            _IMAGE_GEN_TASKS.popitem(last=False)
+
+
+def _serialize_image_gen_task(task: _ImageGenTaskState) -> Dict[str, Any]:
+    return {
+        "taskId": task.task_id,
+        "chatId": task.chat_id,
+        "messageId": task.message_id,
+        "status": task.status,
+        "stageText": task.stage_text,
+        "prompt": task.prompt,
+        "negativePrompt": task.negative_prompt,
+        "illustration": task.illustration,
+        "cost": task.cost,
+        "balanceAfter": task.balance_after,
+        "error": task.error,
+        "statusCode": task.status_code,
+    }
+
+
+def _make_session_factory(db: Session):
+    try:
+        bind = db.get_bind()
+        if bind is not None:
+            return sessionmaker(bind=bind, autoflush=False, autocommit=False)
+    except Exception:
+        pass
+    return SessionLocal
+
+
+def _prepare_image_gen_job(
+    db: Session,
+    current_user: User,
     req: GenerateStoryImageRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """第 2 阶段（含全自动 1+2 管线）：将提示词喂入生图模型，落盘保存并绑定到对应剧情消息。"""
+) -> _PreparedImageGenJob:
     session, target_msg, character, excerpt, status_data = _collect_story_context(
         db,
         current_user,
@@ -414,7 +512,6 @@ async def generate_story_image(
     )
     cfg = normalize_image_gen_config(getattr(current_user, "image_gen_config_json", "{}"))
 
-    # 解析生图通道（官方按张钱包扣费 vs 玩家自带 API）
     channel_mode = (req.channelMode or cfg["channelMode"] or "official").strip().lower()
     if channel_mode not in {"official", "custom"}:
         channel_mode = "official"
@@ -482,53 +579,96 @@ async def generate_story_image(
                 detail="请先填写生图模型名称（如 gpt-image-1、flux-pro 或 gemini-2.5-flash-image）",
             )
 
-    # 若未显式传入 prompt，则自动执行第 1 阶段写词
-    final_prompt = req.prompt.strip()
-    final_negative = req.negativePrompt.strip() or str(cfg.get("negativePrompt") or "")
+    inline_prompt_candidate = ""
+    if target_msg is not None and not req.extraInstruction.strip():
+        inline_prompt_candidate = str(_load_message_meta(target_msg).get("inlineImagePrompt") or "").strip()
+    appearance_prompt = resolve_character_appearance(current_user, character)
+
+    return _PreparedImageGenJob(
+        user_id=current_user.id,
+        session_id=session.id if session is not None else None,
+        target_message_id=target_msg.id if target_msg is not None else None,
+        character_id=character.id if character is not None else None,
+        excerpt=excerpt,
+        status_data=status_data,
+        cfg=cfg,
+        extra_instruction=req.extraInstruction,
+        explicit_prompt=req.prompt.strip(),
+        explicit_negative=req.negativePrompt.strip(),
+        inline_prompt_candidate=inline_prompt_candidate,
+        appearance_prompt=appearance_prompt,
+        provider=provider,
+        base_url=base_url,
+        api_key=api_key,
+        model_name=model_name,
+        display_model_label=display_model_label,
+        effective_size=effective_size,
+        official_model_id=official_model.id if official_model is not None else None,
+        price_per_image=price_per_image,
+    )
+
+
+async def _execute_prepared_image_gen_job(
+    job: _PreparedImageGenJob,
+    session_factory,
+    *,
+    on_stage: Optional[Callable[[str, str], None]] = None,
+) -> Dict[str, Any]:
+    final_prompt = job.explicit_prompt
+    final_negative = job.explicit_negative or str(job.cfg.get("negativePrompt") or "")
     prompt_source = "manual"
+
     if not final_prompt:
-        if target_msg is not None and not req.extraInstruction.strip():
-            inline_p = str(_load_message_meta(target_msg).get("inlineImagePrompt") or "").strip()
-            if inline_p:
-                appearance = resolve_character_appearance(current_user, character)
-                style_prefix = str(cfg.get("stylePrefix") or "").strip()
-                final_prompt = ", ".join(p for p in (style_prefix, appearance, inline_p) if p)[:1800]
-                prompt_source = "inline_tag"
-        if not final_prompt:
-            draft = await compose_story_image_prompt(
-                db=db,
-                user=current_user,
-                character=character,
-                scene_excerpt=excerpt,
-                status_data=status_data,
-                extra_instruction=req.extraInstruction,
-                cfg_override=cfg,
-            )
+        if job.inline_prompt_candidate:
+            style_prefix = str(job.cfg.get("stylePrefix") or "").strip()
+            final_prompt = ", ".join(
+                p for p in (style_prefix, job.appearance_prompt, job.inline_prompt_candidate) if p
+            )[:1800]
+            prompt_source = "inline_tag"
+        else:
+            if on_stage is not None:
+                on_stage("writing_prompt", "正在根据当前剧情构思生图提示词...")
+            with session_factory() as stage1_db:
+                stage1_user = stage1_db.get(User, job.user_id)
+                if stage1_user is None:
+                    raise HTTPException(status_code=401, detail="用户不存在")
+                stage1_char = stage1_db.get(Character, job.character_id) if job.character_id else None
+                draft = await compose_story_image_prompt(
+                    db=stage1_db,
+                    user=stage1_user,
+                    character=stage1_char,
+                    scene_excerpt=job.excerpt,
+                    status_data=job.status_data,
+                    extra_instruction=job.extra_instruction,
+                    cfg_override=job.cfg,
+                )
             final_prompt = draft["prompt"]
-            if not req.negativePrompt.strip():
+            if not job.explicit_negative:
                 final_negative = draft["negativePrompt"]
             prompt_source = draft["source"]
 
-    # 释放外层读事务，避免长耗时生图 HTTP 请求持有 SQLite 读锁
-    try:
-        db.rollback()
-    except Exception:
-        pass
+    if on_stage is not None:
+        on_stage("rendering", f"正在调用 {job.display_model_label} 绘制剧情插画...")
 
     try:
         img_bytes, suffix = await render_image_bytes(
-            provider=provider,
-            base_url=base_url,
-            api_key=api_key,
-            model_name=model_name,
+            provider=job.provider,
+            base_url=job.base_url,
+            api_key=job.api_key,
+            model_name=job.model_name,
             prompt=final_prompt,
             negative_prompt=final_negative,
-            size=effective_size,
-            sd_steps=int(cfg.get("sdSteps", 24)),
-            sd_cfg_scale=float(cfg.get("sdCfgScale", 7.0)),
+            size=job.effective_size,
+            sd_steps=int(job.cfg.get("sdSteps", 24)),
+            sd_cfg_scale=float(job.cfg.get("sdCfgScale", 7.0)),
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+
+    if on_stage is not None:
+        on_stage("saving", "插画绘制完成，正在保存...")
 
     settings = get_settings()
     upload_dir = Path(settings.upload_dir)
@@ -545,59 +685,159 @@ async def generate_story_image(
         "url": saved_url,
         "prompt": final_prompt,
         "negativePrompt": final_negative,
-        "model": display_model_label,
-        "provider": provider,
-        "size": effective_size,
-        "cost": price_per_image if official_model is not None else 0.0,
+        "model": job.display_model_label,
+        "provider": job.provider,
+        "size": job.effective_size,
+        "cost": job.price_per_image if job.official_model_id is not None else 0.0,
         "promptSource": prompt_source,
         "createdAt": _now_iso(),
     }
 
-    # 重新加载需要写入的用户与消息实体，执行原子扣费与落库
-    fresh_user = db.get(User, current_user.id)
-    if fresh_user is None:
-        raise HTTPException(status_code=401, detail="用户不存在")
+    with session_factory() as commit_db:
+        fresh_user = commit_db.get(User, job.user_id)
+        if fresh_user is None:
+            raise HTTPException(status_code=401, detail="用户不存在")
 
-    charged_cost = 0.0
-    if official_model is not None and price_per_image > 0:
-        before_bal = float(fresh_user.wallet_balance or 0.0)
-        if before_bal < price_per_image:
-            raise HTTPException(status_code=402, detail="钱包余额不足，扣费未完成")
-        after_bal = round(before_bal - price_per_image, 6)
-        fresh_user.wallet_balance = after_bal
-        charged_cost = price_per_image
-        tx = WalletTransaction(
-            user_id=fresh_user.id,
-            tx_type="usage",
-            amount=-price_per_image,
-            balance_after=after_bal,
-            description=f"官方生图模型 · {display_model_label} ({effective_size})",
-            official_model_id=official_model.id,
-            model_name=model_name,
-        )
-        db.add(tx)
+        charged_cost = 0.0
+        if job.official_model_id is not None and job.price_per_image > 0:
+            before_bal = float(fresh_user.wallet_balance or 0.0)
+            if before_bal < job.price_per_image:
+                raise HTTPException(status_code=402, detail="钱包余额不足，扣费未完成")
+            after_bal = round(before_bal - job.price_per_image, 6)
+            fresh_user.wallet_balance = after_bal
+            charged_cost = job.price_per_image
+            tx = WalletTransaction(
+                user_id=fresh_user.id,
+                tx_type="usage",
+                amount=-job.price_per_image,
+                balance_after=after_bal,
+                description=f"官方生图模型 · {job.display_model_label} ({job.effective_size})",
+                official_model_id=job.official_model_id,
+                model_name=job.model_name,
+            )
+            commit_db.add(tx)
 
-    if session is not None and target_msg is not None:
-        fresh_msg = db.get(ChatMessageEntity, target_msg.id)
-        if fresh_msg is not None and fresh_msg.chat_id == session.id:
-            meta = _load_message_meta(fresh_msg)
-            items = meta.get("illustrations")
-            if not isinstance(items, list):
-                items = []
-            items.append(illustration)
-            meta["illustrations"] = items[-6:]
-            fresh_msg.meta_json = json.dumps(meta, ensure_ascii=False)
+        if job.session_id is not None and job.target_message_id is not None:
+            fresh_msg = commit_db.get(ChatMessageEntity, job.target_message_id)
+            if fresh_msg is not None and fresh_msg.chat_id == job.session_id:
+                meta = _load_message_meta(fresh_msg)
+                items = meta.get("illustrations")
+                if not isinstance(items, list):
+                    items = []
+                items.append(illustration)
+                meta["illustrations"] = items[-6:]
+                fresh_msg.meta_json = json.dumps(meta, ensure_ascii=False)
 
-    db.commit()
-    db.refresh(fresh_user)
+        commit_db.commit()
+        commit_db.refresh(fresh_user)
+        balance_after = round(float(fresh_user.wallet_balance or 0.0), 4)
 
     return {
         "illustration": illustration,
         "prompt": final_prompt,
         "negativePrompt": final_negative,
         "cost": charged_cost,
-        "balanceAfter": round(float(fresh_user.wallet_balance or 0.0), 4),
+        "balanceAfter": balance_after,
     }
+
+
+async def _run_image_gen_task(
+    task: _ImageGenTaskState,
+    job: _PreparedImageGenJob,
+    session_factory,
+) -> None:
+    def _set_stage(st: str, text: str) -> None:
+        task.status = st
+        task.stage_text = text
+
+    try:
+        result = await _execute_prepared_image_gen_job(
+            job,
+            session_factory,
+            on_stage=_set_stage,
+        )
+        task.illustration = result["illustration"]
+        task.prompt = result["prompt"]
+        task.negative_prompt = result["negativePrompt"]
+        task.cost = float(result["cost"] or 0.0)
+        task.balance_after = result["balanceAfter"]
+        task.status = "done"
+        task.stage_text = "剧情插画已生成"
+        task.status_code = 200
+    except HTTPException as exc:
+        task.status = "failed"
+        task.error = str(exc.detail or "剧情生图失败")
+        task.stage_text = task.error
+        task.status_code = int(exc.status_code or 502)
+    except Exception as exc:
+        task.status = "failed"
+        task.error = str(exc) or "剧情生图失败"
+        task.stage_text = task.error
+        task.status_code = 502
+    finally:
+        task.finished_at_ts = time.monotonic()
+        _prune_image_gen_tasks()
+
+
+@router.post("/tasks")
+async def create_story_image_task(
+    req: GenerateStoryImageRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """异步创建剧情插画生图任务：立即返回 taskId（<50ms），彻底规避 Cloudflare/Nginx 同步长耗时 520/524 超时。"""
+    job = _prepare_image_gen_job(db, current_user, req)
+    session_factory = _make_session_factory(db)
+    try:
+        db.rollback()
+    except Exception:
+        pass
+
+    _prune_image_gen_tasks()
+    task = _ImageGenTaskState(
+        task_id=f"imgtask_{uuid.uuid4().hex[:16]}",
+        user_id=current_user.id,
+        chat_id=job.session_id or req.chatId.strip(),
+        message_id=job.target_message_id or req.messageId.strip(),
+        status="queued",
+        stage_text="已提交生图任务，正在准备剧情画面...",
+        created_at_ts=time.monotonic(),
+    )
+    _IMAGE_GEN_TASKS[task.task_id] = task
+    bg = asyncio.create_task(_run_image_gen_task(task, job, session_factory))
+    _ACTIVE_IMAGE_GEN_BG_TASKS.add(bg)
+    bg.add_done_callback(_ACTIVE_IMAGE_GEN_BG_TASKS.discard)
+    return _serialize_image_gen_task(task)
+
+
+@router.get("/tasks/{task_id}")
+def get_story_image_task(
+    task_id: str,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+):
+    """查询异步剧情生图任务状态与最终生成的插画数据（单次 <10ms）。"""
+    response.headers["Cache-Control"] = "no-store"
+    task = _IMAGE_GEN_TASKS.get(task_id.strip())
+    if task is None or task.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="生图任务不存在或已过期")
+    return _serialize_image_gen_task(task)
+
+
+@router.post("/generate")
+async def generate_story_image(
+    req: GenerateStoryImageRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """第 2 阶段（同步兼容入口）：将提示词喂入生图模型，落盘保存并绑定到对应剧情消息。"""
+    job = _prepare_image_gen_job(db, current_user, req)
+    session_factory = _make_session_factory(db)
+    try:
+        db.rollback()
+    except Exception:
+        pass
+    return await _execute_prepared_image_gen_job(job, session_factory)
 
 
 @router.delete("/chats/{chat_id}/messages/{message_id}/illustrations/{illustration_id}")

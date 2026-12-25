@@ -1857,7 +1857,7 @@ def _build_sandbox_state_payload(
 ) -> Dict[str, Any]:
     active_model = _resolve_active_model_label(db, user)
     char_name = ""
-    active_preset_id = "preset_default"
+    active_preset_id = (getattr(user, "default_preset_id", "") or "").strip() or "preset_default"
     recent_chat: List[Dict[str, Any]] = []
     bound_wb_ids: List[str] = []
     if character_id:

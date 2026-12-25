@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
@@ -28,6 +29,10 @@ from ..core.config import get_settings
 from ..models.entities import Character, OfficialModel, User
 from .llm_client import resolve_llm_credentials
 from .upstream_models import query_upstream_models
+
+_TRANSIENT_UPSTREAM_STATUSES = frozenset({429, 502, 503, 504, 520, 521, 522, 523, 524})
+_PROTOCOL_FALLBACK_STATUSES = frozenset({0, 400, 404, 405, 422, 500, 501, 502, 503, 504, 520, 522, 524})
+_RETRY_DELAY_SECONDS = 1.2
 
 _DEFAULT_HTTP_HEADERS: Dict[str, str] = {
     "Accept": "application/json, text/plain;q=0.8",
@@ -509,7 +514,7 @@ async def compose_story_image_prompt(
                 "max_tokens": 360,
                 "stream": False,
             }
-            timeout = httpx.Timeout(connect=12.0, read=45.0, write=15.0, pool=10.0)
+            timeout = httpx.Timeout(connect=10.0, read=28.0, write=15.0, pool=10.0)
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
                 resp = await client.post(endpoint, json=payload, headers=headers)
             if resp.status_code < 400:
@@ -1028,6 +1033,18 @@ def _resolve_openai_size_for_model(model_name: str, requested_size: str) -> str:
 
 
 def _format_upstream_err(resp: httpx.Response) -> str:
+    raw_text = (resp.text or "").strip()
+    low_raw = raw_text.lower()
+    if resp.status_code in (520, 521, 522, 523, 524) or "invalid or incomplete response to cloudflare" in low_raw:
+        if resp.status_code == 524 or "timeout" in low_raw:
+            return (
+                f"HTTP {resp.status_code}: 上游生图网关响应超时（Cloudflare {resp.status_code}），"
+                "请稍后重试或切换更快的生图模型"
+            )
+        return (
+            f"HTTP {resp.status_code}: 上游生图网关连接异常或响应不完整（Cloudflare {resp.status_code}），"
+            "请稍后重试或在生图设置中核对接口地址与协议"
+        )
     try:
         body = resp.json()
         if isinstance(body, dict):
@@ -1043,8 +1060,46 @@ def _format_upstream_err(resp: httpx.Response) -> str:
                 return f"HTTP {resp.status_code}: {detail[:240]}"
     except Exception:
         pass
-    snippet = re.sub(r"\s+", " ", (resp.text or "").strip())[:220]
+    if low_raw.startswith(("<!doctype html", "<html")):
+        title_m = re.search(r"<title[^>]*>(.*?)</title>", raw_text, re.IGNORECASE | re.DOTALL)
+        title = re.sub(r"\s+", " ", title_m.group(1)).strip() if title_m else ""
+        if title:
+            return f"HTTP {resp.status_code}: 上游返回错误页（{title[:120]}）"
+        return f"HTTP {resp.status_code}: 上游返回异常 HTML 页面，请核对生图接口地址与服务状态"
+    snippet = re.sub(r"\s+", " ", raw_text)[:220]
     return f"HTTP {resp.status_code}: {snippet}" if snippet else f"HTTP {resp.status_code}"
+
+
+async def _post_with_retry(
+    client: httpx.AsyncClient,
+    endpoint: str,
+    *,
+    json_payload: Dict[str, Any],
+    headers: Dict[str, str],
+    max_attempts: int = 2,
+) -> Tuple[Optional[httpx.Response], Optional[str]]:
+    """对上游临时网关抖动（502/503/504/520~524/429 及网络断连）自动退避重试一次。"""
+    last_exc_msg = ""
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        try:
+            resp = await client.post(endpoint, json=json_payload, headers=headers)
+        except (httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ConnectError, httpx.ReadError) as exc:
+            last_exc_msg = f"上游生图接口连接超时或中断（{type(exc).__name__}）"
+            if attempt < attempts - 1:
+                if _RETRY_DELAY_SECONDS > 0:
+                    await asyncio.sleep(_RETRY_DELAY_SECONDS)
+                continue
+            return None, last_exc_msg
+        except httpx.RequestError as exc:
+            return None, f"上游生图接口请求失败（{exc}）"
+
+        if resp.status_code in _TRANSIENT_UPSTREAM_STATUSES and attempt < attempts - 1:
+            if _RETRY_DELAY_SECONDS > 0:
+                await asyncio.sleep(_RETRY_DELAY_SECONDS)
+            continue
+        return resp, None
+    return None, last_exc_msg or "上游生图接口请求失败"
 
 
 async def _call_openai_images(
@@ -1056,7 +1111,7 @@ async def _call_openai_images(
     prompt: str,
     size: str,
 ) -> Tuple[Optional[bytes], Optional[str], Optional[str], int]:
-    """调用 OpenAI /v1/images/generations，自动处理尺寸不兼容重试。返回 (bytes, url, err_msg, status_code)。"""
+    """调用 OpenAI /v1/images/generations，自动处理尺寸不兼容与临时网关抖动重试。返回 (bytes, url, err_msg, status_code)。"""
     endpoint = _openai_images_endpoint(base_url)
     mapped_size = _resolve_openai_size_for_model(model_name, size)
     size_candidates: List[Optional[str]] = [mapped_size]
@@ -1074,7 +1129,15 @@ async def _call_openai_images(
         }
         if sz is not None:
             payload["size"] = sz
-        resp = await client.post(endpoint, json=payload, headers=headers)
+        resp, net_err = await _post_with_retry(
+            client,
+            endpoint,
+            json_payload=payload,
+            headers=headers,
+            max_attempts=2,
+        )
+        if resp is None:
+            return None, None, f"生图接口调用失败 ({net_err or '网络异常'})", 0
         last_status = resp.status_code
         if resp.status_code >= 400:
             last_err = _format_upstream_err(resp)
@@ -1137,7 +1200,15 @@ async def _call_chat_image(
             ],
             "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
         }
-        resp = await client.post(endpoint, json=gem_payload, headers=gem_headers)
+        resp, net_err = await _post_with_retry(
+            client,
+            endpoint,
+            json_payload=gem_payload,
+            headers=gem_headers,
+            max_attempts=2,
+        )
+        if resp is None:
+            return None, None, f"Gemini 原生生图接口失败 ({net_err or '网络异常'})", 0
         if resp.status_code >= 400:
             return None, None, f"Gemini 原生生图接口失败 ({_format_upstream_err(resp)})", resp.status_code
         try:
@@ -1170,7 +1241,15 @@ async def _call_chat_image(
     last_err = ""
     last_status = 0
     for idx, payload in enumerate(attempts):
-        resp = await client.post(endpoint, json=payload, headers=headers)
+        resp, net_err = await _post_with_retry(
+            client,
+            endpoint,
+            json_payload=payload,
+            headers=headers,
+            max_attempts=2,
+        )
+        if resp is None:
+            return None, None, f"多模态生图接口失败 ({net_err or '网络异常'})", 0
         last_status = resp.status_code
         if resp.status_code >= 400:
             last_err = _format_upstream_err(resp)
@@ -1213,7 +1292,7 @@ async def render_image_bytes(
     sd_steps: int = 24,
     sd_cfg_scale: float = 7.0,
 ) -> Tuple[bytes, str]:
-    """第 2 阶段：调用指定协议的生图模型接口，内置尺寸自适应与跨协议容错回退，返回 (图片 bytes, 文件后缀)。"""
+    """第 2 阶段：调用指定协议的生图模型接口，内置尺寸自适应、临时错误重试与跨协议容错回退，返回 (图片 bytes, 文件后缀)。"""
     clean_prompt = (prompt or "").strip()
     if not clean_prompt:
         raise ValueError("生图提示词不能为空")
@@ -1223,7 +1302,7 @@ async def render_image_bytes(
     if (api_key or "").strip():
         headers["Authorization"] = f"Bearer {api_key.strip()}"
 
-    timeout = httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0)
+    timeout = httpx.Timeout(connect=15.0, read=180.0, write=30.0, pool=15.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         raw_bytes: Optional[bytes] = None
         remote_url: Optional[str] = None
@@ -1241,7 +1320,15 @@ async def render_image_bytes(
             }
             if (model_name or "").strip() and model_name.strip().lower() != "default":
                 payload["override_settings"] = {"sd_model_checkpoint": model_name.strip()}
-            resp = await client.post(endpoint, json=payload, headers=headers)
+            resp, net_err = await _post_with_retry(
+                client,
+                endpoint,
+                json_payload=payload,
+                headers=headers,
+                max_attempts=2,
+            )
+            if resp is None:
+                raise RuntimeError(f"SD WebUI 生图失败 ({net_err or '网络异常'})")
             if resp.status_code >= 400:
                 raise RuntimeError(f"SD WebUI 生图失败 ({_format_upstream_err(resp)})")
             data = resp.json()
@@ -1251,7 +1338,7 @@ async def render_image_bytes(
             raw_bytes = _decode_b64_image(str(imgs[0]))
 
         elif prov == "chat_image" or _is_native_gemini_base(base_url):
-            raw_bytes, remote_url, err_msg, _ = await _call_chat_image(
+            raw_bytes, remote_url, err_msg, status_code = await _call_chat_image(
                 client,
                 base_url=base_url,
                 api_key=api_key,
@@ -1262,8 +1349,8 @@ async def render_image_bytes(
                 size=size,
             )
             if raw_bytes is None and not remote_url:
-                # 若非原生 Gemini 地址且用户可能把标准生图模型误选了 chat_image，自动尝试回退到 /v1/images/generations
-                if not _is_native_gemini_base(base_url):
+                # 若非原生 Gemini 地址且非鉴权/余额错误，自动尝试回退到 /v1/images/generations
+                if not _is_native_gemini_base(base_url) and status_code not in (401, 402, 403):
                     fb_bytes, fb_url, _, _ = await _call_openai_images(
                         client,
                         base_url=base_url,
@@ -1281,7 +1368,7 @@ async def render_image_bytes(
             # OpenAI /v1/images/generations 兼容协议（若模型本身是聊天返图模型或接口不支持，则自动容错回退到 chat_image）
             prefers_chat = _suggest_provider_for_model(model_name, fallback="openai") == "chat_image"
             if prefers_chat:
-                raw_bytes, remote_url, err_msg, _ = await _call_chat_image(
+                raw_bytes, remote_url, err_msg, status_code = await _call_chat_image(
                     client,
                     base_url=base_url,
                     api_key=api_key,
@@ -1291,7 +1378,7 @@ async def render_image_bytes(
                     negative_prompt=negative_prompt,
                     size=size,
                 )
-                if raw_bytes is None and not remote_url:
+                if raw_bytes is None and not remote_url and status_code not in (401, 402, 403):
                     raw_bytes, remote_url, err2, _ = await _call_openai_images(
                         client,
                         base_url=base_url,
@@ -1302,6 +1389,8 @@ async def render_image_bytes(
                     )
                     if raw_bytes is None and not remote_url:
                         raise RuntimeError(err_msg or err2 or "生图接口调用失败")
+                elif raw_bytes is None and not remote_url:
+                    raise RuntimeError(err_msg or "生图接口调用失败")
             else:
                 raw_bytes, remote_url, err_msg, status_code = await _call_openai_images(
                     client,
@@ -1312,7 +1401,7 @@ async def render_image_bytes(
                     size=size,
                 )
                 if raw_bytes is None and not remote_url:
-                    if status_code in (400, 404, 405, 500, 501):
+                    if status_code in _PROTOCOL_FALLBACK_STATUSES:
                         fb_bytes, fb_url, _, _ = await _call_chat_image(
                             client,
                             base_url=base_url,
@@ -1329,7 +1418,22 @@ async def render_image_bytes(
                         raise RuntimeError(err_msg or "生图接口调用失败")
 
         if raw_bytes is None and remote_url:
-            img_resp = await client.get(remote_url, headers=_DEFAULT_HTTP_HEADERS)
+            img_resp: Optional[httpx.Response] = None
+            last_dl_err = ""
+            for dl_attempt in range(2):
+                try:
+                    img_resp = await client.get(remote_url, headers=_DEFAULT_HTTP_HEADERS)
+                    if img_resp.status_code in _TRANSIENT_UPSTREAM_STATUSES and dl_attempt == 0:
+                        if _RETRY_DELAY_SECONDS > 0:
+                            await asyncio.sleep(_RETRY_DELAY_SECONDS)
+                        continue
+                    break
+                except httpx.RequestError as exc:
+                    last_dl_err = str(exc)
+                    if dl_attempt == 0 and _RETRY_DELAY_SECONDS > 0:
+                        await asyncio.sleep(_RETRY_DELAY_SECONDS)
+            if img_resp is None:
+                raise RuntimeError(f"拉取生成图片失败（{last_dl_err or '网络中断'}）")
             if img_resp.status_code >= 400 or not img_resp.content:
                 raise RuntimeError(f"拉取生成图片失败 (HTTP {img_resp.status_code})")
             raw_bytes = img_resp.content

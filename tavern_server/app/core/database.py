@@ -175,6 +175,10 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE users ADD COLUMN gender VARCHAR(16) NOT NULL DEFAULT ''")
                 )
+            if "default_preset_id" not in user_cols:
+                conn.execute(
+                    text("ALTER TABLE users ADD COLUMN default_preset_id VARCHAR(48) NOT NULL DEFAULT ''")
+                )
         if "worldbook_packages" in tables:
             wb_cols = {c["name"] for c in inspector.get_columns("worldbook_packages")}
             if "is_published" not in wb_cols:

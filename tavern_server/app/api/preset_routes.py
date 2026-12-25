@@ -44,6 +44,19 @@ class ImportRegexRequest(BaseModel):
     replace: bool = False
 
 
+class SetDefaultPresetRequest(BaseModel):
+    presetId: str = ""
+
+
+def _resolve_effective_default_preset_id(db: Session, user: User) -> str:
+    pid = (getattr(user, "default_preset_id", "") or "").strip()
+    if pid:
+        entity = db.get(PromptPreset, pid)
+        if entity and (entity.is_official or entity.owner_id == user.id):
+            return entity.id
+    return "preset_default"
+
+
 def serialize_preset(p: PromptPreset) -> Dict[str, Any]:
     try:
         sampling = normalize_sampling(json.loads(p.sampling_json or "{}"))
@@ -81,7 +94,36 @@ def list_presets(
         )
         .order_by(PromptPreset.is_official.desc(), PromptPreset.updated_at.desc())
     ).all()
-    return {"presets": [serialize_preset(p) for p in rows]}
+    default_preset_id = _resolve_effective_default_preset_id(db, current_user)
+    return {
+        "presets": [serialize_preset(p) for p in rows],
+        "defaultPresetId": default_preset_id,
+    }
+
+
+@router.put("/default")
+def set_default_preset(
+    req: SetDefaultPresetRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """设置当前账号的全局默认预设（所有新开角色会话与未单独覆写的会话自动使用此预设）。"""
+    pid = (req.presetId or "").strip()
+    if not pid:
+        current_user.default_preset_id = ""
+        db.commit()
+        return {"ok": True, "defaultPresetId": "preset_default"}
+
+    entity = db.get(PromptPreset, pid)
+    if not entity or (not entity.is_official and entity.owner_id != current_user.id):
+        raise HTTPException(status_code=404, detail="预设不存在或无权设为默认")
+    current_user.default_preset_id = entity.id
+    db.commit()
+    return {
+        "ok": True,
+        "defaultPresetId": entity.id,
+        "defaultPresetName": entity.name,
+    }
 
 
 @router.post("")
@@ -309,9 +351,11 @@ def delete_preset(
     if entity.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权删除他人预设")
 
+    if (getattr(current_user, "default_preset_id", "") or "").strip() == entity.id:
+        current_user.default_preset_id = ""
     db.delete(entity)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "defaultPresetId": _resolve_effective_default_preset_id(db, current_user)}
 
 
 @router.get("/{preset_id}/export")

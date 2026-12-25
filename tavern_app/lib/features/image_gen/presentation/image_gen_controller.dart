@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -125,6 +127,7 @@ class ImageGenState {
     this.defaultTagsPrompt = '',
     this.walletBalance = 0.0,
     this.generatingMessageIds = const <String>{},
+    this.generatingStageByMessageId = const <String, String>{},
   });
 
   final bool loaded;
@@ -137,9 +140,13 @@ class ImageGenState {
   final String defaultTagsPrompt;
   final double walletBalance;
   final Set<String> generatingMessageIds;
+  final Map<String, String> generatingStageByMessageId;
 
   bool isGeneratingForMessage(String messageId) =>
       generatingMessageIds.contains(messageId);
+
+  String stageTextForMessage(String messageId) =>
+      generatingStageByMessageId[messageId] ?? '';
 
   OfficialImageModelItem? get activeOfficialModel {
     if (officialModels.isEmpty) return null;
@@ -162,6 +169,7 @@ class ImageGenState {
     String? defaultTagsPrompt,
     double? walletBalance,
     Set<String>? generatingMessageIds,
+    Map<String, String>? generatingStageByMessageId,
   }) {
     return ImageGenState(
       loaded: loaded ?? this.loaded,
@@ -174,6 +182,8 @@ class ImageGenState {
       defaultTagsPrompt: defaultTagsPrompt ?? this.defaultTagsPrompt,
       walletBalance: walletBalance ?? this.walletBalance,
       generatingMessageIds: generatingMessageIds ?? this.generatingMessageIds,
+      generatingStageByMessageId:
+          generatingStageByMessageId ?? this.generatingStageByMessageId,
     );
   }
 }
@@ -457,6 +467,23 @@ class ImageGenController extends StateNotifier<ImageGenState> {
     return ImagePromptDraftResult.fromJson(res);
   }
 
+  void _setMessageStage(String messageId, String stageText) {
+    if (messageId.isEmpty || !mounted) return;
+    final nextStages = Map<String, String>.from(state.generatingStageByMessageId)
+      ..[messageId] = stageText;
+    state = state.copyWith(generatingStageByMessageId: nextStages);
+  }
+
+  static bool _isTransientPollFailure(Object err) {
+    if (err is TimeoutException) return true;
+    if (err is ApiException) {
+      final code = err.statusCode;
+      if (code == null) return true;
+      return code == 429 || (code >= 500 && code <= 530);
+    }
+    return true;
+  }
+
   Future<({MessageIllustrationItem illustration, double cost, double balanceAfter})>
       generateIllustration({
     String chatId = '',
@@ -472,40 +499,130 @@ class ImageGenController extends StateNotifier<ImageGenState> {
   }) async {
     if (messageId.isNotEmpty) {
       final next = Set<String>.from(state.generatingMessageIds)..add(messageId);
-      state = state.copyWith(generatingMessageIds: next);
+      final nextStages =
+          Map<String, String>.from(state.generatingStageByMessageId)
+            ..[messageId] = '正在提交生图任务...';
+      state = state.copyWith(
+        generatingMessageIds: next,
+        generatingStageByMessageId: nextStages,
+      );
     }
     try {
       final cleanScene = sanitizeSceneTextForImagePrompt(sceneText);
-      final res = await TavernApiClient.instance.postJson(
-        '/api/image-gen/generate',
-        {
-          'chatId': chatId,
-          'messageId': messageId,
-          'characterId': characterId,
-          'prompt': prompt,
-          'negativePrompt': negativePrompt,
-          'sceneText': cleanScene,
-          'extraInstruction': extraInstruction,
-          'size': size,
-          'channelMode': channelMode,
-          'officialImageModelId': officialImageModelId,
-        },
-        timeout: const Duration(seconds: 150),
-      );
-      final rawIll = res['illustration'] is Map
-          ? Map<String, dynamic>.from(res['illustration'] as Map)
+      final payload = <String, dynamic>{
+        'chatId': chatId,
+        'messageId': messageId,
+        'characterId': characterId,
+        'prompt': prompt,
+        'negativePrompt': negativePrompt,
+        'sceneText': cleanScene,
+        'extraInstruction': extraInstruction,
+        'size': size,
+        'channelMode': channelMode,
+        'officialImageModelId': officialImageModelId,
+      };
+
+      Map<String, dynamic>? finalResult;
+      try {
+        // 优先走异步任务中心（单次请求 <50ms），彻底规避 Cloudflare / Nginx 同步长连接 520/524 超时
+        final submitRes = await TavernApiClient.instance.postJson(
+          '/api/image-gen/tasks',
+          payload,
+          timeout: const Duration(seconds: 25),
+        );
+        final taskId = (submitRes['taskId'] ?? '').toString().trim();
+        if (taskId.isEmpty) {
+          throw const ApiException('生图任务创建失败，请重试');
+        }
+        final initialStage = (submitRes['stageText'] ?? '').toString().trim();
+        if (initialStage.isNotEmpty) {
+          _setMessageStage(messageId, initialStage);
+        }
+
+        final deadline = DateTime.now().add(const Duration(seconds: 240));
+        var pollIndex = 0;
+        var consecutiveTransientErrors = 0;
+
+        while (DateTime.now().isBefore(deadline)) {
+          final delayMs = pollIndex < 4 ? 900 : 1500;
+          await Future<void>.delayed(Duration(milliseconds: delayMs));
+          pollIndex++;
+
+          Map<String, dynamic> taskRes;
+          try {
+            taskRes = await TavernApiClient.instance.getJson(
+              '/api/image-gen/tasks/$taskId?_t=${DateTime.now().millisecondsSinceEpoch}',
+            );
+            consecutiveTransientErrors = 0;
+          } catch (pollErr) {
+            if (_isTransientPollFailure(pollErr) &&
+                consecutiveTransientErrors < 5) {
+              consecutiveTransientErrors++;
+              continue;
+            }
+            rethrow;
+          }
+
+          final status = (taskRes['status'] ?? '').toString().trim().toLowerCase();
+          final stageText = (taskRes['stageText'] ?? '').toString().trim();
+          if (stageText.isNotEmpty) {
+            _setMessageStage(messageId, stageText);
+          }
+
+          if (status == 'done') {
+            finalResult = taskRes;
+            break;
+          }
+          if (status == 'failed') {
+            final errMsg = (taskRes['error'] ?? '').toString().trim();
+            final code = (taskRes['statusCode'] as num?)?.toInt();
+            throw ApiException(
+              errMsg.isNotEmpty ? errMsg : '剧情生图失败，请稍后重试',
+              statusCode: code,
+            );
+          }
+        }
+
+        if (finalResult == null) {
+          throw const ApiException(
+            '生图耗时过长（超过 4 分钟），请检查生图接口状态或切换更快的模型后重试',
+          );
+        }
+      } on ApiException catch (e) {
+        // 兼容尚未升级异步任务端点的旧版服务端
+        if (e.statusCode == 404 || e.statusCode == 405) {
+          finalResult = await TavernApiClient.instance.postJson(
+            '/api/image-gen/generate',
+            payload,
+            timeout: const Duration(seconds: 150),
+          );
+        } else {
+          rethrow;
+        }
+      }
+
+      final rawIll = finalResult['illustration'] is Map
+          ? Map<String, dynamic>.from(finalResult['illustration'] as Map)
           : <String, dynamic>{};
       final item = MessageIllustrationItem.fromJson(rawIll);
-      final cost = (res['cost'] as num?)?.toDouble() ?? 0.0;
+      final cost = (finalResult['cost'] as num?)?.toDouble() ?? 0.0;
       final balanceAfter =
-          (res['balanceAfter'] as num?)?.toDouble() ?? state.walletBalance;
-      state = state.copyWith(walletBalance: balanceAfter);
+          (finalResult['balanceAfter'] as num?)?.toDouble() ?? state.walletBalance;
+      if (mounted) {
+        state = state.copyWith(walletBalance: balanceAfter);
+      }
       return (illustration: item, cost: cost, balanceAfter: balanceAfter);
     } finally {
-      if (messageId.isNotEmpty) {
+      if (messageId.isNotEmpty && mounted) {
         final next = Set<String>.from(state.generatingMessageIds)
           ..remove(messageId);
-        state = state.copyWith(generatingMessageIds: next);
+        final nextStages =
+            Map<String, String>.from(state.generatingStageByMessageId)
+              ..remove(messageId);
+        state = state.copyWith(
+          generatingMessageIds: next,
+          generatingStageByMessageId: nextStages,
+        );
       }
     }
   }

@@ -1,29 +1,37 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../domain/prompt_preset.dart';
+
+const String _kDefaultPresetPrefKey = 'moyu_default_preset_id';
 
 @immutable
 class PresetLibraryState {
   const PresetLibraryState({
     this.presets = const [],
+    this.defaultPresetId = 'preset_default',
     this.isLoading = false,
     this.error,
   });
 
   final List<PromptPresetModel> presets;
+  final String defaultPresetId;
   final bool isLoading;
   final String? error;
 
   PresetLibraryState copyWith({
     List<PromptPresetModel>? presets,
+    String? defaultPresetId,
     bool? isLoading,
     String? error,
     bool clearError = false,
   }) {
     return PresetLibraryState(
       presets: presets ?? this.presets,
+      defaultPresetId: defaultPresetId ?? this.defaultPresetId,
       isLoading: isLoading ?? this.isLoading,
       error: clearError ? null : (error ?? this.error),
     );
@@ -33,7 +41,41 @@ class PresetLibraryState {
 class PresetLibraryController extends StateNotifier<PresetLibraryState> {
   PresetLibraryController()
       : super(PresetLibraryState(presets: PromptPresetModel.fallbackBuiltins())) {
+    unawaited(_loadLocalDefaultPreset());
     refresh();
+  }
+
+  Future<void> _loadLocalDefaultPreset() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_kDefaultPresetPrefKey)?.trim();
+      if (mounted && saved != null && saved.isNotEmpty) {
+        state = state.copyWith(defaultPresetId: saved);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveLocalDefaultPreset(String presetId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kDefaultPresetPrefKey, presetId);
+    } catch (_) {}
+  }
+
+  Future<void> setDefaultPreset(String presetId) async {
+    final clean = presetId.trim().isEmpty ? 'preset_default' : presetId.trim();
+    state = state.copyWith(defaultPresetId: clean);
+    unawaited(_saveLocalDefaultPreset(clean));
+    if (!TavernApiClient.instance.hasToken) return;
+    final resp = await TavernApiClient.instance.putJson(
+      '/api/presets/default',
+      {'presetId': clean},
+    );
+    final resolved = (resp['defaultPresetId'] ?? clean).toString().trim();
+    if (mounted && resolved.isNotEmpty) {
+      state = state.copyWith(defaultPresetId: resolved);
+      unawaited(_saveLocalDefaultPreset(resolved));
+    }
   }
 
   Future<void> refresh() async {
@@ -59,10 +101,17 @@ class PresetLibraryController extends StateNotifier<PresetLibraryState> {
           .whereType<Map<String, dynamic>>()
           .map(PromptPresetModel.fromJson)
           .toList();
+      final serverDefault = (resp['defaultPresetId'] ?? '').toString().trim();
+      final resolvedDefault =
+          serverDefault.isNotEmpty ? serverDefault : state.defaultPresetId;
       state = state.copyWith(
         presets: list.isNotEmpty ? list : PromptPresetModel.fallbackBuiltins(),
+        defaultPresetId: resolvedDefault,
         isLoading: false,
       );
+      if (serverDefault.isNotEmpty) {
+        unawaited(_saveLocalDefaultPreset(serverDefault));
+      }
     } catch (e) {
       state = state.copyWith(
         isLoading: false,
@@ -334,12 +383,22 @@ class PresetLibraryController extends StateNotifier<PresetLibraryState> {
   }
 
   Future<void> deletePreset(String presetId) async {
+    String? nextDefault;
     if (TavernApiClient.instance.hasToken) {
-      await TavernApiClient.instance.deleteJson('/api/presets/$presetId');
+      final res =
+          await TavernApiClient.instance.deleteJson('/api/presets/$presetId');
+      final srv = (res['defaultPresetId'] ?? '').toString().trim();
+      if (srv.isNotEmpty) nextDefault = srv;
     }
+    final remaining = state.presets.where((p) => p.id != presetId).toList();
+    final fallbackDefault = state.defaultPresetId == presetId
+        ? (nextDefault ?? 'preset_default')
+        : (nextDefault ?? state.defaultPresetId);
     state = state.copyWith(
-      presets: state.presets.where((p) => p.id != presetId).toList(),
+      presets: remaining,
+      defaultPresetId: fallbackDefault,
     );
+    unawaited(_saveLocalDefaultPreset(fallbackDefault));
   }
 
   Future<String> exportPresetJson(PromptPresetModel preset) async {

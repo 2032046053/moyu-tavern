@@ -1741,35 +1741,98 @@ class SessionControlDrawer extends ConsumerWidget {
               ),
               Builder(
                 builder: (ctx) {
-                  final presets = ref.watch(presetLibraryProvider).presets;
-                  return Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: presets.map((p) {
-                      final selected = p.id == session.presetId;
-                      return ChoiceChip(
-                        label: Text(
-                          p.name,
-                          style: TextStyle(
-                            fontSize: 12.6,
-                            fontWeight:
-                                selected ? FontWeight.w700 : FontWeight.w400,
-                            color: selected
-                                ? tokens.primaryText
-                                : tokens.secondaryText,
+                  final presetLib = ref.watch(presetLibraryProvider);
+                  final presets = presetLib.presets;
+                  final isCurrentDefault =
+                      session.presetId == presetLib.defaultPresetId;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: presets.map((p) {
+                          final selected = p.id == session.presetId;
+                          final isDefault = p.id == presetLib.defaultPresetId;
+                          return ChoiceChip(
+                            label: Text(
+                              isDefault ? '★ ${p.name}' : p.name,
+                              style: TextStyle(
+                                fontSize: 12.6,
+                                fontWeight: selected
+                                    ? FontWeight.w700
+                                    : FontWeight.w400,
+                                color: selected
+                                    ? tokens.primaryText
+                                    : tokens.secondaryText,
+                              ),
+                            ),
+                            selected: selected,
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            selectedColor:
+                                character.accentColor.withOpacityCompat(0.24),
+                            onSelected: (_) => sessionNotifier.updatePreset(
+                              p.id,
+                              presetName: p.name,
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                      if (!isCurrentDefault && session.presetId.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              key: const Key('drawer_set_default_preset_btn'),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () async {
+                                try {
+                                  await ref
+                                      .read(presetLibraryProvider.notifier)
+                                      .setDefaultPreset(session.presetId);
+                                  if (!ctx.mounted) return;
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        '已将「${session.presetName}」设为全局默认预设',
+                                      ),
+                                    ),
+                                  );
+                                } catch (e) {
+                                  if (!ctx.mounted) return;
+                                  ScaffoldMessenger.of(ctx).showSnackBar(
+                                    SnackBar(content: Text('设置默认预设失败：$e')),
+                                  );
+                                }
+                              },
+                              icon: const Icon(
+                                Icons.star_border_rounded,
+                                size: 15,
+                              ),
+                              label: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 224),
+                                child: Text(
+                                  '将「${session.presetName}」设为全局默认',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11.8),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
-                        selected: selected,
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        selectedColor:
-                            character.accentColor.withOpacityCompat(0.24),
-                        onSelected: (_) => sessionNotifier.updatePreset(
-                          p.id,
-                          presetName: p.name,
-                        ),
-                      );
-                    }).toList(),
+                    ],
                   );
                 },
               ),

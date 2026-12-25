@@ -139,7 +139,8 @@ def _resolve_session_preset(
     current_user: User,
     session: ChatSession,
 ) -> tuple[str, str, Dict[str, Any]]:
-    pid = (session.preset_id or "").strip() or "preset_default"
+    user_default_pid = (getattr(current_user, "default_preset_id", "") or "").strip()
+    pid = (session.preset_id or "").strip() or user_default_pid or "preset_default"
     entity = db.get(PromptPreset, pid)
     if entity and (entity.is_official or entity.owner_id == current_user.id):
         try:
@@ -907,10 +908,20 @@ def _get_or_create_session(db: Session, current_user: User, character: Character
         if comp_wb_id and db.get(WorldbookPackage, comp_wb_id) is not None:
             meta = extract_character_book_meta(character)
             initial_bindings.append(build_companion_binding_entry(comp_wb_id, meta, enabled=True))
+        init_temp = 0.85
+        user_default_pid = (getattr(current_user, "default_preset_id", "") or "").strip()
+        if user_default_pid:
+            dp_ent = db.get(PromptPreset, user_default_pid)
+            if dp_ent and (dp_ent.is_official or dp_ent.owner_id == current_user.id):
+                try:
+                    dp_samp = normalize_sampling(json.loads(dp_ent.sampling_json or "{}"))
+                    init_temp = float(dp_samp.get("temperature", 0.85))
+                except Exception:
+                    init_temp = 0.85
         session = ChatSession(
             user_id=current_user.id,
             character_id=character.id,
-            temperature=0.85,
+            temperature=init_temp,
             bound_worldbooks_json=json.dumps(initial_bindings, ensure_ascii=False),
         )
         db.add(session)

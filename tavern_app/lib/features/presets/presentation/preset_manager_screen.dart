@@ -47,12 +47,13 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
   }
 
   void _selectInitial() {
-    final presets = ref.read(presetLibraryProvider).presets;
+    final lib = ref.read(presetLibraryProvider);
+    final presets = lib.presets;
     if (presets.isEmpty) return;
     final targetId = widget.initialPresetId ??
         (widget.characterId != null
             ? ref.read(chatSessionProvider(widget.characterId!)).presetId
-            : null);
+            : lib.defaultPresetId);
     final found = presets.firstWhere(
       (p) => p.id == targetId,
       orElse: () => presets.first,
@@ -61,6 +62,27 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
       _editing = found;
       _dirty = false;
     });
+  }
+
+  Future<void> _setAsDefaultPreset(PromptPresetModel preset) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await ref.read(presetLibraryProvider.notifier).setDefaultPreset(preset.id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已将「${preset.name}」设为默认预设，后续新开会话自动使用'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('设置默认预设失败：$e')),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   @override
@@ -1124,6 +1146,29 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                   ),
                                 ),
                               ),
+                              if (p.id ==
+                                  ref.watch(presetLibraryProvider).defaultPresetId) ...[
+                                const SizedBox(width: 4),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF59E0B)
+                                        .withOpacityCompat(0.18),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: const Text(
+                                    '默认',
+                                    style: TextStyle(
+                                      fontSize: 10.6,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFFF59E0B),
+                                    ),
+                                  ),
+                                ),
+                              ],
                               const SizedBox(width: 6),
                               Expanded(
                                 child: Text(
@@ -1136,6 +1181,42 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                         ? FontWeight.w800
                                         : FontWeight.w600,
                                     color: tokens.primaryText,
+                                  ),
+                                ),
+                              ),
+                              Tooltip(
+                                message: p.id ==
+                                        ref
+                                            .watch(presetLibraryProvider)
+                                            .defaultPresetId
+                                    ? '当前全局默认预设'
+                                    : '设为默认预设',
+                                child: InkWell(
+                                  key: Key('preset_star_default_${p.id}'),
+                                  borderRadius: BorderRadius.circular(999),
+                                  onTap: p.id ==
+                                          ref
+                                              .watch(presetLibraryProvider)
+                                              .defaultPresetId
+                                      ? null
+                                      : () => _setAsDefaultPreset(p),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(4),
+                                    child: Icon(
+                                      p.id ==
+                                              ref
+                                                  .watch(presetLibraryProvider)
+                                                  .defaultPresetId
+                                          ? Icons.star_rounded
+                                          : Icons.star_border_rounded,
+                                      size: 16,
+                                      color: p.id ==
+                                              ref
+                                                  .watch(presetLibraryProvider)
+                                                  .defaultPresetId
+                                          ? const Color(0xFFF59E0B)
+                                          : tokens.secondaryText,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1298,28 +1379,58 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
               ? null
               : Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: (_dirty ? Colors.amber : tokens.accent)
-                            .withOpacityCompat(0.14),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        _dirty
-                            ? '● 有未保存的编排/参数改动'
-                            : '当前预设：${current.name}（${current.prompts.length} 条目 / ${current.sampling.regexScripts.length} 正则）',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: _dirty ? Colors.amber.shade700 : tokens.accent,
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: (_dirty ? Colors.amber : tokens.accent)
+                                .withOpacityCompat(0.14),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            _dirty
+                                ? '● 有未保存的编排/参数改动'
+                                : '当前预设：${current.name}（${current.prompts.length} 条目 / ${current.sampling.regexScripts.length} 正则）',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color:
+                                  _dirty ? Colors.amber.shade700 : tokens.accent,
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: 10),
+                    OutlinedButton.icon(
+                      key: const Key('preset_set_default_btn'),
+                      onPressed: (_saving ||
+                              current.id == libState.defaultPresetId)
+                          ? null
+                          : () => _setAsDefaultPreset(current),
+                      icon: Icon(
+                        current.id == libState.defaultPresetId
+                            ? Icons.star_rounded
+                            : Icons.star_border_rounded,
+                        size: 16,
+                        color: current.id == libState.defaultPresetId
+                            ? const Color(0xFFF59E0B)
+                            : null,
+                      ),
+                      label: Text(
+                        current.id == libState.defaultPresetId
+                            ? '当前默认预设'
+                            : '设为默认预设',
+                      ),
+                    ),
+                    const SizedBox(width: 10),
                     if (_dirty)
                       OutlinedButton.icon(
                         onPressed: _saving
@@ -1549,10 +1660,14 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                 ),
                               ),
                               items: presets.map((p) {
+                                final isDef = p.id ==
+                                    ref
+                                        .watch(presetLibraryProvider)
+                                        .defaultPresetId;
                                 return DropdownMenuItem<String>(
                                   value: p.id,
                                   child: Text(
-                                    '${p.isOfficial ? "[官方] " : "[我的] "}${p.name}',
+                                    '${isDef ? "★ " : ""}${p.isOfficial ? "[官方] " : "[我的] "}${p.name}',
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 );
@@ -1563,6 +1678,37 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                     presets.firstWhere((p) => p.id == id);
                                 _selectPreset(target);
                               },
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          IconButton(
+                            key: const Key('preset_set_default_btn'),
+                            tooltip: current.id ==
+                                    ref
+                                        .watch(presetLibraryProvider)
+                                        .defaultPresetId
+                                ? '当前全局默认预设'
+                                : '将此预设设为全局默认',
+                            onPressed: (_saving ||
+                                    current.id ==
+                                        ref
+                                            .watch(presetLibraryProvider)
+                                            .defaultPresetId)
+                                ? null
+                                : () => _setAsDefaultPreset(current),
+                            icon: Icon(
+                              current.id ==
+                                      ref
+                                          .watch(presetLibraryProvider)
+                                          .defaultPresetId
+                                  ? Icons.star_rounded
+                                  : Icons.star_border_rounded,
+                              color: current.id ==
+                                      ref
+                                          .watch(presetLibraryProvider)
+                                          .defaultPresetId
+                                  ? const Color(0xFFF59E0B)
+                                  : tokens.secondaryText,
                             ),
                           ),
                           if (!current.isOfficial) ...[

@@ -22,6 +22,7 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
     nickname: Mapped[str] = mapped_column(String(80), nullable=False)
     default_persona_id: Mapped[str] = mapped_column(String(48), default="")
+    default_preset_id: Mapped[str] = mapped_column(String(48), default="")
     user_persona: Mapped[str] = mapped_column(Text, default="")
     avatar_url: Mapped[str] = mapped_column(String(512), default="")
     status_text: Mapped[str] = mapped_column(String(80), default="在线 · 墨屿酒馆")

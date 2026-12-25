@@ -144,10 +144,25 @@ class TavernApiClient {
     if (resp.statusCode == 503 && body['maintenance'] == true) {
       onMaintenance?.call(body);
     }
-    final detail = body['detail']?.toString() ??
+    final rawDetail = body['detail']?.toString() ??
         body['message']?.toString() ??
         '请求失败 (HTTP ${resp.statusCode})';
+    final detail = _friendlyHttpErrorDetail(rawDetail, resp.statusCode);
     throw ApiException(detail, statusCode: resp.statusCode);
+  }
+
+  static String _friendlyHttpErrorDetail(String rawDetail, int statusCode) {
+    final low = rawDetail.toLowerCase();
+    final isCf = (statusCode >= 520 && statusCode <= 524) ||
+        low.contains('cloudflare') ||
+        low.contains('invalid or incomplete response');
+    if (isCf) {
+      if (statusCode == 524 || low.contains('timeout')) {
+        return '服务器响应超时 (Cloudflare HTTP $statusCode)，请稍后重试';
+      }
+      return '服务器网关临时波动或连接中断 (Cloudflare HTTP $statusCode)，请稍后重试';
+    }
+    return rawDetail;
   }
 
   Future<Map<String, dynamic>> fetchSystemBroadcast() async {
