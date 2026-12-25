@@ -11,10 +11,16 @@ int _nextSandboxViewId = 0;
 Widget buildPluginSandboxView({
   required String sandboxUrl,
   VoidCallback? onStateSynced,
+  ValueChanged<String>? onSlashCommand,
+  VoidCallback? onChatMutated,
+  VoidCallback? onPresetChanged,
 }) {
   return _WebPluginSandboxIframe(
     sandboxUrl: sandboxUrl,
     onStateSynced: onStateSynced,
+    onSlashCommand: onSlashCommand,
+    onChatMutated: onChatMutated,
+    onPresetChanged: onPresetChanged,
   );
 }
 
@@ -22,10 +28,16 @@ class _WebPluginSandboxIframe extends StatefulWidget {
   const _WebPluginSandboxIframe({
     required this.sandboxUrl,
     this.onStateSynced,
+    this.onSlashCommand,
+    this.onChatMutated,
+    this.onPresetChanged,
   });
 
   final String sandboxUrl;
   final VoidCallback? onStateSynced;
+  final ValueChanged<String>? onSlashCommand;
+  final VoidCallback? onChatMutated;
+  final VoidCallback? onPresetChanged;
 
   @override
   State<_WebPluginSandboxIframe> createState() =>
@@ -61,10 +73,28 @@ class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
         final raw = ev.data.dartify();
         if (raw is! String) return;
         final parsed = jsonDecode(raw);
-        if (parsed is Map &&
-            parsed['source'] == 'moyu_plugin_sandbox' &&
-            parsed['type'] == 'state_synced') {
-          widget.onStateSynced?.call();
+        if (parsed is! Map || parsed['source'] != 'moyu_plugin_sandbox') return;
+        final type = parsed['type']?.toString() ?? '';
+        final payload = parsed['payload'];
+        switch (type) {
+          case 'state_synced':
+            widget.onStateSynced?.call();
+            break;
+          case 'slash_command':
+            final cmd =
+                payload is Map ? (payload['command']?.toString() ?? '') : '';
+            if (cmd.trim().isNotEmpty) {
+              widget.onSlashCommand?.call(cmd.trim());
+            }
+            break;
+          case 'chat_mutated':
+            widget.onChatMutated?.call();
+            break;
+          case 'preset_changed':
+            widget.onPresetChanged?.call();
+            break;
+          default:
+            break;
         }
       } catch (_) {}
     });

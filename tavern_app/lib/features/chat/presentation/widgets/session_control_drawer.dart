@@ -1427,6 +1427,29 @@ class SessionControlDrawer extends ConsumerWidget {
                 value: prefs.cinematicRevealGeneration,
                 onChanged: prefsNotifier.setCinematicRevealGeneration,
               ),
+              SwitchListTile.adaptive(
+                key: const Key('drawer_enable_affinity_switch'),
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                activeThumbColor: character.accentColor,
+                title: Text(
+                  '角色好感度系统',
+                  style: TextStyle(
+                    fontSize: 13.2,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                subtitle: Text(
+                  '开启后显示羁绊好感条并在提示词中追踪好感；纯剧情/世界观卡可停用',
+                  style: TextStyle(
+                    fontSize: 11.4,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+                value: session.enableAffinity,
+                onChanged: (v) => sessionNotifier.setEnableAffinity(v),
+              ),
 
               const Divider(height: 28),
 

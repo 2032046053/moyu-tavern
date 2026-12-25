@@ -40,6 +40,7 @@ _ALLOWED_POSITIONS = (
 )
 _ALLOWED_THINKING_MODES = ("follow", "control", "disable")
 _ALLOWED_REASONING_EFFORTS = ("", "none", "minimal", "low", "medium", "high")
+_ALLOWED_SESSION_ID_MODES = ("off", "fixed", "random")
 
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
 _GITHUB_MIRROR_PREFIX_RE = re.compile(
@@ -186,10 +187,40 @@ def normalize_plugin_hooks(raw: Any) -> Dict[str, Any]:
         reasoning_effort = ""
     stream_raw = raw_ov.get("stream")
     stream_val: Optional[bool] = stream_raw if isinstance(stream_raw, bool) else None
+    session_id_mode = str(
+        raw_ov.get("sessionIdMode") or raw_ov.get("session_id_mode") or "off"
+    ).strip().lower()
+    if session_id_mode not in _ALLOWED_SESSION_ID_MODES:
+        session_id_mode = "off"
+    assistant_prefill = str(
+        raw_ov.get("assistantPrefill") or raw_ov.get("assistant_prefill") or ""
+    )[:500]
+    anti_truncation = bool(
+        raw_ov.get("antiTruncation")
+        if raw_ov.get("antiTruncation") is not None
+        else raw_ov.get("anti_truncation", False)
+    )
+    raw_extra = raw_ov.get("extraBody") or raw_ov.get("extra_body")
+    extra_body: Dict[str, Any] = {}
+    if isinstance(raw_extra, dict):
+        seed_val = _safe_int(raw_extra.get("seed"), 0, 2147483647)
+        if seed_val is not None:
+            extra_body["seed"] = seed_val
+        rep_pen = _safe_float(raw_extra.get("repetition_penalty"), 0.5, 2.0)
+        if rep_pen is not None:
+            extra_body["repetition_penalty"] = rep_pen
+        tb_val = _safe_int(raw_extra.get("thinking_budget"), 0, 32768)
+        if tb_val is not None:
+            extra_body["thinking_budget"] = tb_val
+
     has_explicit_override = (
         thinking_mode != "follow"
         or bool(reasoning_effort)
         or stream_val is not None
+        or session_id_mode != "off"
+        or bool(assistant_prefill.strip())
+        or anti_truncation
+        or bool(extra_body)
         or any(
             raw_ov.get(k) is not None
             for k in (
@@ -214,6 +245,10 @@ def normalize_plugin_hooks(raw: Any) -> Dict[str, Any]:
         "thinkingMode": thinking_mode,
         "reasoningEffort": reasoning_effort,
         "stream": stream_val,
+        "sessionIdMode": session_id_mode,
+        "assistantPrefill": assistant_prefill,
+        "antiTruncation": anti_truncation,
+        "extraBody": extra_body,
         "temperature": _safe_float(raw_ov.get("temperature"), 0.0, 2.0),
         "top_p": _safe_float(raw_ov.get("top_p"), 0.01, 1.0),
         "max_tokens": _safe_int(raw_ov.get("max_tokens"), 128, 65536),
@@ -1239,6 +1274,70 @@ def append_plugin_log_entry(
     return json.dumps(logs, ensure_ascii=False)
 
 
+def _extract_plugin_banned_words(settings_obj: Any) -> List[str]:
+    """从第三方去八股/禁词类插件（如 Ny八股去除器）的 extension_settings 中提取已启用的避雷词。"""
+    if not isinstance(settings_obj, dict):
+        return []
+    words: List[str] = []
+    seen: set[str] = set()
+
+    def _add_word(raw: Any) -> None:
+        if len(words) >= 36:
+            return
+        if isinstance(raw, str):
+            for seg in re.split(r"[,，、\n;；]+", raw):
+                w = seg.strip()[:36]
+                if len(w) >= 2 and w not in seen:
+                    seen.add(w)
+                    words.append(w)
+                    if len(words) >= 36:
+                        return
+        elif isinstance(raw, dict):
+            if raw.get("enabled") is False or raw.get("disabled") is True:
+                return
+            candidate = raw.get("word") or raw.get("text") or raw.get("phrase") or raw.get("pattern")
+            if isinstance(candidate, str):
+                _add_word(candidate)
+
+    def _walk(node: Any, depth: int = 0) -> None:
+        if depth > 4 or len(words) >= 36 or not isinstance(node, dict):
+            return
+        if node.get("enabled") is False or node.get("masterSwitch") is False:
+            return
+        for key, val in node.items():
+            if key == "__localStorage":
+                continue
+            low = str(key).lower()
+            if low in (
+                "baguwords",
+                "bagu_words",
+                "bannedwords",
+                "banned_words",
+                "banwords",
+                "ban_list",
+                "banlist",
+                "clichewords",
+                "forbiddenwords",
+                "customwords",
+                "custom_words",
+                "words",
+            ):
+                if isinstance(val, list):
+                    for item in val:
+                        _add_word(item)
+                elif isinstance(val, str):
+                    _add_word(val)
+            elif low in ("categories", "groups", "rules", "presets") and isinstance(val, list):
+                for item in val:
+                    if isinstance(item, dict) and item.get("enabled") is not False:
+                        _walk(item, depth + 1)
+            elif isinstance(val, dict):
+                _walk(val, depth + 1)
+
+    _walk(settings_obj)
+    return words
+
+
 def apply_user_plugins_to_turn(
     db: Session,
     user_id: str,
@@ -1247,6 +1346,7 @@ def apply_user_plugins_to_turn(
     *,
     char_name: str,
     user_name: str,
+    chat_id: str = "",
 ) -> Tuple[List[Dict[str, str]], Dict[str, Any], List[Dict[str, Any]]]:
     """将当前用户已启用的全部插件钩子按 load_order 顺序应用到本轮对话请求中。
 
@@ -1355,7 +1455,7 @@ def apply_user_plugins_to_turn(
                     item["content"] = transformed
             changes.append(f"正则 {len(active_rx)} 条")
 
-        # 4. Request / thinking / stream overrides（尊重酒馆原生参数时不覆盖温度/思考/流式，避免设置重叠冲突）
+        # 4. Request / thinking / stream / prefill / session-id / anti-truncation overrides
         ov = hooks["requestOverrides"]
         ov_applied: List[str] = []
         if not ov.get("respectTavernSettings", False):
@@ -1368,12 +1468,53 @@ def apply_user_plugins_to_turn(
             if ov.get("stream") is not None:
                 out_sampling["stream"] = ov["stream"]
                 ov_applied.append("流式" if ov["stream"] else "非流式")
+            if ov.get("sessionIdMode") in ("fixed", "random"):
+                mode = ov["sessionIdMode"]
+                out_sampling["session_id_mode"] = mode
+                if mode == "fixed":
+                    seed_src = f"{user_id}:{chat_id or char_name}"
+                    out_sampling["session_id"] = "moyu_" + hashlib.sha256(seed_src.encode("utf-8")).hexdigest()[:24]
+                else:
+                    out_sampling["session_id"] = "moyu_rnd_" + hashlib.sha256(
+                        f"{user_id}:{datetime.now(timezone.utc).timestamp()}:{plugin.id}".encode("utf-8")
+                    ).hexdigest()[:24]
+                ov_applied.append(f"session={mode}")
+            if str(ov.get("assistantPrefill") or "").strip():
+                prefill_text = expand_macros(str(ov["assistantPrefill"]), char_name, user_name)
+                for mk, mv in merged_macros.items():
+                    prefill_text = prefill_text.replace(f"{{{{{mk}}}}}", mv)
+                out_sampling["assistant_prefill"] = prefill_text
+                ov_applied.append("尾部预填充")
+            if ov.get("antiTruncation"):
+                out_sampling["anti_truncation"] = True
+                ov_applied.append("自动抗截断")
+            if isinstance(ov.get("extraBody"), dict) and ov["extraBody"]:
+                merged_extra = dict(out_sampling.get("extra_body") or {})
+                merged_extra.update(ov["extraBody"])
+                out_sampling["extra_body"] = merged_extra
+                ov_applied.append(f"扩展参数({','.join(ov['extraBody'].keys())})")
             for key in ("temperature", "top_p", "max_tokens", "frequency_penalty", "presence_penalty", "top_k", "min_p"):
                 if ov.get(key) is not None:
                     out_sampling[key] = ov[key]
                     ov_applied.append(f"{key}={ov[key]}")
         if ov_applied:
             changes.append("参数(" + ", ".join(ov_applied) + ")")
+
+        # 5. 去八股/禁用词类插件设置自动联动（仅在启用插件设置中存在词表且未重复注入时附加精炼约束）
+        try:
+            plugin_settings_obj = json.loads(plugin.settings_json or "{}")
+        except Exception:
+            plugin_settings_obj = {}
+        plugin_banned = _extract_plugin_banned_words(plugin_settings_obj)
+        if plugin_banned:
+            ban_line = "、".join(f"「{w}」" for w in plugin_banned[:24])
+            ban_block = (
+                f"【插件文风净化（{plugin.name}）】\n"
+                f"本轮请严格避免使用以下八股套话或高频模板词，改用具体感官与动作细节替代：{ban_line}"
+            )
+            if not any(ban_line in str(m.get("content") or "") for m in out_messages):
+                out_messages.append({"role": "system", "content": ban_block})
+                changes.append(f"去八股词 {len(plugin_banned)} 项")
 
         if changes:
             applied_summary.append(

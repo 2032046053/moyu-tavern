@@ -129,6 +129,7 @@ class UpdateChatSettingsRequest(BaseModel):
     temperature: Optional[float] = None
     contextLimitTokens: Optional[int] = None  # 0 = 自动跟随当前模型
     presetId: Optional[str] = None
+    enableAffinity: Optional[bool] = None
     disabledLorebookIds: Optional[List[str]] = None
     boundWorldbooks: Optional[List[SessionWorldbookBindingInput]] = None
 
@@ -469,6 +470,7 @@ def _build_turn_prompt(
         user_name=player,
         user_persona=description,
         enable_status_bar=character.enable_status_bar,
+        enable_affinity=bool(getattr(session, "enable_affinity", True)),
         initial_location=current_location,
         current_affinity=affinity,
         candidate_lore_entries=lore,
@@ -503,6 +505,7 @@ def _build_turn_prompt(
         sampling=preset.get("sampling"),
         char_name=character.name,
         user_name=player,
+        chat_id=session.id,
     )
     return _TurnPrompt(
         messages=messages, lore_hits=lore_hits, memory_hits=memory_hits, player_name=player, affinity=affinity,
@@ -1080,6 +1083,7 @@ def get_or_create_chat_session(
         user_name=player_name,
         user_persona=player_description,
         enable_status_bar=character.enable_status_bar,
+        enable_affinity=bool(getattr(session, "enable_affinity", True)),
         initial_location=_latest_location(msgs, character.initial_location),
         current_affinity=_latest_affinity(msgs, character.initial_affinity),
         candidate_lore_entries=candidate_lore,
@@ -1116,6 +1120,7 @@ def get_or_create_chat_session(
             "contextLimitTokens": budget["contextLimitTokens"],
             "autoContextLimit": budget["autoContextLimit"],
             "contextTokensUsed": used_tokens,
+            "enableAffinity": bool(getattr(session, "enable_affinity", True)),
             **preview_budget,
         },
         "messages": returned_msgs,
@@ -1911,6 +1916,8 @@ def update_chat_settings(
             session.preset_id = ""
     if req.temperature is not None:
         session.temperature = max(0.0, min(2.0, req.temperature))
+    if req.enableAffinity is not None:
+        session.enable_affinity = bool(req.enableAffinity)
     if req.contextLimitTokens is not None:
         session.context_limit_tokens = (
             0
@@ -1946,6 +1953,7 @@ def update_chat_settings(
         "modelContextLimit": budget["modelContextLimit"],
         "contextLimitTokens": budget["contextLimitTokens"],
         "autoContextLimit": budget["autoContextLimit"],
+        "enableAffinity": bool(getattr(session, "enable_affinity", True)),
     }
 
 

@@ -166,6 +166,7 @@ class ChatSession(Base):
     story_state_json: Mapped[str] = mapped_column(Text, default="{}")
     worldlines_json: Mapped[str] = mapped_column(Text, default="{}")
     group_config_json: Mapped[str] = mapped_column(Text, default="{}")
+    enable_affinity: Mapped[bool] = mapped_column(Boolean, default=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

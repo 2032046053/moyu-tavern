@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 Widget buildPluginSandboxView({
   required String sandboxUrl,
   VoidCallback? onStateSynced,
+  ValueChanged<String>? onSlashCommand,
+  VoidCallback? onChatMutated,
+  VoidCallback? onPresetChanged,
 }) {
   return const Center(
     child: Padding(

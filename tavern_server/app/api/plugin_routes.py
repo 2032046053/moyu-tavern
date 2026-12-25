@@ -49,7 +49,12 @@ from ..engine.plugin_engine import (
     resolve_remote_install_candidates,
     validate_public_https_url,
 )
-from ..engine.preset_engine import normalize_prompts, normalize_sampling, normalize_sandbox_st_prompts
+from ..engine.preset_engine import (
+    normalize_prompts,
+    normalize_sampling,
+    normalize_sandbox_st_prompts,
+    serialize_preset_prompts_for_st_sandbox,
+)
 from ..models.entities import (
     Character,
     ChatMessageEntity,
@@ -94,7 +99,35 @@ class ImportPluginSettingsRequest(BaseModel):
 class SandboxPresetUpdateRequest(BaseModel):
     name: Optional[str] = None
     sampling: Optional[Dict[str, Any]] = None
+    settings: Optional[Dict[str, Any]] = None
     prompts: Optional[List[Dict[str, Any]]] = None
+    prompt_order: Optional[List[Dict[str, Any]]] = None
+    extensions: Optional[Dict[str, Any]] = None
+
+
+class SandboxPresetCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = ""
+    sampling: Optional[Dict[str, Any]] = None
+    settings: Optional[Dict[str, Any]] = None
+    prompts: Optional[List[Dict[str, Any]]] = None
+    prompt_order: Optional[List[Dict[str, Any]]] = None
+    extensions: Optional[Dict[str, Any]] = None
+
+
+class SandboxPresetSelectRequest(BaseModel):
+    characterId: str = ""
+
+
+class SandboxWorldbookWriteRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    entries: Optional[List[Dict[str, Any]]] = None
+    stEntries: Optional[Dict[str, Any]] = None
+
+
+class SandboxChatMessagesPatchRequest(BaseModel):
+    characterId: str = Field(min_length=1, max_length=64)
+    updates: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class InstallPluginTemplateRequest(BaseModel):
@@ -201,6 +234,10 @@ def _serialize_plugin(
                 ov.get("thinkingMode") in ("control", "disable")
                 or ov.get("stream") is not None
                 or bool(ov.get("reasoningEffort"))
+                or ov.get("sessionIdMode") in ("fixed", "random")
+                or bool(str(ov.get("assistantPrefill") or "").strip())
+                or bool(ov.get("antiTruncation"))
+                or bool(ov.get("extraBody"))
             )
         )
     )
@@ -858,6 +895,10 @@ def update_user_plugin(
                 and (
                     ov_norm.get("thinkingMode") != "follow"
                     or ov_norm.get("stream") is not None
+                    or ov_norm.get("sessionIdMode") in ("fixed", "random")
+                    or bool(str(ov_norm.get("assistantPrefill") or "").strip())
+                    or bool(ov_norm.get("antiTruncation"))
+                    or bool(ov_norm.get("extraBody"))
                 )
             )
             has_hooks = bool(
@@ -1043,6 +1084,190 @@ def uninstall_user_plugin(
 # ─────────────────── 2. SillyTavern 兼容沙盒运行时 ───────────────────
 
 
+def _list_accessible_user_worldbooks(
+    db: Session,
+    user: User,
+) -> List[WorldbookPackage]:
+    downloaded = db.scalars(
+        select(WorldbookPackage)
+        .join(
+            UserWorldbookDownload,
+            UserWorldbookDownload.worldbook_id == WorldbookPackage.id,
+        )
+        .where(UserWorldbookDownload.user_id == user.id)
+        .limit(60)
+    ).all()
+    owned = db.scalars(
+        select(WorldbookPackage)
+        .where(WorldbookPackage.creator_id == user.id)
+        .limit(60)
+    ).all()
+    by_id: Dict[str, WorldbookPackage] = {}
+    for wb in [*owned, *downloaded]:
+        if wb.id not in by_id and (wb.title or "").strip():
+            by_id[wb.id] = wb
+    return list(by_id.values())
+
+
+def _worldbook_entries_to_sandbox_formats(raw_entries_json: str) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    try:
+        raw_list = json.loads(raw_entries_json or "[]")
+        if not isinstance(raw_list, list):
+            raw_list = []
+    except Exception:
+        raw_list = []
+    th_entries: List[Dict[str, Any]] = []
+    st_entries: Dict[str, Any] = {}
+    for idx, item in enumerate(raw_list):
+        if not isinstance(item, dict):
+            continue
+        uid = int(item.get("uid", idx)) if str(item.get("uid", idx)).isdigit() else idx
+        title = str(item.get("title") or item.get("comment") or f"词条 {idx + 1}")
+        content = str(item.get("content") or "")
+        enabled = item.get("enabled", True) is not False and not bool(item.get("disable", False))
+        constant = bool(item.get("constant", False))
+        raw_keys = item.get("keywords") or item.get("key") or item.get("keys") or []
+        if isinstance(raw_keys, str):
+            keys = [k.strip() for k in raw_keys.replace("，", ",").split(",") if k.strip()]
+        elif isinstance(raw_keys, list):
+            keys = [str(k).strip() for k in raw_keys if str(k).strip()]
+        else:
+            keys = []
+        raw_sec = item.get("secondaryKeywords") or item.get("keysecondary") or []
+        if isinstance(raw_sec, str):
+            sec_keys = [k.strip() for k in raw_sec.replace("，", ",").split(",") if k.strip()]
+        elif isinstance(raw_sec, list):
+            sec_keys = [str(k).strip() for k in raw_sec if str(k).strip()]
+        else:
+            sec_keys = []
+        order = int(item.get("order", item.get("insertion_order", 100)) or 100)
+        depth = int(item.get("depth", 4) or 4)
+        prob = int(item.get("probability", 100) or 100)
+        pos_num = int(item.get("position", 0) or 0) if str(item.get("position", 0)).isdigit() else 0
+        pos_type = "at_depth" if pos_num == 4 else ("after_character_definition" if pos_num == 1 else "before_character_definition")
+        th_entries.append(
+            {
+                "uid": uid,
+                "name": title,
+                "enabled": enabled,
+                "strategy": {
+                    "type": "constant" if constant else "selective",
+                    "keys": keys,
+                    "keys_secondary": {
+                        "logic": "and_any",
+                        "keys": sec_keys,
+                    },
+                    "scan_depth": "same_as_global",
+                },
+                "position": {
+                    "type": pos_type,
+                    "role": "system",
+                    "depth": depth,
+                    "order": order,
+                },
+                "content": content,
+                "probability": prob,
+                "recursion": {
+                    "prevent_incoming": bool(item.get("excludeRecursion", False)),
+                    "prevent_outgoing": bool(item.get("preventRecursion", False)),
+                    "delay_until": None,
+                },
+                "effect": {"sticky": None, "cooldown": None, "delay": None},
+            }
+        )
+        st_entries[str(uid)] = {
+            "uid": uid,
+            "key": keys,
+            "keysecondary": sec_keys,
+            "comment": title,
+            "content": content,
+            "constant": constant,
+            "selective": not constant,
+            "order": order,
+            "position": pos_num,
+            "disable": not enabled,
+            "depth": depth,
+            "probability": prob,
+        }
+    return th_entries, st_entries
+
+
+def _sandbox_worldbook_entries_to_internal(
+    entries: Optional[List[Dict[str, Any]]] = None,
+    st_entries: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    raw_items: List[Dict[str, Any]] = []
+    if isinstance(entries, list):
+        raw_items = [x for x in entries if isinstance(x, dict)]
+    elif isinstance(st_entries, dict):
+        raw_items = [x for x in st_entries.values() if isinstance(x, dict)]
+
+    out: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_items[:400]):
+        strat = item.get("strategy") if isinstance(item.get("strategy"), dict) else {}
+        pos = item.get("position") if isinstance(item.get("position"), dict) else {}
+        title = str(item.get("name") or item.get("title") or item.get("comment") or f"词条 {idx + 1}").strip()[:120]
+        content = str(item.get("content") or "")
+        if "enabled" in item:
+            enabled = bool(item.get("enabled"))
+        elif "disable" in item:
+            enabled = not bool(item.get("disable"))
+        else:
+            enabled = True
+        if strat:
+            constant = str(strat.get("type") or "").strip().lower() == "constant"
+            raw_keys = strat.get("keys") or []
+            sec_obj = strat.get("keys_secondary") if isinstance(strat.get("keys_secondary"), dict) else {}
+            raw_sec = sec_obj.get("keys") or []
+        else:
+            constant = bool(item.get("constant", False))
+            raw_keys = item.get("keywords") or item.get("key") or item.get("keys") or []
+            raw_sec = item.get("secondaryKeywords") or item.get("keysecondary") or []
+        keys = [str(k).strip() for k in raw_keys if str(k).strip()] if isinstance(raw_keys, list) else [k.strip() for k in str(raw_keys).replace("，", ",").split(",") if k.strip()]
+        sec_keys = [str(k).strip() for k in raw_sec if str(k).strip()] if isinstance(raw_sec, list) else [k.strip() for k in str(raw_sec).replace("，", ",").split(",") if k.strip()]
+        order = int(pos.get("order", item.get("order", item.get("insertion_order", 100))) or 100)
+        depth = int(pos.get("depth", item.get("depth", 4)) or 4)
+        prob = int(item.get("probability", 100) or 100)
+        out.append(
+            {
+                "uid": int(item.get("uid", idx)) if str(item.get("uid", idx)).isdigit() else idx,
+                "title": title,
+                "keywords": keys,
+                "secondaryKeywords": sec_keys,
+                "content": content,
+                "constant": constant,
+                "enabled": enabled,
+                "order": order,
+                "depth": depth,
+                "probability": max(0, min(100, prob)),
+            }
+        )
+    return out
+
+
+def _serialize_preset_for_sandbox(pr: PromptPreset) -> Dict[str, Any]:
+    try:
+        p_sampling = normalize_sampling(json.loads(pr.sampling_json or "{}"))
+    except Exception:
+        p_sampling = normalize_sampling({})
+    try:
+        p_prompts = normalize_prompts(json.loads(pr.prompts_json or "[]"))
+    except Exception:
+        p_prompts = normalize_prompts([])
+    st_prompts, prompt_order = serialize_preset_prompts_for_st_sandbox(p_prompts)
+    rx_scripts = p_sampling.get("regex_scripts") if isinstance(p_sampling.get("regex_scripts"), list) else []
+    return {
+        "id": pr.id,
+        "name": pr.name,
+        "isOfficial": bool(pr.is_official),
+        "sampling": p_sampling,
+        "settings": p_sampling,
+        "prompts": st_prompts,
+        "prompt_order": prompt_order,
+        "extensions": {"regex_scripts": rx_scripts},
+    }
+
+
 def _build_sandbox_state_payload(
     db: Session,
     plugin: UserPlugin,
@@ -1053,6 +1278,7 @@ def _build_sandbox_state_payload(
     char_name = ""
     active_preset_id = "preset_default"
     recent_chat: List[Dict[str, Any]] = []
+    bound_wb_ids: List[str] = []
     if character_id:
         ch = db.get(Character, character_id)
         if ch is not None and (ch.is_official or ch.owner_id == user.id):
@@ -1066,25 +1292,42 @@ def _build_sandbox_state_payload(
             if sess is not None:
                 if (sess.preset_id or "").strip():
                     active_preset_id = sess.preset_id.strip()
+                try:
+                    raw_bound = json.loads(sess.bound_worldbooks_json or "[]")
+                    if isinstance(raw_bound, list):
+                        for b in raw_bound:
+                            if isinstance(b, dict) and b.get("enabled", True) is not False and b.get("worldbookId"):
+                                bound_wb_ids.append(str(b["worldbookId"]))
+                except Exception:
+                    pass
                 rows = db.scalars(
                     select(ChatMessageEntity)
                     .where(ChatMessageEntity.chat_id == sess.id)
                     .order_by(ChatMessageEntity.seq.desc())
-                    .limit(12)
+                    .limit(40)
                 ).all()
                 for row in reversed(rows):
                     try:
                         branches = json.loads(row.branches_json or '[""]')
-                        idx = max(0, min(int(row.active_branch_index or 0), len(branches) - 1))
-                        text = str(branches[idx] or "")
+                        if not isinstance(branches, list) or not branches:
+                            branches = [""]
+                        branches_str = [str(b or "") for b in branches]
+                        idx = max(0, min(int(row.active_branch_index or 0), len(branches_str) - 1))
+                        text = branches_str[idx]
                     except Exception:
+                        branches_str = [""]
+                        idx = 0
                         text = ""
                     recent_chat.append(
                         {
+                            "id": row.id,
+                            "seq": int(row.seq or 0),
                             "name": user.nickname if row.role == "user" else char_name,
                             "is_user": row.role == "user",
                             "is_system": False,
                             "mes": text,
+                            "swipes": branches_str,
+                            "swipe_id": idx,
                             "send_date": row.created_at.isoformat() if row.created_at else "",
                         }
                     )
@@ -1103,25 +1346,9 @@ def _build_sandbox_state_payload(
     preset_summaries: List[Dict[str, Any]] = []
     active_preset_name = ""
     for pr in preset_rows:
-        try:
-            p_sampling = normalize_sampling(json.loads(pr.sampling_json or "{}"))
-        except Exception:
-            p_sampling = normalize_sampling({})
-        try:
-            p_prompts = normalize_prompts(json.loads(pr.prompts_json or "[]"))
-        except Exception:
-            p_prompts = normalize_prompts([])
         if pr.id == active_preset_id:
             active_preset_name = pr.name
-        preset_summaries.append(
-            {
-                "id": pr.id,
-                "name": pr.name,
-                "isOfficial": bool(pr.is_official),
-                "sampling": p_sampling,
-                "prompts": p_prompts,
-            }
-        )
+        preset_summaries.append(_serialize_preset_for_sandbox(pr))
     if not active_preset_name and preset_summaries:
         active_preset_name = preset_summaries[0]["name"]
         active_preset_id = preset_summaries[0]["id"]
@@ -1144,19 +1371,10 @@ def _build_sandbox_state_payload(
     except Exception:
         manifest_obj = {}
 
-    wb_names = [
-        wb.title
-        for wb in db.scalars(
-            select(WorldbookPackage)
-            .join(
-                UserWorldbookDownload,
-                UserWorldbookDownload.worldbook_id == WorldbookPackage.id,
-            )
-            .where(UserWorldbookDownload.user_id == user.id)
-            .limit(40)
-        ).all()
-        if (wb.title or "").strip()
-    ]
+    user_wbs = _list_accessible_user_worldbooks(db, user)
+    wb_by_id = {wb.id: wb for wb in user_wbs}
+    wb_names = [wb.title for wb in user_wbs]
+    bound_wb_names = [wb_by_id[wid].title for wid in bound_wb_ids if wid in wb_by_id]
 
     return {
         "pluginId": plugin.id,
@@ -1174,6 +1392,7 @@ def _build_sandbox_state_payload(
         "activePresetName": active_preset_name,
         "presets": preset_summaries,
         "worldbookNames": wb_names,
+        "boundWorldbookNames": bound_wb_names,
         "settings": settings_obj,
         "hooks": hooks_obj,
         "chat": recent_chat,
@@ -1418,6 +1637,81 @@ def _render_sandbox_host_html(
       flex-direction: column;
       gap: 10px;
     }}
+    /* SillyTavern 原生设置抽屉与控件样式（确保 Ny八股去除器 等标准 ST 扩展展开折叠、排版、按钮完全还原） */
+    .inline-drawer {{
+      border-radius: 12px;
+      background: {panel_bg};
+      border: 1px solid {border_color};
+      overflow: hidden;
+      margin-bottom: 8px;
+    }}
+    .inline-drawer-toggle, .inline-drawer-header {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      cursor: pointer;
+      user-select: none;
+      font-weight: 600;
+    }}
+    .inline-drawer-toggle:hover {{ background: rgba(255,255,255,0.04); }}
+    .inline-drawer-content {{
+      display: none;
+      padding: 10px 12px 12px;
+      border-top: 1px solid {border_color};
+    }}
+    .inline-drawer-content.open {{ display: block; }}
+    .inline-drawer-icon {{ font-size: 13px; opacity: 0.8; }}
+    .menu_button {{
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid {border_color};
+      background: rgba(255,255,255,0.07);
+      color: {fg_color};
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }}
+    .menu_button:hover {{ background: rgba(251, 114, 153, 0.22); border-color: rgba(251, 114, 153, 0.45); }}
+    .text_pole, .textarea_compact, select.text_pole, input.text_pole, textarea.text_pole {{
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid {border_color};
+      background: rgba(0, 0, 0, 0.18);
+      color: {fg_color};
+      font-size: 13px;
+      font-family: inherit;
+    }}
+    .checkbox_label {{
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      margin: 4px 0;
+    }}
+    .flex-container {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+    .flexFlowColumn {{ flex-direction: column; align-items: stretch; }}
+    .flex1 {{ flex: 1 1 auto; min-width: 0; }}
+    .wide100p {{ width: 100%; }}
+    .marginBot5 {{ margin-bottom: 5px; }}
+    .marginTop5 {{ margin-top: 5px; }}
+    .notes, small.notes {{ display: block; font-size: 11.8px; opacity: 0.72; line-height: 1.45; }}
+    .fa-solid, .fa-regular, .fas, .far {{ display: inline-block; font-style: normal; line-height: 1; }}
+    .fa-circle-chevron-down::before {{ content: "▾"; }}
+    .fa-circle-chevron-up::before {{ content: "▴"; }}
+    .fa-gear::before, .fa-cog::before {{ content: "⚙"; }}
+    .fa-plus::before {{ content: "+"; }}
+    .fa-xmark::before, .fa-times::before {{ content: "×"; }}
+    .fa-check::before {{ content: "✓"; }}
+    .fa-trash::before, .fa-trash-can::before {{ content: "🗑"; }}
+    .fa-rotate::before, .fa-arrows-rotate::before, .fa-sync::before {{ content: "↻"; }}
     #moyu_hidden_st_inputs {{ display: none !important; }}
     #moyu_toast_stack {{
       position: fixed;
@@ -1958,7 +2252,60 @@ def _render_sandbox_host_html(
       hover(fnIn, fnOut) {{ if (fnIn) this.on('mouseenter', fnIn); if (fnOut) this.on('mouseleave', fnOut); return this; }}
       focus() {{ this.els[0]?.focus && this.els[0].focus(); return this; }}
       blur() {{ this.els[0]?.blur && this.els[0].blur(); return this; }}
+      draggable(opts) {{
+        if (typeof opts === 'string') return this;
+        const handleSel = opts && typeof opts === 'object' ? opts.handle : null;
+        this.els.forEach(el => {{
+          if (!el || el.__moyuDraggableBound) return;
+          el.__moyuDraggableBound = true;
+          const handleEl = handleSel && el.querySelector ? (el.querySelector(handleSel) || el) : el;
+          let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+          handleEl.addEventListener('pointerdown', (e) => {{
+            if (e.button !== 0 || /INPUT|TEXTAREA|SELECT|BUTTON|A/.test(e.target?.tagName || '')) return;
+            dragging = true;
+            const r = el.getBoundingClientRect();
+            sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+            el.style.position = 'fixed';
+            el.style.right = 'auto';
+            el.style.bottom = 'auto';
+          }});
+          window.addEventListener('pointermove', (e) => {{
+            if (!dragging) return;
+            const nx = Math.max(4, Math.min(window.innerWidth - 48, ox + (e.clientX - sx)));
+            const ny = Math.max(4, Math.min(window.innerHeight - 36, oy + (e.clientY - sy)));
+            el.style.left = nx + 'px';
+            el.style.top = ny + 'px';
+          }});
+          window.addEventListener('pointerup', () => {{ dragging = false; }});
+        }});
+        return this;
+      }}
+      sortable() {{ return this; }}
+      resizable() {{ return this; }}
+      tooltip() {{ return this; }}
+      slider() {{ return this; }}
+      dialog() {{ return this; }}
+      select2() {{ return this; }}
     }}
+
+    // SillyTavern 标准 inline-drawer 折叠展开托管（使所有第三方扩展抽屉开箱即用）
+    document.addEventListener('click', (e) => {{
+      const toggle = e.target?.closest ? e.target.closest('.inline-drawer-toggle') : null;
+      if (!toggle) return;
+      const drawer = toggle.closest('.inline-drawer');
+      if (!drawer) return;
+      const content = drawer.querySelector(':scope > .inline-drawer-content') || drawer.querySelector('.inline-drawer-content');
+      if (!content) return;
+      const isOpen = content.classList.toggle('open');
+      content.style.display = isOpen ? 'block' : 'none';
+      const icon = toggle.querySelector('.inline-drawer-icon');
+      if (icon) {{
+        icon.classList.toggle('down', !isOpen);
+        icon.classList.toggle('up', isOpen);
+        icon.classList.toggle('fa-circle-chevron-down', !isOpen);
+        icon.classList.toggle('fa-circle-chevron-up', isOpen);
+      }}
+    }});
 
     function $(sel, ctx) {{
       if (typeof sel === 'function') {{
@@ -2120,14 +2467,15 @@ def _render_sandbox_host_html(
       activeName: INITIAL.activePresetName || (localPresets[0]?.name || ''),
       list: localPresets,
     }};
+    const activePresetInit = localPresets.find(p => p.id === presetState.activeId) || localPresets[0] || null;
     const oai_settings = {{
       openai_model: INITIAL.activeModel || '未配置模型',
       chat_completion_source: 'custom',
-      temp_openai: 0.85,
-      openai_max_tokens: 2048,
+      temp_openai: Number(activePresetInit?.sampling?.temperature ?? 0.85),
+      openai_max_tokens: Number(activePresetInit?.sampling?.max_tokens ?? 2048),
       preset_settings_openai: presetState.activeName,
-      prompts: (localPresets.find(p => p.id === presetState.activeId)?.prompts) || [],
-      prompt_order: [],
+      prompts: activePresetInit?.prompts || [],
+      prompt_order: activePresetInit?.prompt_order || [],
       reasoning_effort: (INITIAL.hooks?.requestOverrides?.reasoningEffort) || '',
       stream_openai: INITIAL.hooks?.requestOverrides?.stream !== false,
     }};
@@ -2188,8 +2536,11 @@ def _render_sandbox_host_html(
         headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
         body: JSON.stringify({{
           name: presetObj.name,
-          sampling: presetObj.sampling,
+          sampling: presetObj.sampling || presetObj.settings,
+          settings: presetObj.settings || presetObj.sampling,
           prompts: presetObj.prompts,
+          prompt_order: presetObj.prompt_order,
+          extensions: presetObj.extensions,
         }}),
       }});
       const json = await resp.json().catch(() => ({{}}));
@@ -2197,9 +2548,184 @@ def _render_sandbox_host_html(
         const idx = presetState.list.findIndex(p => p.id === json.preset.id);
         if (idx >= 0) presetState.list[idx] = json.preset;
         else presetState.list.unshift(json.preset);
+        if (json.preset.id === presetState.activeId || json.preset.name === presetState.activeName) {{
+          presetState.activeId = json.preset.id;
+          presetState.activeName = json.preset.name;
+          oai_settings.prompts = json.preset.prompts || [];
+          oai_settings.prompt_order = json.preset.prompt_order || [];
+        }}
+        syncModelDom(oai_settings.openai_model);
+        notifyParent('preset_changed', {{ presetId: json.preset.id, name: json.preset.name }});
         notifyParent('state_synced', {{ ok: true }});
       }}
       return json?.preset || null;
+    }}
+
+    async function createPresetOnServer(name, presetObj) {{
+      const resp = await fetch('./presets?stoken=' + encodeURIComponent(STOKEN), {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
+        body: JSON.stringify({{
+          name: String(name || presetObj?.name || '插件新建预设'),
+          description: String(presetObj?.description || ''),
+          sampling: presetObj?.sampling || presetObj?.settings || {{}},
+          settings: presetObj?.settings || presetObj?.sampling || {{}},
+          prompts: Array.isArray(presetObj?.prompts) ? presetObj.prompts : [],
+          prompt_order: Array.isArray(presetObj?.prompt_order) ? presetObj.prompt_order : undefined,
+          extensions: presetObj?.extensions || undefined,
+        }}),
+      }});
+      const json = await resp.json().catch(() => ({{}}));
+      if (json && json.preset) {{
+        presetState.list.unshift(json.preset);
+        syncModelDom(oai_settings.openai_model);
+        notifyParent('preset_changed', {{ presetId: json.preset.id, name: json.preset.name }});
+      }}
+      return json?.preset || null;
+    }}
+
+    async function deletePresetOnServer(presetId) {{
+      const resp = await fetch('./presets/' + encodeURIComponent(presetId) + '?stoken=' + encodeURIComponent(STOKEN), {{
+        method: 'DELETE',
+        headers: {{ 'X-Plugin-Sandbox-Token': STOKEN }},
+      }});
+      if (resp.ok) {{
+        presetState.list = presetState.list.filter(p => p.id !== presetId);
+        syncModelDom(oai_settings.openai_model);
+        notifyParent('preset_changed', {{ deletedId: presetId }});
+      }}
+      return resp.ok;
+    }}
+
+    async function selectPresetOnServer(presetObj) {{
+      if (!presetObj) return false;
+      presetState.activeId = presetObj.id;
+      presetState.activeName = presetObj.name;
+      oai_settings.preset_settings_openai = presetObj.name;
+      oai_settings.prompts = presetObj.prompts || [];
+      oai_settings.prompt_order = presetObj.prompt_order || [];
+      syncModelDom(oai_settings.openai_model);
+      const resp = await fetch('./presets/' + encodeURIComponent(presetObj.id) + '/select?stoken=' + encodeURIComponent(STOKEN), {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
+        body: JSON.stringify({{ characterId: INITIAL.characterId || '' }}),
+      }}).catch(() => null);
+      eventSource.emit(event_types.PRESET_CHANGED, presetObj.name);
+      notifyParent('preset_changed', {{ presetId: presetObj.id, name: presetObj.name }});
+      return Boolean(resp && resp.ok);
+    }}
+
+    // 智能运行时指令桥接：提取双马尾/思考控制/抗截断/尾部预填充等脚本在 localStorage 或 extension_settings 中的控制开关，同步到后端执行管线
+    let _lastDerivedHash = '';
+    let _deriveTimer = null;
+    function _normalizeEffortValue(raw) {{
+      if (raw === null || raw === undefined || raw === '') return '';
+      if (typeof raw === 'number') {{
+        if (raw <= 0) return 'none';
+        if (raw <= 0.15) return 'minimal';
+        if (raw <= 0.35) return 'low';
+        if (raw <= 0.65) return 'medium';
+        return 'high';
+      }}
+      const s = String(raw).trim().toLowerCase();
+      if (['none', 'minimal', 'low', 'medium', 'high'].includes(s)) return s;
+      const num = parseFloat(s);
+      if (!Number.isNaN(num)) return _normalizeEffortValue(num);
+      return '';
+    }}
+
+    function extractRuntimeDirectivesFromSandbox() {{
+      const patch = {{}};
+      const blobs = [extension_settings];
+      try {{
+        for (let i = 0; i < window.localStorage.length; i++) {{
+          const k = window.localStorage.key(i);
+          if (!k || k.startsWith(_lsPrefix)) continue;
+          const v = window.localStorage.getItem(k);
+          if (v && v.length <= 80000 && v.trim().startsWith('{{')) {{
+            try {{
+              const obj = JSON.parse(v);
+              if (obj && typeof obj === 'object') blobs.push(obj);
+            }} catch (_) {{}}
+          }}
+        }}
+      }} catch (_) {{}}
+
+      for (const blob of blobs) {{
+        if (!blob || typeof blob !== 'object') continue;
+        // 若存在显式主开关且关闭，则不强行覆写
+        const masterOff = blob.enabled === false || blob.masterSwitch === false || blob.globalEnabled === false || blob.mainSwitch === false;
+        if (masterOff) continue;
+        const tm = blob.thinkingMode ?? blob.nativeThinkingMode ?? blob.thinkMode;
+        if (tm !== undefined) {{
+          const tms = String(tm).toLowerCase();
+          if (['follow', 'control', 'disable'].includes(tms)) patch.thinkingMode = tms;
+          else if (tms === 'off' || tms === 'none' || tms === 'ban') patch.thinkingMode = 'disable';
+          else if (tms === 'on' || tms === 'custom') patch.thinkingMode = 'control';
+        }}
+        const eff = _normalizeEffortValue(blob.reasoningEffort ?? blob.effortLevel ?? blob.reasoning_effort ?? blob.thinkEffort);
+        if (eff) patch.reasoningEffort = eff;
+        if (typeof blob.stream === 'boolean') patch.stream = blob.stream;
+        else if (typeof blob.useStream === 'boolean') patch.stream = blob.useStream;
+        const sid = blob.sessionIdMode ?? blob.session_id_mode ?? blob.sessionMode;
+        if (sid !== undefined) {{
+          const sids = String(sid).toLowerCase();
+          if (['off', 'fixed', 'random'].includes(sids)) patch.sessionIdMode = sids;
+        }}
+        if (typeof blob.antiTruncation === 'boolean') patch.antiTruncation = blob.antiTruncation;
+        else if (typeof blob.streamAntiTruncation === 'boolean') patch.antiTruncation = blob.streamAntiTruncation;
+        if (typeof blob.assistantPrefill === 'string' && blob.assistantPrefill.trim()) {{
+          patch.assistantPrefill = blob.assistantPrefill.slice(0, 500);
+        }} else if (typeof blob.tailPrefill === 'string' && blob.tailPrefill.trim()) {{
+          patch.assistantPrefill = blob.tailPrefill.slice(0, 500);
+        }}
+      }}
+
+      // 若插件监听了 CHAT_COMPLETION_SETTINGS_READY，做一次安全的无副作用试探，捕获其改写的 reasoning_effort / stream / seed 等
+      const readyListeners = listeners.get(event_types.CHAT_COMPLETION_SETTINGS_READY) || [];
+      if (readyListeners.length > 0) {{
+        const probe = {{
+          model: oai_settings.openai_model,
+          messages: [{{ role: 'system', content: 'probe' }}, {{ role: 'user', content: 'probe' }}],
+          temperature: oai_settings.temp_openai,
+          stream: oai_settings.stream_openai,
+          reasoning_effort: oai_settings.reasoning_effort,
+        }};
+        for (const fn of readyListeners) {{
+          try {{ fn(probe); }} catch (_) {{}}
+        }}
+        const probedEff = _normalizeEffortValue(probe.reasoning_effort);
+        if (probedEff && probedEff !== oai_settings.reasoning_effort) {{
+          patch.reasoningEffort = probedEff;
+          if (!patch.thinkingMode) patch.thinkingMode = probedEff === 'none' ? 'disable' : 'control';
+        }}
+        if (typeof probe.stream === 'boolean' && probe.stream !== oai_settings.stream_openai) {{
+          patch.stream = probe.stream;
+        }}
+        const extraBody = {{}};
+        if (typeof probe.seed === 'number') extraBody.seed = Math.floor(probe.seed);
+        if (typeof probe.repetition_penalty === 'number') extraBody.repetition_penalty = probe.repetition_penalty;
+        if (Object.keys(extraBody).length) patch.extraBody = extraBody;
+      }}
+      return patch;
+    }}
+
+    function scheduleDerivedDirectivesSync() {{
+      clearTimeout(_deriveTimer);
+      _deriveTimer = setTimeout(() => {{
+        const patch = extractRuntimeDirectivesFromSandbox();
+        const keys = Object.keys(patch);
+        if (!keys.length) return;
+        const hash = JSON.stringify(patch);
+        if (hash === _lastDerivedHash) return;
+        _lastDerivedHash = hash;
+        persistState({{
+          hooks: {{ requestOverrides: patch }},
+          mergeHooks: true,
+          logStage: 'directive_bridge',
+          logMessage: '已自动桥接脚本运行参数（' + keys.join(', ') + '）',
+        }}).catch(() => {{}});
+      }}, 700);
     }}
 
     let saveTimer = null;
@@ -2207,6 +2733,7 @@ def _render_sandbox_host_html(
       clearTimeout(saveTimer);
       saveTimer = setTimeout(() => {{
         persistState({{ settings: extension_settings, logMessage: '插件已保存扩展设置', logStage: 'settings' }}).catch(() => {{}});
+        scheduleDerivedDirectivesSync();
       }}, 350);
     }}
 
@@ -2239,25 +2766,37 @@ def _render_sandbox_host_html(
       getCompletionPresetByName: (name) => {{
         const found = presetState.list.find(p => p.name === name) || presetState.list.find(p => p.id === presetState.activeId) || presetState.list[0];
         if (!found) return null;
-        return Object.assign({{ name: found.name, prompts: found.prompts || [] }}, found.sampling || {{}});
+        return Object.assign(
+          {{
+            name: found.name,
+            prompts: found.prompts || [],
+            prompt_order: found.prompt_order || [],
+            extensions: found.extensions || {{}},
+          }},
+          found.sampling || {{}},
+        );
       }},
       savePreset: async (name, data) => {{
         const found = presetState.list.find(p => p.name === name) || presetState.list.find(p => p.id === presetState.activeId);
-        if (!found) return null;
+        if (!found) return await createPresetOnServer(name, data);
         const nextPrompts = Array.isArray(data?.prompts) ? data.prompts : found.prompts;
-        const nextSampling = Object.assign({{}}, found.sampling || {{}}, data?.sampling || {{}});
-        return await savePresetToServer({{ id: found.id, name: name || found.name, prompts: nextPrompts, sampling: nextSampling }});
+        const nextSampling = Object.assign({{}}, found.sampling || {{}}, data?.sampling || data?.settings || {{}});
+        return await savePresetToServer({{
+          id: found.id,
+          name: name || found.name,
+          prompts: nextPrompts,
+          prompt_order: Array.isArray(data?.prompt_order) ? data.prompt_order : found.prompt_order,
+          sampling: nextSampling,
+          extensions: data?.extensions || found.extensions,
+        }});
+      }},
+      deletePreset: async (name) => {{
+        const found = presetState.list.find(p => p.name === name);
+        return found ? await deletePresetOnServer(found.id) : false;
       }},
       selectPreset: (name) => {{
         const found = presetState.list.find(p => p.name === name);
-        if (found) {{
-          presetState.activeId = found.id;
-          presetState.activeName = found.name;
-          oai_settings.preset_settings_openai = found.name;
-          oai_settings.prompts = found.prompts || [];
-          syncModelDom(oai_settings.openai_model);
-          eventSource.emit(event_types.PRESET_CHANGED, found.name);
-        }}
+        if (found) selectPresetOnServer(found);
       }},
     }};
 
@@ -2279,9 +2818,30 @@ def _render_sandbox_host_html(
       getPresetManager: () => presetManagerShim,
       getCurrentChatId: () => INITIAL.characterId || '',
       getRequestHeaders: () => ({{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }}),
-      substituteParams: (str) => String(str || '')
-        .replace(/\\{{\\{{user\\}}\\}}/gi, stContext.name1)
-        .replace(/\\{{\\{{char\\}}\\}}/gi, stContext.name2),
+      substituteParams: (str) => {{
+        const chatArr = stContext.chat || [];
+        const lastMsg = chatArr.length ? String(chatArr[chatArr.length - 1]?.mes || '') : '';
+        const lastUser = [...chatArr].reverse().find(m => m?.is_user)?.mes || '';
+        const lastChar = [...chatArr].reverse().find(m => !m?.is_user)?.mes || '';
+        let out = String(str || '')
+          .replace(/\\{{\\{{user\\}}\\}}/gi, stContext.name1)
+          .replace(/\\{{\\{{char\\}}\\}}/gi, stContext.name2)
+          .replace(/\\{{\\{{model\\}}\\}}/gi, oai_settings.openai_model || '')
+          .replace(/\\{{\\{{lastMessageId\\}}\\}}/gi, String(Math.max(0, chatArr.length - 1)))
+          .replace(/\\{{\\{{lastMessage\\}}\\}}/gi, lastMsg)
+          .replace(/\\{{\\{{lastUserMessage\\}}\\}}/gi, String(lastUser))
+          .replace(/\\{{\\{{lastCharMessage\\}}\\}}/gi, String(lastChar));
+        out = out.replace(/\\{{\\{{getvar::([^}}]+)\\}}\\}}/gi, (_, k) => String(localVariables[String(k).trim()] ?? ''));
+        out = out.replace(/\\{{\\{{setvar::([^:}}]+)::([^}}]*)\\}}\\}}/gi, (_, k, v) => {{
+          localVariables[String(k).trim()] = v;
+          scheduleVarPersist();
+          return '';
+        }});
+        for (const [mk, mv] of Object.entries(registeredMacros || {{}})) {{
+          if (mk) out = out.split('{{{{' + mk + '}}}}').join(String(mv ?? ''));
+        }}
+        return out;
+      }},
       setExtensionPrompt: (key, value, position = 0, depth = 1, scan = false, role = 0) => {{
         extension_prompts[key] = {{ value, position, depth, scan, role }};
         syncPromptsToHooks();
@@ -2341,6 +2901,44 @@ def _render_sandbox_host_html(
     const scriptName = INITIAL.pluginName || PLUGIN_SLUG;
     let scriptButtonsState = Array.isArray(INITIAL.scriptButtons) ? INITIAL.scriptButtons.map(b => ({{ name: String(b.name || ''), visible: b.visible !== false }})).filter(b => b.name) : [];
     const worldbookNames = Array.isArray(INITIAL.worldbookNames) ? [...INITIAL.worldbookNames] : [];
+    const boundWorldbookNames = Array.isArray(INITIAL.boundWorldbookNames) ? [...INITIAL.boundWorldbookNames] : [];
+    let liveRegexRules = [
+      ...(Array.isArray(INITIAL.hooks?.regexRules) ? INITIAL.hooks.regexRules : []),
+      ...(Array.isArray(activePresetInit?.extensions?.regex_scripts) ? activePresetInit.extensions.regex_scripts : []),
+    ];
+
+    function runTavernRegexes(text, placement = 2, opts = {{}}) {{
+      let out = String(text ?? '');
+      const depth = typeof opts?.depth === 'number' ? opts.depth : 0;
+      const isEdit = Boolean(opts?.is_edit);
+      const isPrompt = Boolean(opts?.is_prompt);
+      const isMarkdown = Boolean(opts?.is_markdown);
+      for (const rule of liveRegexRules) {{
+        if (!rule || rule.disabled) continue;
+        const places = Array.isArray(rule.placement) ? rule.placement.map(Number) : [2];
+        if (placement !== null && placement !== undefined && !places.includes(Number(placement))) continue;
+        if (isPrompt && rule.markdownOnly) continue;
+        if (isMarkdown && rule.promptOnly) continue;
+        if (isEdit && rule.runOnEdit === false) continue;
+        if (typeof rule.minDepth === 'number' && depth < rule.minDepth) continue;
+        if (typeof rule.maxDepth === 'number' && depth > rule.maxDepth) continue;
+        let pat = String(rule.findRegex || '').trim();
+        if (!pat) continue;
+        let flags = 'g';
+        if (pat.startsWith('/') && pat.lastIndexOf('/') > 0) {{
+          const lastSlash = pat.lastIndexOf('/');
+          flags = pat.slice(lastSlash + 1) || 'g';
+          pat = pat.slice(1, lastSlash);
+        }}
+        if (Number(rule.substituteRegex || 0) > 0) pat = stContext.substituteParams(pat);
+        try {{
+          const rx = new RegExp(pat, flags);
+          const rep = stContext.substituteParams(String(rule.replaceString ?? ''));
+          out = out.replace(rx, (...args) => rep.replace(/\\{{\\{{match\\}}\\}}/gi, String(args[0] ?? '')));
+        }} catch (_) {{}}
+      }}
+      return out;
+    }}
 
     // 4.1 恢复与云端同步当前插件沙盒的 localStorage 配置（保障双马尾/泉此方等脚本设置跨刷新、跨端持久保留）
     const _lsPrefix = 'moyu_plg_ls_' + INITIAL.pluginId + '_';
@@ -2364,6 +2962,7 @@ def _render_sandbox_host_html(
         clearTimeout(_lsSyncTimer);
         _lsSyncTimer = setTimeout(() => {{
           persistState({{ settings: extension_settings, logStage: 'storage', logMessage: '已持久化脚本本地设置' }}).catch(() => {{}});
+          scheduleDerivedDirectivesSync();
         }}, 600);
       }};
       Storage.prototype.setItem = function(k, v) {{
@@ -2432,25 +3031,48 @@ def _render_sandbox_host_html(
           : presetState.list.find(p => p.name === name);
         if (!target) return null;
         return {{
+          id: target.id,
           name: target.name,
-          prompts: target.prompts || [],
-          settings: target.sampling || {{}},
+          prompts: JSON.parse(JSON.stringify(target.prompts || [])),
+          prompts_unused: [],
+          prompt_order: JSON.parse(JSON.stringify(target.prompt_order || [])),
+          settings: Object.assign({{}}, target.sampling || target.settings || {{}}),
+          sampling: Object.assign({{}}, target.sampling || target.settings || {{}}),
+          extensions: JSON.parse(JSON.stringify(target.extensions || {{ regex_scripts: [] }})),
         }};
       }},
       replacePreset: async (name, preset) => {{
         const target = (!name || name === 'in_use')
           ? (presetState.list.find(p => p.id === presetState.activeId) || presetState.list[0])
           : presetState.list.find(p => p.name === name);
-        if (!target) return false;
+        if (!target) {{
+          const created = await createPresetOnServer(name === 'in_use' ? '插件预设' : name, preset);
+          return Boolean(created);
+        }}
         const saved = await savePresetToServer({{
           id: target.id,
           name: target.name,
           prompts: Array.isArray(preset?.prompts) ? preset.prompts : target.prompts,
+          prompt_order: Array.isArray(preset?.prompt_order) ? preset.prompt_order : target.prompt_order,
           sampling: Object.assign({{}}, target.sampling || {{}}, preset?.settings || preset?.sampling || {{}}),
+          extensions: preset?.extensions || target.extensions,
         }});
         return Boolean(saved);
       }},
       setPreset: async (name, preset) => await window.TavernHelper.replacePreset(name, preset),
+      createPreset: async (name, preset) => {{
+        const created = await createPresetOnServer(name, preset);
+        return Boolean(created);
+      }},
+      deletePreset: async (name) => {{
+        const target = presetState.list.find(p => p.name === name);
+        return target ? await deletePresetOnServer(target.id) : false;
+      }},
+      loadPreset: async (name) => {{
+        const target = presetState.list.find(p => p.name === name);
+        return target ? await selectPresetOnServer(target) : false;
+      }},
+      selectPreset: async (name) => await window.TavernHelper.loadPreset(name),
       updatePresetWith: async (name, updater) => {{
         const cur = window.TavernHelper.getPreset(name);
         if (!cur || typeof updater !== 'function') return cur;
@@ -2459,17 +3081,142 @@ def _render_sandbox_host_html(
         return next || cur;
       }},
       getWorldbookNames: () => [...worldbookNames],
-      getCharWorldbookNames: () => ({{ primary: worldbookNames[0] || null, additional: worldbookNames.slice(1) }}),
-      getWorldbook: async () => [],
-      replaceWorldbook: async () => false,
-      getChatMessages: () => (stContext.chat || []).map((m, i) => ({{
-        message_id: i,
-        name: m.name,
-        role: m.is_user ? 'user' : 'assistant',
-        message: m.mes || '',
-      }})),
-      setChatMessages: async () => {{}},
-      createChatMessages: async () => {{}},
+      getCharWorldbookNames: () => ({{
+        primary: boundWorldbookNames[0] || worldbookNames[0] || null,
+        additional: boundWorldbookNames.length > 1 ? boundWorldbookNames.slice(1) : worldbookNames.slice(1),
+      }}),
+      getWorldbook: async (name) => {{
+        const targetName = String(name || boundWorldbookNames[0] || worldbookNames[0] || '').trim();
+        if (!targetName) return [];
+        const resp = await fetch('./worldbooks/by-name?name=' + encodeURIComponent(targetName) + '&stoken=' + encodeURIComponent(STOKEN));
+        if (!resp.ok) return [];
+        const data = await resp.json().catch(() => ({{}}));
+        return Array.isArray(data?.entries) ? data.entries : [];
+      }},
+      replaceWorldbook: async (name, entries) => {{
+        const targetName = String(name || '').trim();
+        if (!targetName || !Array.isArray(entries)) return false;
+        const resp = await fetch('./worldbooks/by-name?stoken=' + encodeURIComponent(STOKEN), {{
+          method: 'PUT',
+          headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
+          body: JSON.stringify({{ name: targetName, entries }}),
+        }});
+        if (resp.ok && !worldbookNames.includes(targetName)) worldbookNames.push(targetName);
+        if (resp.ok) notifyParent('state_synced', {{ ok: true }});
+        return resp.ok;
+      }},
+      updateWorldbookWith: async (name, updater) => {{
+        const cur = await window.TavernHelper.getWorldbook(name);
+        if (typeof updater !== 'function') return cur;
+        const next = await updater(cur);
+        if (Array.isArray(next)) await window.TavernHelper.replaceWorldbook(name, next);
+        return Array.isArray(next) ? next : cur;
+      }},
+      createWorldbook: async (name, entries = []) => {{
+        const targetName = String(name || '').trim();
+        if (!targetName) return false;
+        const resp = await fetch('./worldbooks?stoken=' + encodeURIComponent(STOKEN), {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
+          body: JSON.stringify({{ name: targetName, entries: Array.isArray(entries) ? entries : [] }}),
+        }});
+        if (resp.ok && !worldbookNames.includes(targetName)) worldbookNames.push(targetName);
+        return resp.ok;
+      }},
+      createOrReplaceWorldbook: async (name, entries = []) => {{
+        if (worldbookNames.includes(String(name || '').trim())) {{
+          return await window.TavernHelper.replaceWorldbook(name, entries);
+        }}
+        return await window.TavernHelper.createWorldbook(name, entries);
+      }},
+      getChatMessages: (range = '0-{{{{lastMessageId}}}}', opts = {{}}) => {{
+        const chatArr = stContext.chat || [];
+        const total = chatArr.length;
+        if (!total) return [];
+        const resolvedRange = typeof range === 'string'
+          ? stContext.substituteParams(range).trim()
+          : range;
+        let startIdx = 0;
+        let endIdx = total - 1;
+        if (typeof resolvedRange === 'number') {{
+          const idx = resolvedRange < 0 ? total + resolvedRange : resolvedRange;
+          startIdx = endIdx = Math.max(0, Math.min(total - 1, idx));
+        }} else if (typeof resolvedRange === 'string' && resolvedRange) {{
+          const m = resolvedRange.match(/^(-?\\d+)\\s*-\\s*(-?\\d+)$/);
+          if (m) {{
+            let a = parseInt(m[1], 10);
+            let b = parseInt(m[2], 10);
+            if (a < 0) a = total + a;
+            if (b < 0) b = total + b;
+            startIdx = Math.max(0, Math.min(a, b));
+            endIdx = Math.min(total - 1, Math.max(a, b));
+          }} else if (/^-?\\d+$/.test(resolvedRange)) {{
+            let idx = parseInt(resolvedRange, 10);
+            if (idx < 0) idx = total + idx;
+            startIdx = endIdx = Math.max(0, Math.min(total - 1, idx));
+          }}
+        }}
+        const roleFilter = String(opts?.role || 'all').toLowerCase();
+        const includeSwipes = Boolean(opts?.include_swipes);
+        const out = [];
+        for (let i = startIdx; i <= endIdx; i++) {{
+          const m = chatArr[i];
+          if (!m) continue;
+          const role = m.is_system ? 'system' : (m.is_user ? 'user' : 'assistant');
+          if (roleFilter !== 'all' && roleFilter !== role) continue;
+          const rec = {{
+            message_id: i,
+            id: m.id || String(i),
+            name: m.name || '',
+            role,
+            is_hidden: false,
+            message: m.mes || '',
+          }};
+          if (includeSwipes) {{
+            rec.swipes = Array.isArray(m.swipes) && m.swipes.length ? [...m.swipes] : [m.mes || ''];
+            rec.swipe_id = typeof m.swipe_id === 'number' ? m.swipe_id : 0;
+          }}
+          out.push(rec);
+        }}
+        return out;
+      }},
+      setChatMessages: async (updates) => {{
+        if (!Array.isArray(updates) || !updates.length || !INITIAL.characterId) return false;
+        const payloadUpdates = [];
+        const chatArr = stContext.chat || [];
+        for (const u of updates) {{
+          if (!u || typeof u !== 'object') continue;
+          const idx = Number(u.message_id);
+          const target = Number.isInteger(idx) && chatArr[idx] ? chatArr[idx] : null;
+          const msgId = u.id || target?.id || '';
+          const nextText = typeof u.message === 'string' ? u.message : (typeof u.mes === 'string' ? u.mes : null);
+          if (msgId && nextText !== null) {{
+            payloadUpdates.push({{ id: msgId, message: nextText }});
+            if (target) {{
+              target.mes = nextText;
+              if (Array.isArray(target.swipes) && typeof target.swipe_id === 'number') {{
+                target.swipes[target.swipe_id] = nextText;
+              }}
+            }}
+          }}
+        }}
+        if (!payloadUpdates.length) return false;
+        const resp = await fetch('./chat/messages?stoken=' + encodeURIComponent(STOKEN), {{
+          method: 'PATCH',
+          headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
+          body: JSON.stringify({{ characterId: INITIAL.characterId, updates: payloadUpdates }}),
+        }});
+        if (resp.ok) {{
+          notifyParent('chat_mutated', {{ count: payloadUpdates.length }});
+          eventSource.emit(event_types.MESSAGE_EDITED, payloadUpdates[0].id);
+        }}
+        return resp.ok;
+      }},
+      createChatMessages: async (msgs) => {{
+        if (Array.isArray(msgs) && msgs.length && msgs[0]?.message) {{
+          notifyParent('slash_command', {{ command: '/send ' + String(msgs[0].message) }});
+        }}
+      }},
       deleteChatMessages: async () => {{}},
       getLastMessageId: () => Math.max(0, (stContext.chat || []).length - 1),
       getCurrentMessageId: () => Math.max(0, (stContext.chat || []).length - 1),
@@ -2503,12 +3250,20 @@ def _render_sandbox_host_html(
       }},
       substitudeMacros: (s) => stContext.substituteParams(s),
       substituteMacros: (s) => stContext.substituteParams(s),
-      formatAsTavernRegexedString: (s) => String(s || ''),
-      getTavernRegexes: () => (INITIAL.hooks?.regexRules || []),
+      formatAsTavernRegexedString: (s, placement = 2, opts = {{}}) => runTavernRegexes(s, placement, opts),
+      getTavernRegexes: () => JSON.parse(JSON.stringify(liveRegexRules)),
       replaceTavernRegexes: async (rules) => {{
         if (Array.isArray(rules)) {{
-          await persistState({{ hooks: {{ regexRules: rules }}, mergeHooks: true, logStage: 'regex', logMessage: '脚本已同步正则规则' }});
+          liveRegexRules = JSON.parse(JSON.stringify(rules));
+          await persistState({{ hooks: {{ regexRules: rules }}, mergeHooks: true, logStage: 'regex', logMessage: '脚本已同步正则规则（' + rules.length + ' 条）' }});
         }}
+      }},
+      updateTavernRegexesWith: async (updater) => {{
+        const cur = window.TavernHelper.getTavernRegexes();
+        if (typeof updater !== 'function') return cur;
+        const next = await updater(cur);
+        if (Array.isArray(next)) await window.TavernHelper.replaceTavernRegexes(next);
+        return Array.isArray(next) ? next : cur;
       }},
       eventOn: (ev, fn) => {{ eventSource.on(ev, fn); return {{ stop: () => eventSource.off(ev, fn) }}; }},
       eventOnce: (ev, fn) => {{ eventSource.once(ev, fn); return {{ stop: () => eventSource.off(ev, fn) }}; }},
@@ -2578,16 +3333,25 @@ def _render_sandbox_host_html(
       getPreset: window.TavernHelper.getPreset,
       setPreset: window.TavernHelper.setPreset,
       replacePreset: window.TavernHelper.replacePreset,
+      createPreset: window.TavernHelper.createPreset,
+      deletePreset: window.TavernHelper.deletePreset,
+      loadPreset: window.TavernHelper.loadPreset,
+      selectPreset: window.TavernHelper.selectPreset,
       updatePresetWith: window.TavernHelper.updatePresetWith,
       getWorldbookNames: window.TavernHelper.getWorldbookNames,
       getCharWorldbookNames: window.TavernHelper.getCharWorldbookNames,
       getWorldbook: window.TavernHelper.getWorldbook,
+      replaceWorldbook: window.TavernHelper.replaceWorldbook,
+      updateWorldbookWith: window.TavernHelper.updateWorldbookWith,
+      createWorldbook: window.TavernHelper.createWorldbook,
+      createOrReplaceWorldbook: window.TavernHelper.createOrReplaceWorldbook,
       triggerSlash: window.TavernHelper.triggerSlash,
       substitudeMacros: window.TavernHelper.substitudeMacros,
       substituteMacros: window.TavernHelper.substituteMacros,
       formatAsTavernRegexedString: window.TavernHelper.formatAsTavernRegexedString,
       getTavernRegexes: window.TavernHelper.getTavernRegexes,
       replaceTavernRegexes: window.TavernHelper.replaceTavernRegexes,
+      updateTavernRegexesWith: window.TavernHelper.updateTavernRegexesWith,
       errorCatched: window.TavernHelper.errorCatched,
     }});
 
@@ -2709,10 +3473,28 @@ def _render_sandbox_host_html(
       persistState({{ logLevel: 'error', logStage: 'js_error', logMessage: msg }}).catch(() => {{}});
     }});
 
+    window.addEventListener('message', (ev) => {{
+      try {{
+        const data = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+        if (!data || data.source !== 'moyu_host') return;
+        if (data.type === 'refresh_context' || data.type === 'chat_updated' || data.type === 'preset_changed') {{
+          window.MoyuPluginBridge.refreshContext().then(() => {{
+            if (data.type === 'chat_updated') {{
+              eventSource.emit(event_types.MESSAGE_RECEIVED, Math.max(0, (stContext.chat || []).length - 1));
+              eventSource.emit(event_types.GENERATION_ENDED);
+            }} else if (data.type === 'preset_changed') {{
+              eventSource.emit(event_types.PRESET_CHANGED, presetState.activeName);
+            }}
+          }}).catch(() => {{}});
+        }}
+      }} catch (_) {{}}
+    }});
+
     window.addEventListener('load', () => {{
       eventSource.emit(event_types.SETTINGS_LOADED, extension_settings);
       eventSource.emit(event_types.APP_READY);
       setTimeout(inspectFloatingWidgets, 260);
+      setTimeout(scheduleDerivedDirectivesSync, 900);
     }});
   }})();
   </script>
@@ -2908,16 +3690,55 @@ export const executeSlashCommands = rt.stContext.executeSlashCommandsWithOptions
 export const executeSlashCommandsWithOptions = rt.stContext.executeSlashCommandsWithOptions;
 """
 
-_VIRTUAL_WORLD_INFO_JS = """export const world_info = {};
-export const world_names = [];
-export const selected_world_info = [];
+_VIRTUAL_WORLD_INFO_JS = """const th = window.TavernHelper;
+export const world_info = {};
+export const world_names = th ? th.getWorldbookNames() : [];
+export const selected_world_info = th ? [th.getCharWorldbookNames()?.primary, ...(th.getCharWorldbookNames()?.additional || [])].filter(Boolean) : [];
 export const world_info_logic = { AND_ANY: 0, NOT_ALL: 1, NOT_ANY: 2, AND_ALL: 3 };
 export const world_info_position = { before: 0, after: 1, ANTop: 2, ANBottom: 3, atDepth: 4 };
-export const loadWorldInfo = async () => ({ entries: {} });
-export const saveWorldInfo = async () => {};
+export const loadWorldInfo = async (name) => {
+  const target = String(name || selected_world_info[0] || world_names[0] || '').trim();
+  if (!target) return { entries: {} };
+  const r = await fetch('./worldbooks/by-name?name=' + encodeURIComponent(target));
+  if (!r.ok) return { entries: {} };
+  const d = await r.json().catch(() => ({}));
+  return { entries: d?.stEntries || {} };
+};
+export const saveWorldInfo = async (name, data) => {
+  const target = String(name || '').trim();
+  if (!target || !data) return false;
+  const r = await fetch('./worldbooks/by-name', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: target, stEntries: data.entries || data }),
+  });
+  return r.ok;
+};
 export const getWorldInfoPrompt = async () => ({ worldInfoBefore: '', worldInfoAfter: '' });
-export const createNewWorldInfo = async () => true;
+export const createNewWorldInfo = async (name) => th ? await th.createWorldbook(name, []) : false;
 export default world_info;
+"""
+
+_VIRTUAL_REGEX_ENGINE_JS = """const th = window.TavernHelper;
+export const regex_placement = { MD_DISPLAY: 0, USER_INPUT: 1, AI_OUTPUT: 2, SLASH_COMMAND: 3, WORLD_INFO: 5, REASONING: 6 };
+export const getRegexedString = (s, placement = 2, opts = {}) =>
+  th ? th.formatAsTavernRegexedString(s, placement, opts) : String(s || '');
+export const runRegexScript = (script, text) => {
+  if (!script || script.disabled || !script.findRegex) return String(text || '');
+  let pat = String(script.findRegex).trim();
+  let flags = 'g';
+  if (pat.startsWith('/') && pat.lastIndexOf('/') > 0) {
+    const idx = pat.lastIndexOf('/');
+    flags = pat.slice(idx + 1) || 'g';
+    pat = pat.slice(1, idx);
+  }
+  try {
+    return String(text || '').replace(new RegExp(pat, flags), String(script.replaceString || ''));
+  } catch (_) {
+    return String(text || '');
+  }
+};
+export default { regex_placement, getRegexedString, runRegexScript };
 """
 
 _VIRTUAL_I18N_JS = """export const t = (strings, ...vals) => {
@@ -3010,6 +3831,49 @@ def sandbox_list_presets(
     return {"presets": payload["presets"], "activePresetId": payload["activePresetId"]}
 
 
+@router.post("/sandbox/{plugin_id}/presets")
+def sandbox_create_preset(
+    plugin_id: str,
+    req: SandboxPresetCreateRequest,
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    plugin, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    merged_samp = dict(req.sampling or req.settings or {})
+    if isinstance(req.extensions, dict) and isinstance(req.extensions.get("regex_scripts"), list):
+        merged_samp["regex_scripts"] = req.extensions["regex_scripts"]
+    prompts_norm = (
+        normalize_sandbox_st_prompts(req.prompts, prompt_order=req.prompt_order)
+        if req.prompts is not None
+        else normalize_prompts([])
+    )
+    created = PromptPreset(
+        owner_id=user.id,
+        name=req.name.strip()[:100],
+        description=(req.description or "").strip()[:400],
+        sampling_json=json.dumps(normalize_sampling(merged_samp), ensure_ascii=False),
+        prompts_json=json.dumps(prompts_norm, ensure_ascii=False),
+        is_official=False,
+    )
+    db.add(created)
+    plugin.logs_json = append_plugin_log_entry(
+        plugin.logs_json,
+        stage="preset_sync",
+        message=f"沙盒脚本新建预设「{created.name}」",
+    )
+    db.commit()
+    db.refresh(created)
+    return {"preset": _serialize_preset_for_sandbox(created)}
+
+
 @router.put("/sandbox/{plugin_id}/presets/{preset_id}")
 def sandbox_update_preset(
     plugin_id: str,
@@ -3032,19 +3896,28 @@ def sandbox_update_preset(
     if entity is None or (not entity.is_official and entity.owner_id != user.id):
         raise HTTPException(status_code=404, detail="预设不存在")
 
+    incoming_samp = req.sampling if req.sampling is not None else req.settings
+    ext_regex = (
+        req.extensions.get("regex_scripts")
+        if isinstance(req.extensions, dict) and isinstance(req.extensions.get("regex_scripts"), list)
+        else None
+    )
+
     if entity.is_official:
+        base_samp = (
+            dict(incoming_samp)
+            if incoming_samp is not None
+            else dict(normalize_sampling(json.loads(entity.sampling_json or "{}")))
+        )
+        if ext_regex is not None:
+            base_samp["regex_scripts"] = ext_regex
         target = PromptPreset(
             owner_id=user.id,
             name=(req.name or f"{entity.name}（插件微调）").strip()[:100],
             description=entity.description or "",
-            sampling_json=json.dumps(
-                normalize_sampling(req.sampling)
-                if req.sampling is not None
-                else normalize_sampling(json.loads(entity.sampling_json or "{}")),
-                ensure_ascii=False,
-            ),
+            sampling_json=json.dumps(normalize_sampling(base_samp), ensure_ascii=False),
             prompts_json=json.dumps(
-                normalize_sandbox_st_prompts(req.prompts)
+                normalize_sandbox_st_prompts(req.prompts, prompt_order=req.prompt_order)
                 if req.prompts is not None
                 else normalize_prompts(json.loads(entity.prompts_json or "[]")),
                 ensure_ascii=False,
@@ -3056,18 +3929,24 @@ def sandbox_update_preset(
         target = entity
         if req.name and req.name.strip():
             target.name = req.name.strip()[:100]
-        if req.sampling is not None:
-            new_samp = dict(req.sampling)
-            if "regex_scripts" not in new_samp:
-                try:
-                    old_rx = json.loads(target.sampling_json or "{}").get("regex_scripts")
-                except Exception:
-                    old_rx = None
-                if old_rx:
-                    new_samp["regex_scripts"] = old_rx
+        if incoming_samp is not None or ext_regex is not None:
+            try:
+                old_samp = json.loads(target.sampling_json or "{}")
+                if not isinstance(old_samp, dict):
+                    old_samp = {}
+            except Exception:
+                old_samp = {}
+            new_samp = dict(incoming_samp) if incoming_samp is not None else dict(old_samp)
+            if ext_regex is not None:
+                new_samp["regex_scripts"] = ext_regex
+            elif "regex_scripts" not in new_samp and old_samp.get("regex_scripts"):
+                new_samp["regex_scripts"] = old_samp["regex_scripts"]
             target.sampling_json = json.dumps(normalize_sampling(new_samp), ensure_ascii=False)
         if req.prompts is not None:
-            target.prompts_json = json.dumps(normalize_sandbox_st_prompts(req.prompts), ensure_ascii=False)
+            target.prompts_json = json.dumps(
+                normalize_sandbox_st_prompts(req.prompts, prompt_order=req.prompt_order),
+                ensure_ascii=False,
+            )
         target.updated_at = datetime.now(timezone.utc)
 
     plugin.logs_json = append_plugin_log_entry(
@@ -3077,15 +3956,343 @@ def sandbox_update_preset(
     )
     db.commit()
     db.refresh(target)
+    return {"preset": _serialize_preset_for_sandbox(target)}
+
+
+@router.delete("/sandbox/{plugin_id}/presets/{preset_id}")
+def sandbox_delete_preset(
+    plugin_id: str,
+    preset_id: str,
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    plugin, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    entity = db.get(PromptPreset, preset_id)
+    if entity is None or entity.is_official or entity.owner_id != user.id:
+        raise HTTPException(status_code=404, detail="预设不存在或为官方预设不可删除")
+    name = entity.name
+    db.delete(entity)
+    plugin.logs_json = append_plugin_log_entry(
+        plugin.logs_json,
+        stage="preset_sync",
+        message=f"沙盒脚本删除用户预设「{name}」",
+    )
+    db.commit()
+    return {"ok": True, "deletedId": preset_id}
+
+
+@router.post("/sandbox/{plugin_id}/presets/{preset_id}/select")
+def sandbox_select_preset(
+    plugin_id: str,
+    preset_id: str,
+    req: SandboxPresetSelectRequest,
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    plugin, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    entity = db.get(PromptPreset, preset_id)
+    if entity is None or (not entity.is_official and entity.owner_id != user.id):
+        raise HTTPException(status_code=404, detail="预设不存在")
+    if req.characterId.strip():
+        sess = db.scalar(
+            select(ChatSession).where(
+                ChatSession.user_id == user.id,
+                ChatSession.character_id == req.characterId.strip(),
+            )
+        )
+        if sess is not None:
+            sess.preset_id = entity.id
+    plugin.logs_json = append_plugin_log_entry(
+        plugin.logs_json,
+        stage="preset_sync",
+        message=f"沙盒脚本切换当前预设为「{entity.name}」",
+    )
+    db.commit()
+    return {"ok": True, "presetId": entity.id, "name": entity.name}
+
+
+@router.get("/sandbox/{plugin_id}/worldbooks")
+def sandbox_list_worldbooks(
+    plugin_id: str,
+    characterId: str = Query(default=""),
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    _, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    wbs = _list_accessible_user_worldbooks(db, user)
+    bound_ids: set[str] = set()
+    if characterId.strip():
+        sess = db.scalar(
+            select(ChatSession).where(
+                ChatSession.user_id == user.id,
+                ChatSession.character_id == characterId.strip(),
+            )
+        )
+        if sess is not None:
+            try:
+                for b in json.loads(sess.bound_worldbooks_json or "[]"):
+                    if isinstance(b, dict) and b.get("enabled", True) is not False and b.get("worldbookId"):
+                        bound_ids.add(str(b["worldbookId"]))
+            except Exception:
+                pass
     return {
-        "preset": {
-            "id": target.id,
-            "name": target.name,
-            "isOfficial": bool(target.is_official),
-            "sampling": normalize_sampling(json.loads(target.sampling_json or "{}")),
-            "prompts": normalize_prompts(json.loads(target.prompts_json or "[]")),
-        }
+        "worldbooks": [
+            {
+                "id": wb.id,
+                "name": wb.title,
+                "isOwner": wb.creator_id == user.id,
+                "bound": wb.id in bound_ids,
+            }
+            for wb in wbs
+        ]
     }
+
+
+@router.get("/sandbox/{plugin_id}/worldbooks/by-name")
+def sandbox_get_worldbook_by_name(
+    plugin_id: str,
+    name: str = Query(min_length=1, max_length=160),
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    _, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    target = name.strip()
+    wbs = _list_accessible_user_worldbooks(db, user)
+    found = next((w for w in wbs if w.title.strip() == target), None)
+    if found is None:
+        found = next((w for w in wbs if w.title.strip().lower() == target.lower()), None)
+    if found is None:
+        raise HTTPException(status_code=404, detail="未找到指定世界书")
+    th_entries, st_entries = _worldbook_entries_to_sandbox_formats(found.entries_json)
+    return {
+        "id": found.id,
+        "name": found.title,
+        "entries": th_entries,
+        "stEntries": st_entries,
+    }
+
+
+@router.put("/sandbox/{plugin_id}/worldbooks/by-name")
+def sandbox_put_worldbook_by_name(
+    plugin_id: str,
+    req: SandboxWorldbookWriteRequest,
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    plugin, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    target_name = req.name.strip()[:160]
+    internal_entries = _sandbox_worldbook_entries_to_internal(req.entries, req.stEntries)
+    wbs = _list_accessible_user_worldbooks(db, user)
+    owned_match = next(
+        (w for w in wbs if w.creator_id == user.id and w.title.strip() == target_name),
+        None,
+    )
+    if owned_match is not None:
+        owned_match.entries_json = json.dumps(internal_entries, ensure_ascii=False)
+        wb_target = owned_match
+    else:
+        wb_target = WorldbookPackage(
+            creator_id=user.id,
+            title=target_name,
+            author_name=user.nickname or "插件创建",
+            summary="由第三方插件沙盒同步的世界书",
+            entries_json=json.dumps(internal_entries, ensure_ascii=False),
+            is_official=False,
+            is_published=False,
+            is_private=True,
+        )
+        db.add(wb_target)
+        db.flush()
+        db.add(UserWorldbookDownload(user_id=user.id, worldbook_id=wb_target.id))
+
+    plugin.logs_json = append_plugin_log_entry(
+        plugin.logs_json,
+        stage="worldbook_sync",
+        message=f"沙盒脚本已写入世界书「{wb_target.title}」（{len(internal_entries)} 词条）",
+    )
+    db.commit()
+    db.refresh(wb_target)
+    th_entries, st_entries = _worldbook_entries_to_sandbox_formats(wb_target.entries_json)
+    return {
+        "ok": True,
+        "id": wb_target.id,
+        "name": wb_target.title,
+        "entries": th_entries,
+        "stEntries": st_entries,
+    }
+
+
+@router.post("/sandbox/{plugin_id}/worldbooks")
+def sandbox_create_worldbook(
+    plugin_id: str,
+    req: SandboxWorldbookWriteRequest,
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    return sandbox_put_worldbook_by_name(
+        plugin_id=plugin_id,
+        req=req,
+        stoken=stoken,
+        x_plugin_sandbox_token=x_plugin_sandbox_token,
+        moyu_plg_stoken=moyu_plg_stoken,
+        db=db,
+    )
+
+
+@router.get("/sandbox/{plugin_id}/chat")
+def sandbox_get_chat_messages(
+    plugin_id: str,
+    characterId: str = Query(min_length=1, max_length=64),
+    limit: int = Query(default=60, ge=1, le=120),
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    _, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    ch = db.get(Character, characterId.strip())
+    if ch is None or (not ch.is_official and ch.owner_id != user.id):
+        return {"chat": []}
+    sess = db.scalar(
+        select(ChatSession).where(
+            ChatSession.user_id == user.id,
+            ChatSession.character_id == ch.id,
+        )
+    )
+    if sess is None:
+        return {"chat": []}
+    rows = db.scalars(
+        select(ChatMessageEntity)
+        .where(ChatMessageEntity.chat_id == sess.id)
+        .order_by(ChatMessageEntity.seq.desc())
+        .limit(limit)
+    ).all()
+    chat_items: List[Dict[str, Any]] = []
+    for row in reversed(rows):
+        try:
+            branches = json.loads(row.branches_json or '[""]')
+            branches_str = [str(b or "") for b in branches] if isinstance(branches, list) and branches else [""]
+            idx = max(0, min(int(row.active_branch_index or 0), len(branches_str) - 1))
+        except Exception:
+            branches_str = [""]
+            idx = 0
+        chat_items.append(
+            {
+                "id": row.id,
+                "seq": int(row.seq or 0),
+                "name": user.nickname if row.role == "user" else ch.name,
+                "is_user": row.role == "user",
+                "is_system": False,
+                "mes": branches_str[idx],
+                "swipes": branches_str,
+                "swipe_id": idx,
+                "send_date": row.created_at.isoformat() if row.created_at else "",
+            }
+        )
+    return {"chat": chat_items}
+
+
+@router.patch("/sandbox/{plugin_id}/chat/messages")
+def sandbox_patch_chat_messages(
+    plugin_id: str,
+    req: SandboxChatMessagesPatchRequest,
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    plugin, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    sess = db.scalar(
+        select(ChatSession).where(
+            ChatSession.user_id == user.id,
+            ChatSession.character_id == req.characterId.strip(),
+        )
+    )
+    if sess is None:
+        raise HTTPException(status_code=404, detail="当前角色暂无可编辑会话")
+    updated_count = 0
+    for item in req.updates[:20]:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        text = item.get("message")
+        if not mid or not isinstance(text, str):
+            continue
+        msg = db.get(ChatMessageEntity, mid)
+        if msg is None or msg.chat_id != sess.id:
+            continue
+        try:
+            branches = json.loads(msg.branches_json or '[""]')
+            if not isinstance(branches, list) or not branches:
+                branches = [""]
+        except Exception:
+            branches = [""]
+        idx = max(0, min(int(msg.active_branch_index or 0), len(branches) - 1))
+        branches[idx] = text[:32000]
+        msg.branches_json = json.dumps(branches, ensure_ascii=False)
+        updated_count += 1
+    if updated_count:
+        plugin.logs_json = append_plugin_log_entry(
+            plugin.logs_json,
+            stage="chat_edit",
+            message=f"沙盒脚本更新了 {updated_count} 条会话消息",
+        )
+        db.commit()
+    return {"ok": True, "updated": updated_count}
 
 
 @router.get("/sandbox/{plugin_id}/host.html")
@@ -3229,14 +4436,15 @@ def serve_sandbox_scripts_and_assets(
         "world-info.js": _VIRTUAL_WORLD_INFO_JS,
         "i18n.js": _VIRTUAL_I18N_JS,
         "variables.js": _VIRTUAL_VARIABLES_JS,
-        "extensions/regex/engine.js": _VIRTUAL_EMPTY_JS,
-        "regex/engine.js": _VIRTUAL_EMPTY_JS,
+        "extensions/regex/engine.js": _VIRTUAL_REGEX_ENGINE_JS,
+        "regex/engine.js": _VIRTUAL_REGEX_ENGINE_JS,
         "constants.js": _VIRTUAL_EMPTY_JS,
         "st-echo.js": _VIRTUAL_EMPTY_JS,
         "custom-request.js": _VIRTUAL_EMPTY_JS,
         "textgen-settings.js": _VIRTUAL_EMPTY_JS,
         "power-user.js": _VIRTUAL_EMPTY_JS,
-        "chats.js": _VIRTUAL_EMPTY_JS,
+        "chats.js": _VIRTUAL_SCRIPT_JS,
+        "characters.js": _VIRTUAL_SCRIPT_JS,
         "RossAscends-mods.js": _VIRTUAL_EMPTY_JS,
         "group-chats.js": _VIRTUAL_EMPTY_JS,
         "secrets.js": _VIRTUAL_EMPTY_JS,

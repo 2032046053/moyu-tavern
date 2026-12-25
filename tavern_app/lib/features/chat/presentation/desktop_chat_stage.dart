@@ -29,6 +29,7 @@ import '../../image_gen/presentation/image_gen_studio_widgets.dart';
 import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../plugins/presentation/plugin_controller.dart';
 import '../../plugins/presentation/widgets/floating_plugin_overlay.dart';
+import '../../presets/presentation/preset_controller.dart';
 import '../../settings/presentation/custom_background_sheet.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
@@ -835,7 +836,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
         characterName: activeChar.name,
         accentColor: activeChar.accentColor,
         recentContext: buildRecentContextSnippet(),
-        affinity: latestStatus?.affinity,
+        affinity: session.enableAffinity ? latestStatus?.affinity : null,
         location: latestStatus?.location ?? '',
         mood: latestStatus?.mood ?? '',
         userName: currentUser?.nickname ?? '旅人',
@@ -1205,6 +1206,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                     character: stagePortraitChar,
                                     allCharacters: allCharacters,
                                     latestStatus: latestStatus,
+                                    showAffinity: session.enableAffinity,
                                     isGenerating: session.isGenerating,
                                     enableBreathing: prefs.portraitBreathing,
                                     cinemaFocusMode: _cinemaFocusMode,
@@ -2006,6 +2008,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         accentColor: activeChar.accentColor,
                                         isLatestAssistant:
                                             msg.id == latestAssistantId,
+                                        showAffinity: session.enableAffinity,
                                         prefs: prefs,
                                         onSwipeBranch: (delta) =>
                                             controller.swipeBranch(
@@ -2306,8 +2309,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                             ),
                                           ),
                                         ),
-                                      // 好感跳动 +♥ 飘字与羁绊里程碑浮层（悬浮在剧场顶部，不挤压立绘铭牌、折叠左翼仍可见）
-                                      if (!hideDialogueForPortrait)
+                                      // 好感跳动 +♥ 飘字与羁绊里程碑浮层（悬浮在剧场顶部，不挤压立绘铭牌、折叠左翼仍可见；关闭好感度系统时隐藏）
+                                      if (!hideDialogueForPortrait &&
+                                          session.enableAffinity)
                                         Positioned(
                                           top: 10,
                                           left: 12,
@@ -2668,6 +2672,30 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             topClearance: 68,
             bottomClearance: 108,
             rightClearance: showInspector ? 332 : 22,
+            onSlashCommand: (cmd) => dispatchPluginSandboxSlashCommand(
+              cmd,
+              isGenerating: session.isGenerating,
+              onSend: (text) async {
+                final ok = await controller.sendUserMessage(text);
+                if (ok) _scrollAnchor.scrollOnSendIfFollowing();
+                return ok;
+              },
+              onSetInput: (text) => _externalInputSeed.value = text,
+              onEcho: (text) {
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(text)),
+                );
+              },
+              onContinue: continueLatestAssistant,
+              onStartNewChat: () => unawaited(openStartNewChatDialog()),
+              onRegenerate: controller.regenerateLastAssistantMessage,
+            ),
+            onChatMutated: () => unawaited(controller.refreshRemoteSession()),
+            onPresetChanged: () {
+              unawaited(ref.read(presetLibraryProvider.notifier).refresh());
+              unawaited(controller.refreshRemoteSession());
+            },
           ),
 
           // 3. 桌面端专属：主题换装星穹光波转场 + 顶部高定琉璃铭牌浮岛

@@ -13,16 +13,25 @@ class PluginSandboxView extends StatelessWidget {
     super.key,
     required this.sandboxUrl,
     this.onStateSynced,
+    this.onSlashCommand,
+    this.onChatMutated,
+    this.onPresetChanged,
   });
 
   final String sandboxUrl;
   final VoidCallback? onStateSynced;
+  final ValueChanged<String>? onSlashCommand;
+  final VoidCallback? onChatMutated;
+  final VoidCallback? onPresetChanged;
 
   @override
   Widget build(BuildContext context) {
     return impl.buildPluginSandboxView(
       sandboxUrl: sandboxUrl,
       onStateSynced: onStateSynced,
+      onSlashCommand: onSlashCommand,
+      onChatMutated: onChatMutated,
+      onPresetChanged: onPresetChanged,
     );
   }
 }

@@ -87,6 +87,67 @@ final floatingPluginProvider =
   (ref) => FloatingPluginNotifier(),
 );
 
+/// 统一分发来自 SillyTavern / TavernHelper 沙盒的 `triggerSlash(...)` 指令到真实聊天室动作：
+/// - `/send <text>`：直接发送消息
+/// - `/setinput <text>`：填入聊天输入框
+/// - `/echo <text>`：以 SnackBar 提示消息
+/// - `/continue`：触发最新角色回复无缝续写
+/// - `/new`：触发同一角色卡开启新聊天确认流
+/// - `/trigger` 或 `/regen`：触发重生成上一条回复
+/// - 其他文本：默认填入输入框，确保脚本自定义指令不丢弃
+void dispatchPluginSandboxSlashCommand(
+  String rawCommand, {
+  required bool isGenerating,
+  required Future<bool> Function(String text) onSend,
+  required ValueChanged<String> onSetInput,
+  required ValueChanged<String> onEcho,
+  required VoidCallback onContinue,
+  required VoidCallback onStartNewChat,
+  required VoidCallback onRegenerate,
+}) {
+  final trimmed = rawCommand.trim();
+  if (trimmed.isEmpty) return;
+
+  final firstSpace = trimmed.indexOf(RegExp(r'\s'));
+  final head = (firstSpace == -1 ? trimmed : trimmed.substring(0, firstSpace))
+      .toLowerCase();
+  final body =
+      firstSpace == -1 ? '' : trimmed.substring(firstSpace + 1).trim();
+
+  switch (head) {
+    case '/send':
+    case '/sendas':
+      if (body.isNotEmpty && !isGenerating) {
+        onSend(body);
+      } else if (body.isNotEmpty) {
+        onSetInput(body);
+      }
+      return;
+    case '/setinput':
+      onSetInput(body);
+      return;
+    case '/echo':
+      if (body.isNotEmpty) onEcho(body);
+      return;
+    case '/continue':
+    case '/cont':
+      if (!isGenerating) onContinue();
+      return;
+    case '/new':
+    case '/newchat':
+      onStartNewChat();
+      return;
+    case '/trigger':
+    case '/regen':
+    case '/regenerate':
+      if (!isGenerating) onRegenerate();
+      return;
+    default:
+      onSetInput(trimmed);
+      return;
+  }
+}
+
 /// 聊天室内原生可拖拽「插件悬浮球 + 非模态脚本浮窗」覆盖层
 /// - 只要启用了带 JS 沙盒 UI 的第三方脚本（如双马尾插件、泉此方设置、Ny八股去除器等），
 ///   即可在聊天室边缘显示紧凑可拖拽悬浮胶囊，轻点即以非模态浮窗展开脚本完整界面，
@@ -98,12 +159,18 @@ class FloatingPluginOverlay extends ConsumerStatefulWidget {
     this.topClearance = 68,
     this.bottomClearance = 96,
     this.rightClearance = 12,
+    this.onSlashCommand,
+    this.onChatMutated,
+    this.onPresetChanged,
   });
 
   final String characterId;
   final double topClearance;
   final double bottomClearance;
   final double rightClearance;
+  final ValueChanged<String>? onSlashCommand;
+  final VoidCallback? onChatMutated;
+  final VoidCallback? onPresetChanged;
 
   @override
   ConsumerState<FloatingPluginOverlay> createState() =>
@@ -421,6 +488,9 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                         sandboxUrl: sandboxUrl,
                         onStateSynced: () =>
                             ref.read(pluginCenterProvider.notifier).syncFromServer(),
+                        onSlashCommand: widget.onSlashCommand,
+                        onChatMutated: widget.onChatMutated,
+                        onPresetChanged: widget.onPresetChanged,
                       ),
                     ),
                   ],

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
+import '../../presets/presentation/preset_controller.dart';
 import '../domain/tavern_plugin.dart';
 import 'plugin_controller.dart';
 import 'widgets/floating_plugin_overlay.dart';
@@ -1193,17 +1195,19 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
     );
   }
 
-  /// 可复用「插件覆盖酒馆思考/流式参数」设置卡（仅在用户主动打开覆盖开关或思考专控插件中展示）
+  /// 可复用「插件覆盖酒馆思考/流式/抗截断/预填充参数」设置卡（仅在用户主动打开覆盖开关或思考专控插件中展示）
   Widget _buildOverrideControlsCard(TavernThemeTokens tokens) {
     final ov = _draftHooks.requestOverrides;
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: tokens.scaffoldBg.withOpacityCompat(0.55),
+    return Material(
+      color: tokens.scaffoldBg.withOpacityCompat(0.55),
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFF59E0B).withOpacityCompat(0.32)),
+        side: BorderSide(color: const Color(0xFFF59E0B).withOpacityCompat(0.32)),
       ),
-      child: Column(
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
@@ -1309,6 +1313,123 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
             ],
           ),
         ],
+      ),
+      ),
+    );
+  }
+
+  Widget _buildAdvancedOverridesCard(TavernThemeTokens tokens) {
+    final ov = _draftHooks.requestOverrides;
+    return Material(
+      color: tokens.scaffoldBg.withOpacityCompat(0.55),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: tokens.glassBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Theme(
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(top: 6, bottom: 10),
+            initiallyExpanded: ov.sessionIdMode != 'off' ||
+                ov.antiTruncation ||
+                ov.assistantPrefill.trim().isNotEmpty,
+            title: Text(
+              '高级运行覆盖（会话编号 / 自动抗截断 / 尾部预填充）',
+              style: TextStyle(
+                fontSize: 12.6,
+                fontWeight: FontWeight.w700,
+                color: tokens.primaryText,
+              ),
+            ),
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '会话编号 (SESSION-ID)',
+                  style: TextStyle(
+                    fontSize: 11.8,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final item in const [
+                      ('off', '关闭'),
+                      ('fixed', '固定（保留前缀缓存）'),
+                      ('random', '每轮随机'),
+                    ])
+                      ChoiceChip(
+                        label: Text(item.$2),
+                        selected: ov.sessionIdMode == item.$1,
+                        onSelected: (_) => setState(() {
+                          _draftHooks = _draftHooks.copyWith(
+                            requestOverrides:
+                                ov.copyWith(sessionIdMode: item.$1),
+                          );
+                        }),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 4),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(
+                  '自动抗截断续接',
+                  style: TextStyle(
+                    fontSize: 12.6,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                subtitle: Text(
+                  '上游输出因长度上限截断时自动无缝续接一次并合并正文',
+                  style: TextStyle(
+                    fontSize: 11.2,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+                value: ov.antiTruncation,
+                onChanged: (val) => setState(() {
+                  _draftHooks = _draftHooks.copyWith(
+                    requestOverrides: ov.copyWith(antiTruncation: val),
+                  );
+                }),
+              ),
+              const SizedBox(height: 6),
+              TextFormField(
+                key: ValueKey(
+                  'prefill_${_plugin.id}_${ov.respectTavernSettings}',
+                ),
+                initialValue: ov.assistantPrefill,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: '尾部预填充（Assistant Prefill，留空不启用）',
+                  hintText: '例如：*夜色微凉，{{char}}微微抬头……',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+                onChanged: (val) {
+                  _draftHooks = _draftHooks.copyWith(
+                    requestOverrides: ov.copyWith(assistantPrefill: val),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1504,6 +1625,10 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
               ),
             );
           }),
+        if (!_draftHooks.requestOverrides.respectTavernSettings) ...[
+          const SizedBox(height: 12),
+          _buildAdvancedOverridesCard(tokens),
+        ],
       ],
     );
   }
@@ -1766,6 +1891,9 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
                               key: ValueKey('sb_${_plugin.id}_$_sandboxReloadNonce'),
                               sandboxUrl: sandboxUrl,
                               onStateSynced: () => _refreshDetail(),
+                              onPresetChanged: () => unawaited(
+                                ref.read(presetLibraryProvider.notifier).refresh(),
+                              ),
                             ),
                           ),
                         ],

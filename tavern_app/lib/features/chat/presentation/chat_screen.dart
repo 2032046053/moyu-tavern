@@ -21,6 +21,7 @@ import '../../image_gen/presentation/image_gen_studio_widgets.dart';
 import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
 import '../../plugins/presentation/plugin_controller.dart';
 import '../../plugins/presentation/widgets/floating_plugin_overlay.dart';
+import '../../presets/presentation/preset_controller.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
 import '../domain/chat_studio_models.dart';
@@ -652,7 +653,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         characterName: activeChar.name,
         accentColor: activeChar.accentColor,
         recentContext: buildRecentContextSnippet(),
-        affinity: latestStatus?.affinity,
+        affinity: session.enableAffinity ? latestStatus?.affinity : null,
         location: latestStatus?.location ?? '',
         mood: latestStatus?.mood ?? '',
         userName: currentUser?.nickname ?? '旅人',
@@ -1479,6 +1480,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       userAvatar: currentUser?.avatarUrl,
                       accentColor: activeChar.accentColor,
                       isLatestAssistant: msg.id == latestAssistantId,
+                      showAffinity: session.enableAffinity,
                       prefs: prefs,
                       onSwipeBranch: (delta) =>
                           controller.swipeBranch(msg.id, delta),
@@ -1659,8 +1661,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         ),
                       ),
                     ),
-                  // 好感跳动 +♥ 飘字与羁绊里程碑解锁浮层（悬浮在舞台顶部，零布局跳动、不阻塞下方点击）
-                  if (!hideDialogueForPortrait)
+                  // 好感跳动 +♥ 飘字与羁绊里程碑解锁浮层（悬浮在舞台顶部，零布局跳动、不阻塞下方点击；关闭好感度系统时隐藏）
+                  if (!hideDialogueForPortrait && session.enableAffinity)
                     Positioned(
                       top: 8,
                       left: 12,
@@ -1859,6 +1861,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 characterId: activeChar.id,
                 topClearance: 72,
                 bottomClearance: 98,
+                onSlashCommand: (cmd) => dispatchPluginSandboxSlashCommand(
+                  cmd,
+                  isGenerating: session.isGenerating,
+                  onSend: (text) async {
+                    final ok = await controller.sendUserMessage(text);
+                    if (ok) _scrollAnchor.scrollOnSendIfFollowing();
+                    return ok;
+                  },
+                  onSetInput: (text) => _externalInputSeed.value = text,
+                  onEcho: (text) {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(text)),
+                    );
+                  },
+                  onContinue: continueLatestAssistant,
+                  onStartNewChat: () => unawaited(openStartNewChatDialog()),
+                  onRegenerate: controller.regenerateLastAssistantMessage,
+                ),
+                onChatMutated: () => unawaited(controller.refreshRemoteSession()),
+                onPresetChanged: () {
+                  unawaited(ref.read(presetLibraryProvider.notifier).refresh());
+                  unawaited(controller.refreshRemoteSession());
+                },
               ),
             ],
           );

@@ -10,11 +10,13 @@ class StatusBarCard extends ConsumerStatefulWidget {
     required this.status,
     required this.accentColor,
     required this.blur,
+    this.showAffinity = true,
   });
 
   final CharacterStatusData status;
   final Color accentColor;
   final double blur;
+  final bool showAffinity;
 
   @override
   ConsumerState<StatusBarCard> createState() => _StatusBarCardState();
@@ -96,37 +98,40 @@ class _StatusBarCardState extends ConsumerState<StatusBarCard> {
                           ),
                         ),
                       ),
-                      SizedBox(width: compactRow ? 4 : 8),
-                      // 好感度数值胶囊
-                      Container(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: compactRow ? 5.5 : (isDesktop ? 8.5 : 7),
-                          vertical: isDesktop ? 2.5 : 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: widget.accentColor.withOpacityCompat(0.18),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.favorite_rounded,
-                              size: isDesktop ? 12.5 : 11,
-                              color: widget.accentColor,
-                            ),
-                            const SizedBox(width: 3),
-                            Text(
-                              '${status.affinity}',
-                              style: TextStyle(
-                                fontSize: isDesktop ? 12.4 : 11,
-                                fontWeight: FontWeight.w600,
-                                color: tokens.primaryText,
+                      if (widget.showAffinity) ...[
+                        SizedBox(width: compactRow ? 4 : 8),
+                        // 好感度数值胶囊
+                        Container(
+                          key: const Key('status_bar_affinity_pill'),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: compactRow ? 5.5 : (isDesktop ? 8.5 : 7),
+                            vertical: isDesktop ? 2.5 : 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: widget.accentColor.withOpacityCompat(0.18),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.favorite_rounded,
+                                size: isDesktop ? 12.5 : 11,
+                                color: widget.accentColor,
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 3),
+                              Text(
+                                '${status.affinity}',
+                                style: TextStyle(
+                                  fontSize: isDesktop ? 12.4 : 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
+                      ],
                       const SizedBox(width: 2),
                       Icon(
                         _expanded
@@ -161,18 +166,21 @@ class _StatusBarCardState extends ConsumerState<StatusBarCard> {
                           fontWeight: FontWeight.w500,
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(999),
-                        child: LinearProgressIndicator(
-                          value: (status.affinity / 100).clamp(0.0, 1.0),
-                          minHeight: 5,
-                          backgroundColor: tokens.glassBorder,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            widget.accentColor,
+                      if (widget.showAffinity) ...[
+                        const SizedBox(height: 6),
+                        ClipRRect(
+                          key: const Key('status_bar_affinity_bar'),
+                          borderRadius: BorderRadius.circular(999),
+                          child: LinearProgressIndicator(
+                            value: (status.affinity / 100).clamp(0.0, 1.0),
+                            minHeight: 5,
+                            backgroundColor: tokens.glassBorder,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              widget.accentColor,
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                       const SizedBox(height: 8),
                       Builder(
                         builder: (ctx) {

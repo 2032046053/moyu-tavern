@@ -138,6 +138,10 @@ class PluginRequestOverrides {
     this.thinkingMode = 'follow',
     this.reasoningEffort = '',
     this.stream,
+    this.sessionIdMode = 'off',
+    this.assistantPrefill = '',
+    this.antiTruncation = false,
+    this.extraBody = const <String, dynamic>{},
     this.temperature,
     this.topP,
     this.maxTokens,
@@ -147,6 +151,10 @@ class PluginRequestOverrides {
   final String thinkingMode; // follow | control | disable
   final String reasoningEffort; // '' | none | minimal | low | medium | high
   final bool? stream;
+  final String sessionIdMode; // off | fixed | random
+  final String assistantPrefill;
+  final bool antiTruncation;
+  final Map<String, dynamic> extraBody;
   final double? temperature;
   final double? topP;
   final int? maxTokens;
@@ -156,6 +164,10 @@ class PluginRequestOverrides {
       (thinkingMode != 'follow' ||
           reasoningEffort.isNotEmpty ||
           stream != null ||
+          sessionIdMode != 'off' ||
+          assistantPrefill.trim().isNotEmpty ||
+          antiTruncation ||
+          extraBody.isNotEmpty ||
           temperature != null ||
           topP != null ||
           maxTokens != null);
@@ -165,12 +177,24 @@ class PluginRequestOverrides {
     final mode = (j['thinkingMode'] ?? j['thinking_mode'] ?? 'follow').toString();
     final effort = (j['reasoningEffort'] ?? j['reasoning_effort'] ?? '').toString();
     final stream = j['stream'] is bool ? j['stream'] as bool : null;
+    final sidRaw = (j['sessionIdMode'] ?? j['session_id_mode'] ?? 'off').toString();
+    final sessionIdMode = const ['off', 'fixed', 'random'].contains(sidRaw) ? sidRaw : 'off';
+    final prefill = (j['assistantPrefill'] ?? j['assistant_prefill'] ?? '').toString();
+    final antiTrunc = j['antiTruncation'] == true || j['anti_truncation'] == true;
+    final rawExtra = j['extraBody'] ?? j['extra_body'];
+    final extraBody = rawExtra is Map
+        ? Map<String, dynamic>.from(rawExtra)
+        : const <String, dynamic>{};
     final temp = (j['temperature'] as num?)?.toDouble();
     final topP = (j['top_p'] as num?)?.toDouble();
     final maxTok = (j['max_tokens'] as num?)?.toInt();
     final hasAny = mode != 'follow' ||
         effort.isNotEmpty ||
         stream != null ||
+        sessionIdMode != 'off' ||
+        prefill.trim().isNotEmpty ||
+        antiTrunc ||
+        extraBody.isNotEmpty ||
         temp != null ||
         topP != null ||
         maxTok != null;
@@ -182,6 +206,10 @@ class PluginRequestOverrides {
       thinkingMode: mode,
       reasoningEffort: effort,
       stream: stream,
+      sessionIdMode: sessionIdMode,
+      assistantPrefill: prefill,
+      antiTruncation: antiTrunc,
+      extraBody: extraBody,
       temperature: temp,
       topP: topP,
       maxTokens: maxTok,
@@ -193,6 +221,10 @@ class PluginRequestOverrides {
         'thinkingMode': thinkingMode,
         'reasoningEffort': reasoningEffort,
         'stream': stream,
+        'sessionIdMode': sessionIdMode,
+        'assistantPrefill': assistantPrefill,
+        'antiTruncation': antiTruncation,
+        'extraBody': extraBody,
         'temperature': temperature,
         'top_p': topP,
         'max_tokens': maxTokens,
@@ -204,6 +236,10 @@ class PluginRequestOverrides {
     String? reasoningEffort,
     bool? stream,
     bool clearStream = false,
+    String? sessionIdMode,
+    String? assistantPrefill,
+    bool? antiTruncation,
+    Map<String, dynamic>? extraBody,
     double? temperature,
     bool clearTemperature = false,
     double? topP,
@@ -216,6 +252,10 @@ class PluginRequestOverrides {
       thinkingMode: thinkingMode ?? this.thinkingMode,
       reasoningEffort: reasoningEffort ?? this.reasoningEffort,
       stream: clearStream ? null : (stream ?? this.stream),
+      sessionIdMode: sessionIdMode ?? this.sessionIdMode,
+      assistantPrefill: assistantPrefill ?? this.assistantPrefill,
+      antiTruncation: antiTruncation ?? this.antiTruncation,
+      extraBody: extraBody ?? this.extraBody,
       temperature: clearTemperature ? null : (temperature ?? this.temperature),
       topP: topP ?? this.topP,
       maxTokens: clearMaxTokens ? null : (maxTokens ?? this.maxTokens),

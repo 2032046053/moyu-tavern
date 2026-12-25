@@ -385,20 +385,45 @@ class GenerationHub:
                     emitted_any = True
                 last_emit_ts = monotonic()
 
-            # 阶段 2（流式生成期间：0 数据库连接占用 + 55ms 正则/SSE 合并节流；支持官方模型主备自动故障转移）
-            async def _consume_upstream(target_model: Optional[OfficialModelSnapshot]) -> None:
+            # 阶段 2（流式生成期间：0 数据库连接占用 + 55ms 正则/SSE 合并节流；支持官方模型主备自动故障转移与插件自动抗截断续接）
+            async def _consume_upstream(
+                target_model: Optional[OfficialModelSnapshot],
+                *,
+                override_messages: Optional[List[Dict[str, str]]] = None,
+                override_usage: Optional[Dict[str, Any]] = None,
+                dedupe_tail_prefix: bool = False,
+            ) -> None:
+                cont_buf = ""
+                deduped_started = False
+                tail_ref = task_state.raw_buffer[-120:] if dedupe_tail_prefix else ""
                 async for raw_delta in stream_llm_completion(
-                    messages=prompt_messages,
+                    messages=override_messages if override_messages is not None else prompt_messages,
                     temperature=temperature,
                     sampling=sampling,
                     user=user_snapshot,
                     official_model=target_model,
-                    usage_out=usage_out,
-                    on_payload=lambda payload: self._remember_payload(chat_id, payload),
+                    usage_out=override_usage if override_usage is not None else usage_out,
+                    on_payload=(lambda payload: self._remember_payload(chat_id, payload))
+                    if override_messages is None
+                    else None,
                     char_name=char_name,
                     default_location=default_location,
                 ):
-                    task_state.raw_buffer += raw_delta
+                    if dedupe_tail_prefix and not deduped_started:
+                        cont_buf += raw_delta
+                        if len(cont_buf) < 24:
+                            continue
+                        overlap = 0
+                        max_ol = min(len(tail_ref), len(cont_buf), 60)
+                        for k in range(max_ol, 3, -1):
+                            if tail_ref.endswith(cont_buf[:k]):
+                                overlap = k
+                                break
+                        task_state.raw_buffer += cont_buf[overlap:]
+                        cont_buf = ""
+                        deduped_started = True
+                    else:
+                        task_state.raw_buffer += raw_delta
                     now = monotonic()
                     elapsed = now - last_emit_ts
                     should_emit = (
@@ -411,10 +436,20 @@ class GenerationHub:
                     )
                     if should_emit:
                         await _flush_stream_visible()
+                if dedupe_tail_prefix and cont_buf:
+                    overlap = 0
+                    max_ol = min(len(tail_ref), len(cont_buf), 60)
+                    for k in range(max_ol, 3, -1):
+                        if tail_ref.endswith(cont_buf[:k]):
+                            overlap = k
+                            break
+                    task_state.raw_buffer += cont_buf[overlap:]
+                await _flush_stream_visible()
 
+            active_target_model = model_snapshot
             async with asyncio.timeout(300 if held else None):
                 try:
-                    await _consume_upstream(model_snapshot)
+                    await _consume_upstream(active_target_model)
                 except Exception as primary_exc:
                     if (
                         model_snapshot is not None
@@ -430,9 +465,40 @@ class GenerationHub:
                             model_name=model_snapshot.model_name,
                         )
                         usage_out.clear()
-                        await _consume_upstream(model_snapshot.to_fallback_snapshot())
+                        active_target_model = model_snapshot.to_fallback_snapshot()
+                        await _consume_upstream(active_target_model)
                     else:
                         raise
+
+                # 插件开启「自动抗截断」且上游触发 length / max_tokens 时，无缝续接一次并合并用量
+                if (
+                    bool((sampling or {}).get("anti_truncation", False))
+                    and not task_state.aborted
+                    and task_state.raw_buffer.strip()
+                    and str(usage_out.get("finish_reason") or "").strip().lower() in ("length", "max_tokens")
+                ):
+                    cont_messages = [
+                        *prompt_messages,
+                        {"role": "assistant", "content": task_state.raw_buffer},
+                        {
+                            "role": "user",
+                            "content": "（系统抗截断续接：上一条输出因长度达到上限中断，请紧接断点无缝续写完当前剧情与结尾状态标签，不要重复前文已输出的内容。）",
+                        },
+                    ]
+                    cont_usage: Dict[str, Any] = {}
+                    try:
+                        await _consume_upstream(
+                            active_target_model,
+                            override_messages=cont_messages,
+                            override_usage=cont_usage,
+                            dedupe_tail_prefix=True,
+                        )
+                        for tk in ("prompt_tokens", "cached_tokens", "completion_tokens"):
+                            if cont_usage.get(tk):
+                                usage_out[tk] = int(usage_out.get(tk) or 0) + int(cont_usage[tk])
+                        usage_out["finish_reason"] = str(cont_usage.get("finish_reason") or "stop")
+                    except Exception:
+                        pass
 
             from ..engine.macro_and_status import (
                 extract_inline_image_prompt,

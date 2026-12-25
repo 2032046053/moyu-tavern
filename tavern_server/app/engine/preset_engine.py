@@ -817,20 +817,140 @@ def parse_imported_preset_json(
     return name, description, sampling, normalize_prompts(converted)
 
 
-def normalize_sandbox_st_prompts(raw_prompts: Any) -> List[Dict[str, Any]]:
-    """兼容沙盒内第三方预设管理插件（如泉此方 / TavernHelper.replacePreset）回写的 ST 格式 prompts，
-    自动映射 chatHistory / worldInfoBefore / charDescription 等 marker，防止丢失 chat_history 位置或打乱启用状态。
+_MOYU_TO_ST_MARKER_MAP = {
+    "char_description": "charDescription",
+    "user_persona": "personaDescription",
+    "world_info_before": "worldInfoBefore",
+    "world_info_after": "worldInfoAfter",
+    "chat_history": "chatHistory",
+    "post_history_instructions": "jailbreak",
+}
+
+
+def serialize_preset_prompts_for_st_sandbox(
+    prompts: List[Dict[str, Any]],
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """将墨屿内部 prompts 序列化为同时兼容 SillyTavern (oai_settings.prompts + prompt_order)
+    与 TavernHelper v3 (id / position:{type, depth, order}) 的双兼容结构，供泉此方等预设插件精准识别与编辑。
+    """
+    st_prompts: List[Dict[str, Any]] = []
+    order_entries: List[Dict[str, Any]] = []
+    for idx, p in enumerate(prompts or []):
+        if not isinstance(p, dict):
+            continue
+        ident = str(p.get("identifier") or f"entry_{idx}").strip()
+        st_ident = _MOYU_TO_ST_MARKER_MAP.get(ident, ident)
+        is_slot = bool(p.get("is_slot", False)) or (ident in SLOT_IDENTIFIERS)
+        inj_pos = int(p.get("injection_position", 0) or 0)
+        inj_depth = int(p.get("injection_depth", 0) or 0)
+        enabled = p.get("enabled", True) is not False
+        role = str(p.get("role") or "system").strip().lower()
+        name = str(p.get("name") or st_ident)
+        content = str(p.get("content") or "")
+        st_prompts.append(
+            {
+                "id": st_ident,
+                "identifier": st_ident,
+                "moyuIdentifier": ident,
+                "name": name,
+                "role": role,
+                "enabled": enabled,
+                "is_slot": is_slot,
+                "marker": is_slot,
+                "system_prompt": is_slot or st_ident in ("main", "main_system", "nsfw", "jailbreak"),
+                "injection_position": inj_pos,
+                "injection_depth": inj_depth,
+                "injection_order": 100 + idx,
+                "position": {
+                    "type": "in_chat" if inj_pos == 1 else "relative",
+                    "role": role,
+                    "depth": inj_depth,
+                    "order": 100 + idx,
+                },
+                "content": content,
+                "forbid_overrides": False,
+            }
+        )
+        order_entries.append({"identifier": st_ident, "enabled": enabled})
+    prompt_order = [{"character_id": 100001, "order": order_entries}]
+    return st_prompts, prompt_order
+
+
+def normalize_sandbox_st_prompts(
+    raw_prompts: Any,
+    *,
+    prompt_order: Any = None,
+) -> List[Dict[str, Any]]:
+    """兼容沙盒内第三方预设管理插件（如泉此方 / TavernHelper.replacePreset / oai_settings）回写的 ST 格式 prompts，
+    自动映射 chatHistory / worldInfoBefore / charDescription 等 marker，支持 id/identifier、
+    position:{type,depth,order} 以及 prompt_order 排序与开关状态，防止丢失 chat_history 或打乱启用状态。
     """
     if not isinstance(raw_prompts, list):
         return normalize_prompts(raw_prompts)
+
+    # 若插件通过 SillyTavern prompt_order 提交了顺序和开关表，先按 prompt_order 合并重排
+    ordered_input: List[tuple[Dict[str, Any], Optional[bool]]] = []
+    order_list: List[Dict[str, Any]] = []
+    if isinstance(prompt_order, list) and prompt_order:
+        chosen = None
+        for block in prompt_order:
+            if isinstance(block, dict) and isinstance(block.get("order"), list):
+                if block.get("character_id") == 100001:
+                    chosen = block["order"]
+                    break
+                if chosen is None:
+                    chosen = block["order"]
+        if chosen:
+            order_list = [x for x in chosen if isinstance(x, dict)]
+
+    if order_list:
+        by_ident: Dict[str, Dict[str, Any]] = {}
+        for idx, p in enumerate(raw_prompts):
+            if not isinstance(p, dict):
+                continue
+            key = str(p.get("identifier") or p.get("id") or f"entry_{idx}").strip()
+            by_ident[key] = p
+        used: set[str] = set()
+        for o in order_list:
+            oid = str(o.get("identifier") or "").strip()
+            if oid in by_ident:
+                used.add(oid)
+                ov_en = o.get("enabled") if isinstance(o.get("enabled"), bool) else None
+                ordered_input.append((by_ident[oid], ov_en))
+        for k, p in by_ident.items():
+            if k not in used:
+                ordered_input.append((p, None))
+    else:
+        for p in raw_prompts:
+            if isinstance(p, dict):
+                ordered_input.append((p, None))
+
     converted: List[Dict[str, Any]] = []
     seen_slots: set[str] = set()
-    for idx, p in enumerate(raw_prompts):
-        if not isinstance(p, dict):
-            continue
-        raw_ident = str(p.get("identifier") or f"entry_{idx}").strip()
+    for idx, (p, enabled_override) in enumerate(ordered_input):
+        raw_ident = str(
+            p.get("moyuIdentifier") or p.get("identifier") or p.get("id") or f"entry_{idx}"
+        ).strip()
         if raw_ident in ("charPersonality", "scenario", "dialogueExamples"):
             continue
+
+        pos_obj = p.get("position")
+        if isinstance(pos_obj, dict):
+            pos_type = str(pos_obj.get("type") or "").strip().lower()
+            inj_pos = 1 if pos_type in ("in_chat", "depth", "at_depth") else 0
+            inj_depth = _as_int(pos_obj.get("depth"), 0)
+            pos_role = str(pos_obj.get("role") or "").strip().lower()
+        else:
+            inj_pos = _as_int(p.get("injection_position"), 0)
+            inj_depth = _as_int(p.get("injection_depth"), 0)
+            pos_role = ""
+
+        resolved_enabled = (
+            enabled_override
+            if enabled_override is not None
+            else _as_bool(p.get("enabled"), True)
+        )
+
         if raw_ident in _ST_MARKER_MAP:
             mapped_id, mapped_name = _ST_MARKER_MAP[raw_ident]
             if mapped_id in seen_slots:
@@ -841,27 +961,31 @@ def normalize_sandbox_st_prompts(raw_prompts: Any) -> List[Dict[str, Any]]:
                     "identifier": mapped_id,
                     "name": str(p.get("name") or mapped_name).strip()[:80],
                     "role": "system",
-                    "enabled": True if mapped_id == "chat_history" else _as_bool(p.get("enabled"), True),
+                    "enabled": True if mapped_id == "chat_history" else resolved_enabled,
                     "is_slot": True,
-                    "injection_position": 1 if mapped_id == "world_info_after" else _as_int(p.get("injection_position"), 0),
-                    "injection_depth": 1 if mapped_id == "world_info_after" else _as_int(p.get("injection_depth"), 0),
+                    "injection_position": 1 if mapped_id == "world_info_after" else inj_pos,
+                    "injection_depth": 1 if mapped_id == "world_info_after" else inj_depth,
                     "content": "",
                 }
             )
             continue
+
         is_marker = bool(p.get("marker", False))
         content = str(p.get("content") or "")
         if is_marker and not content.strip() and raw_ident not in SLOT_IDENTIFIERS:
             continue
+        role_val = str(p.get("role") or pos_role or "system").strip().lower()
+        if role_val not in ("system", "user", "assistant"):
+            role_val = "system"
         converted.append(
             {
                 "identifier": raw_ident,
                 "name": str(p.get("name") or raw_ident).strip()[:80],
-                "role": str(p.get("role") or "system").strip().lower(),
-                "enabled": True if raw_ident == "chat_history" else _as_bool(p.get("enabled"), True),
+                "role": role_val,
+                "enabled": True if raw_ident == "chat_history" else resolved_enabled,
                 "is_slot": bool(p.get("is_slot", False)) or (raw_ident in SLOT_IDENTIFIERS),
-                "injection_position": _as_int(p.get("injection_position"), 0),
-                "injection_depth": _as_int(p.get("injection_depth"), 0),
+                "injection_position": inj_pos,
+                "injection_depth": inj_depth,
                 "content": content,
             }
         )

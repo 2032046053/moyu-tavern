@@ -158,6 +158,26 @@ def prepare_cache_aware_payload(
     if samp.get("min_p") is not None and float(samp["min_p"]) > 0.0:
         payload["min_p"] = float(samp["min_p"])
 
+    # 插件安全扩展参数（仅透传白名单字段）
+    extra_body = samp.get("extra_body")
+    if isinstance(extra_body, dict):
+        if extra_body.get("seed") is not None:
+            payload["seed"] = int(extra_body["seed"])
+        if extra_body.get("repetition_penalty") is not None:
+            payload["repetition_penalty"] = float(extra_body["repetition_penalty"])
+        if extra_body.get("thinking_budget") is not None:
+            payload["thinking_budget"] = int(extra_body["thinking_budget"])
+
+    # 插件尾部预填充（Assistant Prefill）：在末位不是 assistant 时自动追加预填充引导句
+    prefill_text = str(samp.get("assistant_prefill") or "")
+    if prefill_text.strip() and (not out_messages or out_messages[-1].get("role") != "assistant"):
+        out_messages.append({"role": "assistant", "content": prefill_text})
+
+    # 插件会话编号（SESSION-ID：固定保留前缀缓存 / 每轮随机防粘性路由）
+    session_id = str(samp.get("session_id") or "").strip()
+    if session_id:
+        extra_headers["X-Session-Id"] = session_id
+
     if is_openrouter:
         extra_headers["HTTP-Referer"] = "https://tavern.moyubooks.icu"
         extra_headers["X-Title"] = "Moyu Tavern"

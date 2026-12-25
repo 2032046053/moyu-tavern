@@ -191,6 +191,15 @@ STORY_STATE_PROTOCOL_PROMPT = (
     "completeQuests、custom。正文中不要提及此标签。"
 )
 
+STORY_STATE_PROTOCOL_PROMPT_NO_AFFINITY = (
+    "当剧情中信任、体力、金钱、地点、时段、关系阶段、身体状态、"
+    "持有道具或任务目标发生实质变化时，请在回复最末尾附加单行 "
+    "<story_state>{...}</story_state>。仅输出有变动的字段，支持 "
+    "trustDelta、staminaDelta、goldDelta、location、timeOfDay、"
+    "relationshipStage、condition、addItems、removeItems、addQuests、"
+    "completeQuests、custom。正文中不要提及此标签。"
+)
+
 
 def default_story_state(
     *, initial_location: str = "酒馆内室", initial_affinity: int = 60
@@ -404,16 +413,28 @@ def rollback_story_state(
     return new_state, diffs
 
 
-def format_story_state_for_prompt(state: Dict[str, Any]) -> str:
+def format_story_state_for_prompt(
+    state: Dict[str, Any],
+    *,
+    enable_affinity: bool = True,
+) -> str:
     if not isinstance(state, dict) or not state.get("enabled", True):
         return ""
     v = state.get("variables", {})
     inventory = "、".join(v.get("inventory", [])) or "无"
     quests = "、".join(v.get("activeQuests", [])) or "无"
+    metric_parts = []
+    if enable_affinity:
+        metric_parts.append(f"好感{v.get('affinity', 0)}")
+    metric_parts.extend([
+        f"信任{v.get('trust', 0)}",
+        f"体力{v.get('stamina', 0)}",
+        f"金钱{v.get('gold', 0)}",
+    ])
     return (
         "【剧情状态】\n"
-        f"好感{v.get('affinity', 0)} 信任{v.get('trust', 0)} "
-        f"体力{v.get('stamina', 0)} 金钱{v.get('gold', 0)}\n"
+        + " ".join(metric_parts)
+        + "\n"
         f"地点:{v.get('location', '')} 时段:{v.get('timeOfDay', '')} "
         f"关系:{v.get('relationshipStage', '')} 状态:{v.get('condition', '')}\n"
         f"道具:{inventory} 任务:{quests}"

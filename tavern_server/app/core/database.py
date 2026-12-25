@@ -210,6 +210,10 @@ def run_lightweight_migrations() -> None:
                 conn.execute(
                     text("ALTER TABLE chat_sessions ADD COLUMN preset_id VARCHAR(48) NOT NULL DEFAULT ''")
                 )
+            if "enable_affinity" not in chat_cols:
+                conn.execute(
+                    text(f"ALTER TABLE chat_sessions ADD COLUMN enable_affinity BOOLEAN NOT NULL DEFAULT {true_sql}")
+                )
 
         if "companion_friends" in tables:
             cf_cols = {c["name"] for c in inspector.get_columns("companion_friends")}

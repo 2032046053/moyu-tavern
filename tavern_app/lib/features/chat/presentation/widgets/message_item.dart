@@ -61,6 +61,7 @@ class ChatMessageItem extends StatelessWidget {
     this.isSearchHighlighted = false,
     this.onSelectPresetChoice,
     this.onFillPresetChoice,
+    this.showAffinity = true,
   });
 
   final ChatMessage message;
@@ -93,6 +94,7 @@ class ChatMessageItem extends StatelessWidget {
   final bool isVoicePlaying;
   final String voiceEmotionLabel;
   final ValueListenable<StreamingMessagePatch?>? streamingPatchListenable;
+  final bool showAffinity;
   final bool isBookmarked;
   final VoidCallback? onToggleBookmark;
   final VoidCallback? onCreateCheckpoint;
@@ -581,6 +583,7 @@ class ChatMessageItem extends StatelessWidget {
                       status: message.statusData!,
                       accentColor: accentColor,
                       blur: prefs.glassBlur,
+                      showAffinity: showAffinity,
                     ),
                   if (!message.isStreaming &&
                       (message.illustrations.isNotEmpty ||
@@ -828,6 +831,7 @@ class ChatMessageItem extends StatelessWidget {
                                       status: message.statusData!,
                                       accentColor: accentColor,
                                       blur: prefs.glassBlur,
+                                      showAffinity: showAffinity,
                                     )
                                   : const SizedBox.shrink(),
                             ),

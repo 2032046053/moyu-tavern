@@ -445,6 +445,7 @@ class _DesktopPortraitTheaterWing extends StatefulWidget {
     required this.isVoiceSpeaking,
     required this.activeVoiceEmotion,
     required this.onCollapseWing,
+    this.showAffinity = true,
   });
 
   final CharacterCardModel character;
@@ -465,6 +466,7 @@ class _DesktopPortraitTheaterWing extends StatefulWidget {
   final bool isVoiceSpeaking;
   final String activeVoiceEmotion;
   final VoidCallback onCollapseWing;
+  final bool showAffinity;
 
   @override
   State<_DesktopPortraitTheaterWing> createState() =>
@@ -947,9 +949,10 @@ class _DesktopPortraitTheaterWingState
                             ),
                           ),
                         ],
-                        if (!ultraShortWing) ...[
+                        if (!ultraShortWing &&
+                            (widget.showAffinity || !compactWing || location.isNotEmpty || mood.isNotEmpty)) ...[
                           SizedBox(height: compactWing ? 7 : 10),
-                          // 实时状态胶囊（好感度 + 地点 + 心境，紧凑高度下自动收敛为单行好感条）
+                          // 实时状态胶囊（好感度可选显示 + 地点 + 心境；关闭好感度时仅保留纯净地点与心境）
                           Container(
                             padding: EdgeInsets.all(compactWing ? 8 : 11),
                             decoration: BoxDecoration(
@@ -962,59 +965,62 @@ class _DesktopPortraitTheaterWingState
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
-                                  children: [
-                                    Icon(
-                                      Icons.favorite_rounded,
-                                      size: 15,
-                                      color: character.accentColor,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      '羁绊好感 $affinity',
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                        color: Colors.white,
+                                if (widget.showAffinity)
+                                  Row(
+                                    key: const Key('portrait_wing_affinity_row'),
+                                    children: [
+                                      Icon(
+                                        Icons.favorite_rounded,
+                                        size: 15,
+                                        color: character.accentColor,
                                       ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: ClipRRect(
-                                        borderRadius: BorderRadius.circular(999),
-                                        child: Container(
-                                          height: 6.5,
-                                          color: Colors.white
-                                              .withOpacityCompat(0.16),
-                                          alignment: Alignment.centerLeft,
-                                          child: FractionallySizedBox(
-                                            widthFactor:
-                                                (affinity / 100.0).clamp(0.0, 1.0),
-                                            child: Container(
-                                              decoration: BoxDecoration(
-                                                gradient: LinearGradient(
-                                                  colors: [
-                                                    character.accentColor,
-                                                    tokens.secondaryAccent,
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        '羁绊好感 $affinity',
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: ClipRRect(
+                                          borderRadius: BorderRadius.circular(999),
+                                          child: Container(
+                                            height: 6.5,
+                                            color: Colors.white
+                                                .withOpacityCompat(0.16),
+                                            alignment: Alignment.centerLeft,
+                                            child: FractionallySizedBox(
+                                              widthFactor:
+                                                  (affinity / 100.0).clamp(0.0, 1.0),
+                                              child: Container(
+                                                decoration: BoxDecoration(
+                                                  gradient: LinearGradient(
+                                                    colors: [
+                                                      character.accentColor,
+                                                      tokens.secondaryAccent,
+                                                    ],
+                                                  ),
+                                                  boxShadow: [
+                                                    BoxShadow(
+                                                      color: character.accentColor
+                                                          .withOpacityCompat(0.70),
+                                                      blurRadius: 6,
+                                                    ),
                                                   ],
                                                 ),
-                                                boxShadow: [
-                                                  BoxShadow(
-                                                    color: character.accentColor
-                                                        .withOpacityCompat(0.70),
-                                                    blurRadius: 6,
-                                                  ),
-                                                ],
                                               ),
                                             ),
                                           ),
                                         ),
                                       ),
-                                    ),
-                                  ],
-                                ),
-                                if (!compactWing) ...[
-                                  const SizedBox(height: 7),
+                                    ],
+                                  ),
+                                if (!compactWing || !widget.showAffinity) ...[
+                                  if (widget.showAffinity)
+                                    const SizedBox(height: 7),
                                   Row(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
@@ -1033,7 +1039,7 @@ class _DesktopPortraitTheaterWingState
                                           mood.isNotEmpty
                                               ? '$location · $mood'
                                               : location,
-                                          maxLines: 2,
+                                          maxLines: compactWing ? 1 : 2,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
                                             fontSize: 12.6,

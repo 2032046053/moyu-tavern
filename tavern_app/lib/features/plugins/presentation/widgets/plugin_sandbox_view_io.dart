@@ -9,20 +9,63 @@ import 'package:flutter/services.dart';
 import 'package:tavern_portrait_host/tavern_portrait_host.dart';
 import 'package:webview_windows/webview_windows.dart';
 
+void _dispatchSandboxBridgeMessage(
+  dynamic raw, {
+  VoidCallback? onStateSynced,
+  ValueChanged<String>? onSlashCommand,
+  VoidCallback? onChatMutated,
+  VoidCallback? onPresetChanged,
+}) {
+  try {
+    final parsed = raw is String ? jsonDecode(raw) : raw;
+    if (parsed is! Map || parsed['source'] != 'moyu_plugin_sandbox') return;
+    final type = parsed['type']?.toString() ?? '';
+    final payload = parsed['payload'];
+    switch (type) {
+      case 'state_synced':
+        onStateSynced?.call();
+        break;
+      case 'slash_command':
+        final cmd = payload is Map ? (payload['command']?.toString() ?? '') : '';
+        if (cmd.trim().isNotEmpty) {
+          onSlashCommand?.call(cmd.trim());
+        }
+        break;
+      case 'chat_mutated':
+        onChatMutated?.call();
+        break;
+      case 'preset_changed':
+        onPresetChanged?.call();
+        break;
+      default:
+        break;
+    }
+  } catch (_) {}
+}
+
 Widget buildPluginSandboxView({
   required String sandboxUrl,
   VoidCallback? onStateSynced,
+  ValueChanged<String>? onSlashCommand,
+  VoidCallback? onChatMutated,
+  VoidCallback? onPresetChanged,
 }) {
   if (Platform.isWindows) {
     return _WindowsPluginSandboxView(
       sandboxUrl: sandboxUrl,
       onStateSynced: onStateSynced,
+      onSlashCommand: onSlashCommand,
+      onChatMutated: onChatMutated,
+      onPresetChanged: onPresetChanged,
     );
   }
   if (Platform.isAndroid) {
     return _AndroidPluginSandboxView(
       sandboxUrl: sandboxUrl,
       onStateSynced: onStateSynced,
+      onSlashCommand: onSlashCommand,
+      onChatMutated: onChatMutated,
+      onPresetChanged: onPresetChanged,
     );
   }
   return Center(
@@ -41,10 +84,16 @@ class _WindowsPluginSandboxView extends StatefulWidget {
   const _WindowsPluginSandboxView({
     required this.sandboxUrl,
     this.onStateSynced,
+    this.onSlashCommand,
+    this.onChatMutated,
+    this.onPresetChanged,
   });
 
   final String sandboxUrl;
   final VoidCallback? onStateSynced;
+  final ValueChanged<String>? onSlashCommand;
+  final VoidCallback? onChatMutated;
+  final VoidCallback? onPresetChanged;
 
   @override
   State<_WindowsPluginSandboxView> createState() =>
@@ -68,14 +117,13 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
       await _ctrl.initialize();
       await _ctrl.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
       _msgSub = _ctrl.webMessage.listen((raw) {
-        try {
-          final parsed = raw is String ? jsonDecode(raw) : raw;
-          if (parsed is Map &&
-              parsed['source'] == 'moyu_plugin_sandbox' &&
-              parsed['type'] == 'state_synced') {
-            widget.onStateSynced?.call();
-          }
-        } catch (_) {}
+        _dispatchSandboxBridgeMessage(
+          raw,
+          onStateSynced: widget.onStateSynced,
+          onSlashCommand: widget.onSlashCommand,
+          onChatMutated: widget.onChatMutated,
+          onPresetChanged: widget.onPresetChanged,
+        );
       });
       await _ctrl.loadUrl(widget.sandboxUrl);
       if (mounted) setState(() => _ready = true);
@@ -131,10 +179,16 @@ class _AndroidPluginSandboxView extends StatefulWidget {
   const _AndroidPluginSandboxView({
     required this.sandboxUrl,
     this.onStateSynced,
+    this.onSlashCommand,
+    this.onChatMutated,
+    this.onPresetChanged,
   });
 
   final String sandboxUrl;
   final VoidCallback? onStateSynced;
+  final ValueChanged<String>? onSlashCommand;
+  final VoidCallback? onChatMutated;
+  final VoidCallback? onPresetChanged;
 
   @override
   State<_AndroidPluginSandboxView> createState() =>
@@ -173,14 +227,13 @@ class _AndroidPluginSandboxViewState extends State<_AndroidPluginSandboxView> {
         );
         ch.setMethodCallHandler((call) async {
           if (call.method == 'sandboxMessage' && call.arguments is String) {
-            try {
-              final parsed = jsonDecode(call.arguments as String);
-              if (parsed is Map &&
-                  parsed['source'] == 'moyu_plugin_sandbox' &&
-                  parsed['type'] == 'state_synced') {
-                widget.onStateSynced?.call();
-              }
-            } catch (_) {}
+            _dispatchSandboxBridgeMessage(
+              call.arguments as String,
+              onStateSynced: widget.onStateSynced,
+              onSlashCommand: widget.onSlashCommand,
+              onChatMutated: widget.onChatMutated,
+              onPresetChanged: widget.onPresetChanged,
+            );
           }
           return null;
         });

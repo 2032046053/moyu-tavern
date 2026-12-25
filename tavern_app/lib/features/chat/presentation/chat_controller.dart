@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/platform/local_subscription_service.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -150,6 +151,7 @@ class ChatSessionState {
     this.activeWorldlineName = '当前主线',
     this.directorWhisper = '',
     this.bannedPhrases = const <String>[],
+    this.enableAffinity = true,
     this.completedAssistantNonce = 0,
     this.lastCompletedAssistantMessageId,
   });
@@ -185,6 +187,7 @@ class ChatSessionState {
   final String activeWorldlineName;
   final String directorWhisper;
   final List<String> bannedPhrases;
+  final bool enableAffinity;
   final int completedAssistantNonce;
   final String? lastCompletedAssistantMessageId;
 
@@ -233,6 +236,7 @@ class ChatSessionState {
     String? activeWorldlineName,
     String? directorWhisper,
     List<String>? bannedPhrases,
+    bool? enableAffinity,
     int? completedAssistantNonce,
     String? lastCompletedAssistantMessageId,
   }) {
@@ -276,6 +280,7 @@ class ChatSessionState {
       activeWorldlineName: activeWorldlineName ?? this.activeWorldlineName,
       directorWhisper: directorWhisper ?? this.directorWhisper,
       bannedPhrases: bannedPhrases ?? this.bannedPhrases,
+      enableAffinity: enableAffinity ?? this.enableAffinity,
       completedAssistantNonce:
           completedAssistantNonce ?? this.completedAssistantNonce,
       lastCompletedAssistantMessageId: lastCompletedAssistantMessageId ??
@@ -388,8 +393,44 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     _subscriptions.stateNotifier.addListener(_onChannelChanged);
     state = _withModel(state);
     unawaited(_loadBannedPhrases());
+    unawaited(_loadLocalAffinityPref());
     if (_requiresRemote) {
       Future.microtask(_loadRemoteSession);
+    }
+  }
+
+  static String _affinityPrefKey(String characterId) =>
+      'moyu_enable_affinity_$characterId';
+
+  Future<void> _loadLocalAffinityPref() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getBool(_affinityPrefKey(characterId));
+      if (mounted && saved != null) {
+        state = state.copyWith(enableAffinity: saved);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setEnableAffinity(bool enabled) async {
+    if (state.enableAffinity == enabled) return;
+    state = state.copyWith(enableAffinity: enabled);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_affinityPrefKey(characterId), enabled);
+    } catch (_) {}
+    if (TavernApiClient.instance.hasToken && state.remoteChatId != null) {
+      try {
+        final res = await TavernApiClient.instance.patchJson(
+          '/api/chats/${state.remoteChatId}/settings',
+          {'enableAffinity': enabled},
+        );
+        if (!mounted) return;
+        final synced = res['enableAffinity'];
+        if (synced is bool && synced != state.enableAffinity) {
+          state = state.copyWith(enableAffinity: synced);
+        }
+      } catch (_) {}
     }
   }
 
@@ -733,6 +774,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         contextTokensUsed:
             (chatObj?['contextTokensUsed'] as num?)?.toInt() ??
                 state.contextTokensUsed,
+        enableAffinity:
+            chatObj?['enableAffinity'] as bool? ?? state.enableAffinity,
         messages: parsedMsgs.isEmpty ? state.messages : parsedMsgs,
         lorebooks: parsedLbs,
         boundWorldbooks: rawBound is List

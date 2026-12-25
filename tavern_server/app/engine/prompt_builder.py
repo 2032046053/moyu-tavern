@@ -5,8 +5,11 @@ from .history_memory import build_history_memory_with_hits
 from .lorebook_engine import resolve_lorebook_zones, summarize_lorebook_hits
 from .macro_and_status import apply_regex_scripts, clean_prompt_history, expand_macros, split_card_prompt_scripts
 from .story_studio import (
-    STORY_STATE_PROTOCOL_PROMPT, format_story_state_for_prompt,
-    normalize_compiler_config, normalize_story_state,
+    STORY_STATE_PROTOCOL_PROMPT,
+    STORY_STATE_PROTOCOL_PROMPT_NO_AFFINITY,
+    format_story_state_for_prompt,
+    normalize_compiler_config,
+    normalize_story_state,
 )
 from .preset_engine import get_default_preset_dict, normalize_prompts
 
@@ -17,6 +20,12 @@ STATIC_STATUS_BAR_PROTOCOL = (
     "【原生状态栏输出协议】\n"
     "在每轮角色回复所有内容（包括正文与折叠摘要）的最末尾，另起一行附加一段单行 JSON 状态块（使用 <status> 标签包裹，正文中不要提及此标签）：\n"
     '<status>{"timeText":"当前时刻与天气","location":"当前所处地点","mood":"角色当前心境","affinity":0到100之间的整数,"innerThought":"角色此刻未说出口的一句真实内心独白"}</status>'
+)
+
+STATIC_STATUS_BAR_PROTOCOL_NO_AFFINITY = (
+    "【原生状态栏输出协议】\n"
+    "在每轮角色回复所有内容（包括正文与折叠摘要）的最末尾，另起一行附加一段单行 JSON 状态块（使用 <status> 标签包裹，正文中不要提及此标签）：\n"
+    '<status>{"timeText":"当前时刻与天气","location":"当前所处地点","mood":"角色当前心境","innerThought":"角色此刻未说出口的一句真实内心独白"}</status>'
 )
 
 
@@ -100,6 +109,7 @@ def _resolve_slot_text(
     user_name: str,
     user_persona: str,
     enable_status_bar: bool,
+    enable_affinity: bool = True,
     initial_location: str,
     current_affinity: int,
     static_entries: List[Dict[str, Any]],
@@ -125,7 +135,13 @@ def _resolve_slot_text(
         )
 
     if identifier == "status_bar_protocol":
-        return STATIC_STATUS_BAR_PROTOCOL if enable_status_bar else ""
+        if not enable_status_bar:
+            return ""
+        return (
+            STATIC_STATUS_BAR_PROTOCOL
+            if enable_affinity
+            else STATIC_STATUS_BAR_PROTOCOL_NO_AFFINITY
+        )
 
     if identifier == "world_info_after":
         if not dynamic_entries:
@@ -139,10 +155,16 @@ def _resolve_slot_text(
     if identifier == "dynamic_status":
         if not enable_status_bar:
             return ""
+        if enable_affinity:
+            return (
+                f"【动态状态参考】当前场景：{initial_location} | 当前好感度：{current_affinity}\n"
+                "【状态栏结尾提醒】请务必在整条回复所有内容（含正文、折叠块与摘要）的最末尾另起一行附上单行 "
+                '<status>{"timeText":"时刻与天气","location":"地点","mood":"心境","affinity":0到100整数,"innerThought":"一句真实内心独白"}</status>，正文中不要提及此标签。'
+            )
         return (
-            f"【动态状态参考】当前场景：{initial_location} | 当前好感度：{current_affinity}\n"
+            f"【动态状态参考】当前场景：{initial_location}\n"
             "【状态栏结尾提醒】请务必在整条回复所有内容（含正文、折叠块与摘要）的最末尾另起一行附上单行 "
-            '<status>{"timeText":"时刻与天气","location":"地点","mood":"心境","affinity":0到100整数,"innerThought":"一句真实内心独白"}</status>，正文中不要提及此标签。'
+            '<status>{"timeText":"时刻与天气","location":"地点","mood":"心境","innerThought":"一句真实内心独白"}</status>，正文中不要提及此标签。'
         )
 
     return ""
@@ -156,6 +178,7 @@ def build_tavern_messages(
     user_name: str,
     user_persona: str,
     enable_status_bar: bool,
+    enable_affinity: bool = True,
     initial_location: str,
     current_affinity: int,
     candidate_lore_entries: List[Dict[str, Any]],
@@ -311,6 +334,7 @@ def build_tavern_messages(
                 user_name=user_name,
                 user_persona=user_persona,
                 enable_status_bar=enable_status_bar,
+                enable_affinity=enable_affinity,
                 initial_location=initial_location,
                 current_affinity=current_affinity,
                 static_entries=static_entries,
@@ -417,10 +441,14 @@ def build_tavern_messages(
         state = normalize_story_state(
             story_state, initial_location=initial_location, initial_affinity=current_affinity,
         )
-        block = format_story_state_for_prompt(state)
+        block = format_story_state_for_prompt(state, enable_affinity=enable_affinity)
         if block:
             if state.get("autoExtract", True):
-                block += "\n\n" + STORY_STATE_PROTOCOL_PROMPT
+                block += "\n\n" + (
+                    STORY_STATE_PROTOCOL_PROMPT
+                    if enable_affinity
+                    else STORY_STATE_PROTOCOL_PROMPT_NO_AFFINITY
+                )
             if messages[0]["role"] == "system":
                 messages[0]["content"] += "\n\n" + block
             else:
