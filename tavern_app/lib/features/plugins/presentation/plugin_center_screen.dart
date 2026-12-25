@@ -9,7 +9,7 @@ import 'plugin_controller.dart';
 import 'plugin_detail_sheet.dart';
 
 /// 墨屿酒馆「第三方插件与扩展中心」
-/// 兼容 SillyTavern 第三方扩展（GitHub URL / .zip / .json）、官方兼容模板与安全隔离沙盒。
+/// 兼容 SillyTavern 第三方扩展（GitHub URL / .zip / .json）、共享去重插件库与安全隔离沙盒。
 class PluginCenterScreen extends ConsumerStatefulWidget {
   const PluginCenterScreen({
     super.key,
@@ -25,6 +25,9 @@ class PluginCenterScreen extends ConsumerStatefulWidget {
 class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabCtrl;
+  final TextEditingController _librarySearchCtrl = TextEditingController();
+  String _libraryQuery = '';
+  String _libraryRuntimeFilter = 'all'; // all | sandbox | declarative
   bool _installing = false;
 
   @override
@@ -40,6 +43,7 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
 
   @override
   void dispose() {
+    _librarySearchCtrl.dispose();
     _tabCtrl.dispose();
     super.dispose();
   }
@@ -92,14 +96,18 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
 
     setState(() => _installing = true);
     try {
-      final installed = await ref
+      final result = await ref
           .read(pluginCenterProvider.notifier)
-          .installFromUrl(submitted);
+          .installFromUrlDetailed(submitted);
       if (!mounted) return;
       _tabCtrl.animateTo(0);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('已安装插件「${installed.name}」（${installed.runtimeLabel}）'),
+          content: Text(
+            result.deduplicatedInLibrary
+                ? '已安装「${result.plugin.name}」（已复用插件库共享源码）'
+                : '已安装「${result.plugin.name}」并自动去重收录至插件库',
+          ),
         ),
       );
     } catch (e) {
@@ -136,7 +144,9 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
           content: Text(
             result.mergedIntoPlugin
                 ? '已识别为设置备份，并自动合并至「${result.mergedPluginName ?? result.plugin.name}」配置中！'
-                : '已安装插件「${result.plugin.name}」（${result.plugin.runtimeLabel}）',
+                : (result.deduplicatedInLibrary
+                    ? '已安装「${result.plugin.name}」（命中插件库共享去重）'
+                    : '已安装「${result.plugin.name}」（${result.plugin.runtimeLabel}），并已收录至共享插件库'),
           ),
         ),
       );
@@ -150,25 +160,67 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
     }
   }
 
-  Future<void> _installTemplate(PluginTemplateInfo tpl) async {
+  Future<void> _installFromLibrary(SharedPluginLibraryItem item) async {
     if (_installing) return;
     setState(() => _installing = true);
     try {
-      final installed = await ref
+      final res = await ref
           .read(pluginCenterProvider.notifier)
-          .installTemplate(tpl.templateId);
+          .installFromLibrary(item.id);
       if (!mounted) return;
       _tabCtrl.animateTo(0);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已安装并启用「${installed.name}」')),
+        SnackBar(
+          content: Text(
+            res.alreadyInstalled
+                ? '「${res.plugin.name}」已在你的插件列表中，已自动开启'
+                : '已从插件库安装并启用「${res.plugin.name}」（个人配置独立隔离）',
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('安装模板失败：$e')),
+        SnackBar(content: Text('从插件库安装失败：$e')),
       );
     } finally {
       if (mounted) setState(() => _installing = false);
+    }
+  }
+
+  Future<void> _confirmDeleteFromLibrary(SharedPluginLibraryItem item) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('从插件库移除「${item.name}」'),
+        content: const Text(
+          '移除后其他用户将无法在公开插件库中看到该条目；已安装此插件的用户本地配置与使用不受影响。确认继续？',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认移出'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await ref.read(pluginCenterProvider.notifier).deleteFromLibrary(item.id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已将「${item.name}」移出共享插件库')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('移除失败：$e')),
+      );
     }
   }
 
@@ -316,15 +368,15 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
               ),
               const SizedBox(height: 6),
               Text(
-                '可点击上方「GitHub / URL 安装」或上传 SillyTavern 扩展 .zip 包，也可以在「官方兼容模板」一键体验。',
+                '可点击上方「GitHub / URL 安装」或上传 SillyTavern / 酒馆助手插件包，也可以直接去「插件库」一键安装大家已上传的精选插件。',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12.5, color: tokens.secondaryText),
               ),
               const SizedBox(height: 14),
               FilledButton.tonalIcon(
                 onPressed: () => _tabCtrl.animateTo(1),
-                icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-                label: const Text('查看官方兼容模板'),
+                icon: const Icon(Icons.storefront_rounded, size: 17),
+                label: const Text('浏览共享插件库'),
               ),
             ],
           ),
@@ -512,93 +564,320 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
     );
   }
 
-  Widget _buildTemplatesTab(TavernThemeTokens tokens, PluginCenterState st) {
-    final templates = st.templates;
-    if (templates.isEmpty) {
-      return Center(
-        child: Text(
-          '登录账号后即可加载官方兼容扩展模板',
-          style: TextStyle(color: tokens.secondaryText),
-        ),
-      );
-    }
-    return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-      itemCount: templates.length,
-      itemBuilder: (_, index) {
-        final tpl = templates[index];
-        return Card(
-          margin: const EdgeInsets.only(bottom: 10),
-          color: tokens.surfaceElevated,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(15),
-            side: BorderSide(color: tokens.glassBorder),
+  Widget _buildLibraryTab(TavernThemeTokens tokens, PluginCenterState st) {
+    final q = _libraryQuery.trim().toLowerCase();
+    final filtered = st.library.where((item) {
+      if (_libraryRuntimeFilter == 'sandbox' && !item.hasSandboxUi) {
+        return false;
+      }
+      if (_libraryRuntimeFilter == 'declarative' && item.hasSandboxUi) {
+        return false;
+      }
+      if (q.isNotEmpty) {
+        final hay =
+            '${item.name} ${item.author} ${item.description} ${item.uploaderName} ${item.tags.join(' ')}'
+                .toLowerCase();
+        if (!hay.contains(q)) return false;
+      }
+      return true;
+    }).toList();
+
+    return ListView(
+      key: const Key('plugin_library_list'),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: tokens.accent.withOpacityCompat(0.09),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: tokens.accent.withOpacityCompat(0.24)),
           ),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.cloud_done_rounded,
+                size: 16,
+                color: tokens.accent,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '用户上传或导入的插件自动按 SHA-256 去重收录于此；多人一键安装共用云端源码，个人配置与开关独立隔离。',
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.4,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          key: const Key('plugin_library_search_input'),
+          controller: _librarySearchCtrl,
+          onChanged: (v) => setState(() => _libraryQuery = v),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: '搜索插件名称、作者、标签或分享者…',
+            prefixIcon: const Icon(Icons.search_rounded, size: 18),
+            suffixIcon: _libraryQuery.isNotEmpty
+                ? IconButton(
+                    tooltip: '清空搜索',
+                    icon: const Icon(Icons.close_rounded, size: 16),
+                    onPressed: () {
+                      _librarySearchCtrl.clear();
+                      setState(() => _libraryQuery = '');
+                    },
+                  )
+                : null,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final item in const [
+              ('all', '全部插件'),
+              ('sandbox', 'JS 沙盒脚本'),
+              ('declarative', '规则 / 正则插件'),
+            ])
+              ChoiceChip(
+                label: Text(item.$2, style: const TextStyle(fontSize: 12)),
+                selected: _libraryRuntimeFilter == item.$1,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) =>
+                    setState(() => _libraryRuntimeFilter = item.$1),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (st.loading && st.library.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 48),
+            child: Center(child: CircularProgressIndicator(strokeWidth: 2.2)),
+          )
+        else if (filtered.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 12),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        tpl.name,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: tokens.primaryText,
-                        ),
-                      ),
-                    ),
-                    FilledButton(
-                      key: Key('install_tpl_${tpl.templateId}'),
-                      onPressed: (_installing || tpl.installed)
-                          ? null
-                          : () => _installTemplate(tpl),
-                      child: Text(tpl.installed ? '已安装' : '一键安装'),
-                    ),
-                  ],
+                Icon(
+                  Icons.inventory_2_outlined,
+                  size: 38,
+                  color: tokens.secondaryText.withOpacityCompat(0.6),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  st.library.isEmpty ? '插件库暂无已收录插件' : '未找到匹配的插件',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  tpl.description,
+                  st.library.isEmpty
+                      ? '点击上方「GitHub / URL 安装」或「上传 .zip / .js / .json」导入首个插件后，将自动去重展示在此供大家一键下载。'
+                      : '试试更换搜索关键词或切换筛选分类。',
+                  textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: 12.5,
-                    height: 1.45,
+                    fontSize: 12.4,
                     color: tokens.secondaryText,
                   ),
                 ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: tpl.tags.map((t) {
-                    return Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: tokens.accent.withOpacityCompat(0.12),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        t,
-                        style: TextStyle(
-                          fontSize: 11.2,
-                          fontWeight: FontWeight.w600,
-                          color: tokens.accent,
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
               ],
             ),
-          ),
-        );
-      },
+          )
+        else
+          ...filtered.map((item) {
+            return Card(
+              key: Key('library_card_${item.id}'),
+              margin: const EdgeInsets.only(bottom: 10),
+              color: tokens.surfaceElevated,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(15),
+                side: BorderSide(
+                  color: item.installed
+                      ? const Color(0xFF10B981).withOpacityCompat(0.38)
+                      : tokens.glassBorder,
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    item.name,
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
+                                      color: tokens.primaryText,
+                                    ),
+                                  ),
+                                  Text(
+                                    'v${item.version}',
+                                    style: TextStyle(
+                                      fontSize: 11.8,
+                                      color: tokens.secondaryText,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 4,
+                                children: [
+                                  Text(
+                                    '作者：${item.author}',
+                                    style: TextStyle(
+                                      fontSize: 11.6,
+                                      color: tokens.secondaryText,
+                                    ),
+                                  ),
+                                  Text(
+                                    '分享者：${item.uploaderName}',
+                                    style: TextStyle(
+                                      fontSize: 11.6,
+                                      color: tokens.secondaryText,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${item.installsCount} 次安装',
+                                    style: TextStyle(
+                                      fontSize: 11.6,
+                                      fontWeight: FontWeight.w600,
+                                      color: tokens.accent,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (item.canDelete)
+                              IconButton(
+                                key: Key('delete_lib_${item.id}'),
+                                tooltip: '移出插件库',
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 18,
+                                  color: Colors.redAccent,
+                                ),
+                                onPressed: () =>
+                                    _confirmDeleteFromLibrary(item),
+                              ),
+                            FilledButton.tonalIcon(
+                              key: Key('install_lib_${item.id}'),
+                              onPressed: (_installing || item.installed)
+                                  ? null
+                                  : () => _installFromLibrary(item),
+                              icon: Icon(
+                                item.installed
+                                    ? Icons.check_rounded
+                                    : Icons.download_rounded,
+                                size: 16,
+                              ),
+                              label: Text(item.installed ? '已安装' : '一键安装'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    if (item.description.trim().isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        item.description,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.4,
+                          height: 1.45,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF10B981)
+                                .withOpacityCompat(0.14),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            item.runtimeLabel,
+                            style: const TextStyle(
+                              fontSize: 11.2,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF10B981),
+                            ),
+                          ),
+                        ),
+                        ...item.tags.map((t) {
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.accent.withOpacityCompat(0.12),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              t,
+                              style: TextStyle(
+                                fontSize: 11.2,
+                                fontWeight: FontWeight.w600,
+                                color: tokens.accent,
+                              ),
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+      ],
     );
   }
 
@@ -649,7 +928,7 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
       unselectedLabelColor: tokens.secondaryText,
       tabs: [
         Tab(text: '已安装 (${st.plugins.length})'),
-        Tab(text: '官方模板 (${st.templates.length})'),
+        Tab(text: '插件库 (${st.library.length})'),
         const Tab(text: '兼容说明'),
       ],
     );
@@ -668,7 +947,7 @@ class _PluginCenterScreenState extends ConsumerState<PluginCenterScreen>
             controller: _tabCtrl,
             children: [
               _buildInstalledTab(tokens, st),
-              _buildTemplatesTab(tokens, st),
+              _buildLibraryTab(tokens, st),
               _buildCompatGuideTab(tokens),
             ],
           ),

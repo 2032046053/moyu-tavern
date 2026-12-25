@@ -9,7 +9,43 @@ import 'package:tavern_app/features/chat/presentation/chat_controller.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/session_control_drawer.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/status_bar_card.dart';
 import 'package:tavern_app/features/plugins/domain/tavern_plugin.dart';
+import 'package:tavern_app/features/plugins/presentation/plugin_center_screen.dart';
+import 'package:tavern_app/features/plugins/presentation/plugin_controller.dart';
 import 'package:tavern_app/features/plugins/presentation/widgets/floating_plugin_overlay.dart';
+
+class _LibraryFakePluginNotifier extends PluginCenterNotifier {
+  _LibraryFakePluginNotifier(this._seed);
+
+  final PluginCenterState _seed;
+  final List<String> installedLibraryIds = <String>[];
+
+  @override
+  PluginCenterState build() => _seed;
+
+  @override
+  Future<void> syncFromServer() async {}
+
+  @override
+  Future<({TavernPluginModel plugin, bool alreadyInstalled})> installFromLibrary(
+    String packageId,
+  ) async {
+    installedLibraryIds.add(packageId);
+    final item = state.library.firstWhere((e) => e.id == packageId);
+    final fakeInstalled = TavernPluginModel.fromJson({
+      'id': 'plg_installed_$packageId',
+      'slug': item.slug,
+      'name': item.name,
+      'version': item.version,
+      'author': item.author,
+      'description': item.description,
+      'runtimeType': item.runtimeKind,
+      'hasSandboxUi': item.hasSandboxUi,
+      'isEnabled': true,
+      'loadOrder': 100,
+    });
+    return (plugin: fakeInstalled, alreadyInstalled: false);
+  }
+}
 
 void main() {
   setUp(() {
@@ -218,6 +254,121 @@ void main() {
         'regen',
         'input:/custom-cmd arg1',
       ]);
+    });
+
+    testWidgets('PluginCenterScreen 以共享去重「插件库」替换官方模板，支持搜索筛选与一键安装零溢出',
+        (tester) async {
+      final fakeNotifier = _LibraryFakePluginNotifier(
+        const PluginCenterState(
+          activeModel: 'gemini-4-hydrogen',
+          library: [
+            SharedPluginLibraryItem(
+              id: 'splg_twintail',
+              contentHash: 'hash_twintail_1',
+              slug: 'twintail-v5',
+              name: '双马尾插件 v5.5.22',
+              version: '5.5.22',
+              author: '社区作者',
+              description: '流式抗截断与原生思考档位控制脚本',
+              runtimeKind: 'sillytavern_js',
+              hasSandboxUi: true,
+              uploaderName: '墨屿旅伴',
+              installsCount: 28,
+              tags: ['酒馆助手脚本', '快捷按钮'],
+              installed: false,
+              canDelete: true,
+            ),
+            SharedPluginLibraryItem(
+              id: 'splg_regex',
+              contentHash: 'hash_regex_2',
+              slug: 'clean-typography',
+              name: '正文排版正则包',
+              version: '1.1.0',
+              author: '排版达人',
+              description: '自动净化多余空行与残留注释',
+              runtimeKind: 'declarative',
+              hasSandboxUi: false,
+              uploaderName: '书馆管理员',
+              installsCount: 12,
+              tags: ['规则插件', '正则 3 条'],
+              installed: true,
+              canDelete: false,
+            ),
+          ],
+        ),
+      );
+
+      for (final size in const [Size(360, 780), Size(1280, 860)]) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              pluginCenterProvider.overrideWith(() => fakeNotifier),
+            ],
+            child: MaterialApp(
+              theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+              home: PluginCenterScreen(key: ValueKey('pc_${size.width}')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('插件库 (2)'), findsOneWidget);
+        expect(find.textContaining('官方模板'), findsNothing);
+
+        // 切到「插件库」页签
+        await tester.tap(find.text('插件库 (2)'));
+        await tester.pumpAndSettle();
+
+        final libraryScrollable = find
+            .descendant(
+              of: find.byKey(const Key('plugin_library_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        expect(find.text('双马尾插件 v5.5.22'), findsOneWidget);
+        expect(find.text('28 次安装'), findsOneWidget);
+        expect(find.text('分享者：墨屿旅伴'), findsOneWidget);
+        expect(find.byKey(const Key('delete_lib_splg_twintail')), findsOneWidget);
+        expect(find.byKey(const Key('delete_lib_splg_regex')), findsNothing);
+        await tester.scrollUntilVisible(
+          find.text('正文排版正则包'),
+          200,
+          scrollable: libraryScrollable,
+        );
+        expect(find.text('正文排版正则包'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // 搜索过滤验证（滚回顶部输入关键词）
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('plugin_library_search_input')),
+          -200,
+          scrollable: libraryScrollable,
+        );
+        await tester.enterText(
+          find.byKey(const Key('plugin_library_search_input')),
+          '双马尾',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('双马尾插件 v5.5.22'), findsOneWidget);
+        expect(find.text('正文排版正则包'), findsNothing);
+
+        // 一键安装验证
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('install_lib_splg_twintail')),
+          120,
+          scrollable: libraryScrollable,
+        );
+        await tester.tap(find.byKey(const Key('install_lib_splg_twintail')));
+        await tester.pumpAndSettle();
+        expect(fakeNotifier.installedLibraryIds, contains('splg_twintail'));
+        expect(tester.takeException(), isNull);
+      }
+
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
     });
   });
 }

@@ -842,7 +842,6 @@ def extract_tavern_helper_script_plugin(
         "scriptKind": "tavern_helper",
         "scriptId": script_id,
         "scriptButtons": script_buttons,
-        "sourceFilename": filename,
     }
     (target_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2),
@@ -1576,7 +1575,7 @@ def collect_user_plugin_slash_commands(db: Session, user_id: str) -> List[Dict[s
     return commands
 
 
-def compute_plugin_dir_hash(plugin_dir: Path) -> str:
+def compute_plugin_dir_hash(plugin_dir: Path, *, full: bool = False) -> str:
     if not plugin_dir.is_dir():
         return ""
     h = hashlib.sha256()
@@ -1586,4 +1585,71 @@ def compute_plugin_dir_hash(plugin_dir: Path) -> str:
             h.update(rel.encode("utf-8"))
             h.update(b"\x00")
             h.update(path.read_bytes())
-    return h.hexdigest()[:16]
+    digest = h.hexdigest()
+    return digest if full else digest[:16]
+
+
+def compute_declarative_plugin_hash(
+    *,
+    runtime_type: str,
+    hooks: Dict[str, Any],
+    manifest: Dict[str, Any],
+) -> str:
+    """为纯 JSON 声明式规则/正则插件计算确定性 64 位 SHA-256 指纹用于全站去重。"""
+    canonical = {
+        "runtime_type": runtime_type,
+        "hooks": normalize_plugin_hooks(hooks),
+        "type": str(manifest.get("type") or ""),
+        "name": str(manifest.get("display_name") or manifest.get("name") or ""),
+    }
+    raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+_SENSITIVE_SETTING_KEY_RE = re.compile(
+    r"(?:api[_-]?key|secret|token|password|passwd|cookie|auth|credential|__localstorage)",
+    re.IGNORECASE,
+)
+
+
+def sanitize_shared_default_settings(settings_obj: Any) -> Dict[str, Any]:
+    """清理共享插件库中存储的默认配置，剔除个人 localStorage 镜像与任何疑似密钥/令牌字段。"""
+    if not isinstance(settings_obj, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for k, v in settings_obj.items():
+        ks = str(k or "")
+        if not ks or _SENSITIVE_SETTING_KEY_RE.search(ks):
+            continue
+        if isinstance(v, dict):
+            out[ks] = sanitize_shared_default_settings(v)
+        elif isinstance(v, (bool, int, float, str, list)):
+            out[ks] = v
+    return out
+
+
+def derive_plugin_tags(
+    *,
+    runtime_type: str,
+    manifest: Dict[str, Any],
+    hooks: Dict[str, Any],
+    entry_js: str = "",
+) -> List[str]:
+    tags: List[str] = []
+    if manifest.get("scriptKind") == "tavern_helper":
+        tags.append("酒馆助手脚本")
+    elif entry_js:
+        tags.append("ST JS 沙盒")
+    else:
+        tags.append("规则插件")
+    if hooks.get("regexRules"):
+        tags.append(f"正则 {len(hooks['regexRules'])} 条")
+    if hooks.get("promptInjections"):
+        tags.append(f"提示词注入 {len(hooks['promptInjections'])} 条")
+    if hooks.get("slashCommands"):
+        tags.append(f"斜杠指令 {len(hooks['slashCommands'])} 条")
+    if manifest.get("scriptButtons"):
+        tags.append("快捷按钮")
+    if runtime_type == "hybrid" and "ST 混合引擎" not in tags:
+        tags.append("ST 混合引擎")
+    return tags[:5]

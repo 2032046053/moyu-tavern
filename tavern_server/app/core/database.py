@@ -234,6 +234,17 @@ def run_lightweight_migrations() -> None:
                     text("ALTER TABLE companion_friends ADD COLUMN voice_reply_mode VARCHAR(24) NOT NULL DEFAULT 'occasional'")
                 )
 
+        if "user_plugins" in tables:
+            plg_cols = {c["name"] for c in inspector.get_columns("user_plugins")}
+            if "shared_package_id" not in plg_cols:
+                conn.execute(
+                    text("ALTER TABLE user_plugins ADD COLUMN shared_package_id VARCHAR(48) NOT NULL DEFAULT ''")
+                )
+            if "content_hash" not in plg_cols:
+                conn.execute(
+                    text("ALTER TABLE user_plugins ADD COLUMN content_hash VARCHAR(64) NOT NULL DEFAULT ''")
+                )
+
         if "companion_messages" in tables and not any(
             idx["name"] == "uq_companion_friend_seq"
             for idx in inspector.get_indexes("companion_messages")

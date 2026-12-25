@@ -587,3 +587,81 @@ class PluginTemplateInfo {
     );
   }
 }
+
+@immutable
+class SharedPluginLibraryItem {
+  const SharedPluginLibraryItem({
+    required this.id,
+    required this.contentHash,
+    required this.slug,
+    required this.name,
+    required this.version,
+    required this.author,
+    required this.description,
+    this.homePage = '',
+    this.sourceType = 'zip',
+    this.sourceUrl = '',
+    required this.runtimeKind,
+    this.hasSandboxUi = false,
+    this.uploaderName = '社区旅伴',
+    this.installsCount = 1,
+    this.tags = const [],
+    this.installed = false,
+    this.canDelete = false,
+    this.updatedAt = '',
+  });
+
+  final String id;
+  final String contentHash;
+  final String slug;
+  final String name;
+  final String version;
+  final String author;
+  final String description;
+  final String homePage;
+  final String sourceType;
+  final String sourceUrl;
+  final String runtimeKind; // sillytavern_js | hybrid | declarative
+  final bool hasSandboxUi;
+  final String uploaderName;
+  final int installsCount;
+  final List<String> tags;
+  final bool installed;
+  final bool canDelete;
+  final String updatedAt;
+
+  String get runtimeLabel {
+    switch (runtimeKind) {
+      case 'sillytavern_js':
+        return 'ST JS 沙盒';
+      case 'hybrid':
+        return 'ST 混合引擎';
+      default:
+        return '原生规则引擎';
+    }
+  }
+
+  factory SharedPluginLibraryItem.fromJson(Map<String, dynamic> j) {
+    final rawTags = j['tags'];
+    return SharedPluginLibraryItem(
+      id: (j['id'] ?? '').toString(),
+      contentHash: (j['contentHash'] ?? '').toString(),
+      slug: (j['slug'] ?? '').toString(),
+      name: (j['name'] ?? '未命名插件').toString(),
+      version: (j['version'] ?? '1.0.0').toString(),
+      author: (j['author'] ?? '第三方作者').toString(),
+      description: (j['description'] ?? '').toString(),
+      homePage: (j['homePage'] ?? '').toString(),
+      sourceType: (j['sourceType'] ?? 'zip').toString(),
+      sourceUrl: (j['sourceUrl'] ?? '').toString(),
+      runtimeKind: (j['runtimeType'] ?? 'declarative').toString(),
+      hasSandboxUi: j['hasSandboxUi'] == true,
+      uploaderName: (j['uploaderName'] ?? '社区旅伴').toString(),
+      installsCount: (j['installsCount'] as num?)?.toInt() ?? 1,
+      tags: rawTags is List ? rawTags.map((e) => e.toString()).toList() : const [],
+      installed: j['installed'] == true,
+      canDelete: j['canDelete'] == true,
+      updatedAt: (j['updatedAt'] ?? '').toString(),
+    );
+  }
+}

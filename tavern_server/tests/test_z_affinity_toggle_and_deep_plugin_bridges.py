@@ -496,3 +496,137 @@ async def test_generation_hub_anti_truncation_auto_continues_with_overlap_dedupe
     assert task_state.finished is True
     assert task_state.display_text == "雨滴敲打着窗棂，她缓缓开口说道：「今晚别走了。」"
     assert "截断" not in task_state.display_text
+
+
+@pytest.mark.asyncio
+async def test_shared_plugin_library_cas_dedup_multi_user_install_isolation_and_safe_uninstall():
+    """验证云端共享插件库：多用户上传自动按 SHA-256 去重共用磁盘目录、个人配置隔离、过滤配置备份与安全引用计数回收。"""
+    from app.api.plugin_routes import _plugins_root_dir
+    from app.models.entities import SharedPluginPackage
+
+    Base.metadata.create_all(bind=engine)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://library.test") as client:
+        uid_a, hdr_a = await _register(client, "分享者小A")
+        uid_b, hdr_b = await _register(client, "旅伴小B")
+        uid_c, hdr_c = await _register(client, "旅伴小C")
+
+        script_payload = {
+            "type": "script",
+            "enabled": True,
+            "name": "双马尾共享库联调脚本 v5.5.22",
+            "id": f"twintail_lib_{uuid.uuid4().hex[:8]}",
+            "content": "(function(){ 'use strict'; const VERSION='5.5.22'; console.log(window.TavernHelper); })();",
+            "button": {"enabled": True, "buttons": [{"name": "打开双马尾面板", "visible": True}]},
+            "data": {"defaultSlot": 1, "apiKey": "sk-secret-must-not-leak", "__localStorage": {"private": "1"}},
+        }
+        raw_script_bytes = json.dumps(script_payload, ensure_ascii=False).encode("utf-8")
+
+        # 1. 小 A 上传脚本 -> 落盘 blobs/<sha256> 并自动收录进共享插件库
+        imp_a = await client.post(
+            "/api/plugins/install-file",
+            headers=hdr_a,
+            files={"file": ("twintail_lib_demo.json", raw_script_bytes, "application/json")},
+        )
+        assert imp_a.status_code == 200, imp_a.text
+        body_a = imp_a.json()
+        pid_a = body_a["plugin"]["id"]
+        pkg_id = body_a["sharedPackageId"]
+        assert pkg_id
+        assert body_a["deduplicatedInLibrary"] is False
+
+        with SessionLocal() as db:
+            plg_a = db.get(UserPlugin, pid_a)
+            shared_pkg = db.get(SharedPluginPackage, pkg_id)
+            assert plg_a is not None and shared_pkg is not None
+            assert plg_a.storage_dir.startswith("blobs/")
+            assert shared_pkg.storage_dir == plg_a.storage_dir
+            shared_blob_rel = shared_pkg.storage_dir
+            default_cfg = json.loads(shared_pkg.default_settings_json or "{}")
+            assert "apiKey" not in default_cfg
+            assert "__localStorage" not in default_cfg
+            assert default_cfg.get("defaultSlot") == 1
+
+        # 个人设置备份 JSON 绝不进入公开插件库
+        backup_bytes = json.dumps({"myPrivateSwitch": True, "customSlot": 3}).encode("utf-8")
+        bak_res = await client.post(
+            "/api/plugins/install-file",
+            headers=hdr_a,
+            files={"file": ("私人备份-设置备份.json", backup_bytes, "application/json")},
+        )
+        assert bak_res.status_code == 200
+        lib_check = await client.get("/api/plugins/library", headers=hdr_c)
+        assert lib_check.status_code == 200
+        lib_items = lib_check.json()["library"]
+        assert all("私人备份" not in it["name"] for it in lib_items)
+        matched_item = next(it for it in lib_items if it["id"] == pkg_id)
+        assert matched_item["installsCount"] == 1
+        assert matched_item["installed"] is False
+        assert matched_item["canDelete"] is False
+        assert matched_item["uploaderName"] == "分享者小A"
+
+        # 2. 小 B 上传完全相同的文件 -> 自动去重复用同一份 blobs/<sha256> 目录，插件库不出现重复条目
+        imp_b = await client.post(
+            "/api/plugins/install-file",
+            headers=hdr_b,
+            files={"file": ("twintail_lib_demo_copy.json", raw_script_bytes, "application/json")},
+        )
+        assert imp_b.status_code == 200, imp_b.text
+        assert imp_b.json()["deduplicatedInLibrary"] is True
+        assert imp_b.json()["sharedPackageId"] == pkg_id
+        pid_b = imp_b.json()["plugin"]["id"]
+
+        with SessionLocal() as db:
+            plg_b = db.get(UserPlugin, pid_b)
+            assert plg_b is not None
+            assert plg_b.storage_dir == shared_blob_rel
+            same_hash_rows = db.query(SharedPluginPackage).filter(
+                SharedPluginPackage.content_hash == plg_b.content_hash
+            ).count()
+            assert same_hash_rows == 1
+
+        # 3. 小 C 从插件库一键安装 -> 复用同一 blobs/<sha256>，个人配置独立隔离
+        inst_c = await client.post(f"/api/plugins/library/{pkg_id}/install", headers=hdr_c)
+        assert inst_c.status_code == 200, inst_c.text
+        assert inst_c.json()["alreadyInstalled"] is False
+        plg_c_json = inst_c.json()["plugin"]
+        pid_c = plg_c_json["id"]
+
+        # 小 C 修改自己的设置不影响小 A
+        patch_c = await client.patch(
+            f"/api/plugins/{pid_c}",
+            headers=hdr_c,
+            json={"settings": {"cOnlyFlag": "isolated_c"}},
+        )
+        assert patch_c.status_code == 200
+        detail_a = await client.get(f"/api/plugins/{pid_a}", headers=hdr_a)
+        assert "cOnlyFlag" not in detail_a.json()["plugin"]["settings"]
+
+        # 小 C 再次查插件库应显示已安装且安装次数为 3
+        lib_c2 = await client.get("/api/plugins/library", headers=hdr_c)
+        item_c2 = next(it for it in lib_c2.json()["library"] if it["id"] == pkg_id)
+        assert item_c2["installed"] is True
+        assert item_c2["installsCount"] == 3
+
+        # 4. 引用计数安全回收校验：
+        blob_abs = _plugins_root_dir() / shared_blob_rel
+        assert blob_abs.is_dir()
+
+        # 小 A 卸载自己的插件 -> 共享包与小 B/C 的文件依然完好
+        assert (await client.delete(f"/api/plugins/{pid_a}", headers=hdr_a)).status_code == 200
+        assert blob_abs.is_dir()
+        assert (await client.get(plg_c_json["sandboxUrl"])).status_code == 200
+
+        # 非原分享者小 C 不可移出公开插件库
+        assert (await client.delete(f"/api/plugins/library/{pkg_id}", headers=hdr_c)).status_code == 403
+
+        # 原分享者小 A 从插件库下架 -> 仍被小 B/C 引用，磁盘文件继续保留
+        assert (await client.delete(f"/api/plugins/library/{pkg_id}", headers=hdr_a)).status_code == 200
+        assert blob_abs.is_dir()
+
+        # 当小 B 与小 C 也全部卸载后，零引用磁盘目录安全回收
+        assert (await client.delete(f"/api/plugins/{pid_b}", headers=hdr_b)).status_code == 200
+        assert blob_abs.is_dir()
+        assert (await client.delete(f"/api/plugins/{pid_c}", headers=hdr_c)).status_code == 200
+        assert not blob_abs.exists()
+

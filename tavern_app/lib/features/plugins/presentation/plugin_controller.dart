@@ -10,6 +10,7 @@ import '../domain/tavern_plugin.dart';
 class PluginCenterState {
   const PluginCenterState({
     this.plugins = const [],
+    this.library = const [],
     this.templates = const [],
     this.slashCommands = const [],
     this.activeModel = '',
@@ -18,6 +19,7 @@ class PluginCenterState {
   });
 
   final List<TavernPluginModel> plugins;
+  final List<SharedPluginLibraryItem> library;
   final List<PluginTemplateInfo> templates;
   final List<PluginSlashCommand> slashCommands;
   final String activeModel;
@@ -28,6 +30,7 @@ class PluginCenterState {
 
   PluginCenterState copyWith({
     List<TavernPluginModel>? plugins,
+    List<SharedPluginLibraryItem>? library,
     List<PluginTemplateInfo>? templates,
     List<PluginSlashCommand>? slashCommands,
     String? activeModel,
@@ -37,6 +40,7 @@ class PluginCenterState {
   }) {
     return PluginCenterState(
       plugins: plugins ?? this.plugins,
+      library: library ?? this.library,
       templates: templates ?? this.templates,
       slashCommands: slashCommands ?? this.slashCommands,
       activeModel: activeModel ?? this.activeModel,
@@ -60,6 +64,7 @@ class PluginCenterNotifier extends Notifier<PluginCenterState> {
     try {
       final res = await TavernApiClient.instance.getJson('/api/plugins');
       final rawPlugins = res['plugins'];
+      final rawLibrary = res['library'];
       final rawTemplates = res['templates'];
       final rawCmds = res['slashCommands'];
       state = state.copyWith(
@@ -69,6 +74,12 @@ class PluginCenterNotifier extends Notifier<PluginCenterState> {
             ? rawPlugins
                 .whereType<Map<String, dynamic>>()
                 .map(TavernPluginModel.fromJson)
+                .toList()
+            : const [],
+        library: rawLibrary is List
+            ? rawLibrary
+                .whereType<Map<String, dynamic>>()
+                .map(SharedPluginLibraryItem.fromJson)
                 .toList()
             : const [],
         templates: rawTemplates is List
@@ -89,7 +100,8 @@ class PluginCenterNotifier extends Notifier<PluginCenterState> {
     }
   }
 
-  Future<TavernPluginModel> installFromUrl(String url) async {
+  Future<({TavernPluginModel plugin, bool deduplicatedInLibrary})>
+      installFromUrlDetailed(String url) async {
     final res = await TavernApiClient.instance.postJson(
       '/api/plugins/install-url',
       {'url': url.trim()},
@@ -101,11 +113,24 @@ class PluginCenterNotifier extends Notifier<PluginCenterState> {
     }
     final installed = TavernPluginModel.fromJson(raw);
     await syncFromServer();
-    return installed;
+    return (
+      plugin: installed,
+      deduplicatedInLibrary: res['deduplicatedInLibrary'] == true,
+    );
   }
 
-  Future<({TavernPluginModel plugin, bool mergedIntoPlugin, String? mergedPluginName})>
-      installFromFileDetailed(
+  Future<TavernPluginModel> installFromUrl(String url) async {
+    final res = await installFromUrlDetailed(url);
+    return res.plugin;
+  }
+
+  Future<
+      ({
+        TavernPluginModel plugin,
+        bool mergedIntoPlugin,
+        String? mergedPluginName,
+        bool deduplicatedInLibrary,
+      })> installFromFileDetailed(
     Uint8List bytes, {
     required String filename,
   }) async {
@@ -123,7 +148,35 @@ class PluginCenterNotifier extends Notifier<PluginCenterState> {
       plugin: installed,
       mergedIntoPlugin: res['mergedIntoPlugin'] == true,
       mergedPluginName: res['mergedPluginName']?.toString(),
+      deduplicatedInLibrary: res['deduplicatedInLibrary'] == true,
     );
+  }
+
+  Future<({TavernPluginModel plugin, bool alreadyInstalled})> installFromLibrary(
+    String packageId,
+  ) async {
+    final res = await TavernApiClient.instance.postJson(
+      '/api/plugins/library/$packageId/install',
+      const {},
+    );
+    final raw = res['plugin'];
+    if (raw is! Map<String, dynamic>) {
+      throw const ApiException('从插件库安装失败');
+    }
+    final installed = TavernPluginModel.fromJson(raw);
+    await syncFromServer();
+    return (
+      plugin: installed,
+      alreadyInstalled: res['alreadyInstalled'] == true,
+    );
+  }
+
+  Future<void> deleteFromLibrary(String packageId) async {
+    await TavernApiClient.instance.deleteJson('/api/plugins/library/$packageId');
+    state = state.copyWith(
+      library: state.library.where((e) => e.id != packageId).toList(),
+    );
+    await syncFromServer();
   }
 
   Future<TavernPluginModel> installFromFile(

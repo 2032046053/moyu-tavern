@@ -19,12 +19,13 @@ import re
 import shutil
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote, urljoin
+import uuid
 
 from fastapi import APIRouter, Cookie, Depends, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response
 import httpx
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
@@ -38,7 +39,9 @@ from ..engine.plugin_engine import (
     BUILTIN_PLUGIN_TEMPLATES,
     append_plugin_log_entry,
     collect_user_plugin_slash_commands,
+    compute_declarative_plugin_hash,
     compute_plugin_dir_hash,
+    derive_plugin_tags,
     extract_safe_plugin_zip,
     extract_single_js_plugin,
     extract_tavern_helper_script_plugin,
@@ -47,6 +50,7 @@ from ..engine.plugin_engine import (
     normalize_plugin_hooks,
     parse_plugin_json_package,
     resolve_remote_install_candidates,
+    sanitize_shared_default_settings,
     validate_public_https_url,
 )
 from ..engine.preset_engine import (
@@ -61,6 +65,7 @@ from ..models.entities import (
     ChatSession,
     OfficialModel,
     PromptPreset,
+    SharedPluginPackage,
     User,
     UserPlugin,
     UserWorldbookDownload,
@@ -161,7 +166,11 @@ def _plugins_root_dir() -> Path:
 
 
 def _plugin_storage_path(plugin: UserPlugin) -> Optional[Path]:
-    rel = (plugin.storage_dir or "").strip().replace("\\", "/").lstrip("/")
+    return _resolve_rel_storage_path(plugin.storage_dir)
+
+
+def _resolve_rel_storage_path(storage_dir: str) -> Optional[Path]:
+    rel = (storage_dir or "").strip().replace("\\", "/").lstrip("/")
     if not rel or ".." in Path(rel).parts:
         return None
     root = _plugins_root_dir().resolve()
@@ -169,6 +178,327 @@ def _plugin_storage_path(plugin: UserPlugin) -> Optional[Path]:
     if not str(target).startswith(str(root)):
         return None
     return target
+
+
+def _new_plugin_staging_dir() -> Path:
+    staging = _plugins_root_dir() / "_staging" / f"stg_{uuid.uuid4().hex[:16]}"
+    staging.mkdir(parents=True, exist_ok=True)
+    return staging
+
+
+def _commit_staging_dir_to_cas_blob(staging_dir: Path) -> tuple[str, str, bool]:
+    """将解压好的临时插件目录按 64 位 SHA-256 原子提交至共享只读 CAS 目录 blobs/<sha256>/。
+    返回 (rel_storage_dir, content_hash, deduplicated)。
+    """
+    digest = compute_plugin_dir_hash(staging_dir, full=True)
+    if not digest:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        return "", "", False
+    rel_dir = f"blobs/{digest}"
+    target_blob = _plugins_root_dir() / rel_dir
+    if target_blob.is_dir():
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        return rel_dir, digest, True
+    target_blob.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.move(str(staging_dir), str(target_blob))
+        return rel_dir, digest, False
+    except Exception:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        if target_blob.is_dir():
+            return rel_dir, digest, True
+        raise
+
+
+def _cleanup_plugin_storage_if_unreferenced(db: Session, rel_dir: str) -> None:
+    """仅当没有任何用户插件或共享插件库条目引用该存储目录时，才安全回收磁盘文件。"""
+    clean = (rel_dir or "").strip().replace("\\", "/").lstrip("/")
+    if not clean:
+        return
+    user_refs = int(
+        db.scalar(
+            select(func.count(UserPlugin.id)).where(UserPlugin.storage_dir == clean)
+        )
+        or 0
+    )
+    if user_refs > 0:
+        return
+    shared_refs = int(
+        db.scalar(
+            select(func.count(SharedPluginPackage.id)).where(
+                SharedPluginPackage.storage_dir == clean
+            )
+        )
+        or 0
+    )
+    if shared_refs > 0:
+        return
+    target = _resolve_rel_storage_path(clean)
+    if target is not None and target.exists():
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def _register_shared_library_package(
+    db: Session,
+    *,
+    parsed: Dict[str, Any],
+    uploader: Optional[User],
+    storage_dir: str,
+    content_hash: str,
+    source_type: str,
+    source_url: str = "",
+) -> tuple[Optional[SharedPluginPackage], bool]:
+    """将用户上传/导入的非备份插件按 content_hash 自动去重收录到云端共享插件库。
+    返回 (shared_pkg, deduplicated)。
+    """
+    if (
+        not content_hash
+        or source_type == "builtin_template"
+        or parsed.get("is_settings_backup")
+    ):
+        return None, False
+    manifest = parsed.get("manifest") if isinstance(parsed.get("manifest"), dict) else {}
+    if manifest.get("_isSettingsBackup") is True or manifest.get("type") == "settings_backup":
+        return None, False
+
+    existing = db.scalar(
+        select(SharedPluginPackage).where(
+            SharedPluginPackage.content_hash == content_hash
+        )
+    )
+    if existing is not None:
+        existing.installs_count = int(existing.installs_count or 0) + 1
+        if storage_dir and not existing.storage_dir:
+            existing.storage_dir = storage_dir
+        existing.is_published = True
+        existing.updated_at = datetime.now(timezone.utc)
+        return existing, True
+
+    hooks_norm = normalize_plugin_hooks(parsed.get("hooks") or {})
+    clean_default_settings = sanitize_shared_default_settings(parsed.get("settings") or {})
+    tags = derive_plugin_tags(
+        runtime_type=str(parsed.get("runtime_type") or "declarative"),
+        manifest=manifest,
+        hooks=hooks_norm,
+        entry_js=str(parsed.get("entry_js") or ""),
+    )
+    pkg = SharedPluginPackage(
+        content_hash=content_hash,
+        slug=str(parsed.get("slug") or "plugin")[:96],
+        name=str(parsed.get("name") or "社区插件")[:160],
+        version=str(parsed.get("version") or "1.0.0")[:40],
+        author=str(parsed.get("author") or "第三方作者")[:120],
+        description=str(parsed.get("description") or "")[:1000],
+        home_page=str(parsed.get("home_page") or source_url or "")[:512],
+        source_type=source_type[:24],
+        source_url=(source_url or "")[:512],
+        runtime_type=str(parsed.get("runtime_type") or "declarative")[:24],
+        manifest_json=json.dumps(manifest, ensure_ascii=False),
+        entry_js=str(parsed.get("entry_js") or "")[:256],
+        entry_css=str(parsed.get("entry_css") or "")[:256],
+        storage_dir=storage_dir,
+        default_settings_json=json.dumps(clean_default_settings, ensure_ascii=False),
+        default_hooks_json=json.dumps(hooks_norm, ensure_ascii=False),
+        tags_json=json.dumps(tags, ensure_ascii=False),
+        uploader_id=uploader.id if uploader is not None else None,
+        uploader_name=((uploader.nickname if uploader else "") or "社区旅伴")[:80],
+        installs_count=1,
+        is_official=False,
+        is_published=True,
+    )
+    db.add(pkg)
+    db.flush()
+    return pkg, False
+
+
+def _backfill_existing_user_plugins_to_library(db: Session) -> None:
+    """自动将存量旧路径（<user_id>/<plugin_id>）已上传第三方插件归并至 blobs/<sha256> 并去重入库。"""
+    legacy_rows = db.scalars(
+        select(UserPlugin)
+        .where(
+            UserPlugin.shared_package_id == "",
+            UserPlugin.source_type != "builtin_template",
+        )
+        .order_by(UserPlugin.created_at.asc())
+        .limit(80)
+    ).all()
+    if not legacy_rows:
+        return
+
+    changed = False
+    old_dirs_to_check: List[str] = []
+    for plg in legacy_rows:
+        try:
+            manifest = json.loads(plg.manifest_json or "{}")
+            if not isinstance(manifest, dict):
+                manifest = {}
+        except Exception:
+            manifest = {}
+        if manifest.get("_isSettingsBackup") is True or manifest.get("type") == "settings_backup":
+            continue
+        try:
+            hooks_obj = normalize_plugin_hooks(json.loads(plg.hooks_json or "{}"))
+        except Exception:
+            hooks_obj = normalize_plugin_hooks({})
+        try:
+            settings_obj = json.loads(plg.settings_json or "{}")
+            if not isinstance(settings_obj, dict):
+                settings_obj = {}
+        except Exception:
+            settings_obj = {}
+
+        storage_dir = (plg.storage_dir or "").strip()
+        content_hash = (plg.content_hash or "").strip()
+        if storage_dir:
+            src_path = _resolve_rel_storage_path(storage_dir)
+            if src_path is None or not src_path.is_dir():
+                continue
+            digest = compute_plugin_dir_hash(src_path, full=True)
+            if not digest:
+                continue
+            content_hash = digest
+            blob_rel = f"blobs/{digest}"
+            blob_path = _plugins_root_dir() / blob_rel
+            if not blob_path.is_dir():
+                blob_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(src_path, blob_path, dirs_exist_ok=True)
+            if storage_dir != blob_rel:
+                old_dirs_to_check.append(storage_dir)
+            storage_dir = blob_rel
+        else:
+            content_hash = compute_declarative_plugin_hash(
+                runtime_type=plg.runtime_type or "declarative",
+                hooks=hooks_obj,
+                manifest=manifest,
+            )
+
+        uploader = db.get(User, plg.user_id)
+        parsed_stub = {
+            "slug": plg.slug,
+            "name": plg.name,
+            "version": plg.version,
+            "author": plg.author,
+            "description": plg.description,
+            "home_page": plg.home_page,
+            "runtime_type": plg.runtime_type,
+            "manifest": manifest,
+            "entry_js": plg.entry_js,
+            "entry_css": plg.entry_css,
+            "hooks": hooks_obj,
+            "settings": settings_obj,
+            "is_settings_backup": False,
+        }
+        pkg, _ = _register_shared_library_package(
+            db,
+            parsed=parsed_stub,
+            uploader=uploader,
+            storage_dir=storage_dir,
+            content_hash=content_hash,
+            source_type=plg.source_type or "zip",
+            source_url=plg.source_url or "",
+        )
+        if pkg is not None:
+            plg.storage_dir = storage_dir
+            plg.content_hash = content_hash
+            plg.shared_package_id = pkg.id
+            changed = True
+
+    if changed:
+        db.commit()
+        for old_rel in old_dirs_to_check:
+            _cleanup_plugin_storage_if_unreferenced(db, old_rel)
+
+
+def _serialize_shared_library_item(
+    pkg: SharedPluginPackage,
+    *,
+    current_user: User,
+    installed_pkg_ids: set[str],
+    installed_hashes: set[str],
+) -> Dict[str, Any]:
+    try:
+        tags = json.loads(pkg.tags_json or "[]")
+        if not isinstance(tags, list):
+            tags = []
+    except Exception:
+        tags = []
+    installed = (pkg.id in installed_pkg_ids) or (
+        bool(pkg.content_hash) and pkg.content_hash in installed_hashes
+    )
+    can_delete = bool(
+        current_user.is_admin
+        or (pkg.uploader_id and pkg.uploader_id == current_user.id)
+    )
+    return {
+        "id": pkg.id,
+        "contentHash": pkg.content_hash,
+        "slug": pkg.slug,
+        "name": pkg.name,
+        "version": pkg.version,
+        "author": pkg.author,
+        "description": pkg.description,
+        "homePage": pkg.home_page,
+        "sourceType": pkg.source_type,
+        "sourceUrl": pkg.source_url,
+        "runtimeType": pkg.runtime_type,
+        "hasSandboxUi": bool(pkg.entry_js),
+        "uploaderName": pkg.uploader_name or "社区旅伴",
+        "installsCount": int(pkg.installs_count or 1),
+        "tags": [str(t) for t in tags[:6]],
+        "installed": installed,
+        "canDelete": can_delete,
+        "updatedAt": pkg.updated_at.isoformat() if pkg.updated_at else "",
+    }
+
+
+def _query_shared_library(
+    db: Session,
+    current_user: User,
+    user_plugins: List[UserPlugin],
+    *,
+    query: str = "",
+    runtime_filter: str = "",
+) -> List[Dict[str, Any]]:
+    _backfill_existing_user_plugins_to_library(db)
+    installed_pkg_ids = {p.shared_package_id for p in user_plugins if p.shared_package_id}
+    installed_hashes = {p.content_hash for p in user_plugins if p.content_hash}
+
+    stmt = (
+        select(SharedPluginPackage)
+        .where(SharedPluginPackage.is_published.is_(True))
+        .order_by(
+            SharedPluginPackage.installs_count.desc(),
+            SharedPluginPackage.updated_at.desc(),
+        )
+        .limit(120)
+    )
+    if runtime_filter in ("sillytavern_js", "hybrid", "declarative"):
+        stmt = stmt.where(SharedPluginPackage.runtime_type == runtime_filter)
+
+    rows = db.scalars(stmt).all()
+    q_low = (query or "").strip().lower()
+    items: List[Dict[str, Any]] = []
+    for pkg in rows:
+        item = _serialize_shared_library_item(
+            pkg,
+            current_user=current_user,
+            installed_pkg_ids=installed_pkg_ids,
+            installed_hashes=installed_hashes,
+        )
+        if q_low:
+            hay = " ".join(
+                [
+                    item["name"],
+                    item["author"],
+                    item["description"],
+                    item["uploaderName"],
+                    " ".join(item["tags"]),
+                ]
+            ).lower()
+            if q_low not in hay:
+                continue
+        items.append(item)
+    return items
 
 
 def _resolve_active_model_label(db: Session, user: User) -> str:
@@ -305,8 +635,7 @@ def _maybe_upgrade_misclassified_script_plugin(db: Session, plugin: UserPlugin) 
     if script_src is None:
         return False
 
-    rel_dir = plugin.storage_dir or f"{plugin.user_id}/{plugin.id}"
-    target_dir = _plugins_root_dir() / rel_dir
+    staging_dir = _new_plugin_staging_dir()
     src_filename = (
         str(manifest_obj.get("sourceFilename") or "").strip()
         if isinstance(manifest_obj, dict)
@@ -315,13 +644,17 @@ def _maybe_upgrade_misclassified_script_plugin(db: Session, plugin: UserPlugin) 
     try:
         parsed = extract_tavern_helper_script_plugin(
             script_src,
-            target_dir,
+            staging_dir,
             filename=src_filename,
         )
+        rel_dir, content_hash, _ = _commit_staging_dir_to_cas_blob(staging_dir)
     except Exception:
+        shutil.rmtree(staging_dir, ignore_errors=True)
         return False
 
+    old_storage = plugin.storage_dir
     plugin.storage_dir = rel_dir
+    plugin.content_hash = content_hash
     plugin.name = parsed["name"] or plugin.name
     plugin.slug = parsed["slug"] or plugin.slug
     plugin.version = parsed["version"]
@@ -340,6 +673,18 @@ def _maybe_upgrade_misclassified_script_plugin(db: Session, plugin: UserPlugin) 
     if not (cur_hooks["promptInjections"] or cur_hooks["regexRules"] or cur_hooks["macros"] or cur_hooks["slashCommands"]):
         cur_hooks["requestOverrides"]["respectTavernSettings"] = True
         plugin.hooks_json = json.dumps(cur_hooks, ensure_ascii=False)
+    uploader = db.get(User, plugin.user_id)
+    shared_pkg, _ = _register_shared_library_package(
+        db,
+        parsed=parsed,
+        uploader=uploader,
+        storage_dir=rel_dir,
+        content_hash=content_hash,
+        source_type=plugin.source_type or "json",
+        source_url=plugin.source_url or "",
+    )
+    if shared_pkg is not None:
+        plugin.shared_package_id = shared_pkg.id
     plugin.logs_json = append_plugin_log_entry(
         plugin.logs_json,
         stage="upgrade",
@@ -348,6 +693,8 @@ def _maybe_upgrade_misclassified_script_plugin(db: Session, plugin: UserPlugin) 
     plugin.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(plugin)
+    if old_storage and old_storage != rel_dir:
+        _cleanup_plugin_storage_if_unreferenced(db, old_storage)
     return True
 
 
@@ -405,12 +752,127 @@ def list_user_plugins(
         }
         for t in BUILTIN_PLUGIN_TEMPLATES.values()
     ]
+    library_items = _query_shared_library(db, current_user, rows)
     return {
         "plugins": [_serialize_plugin(p, include_sandbox_url=True) for p in rows],
+        "library": library_items,
         "templates": templates,
         "activeModel": _resolve_active_model_label(db, current_user),
         "slashCommands": collect_user_plugin_slash_commands(db, current_user.id),
     }
+
+
+@router.get("/library")
+def list_shared_plugin_library(
+    q: str = Query(default="", max_length=120),
+    runtimeType: str = Query(default="", max_length=32),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """查询全站自动去重的共享插件库（多人共用云端源码包，个人配置独立隔离）。"""
+    user_rows = db.scalars(
+        select(UserPlugin).where(UserPlugin.user_id == current_user.id)
+    ).all()
+    items = _query_shared_library(
+        db,
+        current_user,
+        user_rows,
+        query=q,
+        runtime_filter=runtimeType.strip().lower(),
+    )
+    return {"library": items}
+
+
+@router.post("/library/{package_id}/install")
+def install_plugin_from_shared_library(
+    package_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """从云端共享插件库一键安装至当前账号（零重复存储，直接复用共享 blobs/<sha256> 源码，个人配置完全隔离）。"""
+    pkg = db.get(SharedPluginPackage, package_id)
+    if pkg is None or not pkg.is_published:
+        raise HTTPException(status_code=404, detail="插件库中未找到该插件")
+
+    existing = db.scalar(
+        select(UserPlugin).where(
+            UserPlugin.user_id == current_user.id,
+            or_(
+                UserPlugin.shared_package_id == pkg.id,
+                UserPlugin.content_hash == pkg.content_hash,
+            ),
+        )
+    )
+    if existing is not None:
+        existing.is_enabled = True
+        existing.shared_package_id = pkg.id
+        if pkg.storage_dir and not existing.storage_dir:
+            existing.storage_dir = pkg.storage_dir
+        existing.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(existing)
+        return {
+            "plugin": _serialize_plugin(existing, include_detail=True, include_sandbox_url=True),
+            "alreadyInstalled": True,
+        }
+
+    plugin = UserPlugin(
+        user_id=current_user.id,
+        slug=pkg.slug,
+        name=pkg.name,
+        version=pkg.version,
+        author=pkg.author,
+        description=pkg.description,
+        home_page=pkg.home_page,
+        source_type=pkg.source_type,
+        source_url=pkg.source_url,
+        runtime_type=pkg.runtime_type,
+        manifest_json=pkg.manifest_json or "{}",
+        entry_js=pkg.entry_js,
+        entry_css=pkg.entry_css,
+        storage_dir=pkg.storage_dir,
+        shared_package_id=pkg.id,
+        content_hash=pkg.content_hash,
+        settings_json=pkg.default_settings_json or "{}",
+        hooks_json=pkg.default_hooks_json or json.dumps(normalize_plugin_hooks({}), ensure_ascii=False),
+        logs_json=append_plugin_log_entry(
+            "[]",
+            stage="install",
+            message=f"已从共享插件库一键安装「{pkg.name}」（复用云端共享存储，个人配置独立隔离）",
+        ),
+        is_enabled=True,
+        load_order=100,
+    )
+    db.add(plugin)
+    pkg.installs_count = int(pkg.installs_count or 0) + 1
+    pkg.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(plugin)
+    return {
+        "plugin": _serialize_plugin(plugin, include_detail=True, include_sandbox_url=True),
+        "alreadyInstalled": False,
+    }
+
+
+@router.delete("/library/{package_id}")
+def delete_shared_library_package(
+    package_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """管理员或原上传者可从公开插件库下架该共享条目（已安装的个人插件不受影响，磁盘仅在零引用时回收）。"""
+    pkg = db.get(SharedPluginPackage, package_id)
+    if pkg is None:
+        raise HTTPException(status_code=404, detail="插件库条目不存在")
+    if not current_user.is_admin and pkg.uploader_id != current_user.id:
+        raise HTTPException(status_code=403, detail="仅原分享者或站长可移出共享插件库")
+
+    old_storage = pkg.storage_dir
+    db.delete(pkg)
+    db.commit()
+    if old_storage:
+        _cleanup_plugin_storage_if_unreferenced(db, old_storage)
+    return {"ok": True, "deletedId": package_id}
 
 
 @router.get("/slash-commands")
@@ -606,38 +1068,88 @@ async def install_plugin_from_file(
     db.add(plugin)
     db.flush()
 
-    rel_dir = f"{current_user.id}/{plugin.id}"
-    target_dir = _plugins_root_dir() / rel_dir
+    staging_dir = _new_plugin_staging_dir()
+    has_files = False
 
     try:
         if is_zip:
             parsed = extract_safe_plugin_zip(
                 raw_bytes,
-                target_dir,
+                staging_dir,
                 fallback_name=Path(filename).stem or "第三方插件",
             )
-            plugin.storage_dir = rel_dir
+            has_files = True
         elif is_js:
             parsed = extract_single_js_plugin(
                 raw_bytes,
-                target_dir,
+                staging_dir,
                 filename=filename,
             )
-            plugin.storage_dir = rel_dir
+            has_files = True
         elif is_tavern_helper_script:
             parsed = extract_tavern_helper_script_plugin(
                 decoded_json_obj,
-                target_dir,
+                staging_dir,
                 filename=filename,
             )
-            plugin.storage_dir = rel_dir
+            has_files = True
         else:
             parsed = parse_plugin_json_package(raw_bytes, filename=filename)
     except ValueError as exc:
         db.rollback()
-        if target_dir.exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
+        shutil.rmtree(staging_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    blob_rel = ""
+    content_hash = ""
+    blob_dedup = False
+    if has_files:
+        blob_rel, content_hash, blob_dedup = _commit_staging_dir_to_cas_blob(staging_dir)
+    else:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        if not parsed.get("is_settings_backup"):
+            content_hash = compute_declarative_plugin_hash(
+                runtime_type=parsed["runtime_type"],
+                hooks=parsed["hooks"],
+                manifest=parsed["manifest"],
+            )
+
+    # 若当前用户自己已经安装过完全一致的插件包，则直接复用已有记录并启用，避免本人重复堆叠
+    existing_same = (
+        db.scalar(
+            select(UserPlugin).where(
+                UserPlugin.user_id == current_user.id,
+                UserPlugin.id != plugin.id,
+                UserPlugin.content_hash == content_hash,
+            )
+        )
+        if content_hash
+        else None
+    )
+    if existing_same is not None:
+        db.delete(plugin)
+        existing_same.is_enabled = True
+        if blob_rel:
+            existing_same.storage_dir = blob_rel
+        existing_same.updated_at = datetime.now(timezone.utc)
+        shared_pkg, lib_dedup = _register_shared_library_package(
+            db,
+            parsed=parsed,
+            uploader=current_user,
+            storage_dir=blob_rel,
+            content_hash=content_hash,
+            source_type=existing_same.source_type,
+        )
+        if shared_pkg is not None:
+            existing_same.shared_package_id = shared_pkg.id
+        db.commit()
+        db.refresh(existing_same)
+        return {
+            "plugin": _serialize_plugin(existing_same, include_detail=True, include_sandbox_url=True),
+            "mergedIntoPlugin": False,
+            "deduplicatedInLibrary": True,
+            "sharedPackageId": shared_pkg.id if shared_pkg else "",
+        }
 
     plugin.slug = parsed["slug"]
     plugin.name = parsed["name"]
@@ -649,13 +1161,26 @@ async def install_plugin_from_file(
     plugin.manifest_json = json.dumps(parsed["manifest"], ensure_ascii=False)
     plugin.entry_js = parsed["entry_js"]
     plugin.entry_css = parsed["entry_css"]
+    plugin.storage_dir = blob_rel
+    plugin.content_hash = content_hash
     plugin.settings_json = json.dumps(parsed["settings"], ensure_ascii=False)
     plugin.hooks_json = json.dumps(parsed["hooks"], ensure_ascii=False)
     plugin.load_order = parsed["load_order"]
+    shared_pkg, lib_dedup = _register_shared_library_package(
+        db,
+        parsed=parsed,
+        uploader=current_user,
+        storage_dir=blob_rel,
+        content_hash=content_hash,
+        source_type=plugin.source_type,
+    )
+    if shared_pkg is not None:
+        plugin.shared_package_id = shared_pkg.id
+    dedup_note = "（已自动去重复用共享插件库源码）" if (blob_dedup or lib_dedup) else ("（已收录至共享插件库）" if shared_pkg else "")
     plugin.logs_json = append_plugin_log_entry(
         "[]",
         stage="install",
-        message=f"已从本地文件「{filename}」安装插件（{parsed['runtime_type']}）",
+        message=f"已从本地文件「{filename}」安装插件（{parsed['runtime_type']}）{dedup_note}",
     )
     plugin.is_enabled = True
     db.commit()
@@ -663,6 +1188,8 @@ async def install_plugin_from_file(
     return {
         "plugin": _serialize_plugin(plugin, include_detail=True, include_sandbox_url=True),
         "mergedIntoPlugin": False,
+        "deduplicatedInLibrary": bool(blob_dedup or lib_dedup),
+        "sharedPackageId": shared_pkg.id if shared_pkg else "",
     }
 
 
@@ -777,8 +1304,8 @@ async def install_plugin_from_url(
     db.add(plugin)
     db.flush()
 
-    rel_dir = f"{current_user.id}/{plugin.id}"
-    target_dir = _plugins_root_dir() / rel_dir
+    staging_dir = _new_plugin_staging_dir()
+    has_files = False
     clean_path_name = Path(clean_url.split("?", 1)[0].split("#", 1)[0].rstrip("/")).stem
     if clean_path_name.lower() in ("main", "master", "head", "latest", "releases", ""):
         parts = [p for p in clean_url.split("?", 1)[0].split("/") if p]
@@ -789,18 +1316,18 @@ async def install_plugin_from_url(
         if kind == "zip":
             parsed = extract_safe_plugin_zip(
                 data,
-                target_dir,
+                staging_dir,
                 fallback_name=fallback_name,
                 subdir=subdir,
             )
-            plugin.storage_dir = rel_dir
+            has_files = True
         elif kind == "js":
             parsed = extract_single_js_plugin(
                 data,
-                target_dir,
+                staging_dir,
                 filename=f"{fallback_name}.js",
             )
-            plugin.storage_dir = rel_dir
+            has_files = True
         else:
             try:
                 decoded_remote = json.loads(data.decode("utf-8-sig"))
@@ -809,17 +1336,30 @@ async def install_plugin_from_url(
             if is_tavern_helper_script_json(decoded_remote):
                 parsed = extract_tavern_helper_script_plugin(
                     decoded_remote,
-                    target_dir,
+                    staging_dir,
                     filename=f"{fallback_name}.json",
                 )
-                plugin.storage_dir = rel_dir
+                has_files = True
             else:
                 parsed = parse_plugin_json_package(data, filename=f"{fallback_name}.json")
     except ValueError as exc:
         db.rollback()
-        if target_dir.exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
+        shutil.rmtree(staging_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    blob_rel = ""
+    content_hash = ""
+    blob_dedup = False
+    if has_files:
+        blob_rel, content_hash, blob_dedup = _commit_staging_dir_to_cas_blob(staging_dir)
+    else:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        if not parsed.get("is_settings_backup"):
+            content_hash = compute_declarative_plugin_hash(
+                runtime_type=parsed["runtime_type"],
+                hooks=parsed["hooks"],
+                manifest=parsed["manifest"],
+            )
 
     plugin.slug = parsed["slug"]
     plugin.name = parsed["name"]
@@ -831,18 +1371,36 @@ async def install_plugin_from_url(
     plugin.manifest_json = json.dumps(parsed["manifest"], ensure_ascii=False)
     plugin.entry_js = parsed["entry_js"]
     plugin.entry_css = parsed["entry_css"]
+    plugin.storage_dir = blob_rel
+    plugin.content_hash = content_hash
     plugin.settings_json = json.dumps(parsed["settings"], ensure_ascii=False)
     plugin.hooks_json = json.dumps(parsed["hooks"], ensure_ascii=False)
     plugin.load_order = parsed["load_order"]
+    shared_pkg, lib_dedup = _register_shared_library_package(
+        db,
+        parsed=parsed,
+        uploader=current_user,
+        storage_dir=blob_rel,
+        content_hash=content_hash,
+        source_type="git_url",
+        source_url=clean_url,
+    )
+    if shared_pkg is not None:
+        plugin.shared_package_id = shared_pkg.id
+    dedup_note = "（已去重复用共享插件库）" if (blob_dedup or lib_dedup) else ("（已收录至共享插件库）" if shared_pkg else "")
     plugin.logs_json = append_plugin_log_entry(
         "[]",
         stage="install",
-        message=f"已从远程地址安装（{effective_url}）",
+        message=f"已从远程地址安装（{effective_url}）{dedup_note}",
     )
     plugin.is_enabled = True
     db.commit()
     db.refresh(plugin)
-    return {"plugin": _serialize_plugin(plugin, include_detail=True, include_sandbox_url=True)}
+    return {
+        "plugin": _serialize_plugin(plugin, include_detail=True, include_sandbox_url=True),
+        "deduplicatedInLibrary": bool(blob_dedup or lib_dedup),
+        "sharedPackageId": shared_pkg.id if shared_pkg else "",
+    }
 
 
 @router.get("/{plugin_id}")
@@ -941,20 +1499,21 @@ async def check_and_update_remote_plugin(
         }
 
     old_dir = _plugin_storage_path(plugin)
-    old_hash = compute_plugin_dir_hash(old_dir) if old_dir else ""
+    old_storage_rel = plugin.storage_dir
+    old_hash = compute_plugin_dir_hash(old_dir, full=True) if old_dir else (plugin.content_hash or "")
     old_version = plugin.version
 
     data, kind, _, subdir = await _fetch_remote_plugin_bytes(plugin.source_url)
-    rel_dir = plugin.storage_dir or f"{current_user.id}/{plugin.id}"
-    target_dir = _plugins_root_dir() / rel_dir
+    staging_dir = _new_plugin_staging_dir()
+    has_files = False
 
     try:
         if kind == "zip":
-            parsed = extract_safe_plugin_zip(data, target_dir, fallback_name=plugin.name, subdir=subdir)
-            plugin.storage_dir = rel_dir
+            parsed = extract_safe_plugin_zip(data, staging_dir, fallback_name=plugin.name, subdir=subdir)
+            has_files = True
         elif kind == "js":
-            parsed = extract_single_js_plugin(data, target_dir, filename=f"{plugin.slug}.js")
-            plugin.storage_dir = rel_dir
+            parsed = extract_single_js_plugin(data, staging_dir, filename=f"{plugin.slug}.js")
+            has_files = True
         else:
             try:
                 decoded_upd = json.loads(data.decode("utf-8-sig"))
@@ -963,16 +1522,24 @@ async def check_and_update_remote_plugin(
             if is_tavern_helper_script_json(decoded_upd):
                 parsed = extract_tavern_helper_script_plugin(
                     decoded_upd,
-                    target_dir,
+                    staging_dir,
                     filename=f"{plugin.slug}.json",
                 )
-                plugin.storage_dir = rel_dir
+                has_files = True
             else:
                 parsed = parse_plugin_json_package(data, filename=f"{plugin.slug}.json")
     except ValueError as exc:
+        shutil.rmtree(staging_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    new_hash = compute_plugin_dir_hash(target_dir) if kind in ("zip", "js") else ""
+    new_rel = old_storage_rel
+    new_hash = old_hash
+    if has_files:
+        new_rel, new_hash, _ = _commit_staging_dir_to_cas_blob(staging_dir)
+        plugin.storage_dir = new_rel
+        plugin.content_hash = new_hash
+    else:
+        shutil.rmtree(staging_dir, ignore_errors=True)
     changed = (parsed["version"] != old_version) or (bool(new_hash) and new_hash != old_hash)
 
     plugin.version = parsed["version"]
@@ -981,6 +1548,18 @@ async def check_and_update_remote_plugin(
     plugin.manifest_json = json.dumps(parsed["manifest"], ensure_ascii=False)
     plugin.entry_js = parsed["entry_js"]
     plugin.entry_css = parsed["entry_css"]
+    if changed and new_hash:
+        shared_pkg, _ = _register_shared_library_package(
+            db,
+            parsed=parsed,
+            uploader=current_user,
+            storage_dir=new_rel,
+            content_hash=new_hash,
+            source_type=plugin.source_type,
+            source_url=plugin.source_url,
+        )
+        if shared_pkg is not None:
+            plugin.shared_package_id = shared_pkg.id
     plugin.logs_json = append_plugin_log_entry(
         plugin.logs_json,
         stage="update",
@@ -988,6 +1567,8 @@ async def check_and_update_remote_plugin(
     )
     plugin.updated_at = datetime.now(timezone.utc)
     db.commit()
+    if old_storage_rel and old_storage_rel != plugin.storage_dir:
+        _cleanup_plugin_storage_if_unreferenced(db, old_storage_rel)
     db.refresh(plugin)
     return {
         "updated": changed,
@@ -1073,11 +1654,11 @@ def uninstall_user_plugin(
     if plugin is None or plugin.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="插件不存在")
 
-    storage = _plugin_storage_path(plugin)
+    old_storage_rel = plugin.storage_dir
     db.delete(plugin)
     db.commit()
-    if storage is not None and storage.exists():
-        shutil.rmtree(storage, ignore_errors=True)
+    if old_storage_rel:
+        _cleanup_plugin_storage_if_unreferenced(db, old_storage_rel)
     return {"ok": True, "deletedId": plugin_id}
 
 
