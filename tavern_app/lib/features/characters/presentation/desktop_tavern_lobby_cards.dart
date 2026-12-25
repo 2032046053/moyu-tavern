@@ -639,6 +639,12 @@ class _DesktopCharacterPosterCardState
             icon: Icons.chat_bubble_outline_rounded,
             label: '进入酒馆剧场对话',
           ),
+          buildCardItem(
+            value: 'new_chat',
+            icon: Icons.add_comment_outlined,
+            label: '同一张卡开启新聊天',
+            tint: const Color(0xFF10B981),
+          ),
           if (widget.onOpenCompanion != null)
             buildCardItem(
               value: 'companion',
@@ -686,6 +692,9 @@ class _DesktopCharacterPosterCardState
       switch (selected) {
         case 'chat':
           widget.onTap();
+          break;
+        case 'new_chat':
+          context.push('/chat/${Uri.encodeComponent(c.id)}?newChat=1');
           break;
         case 'companion':
           widget.onOpenCompanion?.call();

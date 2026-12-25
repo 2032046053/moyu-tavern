@@ -61,10 +61,12 @@ class DesktopChatStage extends ConsumerStatefulWidget {
     super.key,
     required this.character,
     required this.live2dController,
+    this.autoOpenNewChat = false,
   });
 
   final CharacterCardModel character;
   final TavernLive2dController live2dController;
+  final bool autoOpenNewChat;
 
   @override
   ConsumerState<DesktopChatStage> createState() => _DesktopChatStageState();
@@ -110,6 +112,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   bool _escapeStopArmed = false;
   Timer? _escapeStopResetTimer;
   final ValueNotifier<String?> _externalInputSeed = ValueNotifier<String?>(null);
+  bool _autoNewChatTriggered = false;
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -580,7 +583,60 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       );
     }
 
-    void openWorldlineTree({String? forkMessageId, int? forkFloor}) {
+    late final void Function({String? forkMessageId, int? forkFloor})
+        openWorldlineTree;
+
+    Future<bool> openStartNewChatDialog() async {
+      if (session.isGenerating) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前正在生成回复，请先停止后再开启新聊天')),
+        );
+        return false;
+      }
+      final openings = <String>[
+        activeChar.openingMessage,
+        ...activeChar.alternateGreetings.where((e) => e.trim().isNotEmpty),
+      ];
+      final choice = await showStartNewChatDialog(
+        context,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        openingGreetings: openings,
+        currentMessageCount: messages.length,
+      );
+      if (choice == null || !context.mounted) return false;
+      final ok = await controller.startNewChat(
+        title: choice.title,
+        archiveCurrent: choice.archiveCurrent,
+        openingBranchIndex: choice.openingBranchIndex,
+      );
+      if (!context.mounted) return false;
+      if (ok) {
+        final draftKey =
+            '${currentUser?.id ?? 'guest'}::${activeChar.id}${session.remoteChatId != null ? '::${session.remoteChatId}' : ''}';
+        unawaited(ChatDraftStore.instance.remove(draftKey));
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                choice.archiveCurrent
+                    ? '✨ 已为「${activeChar.name}」开启新聊天，原对话已自动归档'
+                    : '✨ 已清空当前对话并从开场白重新开始',
+              ),
+              action: choice.archiveCurrent
+                  ? SnackBarAction(
+                      label: '历史对话',
+                      onPressed: () => openWorldlineTree(),
+                    )
+                  : null,
+            ),
+          );
+      }
+      return ok;
+    }
+
+    openWorldlineTree = ({String? forkMessageId, int? forkFloor}) {
       showWorldlineTreeDialog(
         context: context,
         characterName: activeChar.name,
@@ -606,7 +662,17 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
         onDiffWorldlines: controller.diffWorldlines,
         onMergeNodeToActive: controller.mergeWorldlineNode,
         onDeleteWorldline: controller.deleteWorldline,
+        onStartNewChat: openStartNewChatDialog,
       );
+    };
+
+    if (widget.autoOpenNewChat && !_autoNewChatTriggered) {
+      _autoNewChatTriggered = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(openStartNewChatDialog());
+        }
+      });
     }
 
     void openGroupTheater() {
@@ -983,6 +1049,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             ? SessionControlDrawer(
                 character: activeChar,
                 live2dController: widget.live2dController,
+                onStartNewChat: () => unawaited(openStartNewChatDialog()),
+                onOpenWorldlines: () => openWorldlineTree(),
               )
             : null,
         body: KeyedSubtree(
@@ -1456,6 +1524,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                         },
                                         onOpenPhonePeek: openPhonePeek,
                                         onOpenImpersonate: openImpersonateSheet,
+                                        onStartNewChat: () =>
+                                            unawaited(openStartNewChatDialog()),
                                         onOpenChronicle: () =>
                                             showSessionChronicleSheet(
                                           context,
@@ -2055,10 +2125,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                     )
                                                 : null,
                                         onContinueMessage:
-                                            msg.id == latestAssistantId &&
-                                                    msg.role ==
-                                                        MessageRole.assistant &&
+                                            msg.role == MessageRole.assistant &&
                                                     !msg.isStreaming &&
+                                                    !msg.isVoice &&
                                                     msg.content.trim().isNotEmpty
                                                 ? () => unawaited(
                                                       continueMessageWithUndo(
@@ -2074,7 +2143,13 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                         controller
                                                             .sendUserMessage(
                                                           choiceText,
-                                                        ),
+                                                        )
+                                                            .then((ok) {
+                                                          if (ok) {
+                                                            _scrollAnchor
+                                                                .scrollOnSendIfFollowing();
+                                                          }
+                                                        }),
                                                       );
                                                     }
                                                   }
@@ -2485,6 +2560,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                     .watch(pluginCenterProvider)
                                     .slashCommands,
                                 onContinueLatest: continueLatestAssistant,
+                                onStartNewChat: () =>
+                                    unawaited(openStartNewChatDialog()),
                                 externalInputSeed: _externalInputSeed,
                                 ambientBadgeText: ambientBadgeText,
                                 isGenerating: session.isGenerating,
@@ -2571,6 +2648,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                               live2dController: widget.live2dController,
                               embedded: true,
                               crystalTranslucent: _crystalBackdropMode,
+                              onStartNewChat: () =>
+                                  unawaited(openStartNewChatDialog()),
+                              onOpenWorldlines: () => openWorldlineTree(),
                             ),
                           ),
                         ),
@@ -2582,11 +2662,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             ),
           ),
 
-          // 2.8. 第三方脚本可拖拽悬浮球与非模态脚本浮窗（不遮挡对话与输入框）
+          // 2.8. 第三方脚本可拖拽悬浮球与非模态脚本浮窗（不遮挡对话、输入框与右栏控制台）
           FloatingPluginOverlay(
             characterId: activeChar.id,
             topClearance: 68,
-            bottomClearance: 102,
+            bottomClearance: 108,
+            rightClearance: showInspector ? 332 : 22,
           ),
 
           // 3. 桌面端专属：主题换装星穹光波转场 + 顶部高定琉璃铭牌浮岛

@@ -41,13 +41,15 @@ from ..engine.plugin_engine import (
     compute_plugin_dir_hash,
     extract_safe_plugin_zip,
     extract_single_js_plugin,
+    extract_tavern_helper_script_plugin,
+    is_tavern_helper_script_json,
     make_plugin_slug,
     normalize_plugin_hooks,
     parse_plugin_json_package,
     resolve_remote_install_candidates,
     validate_public_https_url,
 )
-from ..engine.preset_engine import normalize_prompts, normalize_sampling
+from ..engine.preset_engine import normalize_prompts, normalize_sampling, normalize_sandbox_st_prompts
 from ..models.entities import (
     Character,
     ChatMessageEntity,
@@ -56,6 +58,8 @@ from ..models.entities import (
     PromptPreset,
     User,
     UserPlugin,
+    UserWorldbookDownload,
+    WorldbookPackage,
 )
 from ..services.llm_client import resolve_llm_credentials
 
@@ -65,6 +69,15 @@ _SANDBOX_COOKIE_NAME = "moyu_plg_stoken"
 _MAX_REMOTE_DOWNLOAD_BYTES = 25 * 1024 * 1024
 _ABS_ST_IMPORT_RE = re.compile(
     r"""((?:from|import)\s*\(?\s*['"])/(script\.js|scripts/[^'"]+)(['"])""",
+)
+_ES_MODULE_SYNTAX_RE = re.compile(
+    r"""(?:^|[\r\n;])\s*(?:import\s+(?:[\w*{}\s,]+\s+from\s+)?['"][^'"]+['"]|export\s+(?:default\b|const\b|let\b|var\b|function\b|async\s+function\b|class\b|\{|\*))""",
+)
+_PARENT_HOST_PROP_RE = re.compile(
+    r"""(?<![.\w$])(?:window\.(?:parent|top)|globalThis\.(?:parent|top)|self\.(?:parent|top))(?=\s*[.\[])""",
+)
+_BARE_PARENT_ST_RE = re.compile(
+    r"""(?<![.\w$])parent\.(document|SillyTavern|TavernHelper|\$|jQuery|toastr|fetch|localStorage|sessionStorage|addEventListener|removeEventListener|dispatchEvent|getComputedStyle|MutationObserver|location|innerWidth|innerHeight)""",
 )
 
 
@@ -232,6 +245,75 @@ def _serialize_plugin(
     return data
 
 
+def _maybe_upgrade_misclassified_script_plugin(db: Session, plugin: UserPlugin) -> bool:
+    """自动原地修复旧版本误判为「配置备份包」的酒馆助手脚本插件（如双马尾插件 v5.5.22.json），
+    无需用户手动卸载重装，直接提取其中的 JS 脚本并激活沙盒原生设置面板。
+    """
+    if plugin.entry_js:
+        return False
+    try:
+        settings_obj = json.loads(plugin.settings_json or "{}")
+    except Exception:
+        settings_obj = {}
+    try:
+        manifest_obj = json.loads(plugin.manifest_json or "{}")
+    except Exception:
+        manifest_obj = {}
+
+    script_src: Any = None
+    if is_tavern_helper_script_json(settings_obj):
+        script_src = settings_obj
+    elif is_tavern_helper_script_json(manifest_obj):
+        script_src = manifest_obj
+    if script_src is None:
+        return False
+
+    rel_dir = plugin.storage_dir or f"{plugin.user_id}/{plugin.id}"
+    target_dir = _plugins_root_dir() / rel_dir
+    src_filename = (
+        str(manifest_obj.get("sourceFilename") or "").strip()
+        if isinstance(manifest_obj, dict)
+        else ""
+    ) or f"{plugin.name}.json"
+    try:
+        parsed = extract_tavern_helper_script_plugin(
+            script_src,
+            target_dir,
+            filename=src_filename,
+        )
+    except Exception:
+        return False
+
+    plugin.storage_dir = rel_dir
+    plugin.name = parsed["name"] or plugin.name
+    plugin.slug = parsed["slug"] or plugin.slug
+    plugin.version = parsed["version"]
+    plugin.author = parsed["author"]
+    plugin.description = parsed["description"]
+    plugin.runtime_type = parsed["runtime_type"]
+    plugin.entry_js = parsed["entry_js"]
+    plugin.entry_css = parsed["entry_css"]
+    plugin.manifest_json = json.dumps(parsed["manifest"], ensure_ascii=False)
+    plugin.settings_json = json.dumps(parsed["settings"], ensure_ascii=False)
+    try:
+        cur_hooks = normalize_plugin_hooks(json.loads(plugin.hooks_json or "{}"))
+    except Exception:
+        cur_hooks = normalize_plugin_hooks({})
+    # 旧版误判时默认留下的空覆盖重置为尊重酒馆参数，避免静默篡改酒馆采样设置
+    if not (cur_hooks["promptInjections"] or cur_hooks["regexRules"] or cur_hooks["macros"] or cur_hooks["slashCommands"]):
+        cur_hooks["requestOverrides"]["respectTavernSettings"] = True
+        plugin.hooks_json = json.dumps(cur_hooks, ensure_ascii=False)
+    plugin.logs_json = append_plugin_log_entry(
+        plugin.logs_json,
+        stage="upgrade",
+        message=f"已自动识别为酒馆助手可执行脚本（v{plugin.version}）并激活完整沙盒设置面板",
+    )
+    plugin.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(plugin)
+    return True
+
+
 def _require_sandbox_plugin(
     db: Session,
     plugin_id: str,
@@ -249,6 +331,7 @@ def _require_sandbox_plugin(
     plugin = db.get(UserPlugin, plugin_id)
     if plugin is None or plugin.user_id != user_id:
         raise HTTPException(status_code=404, detail="插件不存在")
+    _maybe_upgrade_misclassified_script_plugin(db, plugin)
     user = db.get(User, user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=401, detail="账号不可用")
@@ -268,6 +351,8 @@ def list_user_plugins(
         .where(UserPlugin.user_id == current_user.id)
         .order_by(UserPlugin.load_order.asc(), UserPlugin.created_at.desc())
     ).all()
+    for p in rows:
+        _maybe_upgrade_misclassified_script_plugin(db, p)
     installed_slugs = {p.slug for p in rows}
     templates = [
         {
@@ -433,39 +518,47 @@ async def install_plugin_from_file(
     is_zip = lower.endswith(".zip") or raw_bytes[:4] == b"PK\x03\x04"
     is_js = lower.endswith((".js", ".mjs"))
 
-    # 若上传的是某个已安装插件的设置备份 JSON（如 Ny八股去除器-设置备份.json），自动合并至对应插件设置避免产生空壳插件
+    # 若上传的是 JSON，先区分：酒馆助手可执行脚本 JSON（如双马尾插件） vs 已有插件的设置备份 JSON
+    decoded_json_obj: Any = None
+    is_tavern_helper_script = False
     if not is_zip and not is_js:
         try:
-            preview = parse_plugin_json_package(raw_bytes, filename=filename)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if preview.get("is_settings_backup"):
-            matched = _find_matching_plugin_for_backup(
-                db, current_user.id, filename, preview.get("name", "")
-            )
-            if matched is not None:
-                try:
-                    existing_settings = json.loads(matched.settings_json or "{}")
-                    if not isinstance(existing_settings, dict):
-                        existing_settings = {}
-                except Exception:
-                    existing_settings = {}
-                incoming = preview.get("settings") or {}
-                merged = {**existing_settings, **incoming}
-                matched.settings_json = json.dumps(merged, ensure_ascii=False)
-                matched.logs_json = append_plugin_log_entry(
-                    matched.logs_json,
-                    stage="settings_import",
-                    message=f"已从「{filename}」自动合并 {len(incoming)} 项配置备份",
+            decoded_json_obj = json.loads(raw_bytes.decode("utf-8-sig"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"无法解析插件 JSON：{exc}") from exc
+        is_tavern_helper_script = is_tavern_helper_script_json(decoded_json_obj)
+        if not is_tavern_helper_script:
+            try:
+                preview = parse_plugin_json_package(raw_bytes, filename=filename)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if preview.get("is_settings_backup"):
+                matched = _find_matching_plugin_for_backup(
+                    db, current_user.id, filename, preview.get("name", "")
                 )
-                matched.updated_at = datetime.now(timezone.utc)
-                db.commit()
-                db.refresh(matched)
-                return {
-                    "plugin": _serialize_plugin(matched, include_detail=True, include_sandbox_url=True),
-                    "mergedIntoPlugin": True,
-                    "mergedPluginName": matched.name,
-                }
+                if matched is not None:
+                    try:
+                        existing_settings = json.loads(matched.settings_json or "{}")
+                        if not isinstance(existing_settings, dict):
+                            existing_settings = {}
+                    except Exception:
+                        existing_settings = {}
+                    incoming = preview.get("settings") or {}
+                    merged = {**existing_settings, **incoming}
+                    matched.settings_json = json.dumps(merged, ensure_ascii=False)
+                    matched.logs_json = append_plugin_log_entry(
+                        matched.logs_json,
+                        stage="settings_import",
+                        message=f"已从「{filename}」自动合并 {len(incoming)} 项配置备份",
+                    )
+                    matched.updated_at = datetime.now(timezone.utc)
+                    db.commit()
+                    db.refresh(matched)
+                    return {
+                        "plugin": _serialize_plugin(matched, include_detail=True, include_sandbox_url=True),
+                        "mergedIntoPlugin": True,
+                        "mergedPluginName": matched.name,
+                    }
 
     plugin = UserPlugin(
         user_id=current_user.id,
@@ -490,6 +583,13 @@ async def install_plugin_from_file(
         elif is_js:
             parsed = extract_single_js_plugin(
                 raw_bytes,
+                target_dir,
+                filename=filename,
+            )
+            plugin.storage_dir = rel_dir
+        elif is_tavern_helper_script:
+            parsed = extract_tavern_helper_script_plugin(
+                decoded_json_obj,
                 target_dir,
                 filename=filename,
             )
@@ -665,7 +765,19 @@ async def install_plugin_from_url(
             )
             plugin.storage_dir = rel_dir
         else:
-            parsed = parse_plugin_json_package(data, filename=f"{fallback_name}.json")
+            try:
+                decoded_remote = json.loads(data.decode("utf-8-sig"))
+            except Exception:
+                decoded_remote = None
+            if is_tavern_helper_script_json(decoded_remote):
+                parsed = extract_tavern_helper_script_plugin(
+                    decoded_remote,
+                    target_dir,
+                    filename=f"{fallback_name}.json",
+                )
+                plugin.storage_dir = rel_dir
+            else:
+                parsed = parse_plugin_json_package(data, filename=f"{fallback_name}.json")
     except ValueError as exc:
         db.rollback()
         if target_dir.exists():
@@ -705,6 +817,7 @@ def get_plugin_detail(
     plugin = db.get(UserPlugin, plugin_id)
     if plugin is None or plugin.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="插件不存在")
+    _maybe_upgrade_misclassified_script_plugin(db, plugin)
     return {
         "plugin": _serialize_plugin(plugin, include_detail=True, include_sandbox_url=True),
         "activeModel": _resolve_active_model_label(db, current_user),
@@ -802,7 +915,19 @@ async def check_and_update_remote_plugin(
             parsed = extract_single_js_plugin(data, target_dir, filename=f"{plugin.slug}.js")
             plugin.storage_dir = rel_dir
         else:
-            parsed = parse_plugin_json_package(data, filename=f"{plugin.slug}.json")
+            try:
+                decoded_upd = json.loads(data.decode("utf-8-sig"))
+            except Exception:
+                decoded_upd = None
+            if is_tavern_helper_script_json(decoded_upd):
+                parsed = extract_tavern_helper_script_plugin(
+                    decoded_upd,
+                    target_dir,
+                    filename=f"{plugin.slug}.json",
+                )
+                plugin.storage_dir = rel_dir
+            else:
+                parsed = parse_plugin_json_package(data, filename=f"{plugin.slug}.json")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1012,11 +1137,35 @@ def _build_sandbox_state_payload(
     except Exception:
         hooks_obj = normalize_plugin_hooks({})
 
+    try:
+        manifest_obj = json.loads(plugin.manifest_json or "{}")
+        if not isinstance(manifest_obj, dict):
+            manifest_obj = {}
+    except Exception:
+        manifest_obj = {}
+
+    wb_names = [
+        wb.title
+        for wb in db.scalars(
+            select(WorldbookPackage)
+            .join(
+                UserWorldbookDownload,
+                UserWorldbookDownload.worldbook_id == WorldbookPackage.id,
+            )
+            .where(UserWorldbookDownload.user_id == user.id)
+            .limit(40)
+        ).all()
+        if (wb.title or "").strip()
+    ]
+
     return {
         "pluginId": plugin.id,
         "slug": plugin.slug,
         "pluginName": plugin.name,
         "version": plugin.version,
+        "scriptId": str(manifest_obj.get("scriptId") or plugin.id),
+        "scriptKind": str(manifest_obj.get("scriptKind") or ""),
+        "scriptButtons": manifest_obj.get("scriptButtons") if isinstance(manifest_obj.get("scriptButtons"), list) else [],
         "activeModel": active_model,
         "userName": user.nickname or "旅人",
         "characterId": character_id,
@@ -1024,6 +1173,7 @@ def _build_sandbox_state_payload(
         "activePresetId": active_preset_id,
         "activePresetName": active_preset_name,
         "presets": preset_summaries,
+        "worldbookNames": wb_names,
         "settings": settings_obj,
         "hooks": hooks_obj,
         "chat": recent_chat,
@@ -1121,8 +1271,20 @@ def _render_sandbox_host_html(
         if entry_css_rel
         else ""
     )
+    use_es_module = True
+    if entry_js_rel:
+        base_dir = _plugin_storage_path(plugin)
+        if base_dir is not None:
+            entry_file = (base_dir / entry_js_rel).resolve()
+            if str(entry_file).startswith(str(base_dir.resolve())) and entry_file.is_file():
+                try:
+                    sample_js = entry_file.read_text(encoding="utf-8-sig", errors="ignore")[:65536]
+                    use_es_module = bool(_ES_MODULE_SYNTAX_RE.search(sample_js))
+                except Exception:
+                    use_es_module = True
+    script_type_attr = ' type="module"' if use_es_module else ""
     js_tag = (
-        f'<script type="module" src="./scripts/extensions/third-party/{safe_slug}/{quote(entry_js_rel, safe="/-_.")}"></script>'
+        f'<script{script_type_attr} src="./scripts/extensions/third-party/{safe_slug}/{quote(entry_js_rel, safe="/-_.")}"></script>'
         if entry_js_rel
         else ""
     )
@@ -1189,7 +1351,29 @@ def _render_sandbox_host_html(
       color: #10b981;
       font-weight: 600;
     }}
-    #moyu_float_helper:empty {{ display: none; }}
+    #moyu_float_helper:empty, #moyu_script_buttons_bar:empty {{ display: none; }}
+    #moyu_script_buttons_bar {{
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(16, 185, 129, 0.10);
+      border: 1px solid rgba(16, 185, 129, 0.30);
+      font-size: 12px;
+    }}
+    #moyu_script_buttons_bar button {{
+      border: none;
+      border-radius: 8px;
+      padding: 5px 12px;
+      background: #10b981;
+      color: #052e16;
+      font-size: 12.2px;
+      font-weight: 700;
+      cursor: pointer;
+    }}
     #moyu_float_helper {{
       display: flex;
       align-items: center;
@@ -1288,6 +1472,7 @@ def _render_sandbox_host_html(
     <span style="opacity:0.7;">权限隔离：仅可访问当前插件状态</span>
   </div>
 
+  <div id="moyu_script_buttons_bar"></div>
   <div id="moyu_float_helper"></div>
   <div id="top-bar"></div>
   <div id="top-settings-holder"></div>
@@ -2150,7 +2335,94 @@ def _render_sandbox_host_html(
       }},
     }};
 
-    // 4. 酒馆助手 (TavernHelper / JS-Slash-Runner) 沙盒兼容桥（支持泉此方 / Izumi 等预设浮窗插件）
+    // 4. 酒馆助手 (TavernHelper / JS-Slash-Runner) 完整沙盒兼容桥（支持双马尾插件 / 泉此方 / Izumi 等全生态脚本）
+    window.__MOYU_HOST_WINDOW__ = window;
+    const scriptId = INITIAL.scriptId || INITIAL.pluginId || PLUGIN_SLUG;
+    const scriptName = INITIAL.pluginName || PLUGIN_SLUG;
+    let scriptButtonsState = Array.isArray(INITIAL.scriptButtons) ? INITIAL.scriptButtons.map(b => ({{ name: String(b.name || ''), visible: b.visible !== false }})).filter(b => b.name) : [];
+    const worldbookNames = Array.isArray(INITIAL.worldbookNames) ? [...INITIAL.worldbookNames] : [];
+
+    // 4.1 恢复与云端同步当前插件沙盒的 localStorage 配置（保障双马尾/泉此方等脚本设置跨刷新、跨端持久保留）
+    const _lsPrefix = 'moyu_plg_ls_' + INITIAL.pluginId + '_';
+    const _savedLs = (extension_settings && typeof extension_settings.__localStorage === 'object' && extension_settings.__localStorage) ? extension_settings.__localStorage : {{}};
+    try {{
+      Object.entries(_savedLs).forEach(([k, v]) => {{
+        if (typeof k === 'string' && typeof v === 'string' && window.localStorage.getItem(k) === null) {{
+          window.localStorage.setItem(k, v);
+        }}
+      }});
+      const _origSetItem = Storage.prototype.setItem;
+      const _origRemoveItem = Storage.prototype.removeItem;
+      let _lsSyncTimer = null;
+      const _scheduleLsSync = (key, val) => {{
+        if (!key || key.startsWith(_lsPrefix)) return;
+        if (!extension_settings.__localStorage || typeof extension_settings.__localStorage !== 'object') {{
+          extension_settings.__localStorage = {{}};
+        }}
+        if (val === null) delete extension_settings.__localStorage[key];
+        else if (String(val).length <= 120000) extension_settings.__localStorage[key] = String(val);
+        clearTimeout(_lsSyncTimer);
+        _lsSyncTimer = setTimeout(() => {{
+          persistState({{ settings: extension_settings, logStage: 'storage', logMessage: '已持久化脚本本地设置' }}).catch(() => {{}});
+        }}, 600);
+      }};
+      Storage.prototype.setItem = function(k, v) {{
+        _origSetItem.call(this, k, v);
+        if (this === window.localStorage) _scheduleLsSync(String(k), String(v));
+      }};
+      Storage.prototype.removeItem = function(k) {{
+        _origRemoveItem.call(this, k);
+        if (this === window.localStorage) _scheduleLsSync(String(k), null);
+      }};
+    }} catch (_) {{}}
+
+    // 4.2 同步扩展数据变量（兼容酒馆助手 getVariables / replaceVariables / insertOrAssignVariables）
+    Object.assign(localVariables, extension_settings || {{}});
+    let _varSyncTimer = null;
+    function scheduleVarPersist() {{
+      clearTimeout(_varSyncTimer);
+      _varSyncTimer = setTimeout(() => {{
+        const merged = Object.assign({{}}, extension_settings, localVariables);
+        persistState({{ settings: merged, logStage: 'variables', logMessage: '已保存酒馆助手脚本变量配置' }}).catch(() => {{}});
+      }}, 450);
+    }}
+
+    function getButtonEventName(btnName) {{
+      return 'script_button_' + scriptId + '_' + String(btnName || '');
+    }}
+
+    function renderScriptButtonsBar() {{
+      const bar = document.getElementById('moyu_script_buttons_bar');
+      if (!bar) return;
+      bar.innerHTML = '';
+      const visibleBtns = scriptButtonsState.filter(b => b && b.name && b.visible !== false);
+      if (!visibleBtns.length) return;
+      const label = document.createElement('span');
+      label.textContent = '脚本快捷按钮：';
+      bar.appendChild(label);
+      visibleBtns.forEach(b => {{
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = b.name;
+        btn.onclick = async () => {{
+          await eventSource.emit(getButtonEventName(b.name));
+          await eventSource.emit(b.name);
+        }};
+        bar.appendChild(btn);
+      }});
+    }}
+    renderScriptButtonsBar();
+
+    const tavern_events = Object.assign({{}}, event_types, {{
+      IFRAME_READY: 'iframe_ready',
+    }});
+    const iframe_events = {{
+      MESSAGE_IFRAME_RENDER_STARTED: 'message_iframe_render_started',
+      MESSAGE_IFRAME_RENDER_ENDED: 'message_iframe_render_ended',
+      GENERATION_STARTED: event_types.GENERATION_STARTED,
+      GENERATION_ENDED: event_types.GENERATION_ENDED,
+    }};
+
     window.TavernHelper = {{
       getPresetNames: () => presetState.list.map(p => p.name),
       getLoadedPresetName: () => presetState.activeName,
@@ -2179,30 +2451,145 @@ def _render_sandbox_host_html(
         return Boolean(saved);
       }},
       setPreset: async (name, preset) => await window.TavernHelper.replacePreset(name, preset),
+      updatePresetWith: async (name, updater) => {{
+        const cur = window.TavernHelper.getPreset(name);
+        if (!cur || typeof updater !== 'function') return cur;
+        const next = await updater(cur);
+        if (next) await window.TavernHelper.replacePreset(name, next);
+        return next || cur;
+      }},
+      getWorldbookNames: () => [...worldbookNames],
+      getCharWorldbookNames: () => ({{ primary: worldbookNames[0] || null, additional: worldbookNames.slice(1) }}),
+      getWorldbook: async () => [],
+      replaceWorldbook: async () => false,
       getChatMessages: () => (stContext.chat || []).map((m, i) => ({{
         message_id: i,
         name: m.name,
         role: m.is_user ? 'user' : 'assistant',
         message: m.mes || '',
       }})),
+      setChatMessages: async () => {{}},
+      createChatMessages: async () => {{}},
+      deleteChatMessages: async () => {{}},
       getLastMessageId: () => Math.max(0, (stContext.chat || []).length - 1),
       getCurrentMessageId: () => Math.max(0, (stContext.chat || []).length - 1),
+      getScriptId: () => scriptId,
+      getScriptName: () => scriptName,
+      getScriptButtons: () => scriptButtonsState.map(b => Object.assign({{}}, b)),
+      replaceScriptButtons: (buttons) => {{
+        if (Array.isArray(buttons)) {{
+          scriptButtonsState = buttons
+            .map(b => typeof b === 'string' ? ({{ name: b, visible: true }}) : ({{ name: String(b?.name || ''), visible: b?.visible !== false }}))
+            .filter(b => b.name);
+          renderScriptButtonsBar();
+        }}
+      }},
+      appendInexistentScriptButtons: (buttons) => {{
+        if (!Array.isArray(buttons)) return;
+        const existing = new Set(scriptButtonsState.map(b => b.name));
+        buttons.forEach(b => {{
+          const name = typeof b === 'string' ? b : String(b?.name || '');
+          if (name && !existing.has(name)) {{
+            existing.add(name);
+            scriptButtonsState.push({{ name, visible: b?.visible !== false }});
+          }}
+        }});
+        renderScriptButtonsBar();
+      }},
+      getButtonEvent: (name) => getButtonEventName(name),
       triggerSlash: async (cmd) => {{
         notifyParent('slash_command', {{ command: String(cmd || '') }});
         return '';
       }},
       substitudeMacros: (s) => stContext.substituteParams(s),
       substituteMacros: (s) => stContext.substituteParams(s),
-      eventOn: (ev, fn) => eventSource.on(ev, fn),
-      eventOnce: (ev, fn) => eventSource.once(ev, fn),
+      formatAsTavernRegexedString: (s) => String(s || ''),
+      getTavernRegexes: () => (INITIAL.hooks?.regexRules || []),
+      replaceTavernRegexes: async (rules) => {{
+        if (Array.isArray(rules)) {{
+          await persistState({{ hooks: {{ regexRules: rules }}, mergeHooks: true, logStage: 'regex', logMessage: '脚本已同步正则规则' }});
+        }}
+      }},
+      eventOn: (ev, fn) => {{ eventSource.on(ev, fn); return {{ stop: () => eventSource.off(ev, fn) }}; }},
+      eventOnce: (ev, fn) => {{ eventSource.once(ev, fn); return {{ stop: () => eventSource.off(ev, fn) }}; }},
       eventOff: (ev, fn) => eventSource.off(ev, fn),
+      eventMakeLast: (ev, fn) => {{ eventSource.makeLast(ev, fn); return {{ stop: () => eventSource.off(ev, fn) }}; }},
+      eventMakeFirst: (ev, fn) => {{ eventSource.makeFirst(ev, fn); return {{ stop: () => eventSource.off(ev, fn) }}; }},
+      eventRemoveListener: (ev, fn) => eventSource.off(ev, fn),
+      eventClearAll: () => listeners.clear(),
       eventEmit: (ev, ...args) => eventSource.emit(ev, ...args),
       getVariables: () => Object.assign({{}}, localVariables),
-      replaceVariables: (v) => {{ Object.assign(localVariables, v || {{}}); }},
-      insertOrAssignVariables: (v) => {{ Object.assign(localVariables, v || {{}}); }},
+      getAllVariables: () => Object.assign({{}}, localVariables),
+      replaceVariables: (v) => {{
+        Object.keys(localVariables).forEach(k => {{ if (k !== '__localStorage') delete localVariables[k]; }});
+        Object.assign(localVariables, v || {{}});
+        scheduleVarPersist();
+      }},
+      insertOrAssignVariables: (v) => {{
+        Object.assign(localVariables, v || {{}});
+        scheduleVarPersist();
+      }},
+      insertVariables: (v) => {{
+        Object.entries(v || {{}}).forEach(([k, val]) => {{ if (!(k in localVariables)) localVariables[k] = val; }});
+        scheduleVarPersist();
+      }},
+      deleteVariable: (path) => {{
+        if (typeof path === 'string') delete localVariables[path];
+        scheduleVarPersist();
+      }},
+      errorCatched: (fn) => (...args) => {{
+        try {{ return fn(...args); }} catch (err) {{ console.error('[TavernHelper]', err); }}
+      }},
+      tavern_events,
+      iframe_events,
       toastr: window.toastr,
     }};
-    window.triggerSlash = window.TavernHelper.triggerSlash;
+
+    // 4.3 将酒馆助手常用 API 全部挂载到全局 window（兼容直接调用 eventOn / tavern_events / getVariables / getScriptButtons 的脚本）
+    Object.assign(window, {{
+      tavern_events,
+      iframe_events,
+      eventOn: window.TavernHelper.eventOn,
+      eventOnce: window.TavernHelper.eventOnce,
+      eventOff: window.TavernHelper.eventOff,
+      eventEmit: window.TavernHelper.eventEmit,
+      eventMakeLast: window.TavernHelper.eventMakeLast,
+      eventMakeFirst: window.TavernHelper.eventMakeFirst,
+      eventRemoveListener: window.TavernHelper.eventRemoveListener,
+      eventClearAll: window.TavernHelper.eventClearAll,
+      getVariables: window.TavernHelper.getVariables,
+      getAllVariables: window.TavernHelper.getAllVariables,
+      replaceVariables: window.TavernHelper.replaceVariables,
+      insertOrAssignVariables: window.TavernHelper.insertOrAssignVariables,
+      insertVariables: window.TavernHelper.insertVariables,
+      deleteVariable: window.TavernHelper.deleteVariable,
+      getChatMessages: window.TavernHelper.getChatMessages,
+      setChatMessages: window.TavernHelper.setChatMessages,
+      getLastMessageId: window.TavernHelper.getLastMessageId,
+      getCurrentMessageId: window.TavernHelper.getCurrentMessageId,
+      getScriptId: window.TavernHelper.getScriptId,
+      getScriptName: window.TavernHelper.getScriptName,
+      getScriptButtons: window.TavernHelper.getScriptButtons,
+      replaceScriptButtons: window.TavernHelper.replaceScriptButtons,
+      appendInexistentScriptButtons: window.TavernHelper.appendInexistentScriptButtons,
+      getButtonEvent: window.TavernHelper.getButtonEvent,
+      getPresetNames: window.TavernHelper.getPresetNames,
+      getLoadedPresetName: window.TavernHelper.getLoadedPresetName,
+      getPreset: window.TavernHelper.getPreset,
+      setPreset: window.TavernHelper.setPreset,
+      replacePreset: window.TavernHelper.replacePreset,
+      updatePresetWith: window.TavernHelper.updatePresetWith,
+      getWorldbookNames: window.TavernHelper.getWorldbookNames,
+      getCharWorldbookNames: window.TavernHelper.getCharWorldbookNames,
+      getWorldbook: window.TavernHelper.getWorldbook,
+      triggerSlash: window.TavernHelper.triggerSlash,
+      substitudeMacros: window.TavernHelper.substitudeMacros,
+      substituteMacros: window.TavernHelper.substituteMacros,
+      formatAsTavernRegexedString: window.TavernHelper.formatAsTavernRegexedString,
+      getTavernRegexes: window.TavernHelper.getTavernRegexes,
+      replaceTavernRegexes: window.TavernHelper.replaceTavernRegexes,
+      errorCatched: window.TavernHelper.errorCatched,
+    }});
 
     window.SillyTavern = {{ getContext: () => stContext }};
     window.__MOYU_ST_RUNTIME__ = {{
@@ -2256,7 +2643,7 @@ def _render_sandbox_host_html(
       const bodyChildren = Array.from(document.body.children).filter(el => {{
         if (!el || el.nodeType !== 1) return false;
         const id = el.id || '';
-        return !['moyu_float_helper','top-bar','top-settings-holder','extensionsMenu','extensions_settings','extensions_settings2','qr--bar','nonQRFormItems','send_form','form_sheld','sheld','chat','right-nav-panel','left-nav-panel','moyu_toast_stack','moyu_hidden_st_inputs'].includes(id)
+        return !['moyu_script_buttons_bar','moyu_float_helper','top-bar','top-settings-holder','extensionsMenu','extensions_settings','extensions_settings2','qr--bar','nonQRFormItems','send_form','form_sheld','sheld','chat','right-nav-panel','left-nav-panel','moyu_toast_stack','moyu_hidden_st_inputs'].includes(id)
           && !el.classList.contains('moyu-sandbox-banner')
           && !el.classList.contains('moyu-popup-backdrop')
           && el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE' && el.tagName !== 'LINK';
@@ -2657,7 +3044,7 @@ def sandbox_update_preset(
                 ensure_ascii=False,
             ),
             prompts_json=json.dumps(
-                normalize_prompts(req.prompts)
+                normalize_sandbox_st_prompts(req.prompts)
                 if req.prompts is not None
                 else normalize_prompts(json.loads(entity.prompts_json or "[]")),
                 ensure_ascii=False,
@@ -2680,7 +3067,7 @@ def sandbox_update_preset(
                     new_samp["regex_scripts"] = old_rx
             target.sampling_json = json.dumps(normalize_sampling(new_samp), ensure_ascii=False)
         if req.prompts is not None:
-            target.prompts_json = json.dumps(normalize_prompts(req.prompts), ensure_ascii=False)
+            target.prompts_json = json.dumps(normalize_sandbox_st_prompts(req.prompts), ensure_ascii=False)
         target.updated_at = datetime.now(timezone.utc)
 
     plugin.logs_json = append_plugin_log_entry(
@@ -2796,13 +3183,17 @@ def serve_sandbox_scripts_and_assets(
         raw_bytes = target.read_bytes()
         if target.suffix.lower() in (".js", ".mjs"):
             mime = "application/javascript; charset=utf-8"
-            # 重写插件内使用根路径导入的 SillyTavern 核心模块（如 from '/scripts/extensions.js'）为沙盒绝对路径
+            # 1) 重写根路径导入的 SillyTavern 核心模块为沙盒绝对路径
+            # 2) 将脚本对 window.parent / window.top / parent.SillyTavern 等酒馆宿主引用安全指向沙盒宿主窗口，
+            #    避免在 Flutter Web iframe 下尝试访问外层 Flutter SPA 导致面板挂载失败或跨域异常
             try:
                 js_text = raw_bytes.decode("utf-8-sig")
                 rewritten = _ABS_ST_IMPORT_RE.sub(
                     lambda m: f"{m.group(1)}/api/plugins/sandbox/{plugin.id}/{m.group(2)}{m.group(3)}",
                     js_text,
                 )
+                rewritten = _PARENT_HOST_PROP_RE.sub("window.__MOYU_HOST_WINDOW__", rewritten)
+                rewritten = _BARE_PARENT_ST_RE.sub(r"window.__MOYU_HOST_WINDOW__.\1", rewritten)
                 raw_bytes = rewritten.encode("utf-8")
             except Exception:
                 pass

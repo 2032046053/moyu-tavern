@@ -355,3 +355,68 @@ async def test_story_studio_fullstack_api_endpoints():
         assert turn_data["remainingSpeakerIds"] == [c2_id]
         assert turn_data["assistantMessage"]["speakerCharacterId"] == c1_id
         assert turn_data["assistantMessage"]["speakerName"] == c1_name
+
+        # 6. 同一张角色卡开启新聊天（归档当前对话 + 保留世界书/预设 + 随时切回主线 + 不归档直接重开）
+        # 先往当前线追加一条标记内容，便于验证归档后主线完好无损
+        pre_msgs_res = await client.get(f"/api/chats/by-character/{c1_id}", headers=headers)
+        assert pre_msgs_res.status_code == 200
+        pre_first_id = pre_msgs_res.json()["messages"][0]["id"]
+        await client.patch(
+            f"/api/messages/{pre_first_id}",
+            json={"content": "旧主线珍贵回忆：窗外正飘着初雪。"},
+            headers=headers,
+        )
+
+        # 修改温度验证开启新聊天后会保留当前会话参数
+        await client.patch(
+            f"/api/chats/{chat_id}/settings",
+            json={"temperature": 1.15},
+            headers=headers,
+        )
+
+        new_chat_res = await client.post(
+            f"/api/chats/{chat_id}/new-chat",
+            json={"title": "全新平行初遇", "archiveCurrent": True, "openingBranchIndex": 0},
+            headers=headers,
+        )
+        assert new_chat_res.status_code == 200, new_chat_res.text
+        new_data = new_chat_res.json()
+        new_wl_id = new_data["createdWorldlineId"]
+        assert new_data["activeWorldlineId"] == new_wl_id
+        assert len(new_data["messages"]) == 1
+        new_opening_text = new_data["messages"][0]["branches"][
+            new_data["messages"][0].get("activeBranchIndex", 0)
+        ]
+        assert "夜色正好，欢迎回到墨屿酒馆" in new_opening_text
+        assert "旧主线珍贵回忆" not in new_opening_text
+
+        # 验证原有温度配置未被重置
+        after_open = await client.get(f"/api/chats/by-character/{c1_id}", headers=headers)
+        assert after_open.status_code == 200
+        assert abs(after_open.json()["chat"]["temperature"] - 1.15) < 1e-6
+
+        # 切回原 main 世界线，确认旧对话原封不动被归档保留
+        back_main = await client.post(
+            f"/api/chats/{chat_id}/worldlines/main/switch",
+            headers=headers,
+        )
+        assert back_main.status_code == 200, back_main.text
+        assert any(
+            "旧主线珍贵回忆" in " ".join(m.get("branches") or [])
+            for m in back_main.json()["messages"]
+        )
+
+        # 再切回新聊天线并验证 archiveCurrent=False 直接就地清空重开（不新增世界线）
+        await client.post(
+            f"/api/chats/{chat_id}/worldlines/{new_wl_id}/switch",
+            headers=headers,
+        )
+        before_count = len((await client.get(f"/api/chats/{chat_id}/worldlines", headers=headers)).json()["worldlines"])
+        reset_res = await client.post(
+            f"/api/chats/{chat_id}/new-chat",
+            json={"archiveCurrent": False, "openingBranchIndex": 0},
+            headers=headers,
+        )
+        assert reset_res.status_code == 200, reset_res.text
+        assert len(reset_res.json()["worldlines"]) == before_count
+        assert len(reset_res.json()["messages"]) == 1

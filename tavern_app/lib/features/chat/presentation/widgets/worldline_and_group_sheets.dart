@@ -19,6 +19,7 @@ class _WorldlineDialog extends StatefulWidget {
     required this.onDiffWorldlines,
     required this.onMergeNodeToActive,
     required this.onDeleteWorldline,
+    this.onStartNewChat,
   });
 
   final String characterName;
@@ -40,6 +41,7 @@ class _WorldlineDialog extends StatefulWidget {
       onMergeNodeToActive;
   final Future<List<WorldlineNodeModel>> Function(String worldlineId)
       onDeleteWorldline;
+  final Future<bool> Function()? onStartNewChat;
 
   @override
   State<_WorldlineDialog> createState() => _WorldlineDialogState();
@@ -309,7 +311,7 @@ class _WorldlineDialogState extends State<_WorldlineDialog>
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          narrow ? '世界线分支树' : '世界线分支树 · 剧情分叉与对比',
+                          narrow ? '历史对话与世界线' : '历史对话与世界线树 · 剧情分叉与对比',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: narrow
@@ -317,6 +319,36 @@ class _WorldlineDialogState extends State<_WorldlineDialog>
                               : Theme.of(context).textTheme.titleLarge,
                         ),
                       ),
+                      if (widget.onStartNewChat != null) ...[
+                        const SizedBox(width: 8),
+                        FilledButton.tonalIcon(
+                          key: const Key('worldline_start_new_chat_btn'),
+                          onPressed: _busy
+                              ? null
+                              : () async {
+                                  final started =
+                                      await widget.onStartNewChat!();
+                                  if (started && mounted) {
+                                    Navigator.of(context).pop();
+                                  }
+                                },
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                          ),
+                          icon: const Icon(
+                            Icons.add_comment_outlined,
+                            size: 16,
+                          ),
+                          label: const Text(
+                            '开启新聊天',
+                            style: TextStyle(fontSize: 12.5),
+                          ),
+                        ),
+                      ],
                       closeButton,
                     ],
                   ),
@@ -1169,6 +1201,7 @@ Future<void> showWorldlineTreeDialog({
       onMergeNodeToActive,
   required Future<List<WorldlineNodeModel>> Function(String worldlineId)
       onDeleteWorldline,
+  Future<bool> Function()? onStartNewChat,
 }) {
   return showDialog<void>(
     context: context,
@@ -1183,8 +1216,245 @@ Future<void> showWorldlineTreeDialog({
       onDiffWorldlines: onDiffWorldlines,
       onMergeNodeToActive: onMergeNodeToActive,
       onDeleteWorldline: onDeleteWorldline,
+      onStartNewChat: onStartNewChat,
     ),
   );
+}
+
+/// 同一张角色卡「开启新聊天」确认与开场白选择弹窗
+Future<({String title, bool archiveCurrent, int openingBranchIndex})?>
+    showStartNewChatDialog(
+  BuildContext context, {
+  required String characterName,
+  required Color accentColor,
+  List<String> openingGreetings = const <String>[],
+  int currentMessageCount = 1,
+}) {
+  return showDialog<
+      ({String title, bool archiveCurrent, int openingBranchIndex})>(
+    context: context,
+    builder: (ctx) => _StartNewChatDialog(
+      characterName: characterName,
+      accentColor: accentColor,
+      openingGreetings: openingGreetings,
+      currentMessageCount: currentMessageCount,
+    ),
+  );
+}
+
+class _StartNewChatDialog extends StatefulWidget {
+  const _StartNewChatDialog({
+    required this.characterName,
+    required this.accentColor,
+    required this.openingGreetings,
+    required this.currentMessageCount,
+  });
+
+  final String characterName;
+  final Color accentColor;
+  final List<String> openingGreetings;
+  final int currentMessageCount;
+
+  @override
+  State<_StartNewChatDialog> createState() => _StartNewChatDialogState();
+}
+
+class _StartNewChatDialogState extends State<_StartNewChatDialog> {
+  final TextEditingController _titleCtrl = TextEditingController();
+  bool _archiveCurrent = true;
+  int _openingIndex = 0;
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tavernTokens;
+    final hasMultiOpenings = widget.openingGreetings.length > 1;
+    final previewGreeting = hasMultiOpenings
+        ? widget.openingGreetings[
+            _openingIndex.clamp(0, widget.openingGreetings.length - 1)]
+        : '';
+
+    return AlertDialog(
+      backgroundColor: t.surfaceElevated,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: widget.accentColor.withOpacityCompat(0.32)),
+      ),
+      title: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: widget.accentColor.withOpacityCompat(0.15),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              Icons.add_comment_rounded,
+              size: 19,
+              color: widget.accentColor,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '为「${widget.characterName}」开启新聊天',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 16.5,
+                fontWeight: FontWeight.w700,
+                color: t.primaryText,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '将使用同一张角色卡从开场白重新开启一段全新对话；已绑定的世界书、提示词预设、生成温度与玩家身份设置都会完整保留。',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.5,
+                  color: t.secondaryText,
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                key: const Key('start_new_chat_title_input'),
+                controller: _titleCtrl,
+                maxLength: 48,
+                decoration: InputDecoration(
+                  labelText: '新聊天名称（可选）',
+                  hintText: '留空则自动命名为「新聊天 #N」',
+                  isDense: true,
+                  counterText: '',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Material(
+                color: t.surfaceGlass.withOpacityCompat(0.45),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: t.glassBorder),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SwitchListTile(
+                  key: const Key('start_new_chat_archive_switch'),
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 2,
+                  ),
+                  title: Text(
+                    '自动归档保留当前对话（共 ${widget.currentMessageCount} 条）',
+                    style: TextStyle(
+                      fontSize: 13.2,
+                      fontWeight: FontWeight.w600,
+                      color: t.primaryText,
+                    ),
+                  ),
+                  subtitle: Text(
+                    _archiveCurrent
+                        ? '当前对话将存入「历史对话 / 世界线」，随时可以一键切回'
+                        : '不归档，直接清空当前对话并从开场白重新开始',
+                    style: TextStyle(
+                      fontSize: 11.8,
+                      color: t.secondaryText,
+                    ),
+                  ),
+                  value: _archiveCurrent,
+                  onChanged: (v) => setState(() => _archiveCurrent = v),
+                ),
+              ),
+              if (hasMultiOpenings) ...[
+                const SizedBox(height: 14),
+                Text(
+                  '选择开场白版本（共 ${widget.openingGreetings.length} 个）',
+                  style: TextStyle(
+                    fontSize: 12.8,
+                    fontWeight: FontWeight.w600,
+                    color: t.primaryText,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: List.generate(widget.openingGreetings.length, (i) {
+                    return ChoiceChip(
+                      label: Text('开场白 ${i + 1}'),
+                      selected: _openingIndex == i,
+                      onSelected: (_) => setState(() => _openingIndex = i),
+                      visualDensity: VisualDensity.compact,
+                    );
+                  }),
+                ),
+                if (previewGreeting.trim().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: t.surfaceGlass.withOpacityCompat(0.42),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: t.glassBorder),
+                    ),
+                    child: Text(
+                      previewGreeting.trim(),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.45,
+                        color: t.secondaryText,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton.icon(
+          key: const Key('start_new_chat_confirm_btn'),
+          style: FilledButton.styleFrom(
+            backgroundColor: widget.accentColor,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => Navigator.of(context).pop((
+            title: _titleCtrl.text.trim(),
+            archiveCurrent: _archiveCurrent,
+            openingBranchIndex: _openingIndex,
+          )),
+          icon: const Icon(Icons.add_comment_rounded, size: 17),
+          label: const Text('立即开启新聊天'),
+        ),
+      ],
+    );
+  }
 }
 
 Future<void> showGroupTheaterDialog({

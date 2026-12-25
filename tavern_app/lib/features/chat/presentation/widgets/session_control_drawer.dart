@@ -31,6 +31,7 @@ import '../../../worldbook/presentation/worldbook_controller.dart';
 import '../../domain/chat_message.dart';
 import '../chat_controller.dart';
 import 'character_voice_sheet.dart';
+import 'worldline_and_group_sheets.dart';
 
 /// 右侧边缘呼出的毛玻璃「当前会话控制抽屉」
 /// 无需退出聊天即可实时调整：视觉风格、立绘遮罩、毛玻璃强度、阅读模式、字号、
@@ -42,6 +43,8 @@ class SessionControlDrawer extends ConsumerWidget {
     this.live2dController,
     this.embedded = false,
     this.crystalTranslucent = false,
+    this.onStartNewChat,
+    this.onOpenWorldlines,
   });
 
   final CharacterCardModel character;
@@ -49,6 +52,8 @@ class SessionControlDrawer extends ConsumerWidget {
   final bool embedded;
   /// 桌面端清透琉璃模式：降低右栏面板底色与模糊，让背后 16:9 横版大立绘清透显现
   final bool crystalTranslucent;
+  final VoidCallback? onStartNewChat;
+  final VoidCallback? onOpenWorldlines;
 
   Future<void> _choosePersona(BuildContext context, String chatId) async {
     final api = TavernApiClient.instance;
@@ -693,7 +698,122 @@ class SessionControlDrawer extends ConsumerWidget {
                 ],
               ),
 
-              const SizedBox(height: 20),
+              const SizedBox(height: 12),
+
+              // 同卡开启新聊天 + 历史对话快捷操作栏
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      key: const Key('drawer_start_new_chat_btn'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: character.accentColor.withOpacityCompat(
+                          tokens.isDark ? 0.22 : 0.14,
+                        ),
+                        foregroundColor: character.accentColor,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 9,
+                        ),
+                        minimumSize: const Size(0, 38),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: session.isGenerating
+                          ? null
+                          : () async {
+                              if (onStartNewChat != null) {
+                                if (!embedded) Navigator.pop(context);
+                                onStartNewChat!();
+                                return;
+                              }
+                              final openings = <String>[
+                                character.openingMessage,
+                                ...character.alternateGreetings
+                                    .where((e) => e.trim().isNotEmpty),
+                              ];
+                              final choice = await showStartNewChatDialog(
+                                context,
+                                characterName: character.name,
+                                accentColor: character.accentColor,
+                                openingGreetings: openings,
+                                currentMessageCount: session.messages.length,
+                              );
+                              if (choice == null || !context.mounted) return;
+                              final ok = await sessionNotifier.startNewChat(
+                                title: choice.title,
+                                archiveCurrent: choice.archiveCurrent,
+                                openingBranchIndex: choice.openingBranchIndex,
+                              );
+                              if (!context.mounted) return;
+                              if (ok) {
+                                if (!embedded) Navigator.pop(context);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      choice.archiveCurrent
+                                          ? '已开启新聊天，原对话已自动归档至「历史对话 / 世界线」'
+                                          : '已清空当前对话并从开场白重新开始',
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                      icon: const Icon(Icons.add_comment_outlined, size: 16),
+                      label: const Text(
+                        '开启新聊天',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.6,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (onOpenWorldlines != null) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const Key('drawer_open_worldlines_btn'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: tokens.primaryText,
+                          side: BorderSide(color: tokens.glassBorder),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 9,
+                          ),
+                          minimumSize: const Size(0, 38),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: () {
+                          if (!embedded) Navigator.pop(context);
+                          onOpenWorldlines!();
+                        },
+                        icon: Icon(
+                          Icons.history_rounded,
+                          size: 16,
+                          color: tokens.secondaryText,
+                        ),
+                        label: const Text(
+                          '历史对话',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.6,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+
+              const SizedBox(height: 16),
 
               // 1. 风格偏好切换（高定双色微光宝石色卡，按账号性别隔开展示专属主题）
               const _SectionTitle(title: '视觉风格偏好'),

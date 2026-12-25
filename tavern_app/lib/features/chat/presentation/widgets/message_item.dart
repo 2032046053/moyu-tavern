@@ -206,12 +206,16 @@ class ChatMessageItem extends StatelessWidget {
               child: Icon(icon, size: 15, color: resolvedTint),
             ),
             const SizedBox(width: 9),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13.2,
-                fontWeight: FontWeight.w500,
-                color: isDanger ? Colors.redAccent : tokens.primaryText,
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.2,
+                  fontWeight: FontWeight.w500,
+                  color: isDanger ? Colors.redAccent : tokens.primaryText,
+                ),
               ),
             ),
           ],
@@ -307,11 +311,22 @@ class ChatMessageItem extends StatelessWidget {
             icon: Icons.edit_outlined,
             label: '编辑此条消息',
           ),
+        if (message.role == MessageRole.assistant &&
+            !message.isStreaming &&
+            !message.isVoice &&
+            !isGenerating &&
+            onContinueMessage != null)
+          buildMenuItem(
+            value: 'continue',
+            icon: Icons.edit_road_rounded,
+            label: '✍️ 续写这一段（接续下文）',
+            iconTint: const Color(0xFF10B981),
+          ),
         if (isLatestAssistant && !isGenerating)
           buildMenuItem(
             value: 'regen',
             icon: Icons.refresh_rounded,
-            label: '重新生成回复',
+            label: '🔄 重写此条回复（新分支）',
             iconTint: const Color(0xFFA855F7),
           ),
         if (!isGenerating) ...[
@@ -361,6 +376,9 @@ class ChatMessageItem extends StatelessWidget {
         break;
       case 'edit':
         _showEditDialog(context);
+        break;
+      case 'continue':
+        onContinueMessage?.call();
         break;
       case 'regen':
         onRegenerate();
@@ -939,6 +957,7 @@ class ChatMessageItem extends StatelessWidget {
       context: context,
       desktopMaxWidth: 420,
       builder: (sheetCtx) {
+        final maxSheetHeight = MediaQuery.sizeOf(sheetCtx).height * 0.78;
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
@@ -947,18 +966,49 @@ class ChatMessageItem extends StatelessWidget {
               color: tokens.surfaceElevated,
               borderRadius: BorderRadius.circular(22),
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 36,
-                    height: 4,
-                    margin: const EdgeInsets.only(bottom: 8),
-                    decoration: BoxDecoration(
-                      color: tokens.secondaryText.withOpacityCompat(0.35),
-                      borderRadius: BorderRadius.circular(999),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxSheetHeight),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      decoration: BoxDecoration(
+                        color: tokens.secondaryText.withOpacityCompat(0.35),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                     ),
-                  ),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                  if (message.role == MessageRole.assistant &&
+                      !message.isStreaming &&
+                      !message.isVoice &&
+                      !isGenerating &&
+                      onContinueMessage != null)
+                    _ActionTile(
+                      key: const Key('action_continue_message'),
+                      icon: Icons.edit_road_rounded,
+                      label: '✍️ 续写这一段（保留原文，接续下文）',
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        onContinueMessage!();
+                      },
+                    ),
+                  if (isLatestAssistant && !message.isStreaming && !isGenerating)
+                    _ActionTile(
+                      key: const Key('action_rewrite_message'),
+                      icon: Icons.refresh_rounded,
+                      label: '🔄 重写此条回复（重新生成新分支）',
+                      onTap: () {
+                        Navigator.pop(sheetCtx);
+                        onRegenerate();
+                      },
+                    ),
                   if (message.role == MessageRole.assistant &&
                       !message.isStreaming &&
                       !message.isVoice &&
@@ -1054,27 +1104,6 @@ class ChatMessageItem extends StatelessWidget {
                         onForkWorldline!();
                       },
                     ),
-                  if (isLatestAssistant &&
-                      !message.isStreaming &&
-                      !isGenerating &&
-                      onContinueMessage != null)
-                    _ActionTile(
-                      icon: Icons.edit_road_rounded,
-                      label: '✍️ 续写这一段（无缝接续下文）',
-                      onTap: () {
-                        Navigator.pop(sheetCtx);
-                        onContinueMessage!();
-                      },
-                    ),
-                  if (isLatestAssistant && !message.isStreaming && !isGenerating)
-                    _ActionTile(
-                      icon: Icons.refresh_rounded,
-                      label: '重新生成一条新分支',
-                      onTap: () {
-                        Navigator.pop(sheetCtx);
-                        onRegenerate();
-                      },
-                    ),
                   if (!message.isStreaming && !isGenerating)
                     _ActionTile(
                       icon: Icons.delete_outline_rounded,
@@ -1085,7 +1114,12 @@ class ChatMessageItem extends StatelessWidget {
                         onDelete();
                       },
                     ),
-                ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1545,6 +1579,7 @@ class _BranchIndicatorState extends State<_BranchIndicator> {
 
 class _ActionTile extends StatelessWidget {
   const _ActionTile({
+    super.key,
     required this.icon,
     required this.label,
     required this.onTap,

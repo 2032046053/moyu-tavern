@@ -27,9 +27,11 @@ from ..models.entities import (
     CompanionFriend,
     CompanionMessage,
     CompanionMoment,
+    OfficialModel,
     User,
 )
 from ..services import chatgpt_plan, gemini_plan
+from ..services.image_gen_service import strip_non_story_for_image_prompt
 from ..services.llm_client import resolve_llm_credentials, stream_llm_completion
 from ..services.wallet_holds import release_hold, reserve
 from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
@@ -61,6 +63,7 @@ async def _run_play_llm(
     messages: List[Dict[str, str]],
     *,
     friend: Optional[CompanionFriend] = None,
+    use_tavern_model: bool = False,
     temperature: float = 0.85,
     max_tokens: int = 520,
     timeout_sec: int = 45,
@@ -80,13 +83,30 @@ async def _run_play_llm(
             fresh_user = prep_db.get(User, user_id)
             if fresh_user is None:
                 return ""
-            fresh_friend = prep_db.get(CompanionFriend, friend_id) if friend_id else None
-            config = (
-                _resolve_companion_config_for_character(fresh_user, fresh_friend)
-                if fresh_friend is not None
-                else _companion_config(fresh_user)
-            )
-            official_model, user_snapshot = _companion_target(prep_db, fresh_user, config)
+            if use_tavern_model and friend_id is None:
+                # 酒馆剧情续写等能力优先跟随用户当前主酒馆聊天模型，避免误走伴侣私聊配置
+                official_model = None
+                if (fresh_user.llm_channel_mode or "").strip().lower() == "official":
+                    if fresh_user.official_model_id:
+                        cand = prep_db.get(OfficialModel, fresh_user.official_model_id)
+                        if cand and cand.is_enabled:
+                            official_model = cand
+                    if official_model is None:
+                        official_model = prep_db.scalar(
+                            select(OfficialModel)
+                            .where(OfficialModel.is_enabled.is_(True))
+                            .order_by(OfficialModel.is_default.desc(), OfficialModel.sort_order.asc())
+                            .limit(1)
+                        )
+                user_snapshot = fresh_user
+            else:
+                fresh_friend = prep_db.get(CompanionFriend, friend_id) if friend_id else None
+                config = (
+                    _resolve_companion_config_for_character(fresh_user, fresh_friend)
+                    if fresh_friend is not None
+                    else _companion_config(fresh_user)
+                )
+                official_model, user_snapshot = _companion_target(prep_db, fresh_user, config)
             model = OfficialModelSnapshot.from_model(official_model) if official_model else None
             has_key = bool(
                 chatgpt_plan.for_user(fresh_user)
@@ -1953,7 +1973,10 @@ async def continue_assistant_story(
     """剧情无缝续写：紧贴上一条角色回复末尾接着往下写，不重复原文、不产生多余楼层。"""
     ch = _get_accessible_character(db, current_user, body.characterId)
     user_name = (current_user.nickname or "旅人").strip()
-    orig = body.messageContent.strip()
+    raw_orig = body.messageContent.strip()
+    # 剥离预设思维链（<details>/<tucao>/<konatan_planning~>）、选项卡片(<moyu_choices>)与状态栏，仅把纯净正文喂给续写模型
+    orig = strip_non_story_for_image_prompt(raw_orig, max_chars=2600) or raw_orig
+    recent_clean = strip_non_story_for_image_prompt(body.recentContext, max_chars=900)
     direction = body.directionHint.strip()
 
     fallback_cont = (
@@ -1979,14 +2002,14 @@ async def continue_assistant_story(
         f"角色设定：{ch.system_persona[:380]}\n"
         f"{dir_line}"
         "续写铁律：\n"
-        "1. 必须紧接在【已写正文】的最后一个字之后无缝往下写，严禁重复已写内容，严禁重新开场或总结。\n"
-        "2. 延续原文的文风、人称与排版格式，自然补充 120~260 字的细节、动作、心理或台词推进。\n"
-        "3. 直接输出新增续写正文，绝不输出 <status> 标签、思考过程或任何元说明。"
+        "1. 必须紧接在【已写正文】的最后一个字之后无缝往下写，严禁重复已写内容，严禁重新开场、重写或总结。\n"
+        "2. 延续原文的文风、人称与排版格式，自然补充 120~300 字的细节、动作、心理或台词推进。\n"
+        "3. 直接输出新增续写正文，绝不输出 <status>、<moyu_choices>、<details>、思考过程或任何元说明。"
     )
     tail_excerpt = orig[-2400:]
     user_msg = (
-        (f"更早剧情背景：\n{body.recentContext[:800]}\n\n" if body.recentContext.strip() else "")
-        + f"【已写正文（请直接从末尾无缝续写，不要重复以下文字）】：\n{tail_excerpt}"
+        (f"更早剧情背景：\n{recent_clean}\n\n" if recent_clean else "")
+        + f"【已写正文（请直接从末尾无缝续写，不要重复或重写以下文字）】：\n{tail_excerpt}"
     )
     raw = await _run_play_llm(
         db,
@@ -1995,12 +2018,15 @@ async def continue_assistant_story(
             {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_msg},
         ],
+        use_tavern_model=True,
         temperature=0.88,
-        max_tokens=520,
-        timeout_sec=45,
+        max_tokens=640,
+        timeout_sec=50,
     )
     cleaned = _strip_reasoning_text(raw)
-    cleaned = re.sub(r"<status>[\s\S]*?</status>", "", cleaned, flags=re.IGNORECASE).strip()
+    cleaned = strip_non_story_for_image_prompt(cleaned, max_chars=1800) or re.sub(
+        r"<status>[\s\S]*?</status>", "", cleaned, flags=re.IGNORECASE
+    ).strip()
     cleaned = _dedupe_continuation_prefix(orig, cleaned)
     if len(cleaned) < 8:
         return {

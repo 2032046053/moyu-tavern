@@ -969,6 +969,105 @@ class CompanionChatController
     return false;
   }
 
+  /// 续写伴侣指定文本气泡（保留原文，仅紧贴末尾拼接下文，不重写替换）
+  Future<({bool ok, String? previousContent, String? continuation})>
+      continueAssistantMessage(String messageId) async {
+    if (state.isSending) {
+      return (ok: false, previousContent: null, continuation: null);
+    }
+    final idx = state.messages.indexWhere((m) => m.id == messageId);
+    if (idx == -1) {
+      return (ok: false, previousContent: null, continuation: null);
+    }
+    final target = state.messages[idx];
+    if (target.isUser ||
+        target.msgType != 'text' ||
+        target.content.trim().isEmpty) {
+      return (ok: false, previousContent: null, continuation: null);
+    }
+
+    state = state.copyWith(isSending: true, clearError: true);
+    final api = TavernApiClient.instance;
+    final char = _findCharacter();
+    if (api.hasToken) {
+      try {
+        final data = await api.postChatRequest(
+          '/api/companions/$arg/messages/$messageId/continue',
+          const <String, dynamic>{},
+          timeout: const Duration(seconds: 120),
+        );
+        if (_disposed) {
+          return (ok: false, previousContent: null, continuation: null);
+        }
+        final msgRaw = data['message'];
+        if (msgRaw is! Map) {
+          state = state.copyWith(isSending: false);
+          return (ok: false, previousContent: null, continuation: null);
+        }
+        final updatedMsg = CompanionMessageModel.fromJson(
+          Map<String, dynamic>.from(msgRaw),
+        );
+        final updatedFriend = data['companion'] is Map
+            ? CompanionFriendModel.fromJson(
+                Map<String, dynamic>.from(data['companion'] as Map),
+                fallbackChar: char,
+              )
+            : state.companion;
+        final next = state.messages
+            .map((m) => m.id == updatedMsg.id ? updatedMsg : m)
+            .toList();
+        state = state.copyWith(
+          companion: updatedFriend,
+          messages: next,
+          isSending: false,
+        );
+        if (updatedFriend != null) {
+          ref
+              .read(companionDirectoryProvider.notifier)
+              .upsertLocalFriend(updatedFriend);
+        }
+        unawaited(_saveLocalMessages(next));
+        return (
+          ok: true,
+          previousContent:
+              data['previousContent']?.toString() ?? target.content,
+          continuation: data['continuation']?.toString() ?? '',
+        );
+      } catch (e) {
+        if (!_disposed) {
+          state = state.copyWith(isSending: false, error: '$e');
+        }
+        return (ok: false, previousContent: null, continuation: null);
+      }
+    }
+
+    // 离线 / 演示模式降级续写（保留原文接续）
+    const fallbackCont = '……对了，刚才话说到一半，我还想再多听听你这边接下来的想法呢。';
+    final merged = '${target.content.trimRight()}$fallbackCont';
+    final updatedMsg = CompanionMessageModel(
+      id: target.id,
+      seq: target.seq,
+      role: target.role,
+      content: merged,
+      msgType: target.msgType,
+      payload: target.payload,
+      isRead: target.isRead,
+      createdAt: target.createdAt,
+    );
+    final next = state.messages
+        .map((m) => m.id == updatedMsg.id ? updatedMsg : m)
+        .toList();
+    if (!_disposed) {
+      state = state.copyWith(messages: next, isSending: false);
+    }
+    unawaited(_saveLocalMessages(next));
+    return (
+      ok: true,
+      previousContent: target.content,
+      continuation: fallbackCont,
+    );
+  }
+
   Future<bool> pinMessageToMemory(String snippet) async {
     final clean = snippet.trim();
     if (clean.isEmpty) return false;

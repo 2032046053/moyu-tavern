@@ -588,3 +588,273 @@ async def test_settings_backup_auto_merge_and_respect_tavern_settings():
             assert samp_override["temperature"] == 0.35
             assert samp_override["stream"] is False
             assert samp_override["thinking_mode"] == "disable"
+
+
+@pytest.mark.asyncio
+async def test_tavern_helper_script_json_install_auto_heal_and_sandbox_runtime():
+    """回归测试：
+    1. 酒馆助手脚本 JSON（如双马尾插件 v5.5.22）正确识别为可运行沙盒脚本而非死配置备份；
+    2. 旧版本误存成配置备份的数据库行自动原地升级为沙盒插件；
+    3. 沙盒 host.html 注入完整酒馆助手全局 API、脚本按钮栏、classic 脚本标签与 window.parent 安全重定向。
+    """
+    twintail_script_json = {
+        "type": "script",
+        "enabled": True,
+        "name": "双马尾插件 v5.5.22",
+        "id": "de61d8b7-cf76-4074-b4c0-83fc38f6be10",
+        "content": (
+            "(function () {\n"
+            "  'use strict';\n"
+            "  const SCRIPT_NAME = '双马尾插件 v5.5.22';\n"
+            "  const VERSION = '5.5.22';\n"
+            "  const hostDoc = window.parent.document;\n"
+            "  eventOn(getButtonEvent('打开双马尾设置'), () => {\n"
+            "    hostDoc.getElementById('extensions_settings').innerHTML = '<div>双马尾设置面板</div>';\n"
+            "  });\n"
+            "})();\n"
+        ),
+        "info": "双马尾流式保护与面板脚本",
+        "button": {
+            "enabled": True,
+            "buttons": [
+                {"name": "打开双马尾设置", "visible": True},
+            ],
+        },
+        "data": {"activeSlot": 1, "keepAlive": True},
+    }
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        uid, hdr = await _register(client, "双马尾测试玩家")
+
+        # 1. 上传双马尾插件 JSON -> 直接识别为 sillytavern_js 沙盒插件
+        imp = await client.post(
+            "/api/plugins/install-file",
+            headers=hdr,
+            files={
+                "file": (
+                    "双马尾插件 v5.5.22.json",
+                    json.dumps(twintail_script_json, ensure_ascii=False).encode("utf-8"),
+                    "application/json",
+                )
+            },
+        )
+        assert imp.status_code == 200, imp.text
+        plg = imp.json()["plugin"]
+        assert plg["isSettingsBackup"] is False
+        assert plg["hasSandboxUi"] is True
+        assert plg["runtimeType"] == "sillytavern_js"
+        assert plg["version"] == "5.5.22"
+        assert plg["settings"]["keepAlive"] is True
+        assert plg["sandboxUrl"]
+
+        # 2. 验证沙盒 host.html 使用 classic <script>（非 module）且渲染酒馆助手按钮栏和全局 API
+        host_res = await client.get(plg["sandboxUrl"])
+        assert host_res.status_code == 200, host_res.text
+        html_body = host_res.text
+        assert 'id="moyu_script_buttons_bar"' in html_body
+        assert "getButtonEvent" in html_body
+        assert "replaceScriptButtons" in html_body
+        assert "打开双马尾设置" in html_body
+        assert '<script src="./scripts/extensions/third-party/' in html_body
+
+        # 3. 验证 served index.js 中 window.parent 被安全重定向到 window.__MOYU_HOST_WINDOW__
+        stoken = plg["sandboxUrl"].split("stoken=")[1]
+        js_res = await client.get(
+            f"/api/plugins/sandbox/{plg['id']}/scripts/extensions/third-party/{plg['slug']}/index.js?stoken={stoken}"
+        )
+        assert js_res.status_code == 200, js_res.text
+        assert "window.__MOYU_HOST_WINDOW__.document" in js_res.text
+        assert "window.parent.document" not in js_res.text
+
+        # 4. 模拟旧版数据库里已误存为「配置备份包」的双马尾插件 -> GET /api/plugins 自动原地自愈升级
+        from app.core.database import SessionLocal
+        from app.models.entities import UserPlugin
+
+        with SessionLocal() as db:
+            legacy = UserPlugin(
+                user_id=uid,
+                slug="twintail-legacy",
+                name="双马尾插件 v5.5.22",
+                version="1.0.0",
+                author="配置备份",
+                description="旧版误判备份",
+                source_type="json",
+                runtime_type="declarative",
+                manifest_json=json.dumps({"_isSettingsBackup": True, "type": "settings_backup"}),
+                entry_js="",
+                settings_json=json.dumps(twintail_script_json, ensure_ascii=False),
+                hooks_json="{}",
+                is_enabled=True,
+            )
+            db.add(legacy)
+            db.commit()
+            legacy_id = legacy.id
+
+        listed = await client.get("/api/plugins", headers=hdr)
+        assert listed.status_code == 200
+        healed = next(p for p in listed.json()["plugins"] if p["id"] == legacy_id)
+        assert healed["isSettingsBackup"] is False
+        assert healed["hasSandboxUi"] is True
+        assert healed["runtimeType"] == "sillytavern_js"
+        assert healed["version"] == "5.5.22"
+        assert healed["sandboxUrl"]
+
+
+def test_context_anti_repetition_and_native_preset_purity():
+    """深度回归：防止原生酒馆预设出现上下文重复、思维链灌爆、前端美化正则污染与剧情停滞。"""
+    from app.engine.macro_and_status import apply_regex_scripts, clean_prompt_history
+    from app.engine.preset_engine import normalize_sandbox_st_prompts, parse_imported_preset_json
+    from app.engine.prompt_builder import build_tavern_messages
+
+    # 1. clean_prompt_history 必须剥离所有历史 assistant 中的 <details> 思考规划、<tucao>、<konatan_planning~> 与 <think>
+    dirty_history = [
+        {"role": "user", "content": "推开隔离室的门。"},
+        {
+            "role": "assistant",
+            "content": (
+                "<details><summary>◆ 小此思考中...</summary>\n"
+                "<tucao>这次通过思考了Master的指令</tucao>\n"
+                "<konatan_planning~>搜索相关人物事件信息：神秘猎捕组织、禁区钥匙</konatan_planning~>\n"
+                "</details>\n\n"
+                "防弹玻璃门缓缓滑开，她抬起微红的眼眸望向你。\n\n"
+                "<moyu_choices>{\"title\":\"选项\",\"items\":[{\"text\":\"走近\"}]}</moyu_choices>"
+            ),
+        },
+        {"role": "user", "content": "现在是什么情况？"},
+    ]
+    cleaned = clean_prompt_history(dirty_history, keep_recent=4)
+    ai_cleaned = cleaned[1]["content"]
+    assert "小此思考中" not in ai_cleaned
+    assert "konatan_planning" not in ai_cleaned
+    assert "神秘猎捕组织" not in ai_cleaned
+    assert "moyu_choices" not in ai_cleaned
+    assert "防弹玻璃门缓缓滑开" in ai_cleaned
+
+    # 2. for_prompt=True 绝不把未标 markdownOnly 的前端 HTML/CSS/JS 美化模板替换进模型历史
+    beautify_scripts = [
+        {
+            "scriptName": "正文美化",
+            "findRegex": "/([\\s\\S]+)/g",
+            "replaceString": "<style>.card{color:red}</style><div class='card'>$1</div><script>triggerSlash('/send')</script>",
+            "placement": [2],
+            "markdownOnly": False,
+            "promptOnly": False,
+        },
+        {
+            "scriptName": "纯提示词清理",
+            "findRegex": "/\\[草稿\\]/g",
+            "replaceString": "",
+            "placement": [2],
+            "markdownOnly": False,
+            "promptOnly": True,
+        },
+    ]
+    prompt_text = apply_regex_scripts("她轻笑了一声。[草稿]", beautify_scripts, placement=2, for_prompt=True)
+    assert "<style>" not in prompt_text
+    assert "<script>" not in prompt_text
+    assert "[草稿]" not in prompt_text
+    assert "她轻笑了一声。" in prompt_text
+
+    # 3. 导入自带 status/summary_format 规范的原生 ST 预设时不自动开启冲突状态栏插槽；
+    #    且空 story_state="{}" 不往系统提示里硬塞「初夜 / 初遇」，世界书扫描不命中已剥离的思维链关键词！
+    st_preset_json = json.dumps(
+        {
+            "name": "Izumi_Test",
+            "prompts": [
+                {
+                    "identifier": "main",
+                    "name": "主规则",
+                    "role": "system",
+                    "content": "末尾必须完整包含options、tucao、summary_format和单行status。",
+                },
+                {"identifier": "worldInfoBefore", "marker": True},
+                {"identifier": "charDescription", "marker": True},
+                {"identifier": "chatHistory", "marker": True},
+                {"identifier": "worldInfoAfter", "marker": True},
+            ],
+            "prompt_order": [
+                {
+                    "character_id": 100001,
+                    "order": [
+                        {"identifier": "main", "enabled": True},
+                        {"identifier": "worldInfoBefore", "enabled": True},
+                        {"identifier": "charDescription", "enabled": True},
+                        {"identifier": "chatHistory", "enabled": True},
+                        {"identifier": "worldInfoAfter", "enabled": True},
+                    ],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    _, _, samp, prompts = parse_imported_preset_json(st_preset_json)
+    status_slot = next(p for p in prompts if p["identifier"] == "status_bar_protocol")
+    dyn_slot = next(p for p in prompts if p["identifier"] == "dynamic_status")
+    assert status_slot["enabled"] is False
+    assert dyn_slot["enabled"] is False
+
+    lore_hits = []
+    assembled = build_tavern_messages(
+        char_name="龙娘",
+        char_title="特级展品",
+        system_persona="冷傲龙娘",
+        user_name="旅人",
+        user_persona="",
+        enable_status_bar=True,
+        initial_location="初始大厅",
+        current_affinity=60,
+        candidate_lore_entries=[
+            {
+                "id": "wb_trap",
+                "title": "神秘猎捕组织档案",
+                "keywords": "神秘猎捕组织, 禁区钥匙",
+                "content": "仅在正文真正提到时才应触发的世界书条目。",
+                "isConstant": False,
+                "enabled": True,
+            }
+        ],
+        history=dirty_history,
+        story_state="{}",
+        preset={"sampling": samp, "prompts": prompts},
+        lore_hits_out=lore_hits,
+    )
+    joined_all = "\n".join(m["content"] for m in assembled)
+    assert "结构化剧情状态档案" not in joined_all
+    assert "原生状态栏输出协议" not in joined_all
+    assert "神秘猎捕组织档案" not in joined_all
+    assert lore_hits == []
+
+    # 4. Gemini squash_mid_system 合并连续相邻 [System Note] 并去重
+    gem_payload, _ = prepare_cache_aware_payload(
+        messages=[
+            {"role": "system", "content": "base"},
+            {"role": "assistant", "content": "hi"},
+            {"role": "system", "content": "规则A"},
+            {"role": "system", "content": "规则B"},
+            {"role": "system", "content": "规则A"},
+            {"role": "user", "content": "玩家发言"},
+        ],
+        model="gemini-4-hydrogen",
+        base_url="https://api.example.com/v1",
+        temperature=0.85,
+    )
+    assert len(gem_payload["messages"]) == 4
+    assert gem_payload["messages"][2]["role"] == "user"
+    assert "规则A" in gem_payload["messages"][2]["content"]
+    assert "规则B" in gem_payload["messages"][2]["content"]
+    assert gem_payload["messages"][2]["content"].count("规则A") == 1
+    assert gem_payload["messages"][3]["content"] == "玩家发言"
+
+    # 5. 沙盒回写 ST 格式 prompts（含 chatHistory marker）时保持 chat_history 位置不错乱
+    norm_sb = normalize_sandbox_st_prompts(
+        [
+            {"identifier": "main", "role": "system", "content": "前文规则", "enabled": True},
+            {"identifier": "chatHistory", "marker": True, "enabled": True},
+            {"identifier": "post_rule", "role": "system", "content": "后置规则", "enabled": True},
+        ]
+    )
+    ids = [p["identifier"] for p in norm_sb]
+    assert ids == ["main", "chat_history", "post_rule"]

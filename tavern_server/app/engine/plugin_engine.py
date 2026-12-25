@@ -70,6 +70,14 @@ _SETTINGS_BACKUP_NAME_RE = re.compile(
     r"(?:设置备份|配置备份|设置|配置|backup|settings|config)",
     re.IGNORECASE,
 )
+_JS_CODE_HINT_RE = re.compile(
+    r"(?:\(\s*function\s*\(|\bfunction\s+[A-Za-z_$]|\b(?:const|let|var)\s+[A-Za-z_$]\w*\s*=|=>\s*\{|document\.|window\.|eventOn\s*\(|TavernHelper|SillyTavern|addEventListener\s*\()",
+)
+_SCRIPT_VERSION_HINT_RE = re.compile(
+    r"""(?:VERSION|SCRIPT_VERSION|PLUGIN_VERSION)\s*=\s*['"]v?(\d+(?:\.\d+){1,3}(?:[-+][A-Za-z0-9.]+)?)['"]""",
+    re.IGNORECASE,
+)
+_NAME_VERSION_HINT_RE = re.compile(r"\bv(\d+(?:\.\d+){1,3})\b", re.IGNORECASE)
 
 
 def make_plugin_slug(raw: str, fallback: str = "plugin") -> str:
@@ -679,9 +687,157 @@ def extract_single_js_plugin(
     }
 
 
+def _extract_single_tavern_helper_script_obj(decoded: Any) -> Optional[Dict[str, Any]]:
+    """识别酒馆助手（JS-Slash-Runner / TavernHelper）导出的脚本 JSON（单个对象、数组或 scripts 包装）。"""
+    candidates: List[Dict[str, Any]] = []
+    if isinstance(decoded, dict):
+        if isinstance(decoded.get("content"), str):
+            candidates.append(decoded)
+        for list_key in ("scripts", "items"):
+            val = decoded.get(list_key)
+            if isinstance(val, list):
+                candidates.extend(x for x in val if isinstance(x, dict))
+    elif isinstance(decoded, list):
+        candidates.extend(x for x in decoded if isinstance(x, dict))
+
+    for obj in candidates:
+        content = obj.get("content")
+        if not isinstance(content, str) or len(content.strip()) < 24:
+            continue
+        obj_type = str(obj.get("type") or "").strip().lower()
+        has_script_shape = (
+            obj_type == "script"
+            or "button" in obj
+            or "info" in obj
+            or ("id" in obj and "name" in obj)
+        )
+        if has_script_shape and _JS_CODE_HINT_RE.search(content):
+            return obj
+        if obj_type == "script" and len(content.strip()) >= 40:
+            return obj
+    return None
+
+
+def is_tavern_helper_script_json(decoded: Any) -> bool:
+    """判断一份 JSON 是否为酒馆助手 / JS-Slash-Runner 可执行脚本包（如双马尾插件 v5.5.22.json）。"""
+    return _extract_single_tavern_helper_script_obj(decoded) is not None
+
+
+def _normalize_tavern_helper_buttons(raw_button: Any) -> List[Dict[str, Any]]:
+    """提取酒馆助手脚本的自定义按钮列表（支持 button.buttons 或直接数组）。"""
+    buttons_src: List[Any] = []
+    if isinstance(raw_button, dict):
+        if raw_button.get("enabled") is False:
+            return []
+        if isinstance(raw_button.get("buttons"), list):
+            buttons_src = raw_button["buttons"]
+    elif isinstance(raw_button, list):
+        buttons_src = raw_button
+
+    out: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in buttons_src[:24]:
+        if isinstance(item, str):
+            name = item.strip()[:80]
+            visible = True
+        elif isinstance(item, dict):
+            name = str(item.get("name") or item.get("label") or "").strip()[:80]
+            visible = item.get("visible") is not False
+        else:
+            continue
+        if not name or not visible or name in seen:
+            continue
+        seen.add(name)
+        out.append({"name": name, "visible": True})
+    return out
+
+
+def extract_tavern_helper_script_plugin(
+    decoded: Any,
+    target_dir: Path,
+    *,
+    filename: str = "script.json",
+) -> Dict[str, Any]:
+    """将酒馆助手（JS-Slash-Runner / TavernHelper）脚本 JSON 提取为完整可运行的沙盒插件。"""
+    obj = _extract_single_tavern_helper_script_obj(decoded)
+    if obj is None:
+        raise ValueError("未找到有效的酒馆助手脚本内容")
+
+    js_content = str(obj.get("content") or "")
+    if len(js_content.encode("utf-8", errors="ignore")) > _MAX_SINGLE_FILE_BYTES:
+        raise ValueError("脚本文本超过 8 MB 上限")
+
+    stem = Path(filename or "script.json").stem.strip() or "酒馆助手脚本"
+    name = str(obj.get("name") or obj.get("display_name") or stem).strip()[:160] or stem
+    script_id = str(obj.get("id") or make_plugin_slug(name, fallback="th-script"))[:96]
+
+    version = str(obj.get("version") or "").strip()
+    if not version:
+        vm = _SCRIPT_VERSION_HINT_RE.search(js_content[:12000])
+        if vm:
+            version = vm.group(1)
+    if not version:
+        nm = _NAME_VERSION_HINT_RE.search(name)
+        if nm:
+            version = nm.group(1)
+    version = (version or "1.0.0")[:40]
+
+    info_text = str(obj.get("info") or obj.get("description") or "").strip()
+    # 清理 info 中可能存在的 HTML 标签作为简介预览
+    plain_desc = re.sub(r"<[^>]+>", " ", info_text)
+    plain_desc = re.sub(r"\s+", " ", plain_desc).strip()[:1000]
+    if not plain_desc:
+        plain_desc = f"酒馆助手（TavernHelper）兼容脚本（{name}），已在沙盒内激活原生面板与设置。"
+
+    script_buttons = _normalize_tavern_helper_buttons(obj.get("button"))
+    raw_data = obj.get("data")
+    settings: Dict[str, Any] = dict(raw_data) if isinstance(raw_data, dict) else {}
+
+    if target_dir.exists():
+        shutil.rmtree(target_dir, ignore_errors=True)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / "index.js").write_text(js_content, encoding="utf-8")
+
+    manifest = {
+        "display_name": name,
+        "js": "index.js",
+        "version": version,
+        "author": str(obj.get("author") or "酒馆助手脚本").strip()[:120] or "酒馆助手脚本",
+        "description": plain_desc,
+        "scriptKind": "tavern_helper",
+        "scriptId": script_id,
+        "scriptButtons": script_buttons,
+        "sourceFilename": filename,
+    }
+    (target_dir / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    return {
+        "name": name,
+        "slug": make_plugin_slug(obj.get("slug") or name, fallback="th-script"),
+        "version": version,
+        "author": manifest["author"],
+        "description": plain_desc,
+        "home_page": str(obj.get("homePage") or obj.get("homepage") or "").strip()[:512],
+        "manifest": manifest,
+        "entry_js": "index.js",
+        "entry_css": "",
+        "runtime_type": "sillytavern_js",
+        "hooks": normalize_plugin_hooks(obj.get("hooks") or obj.get("moyu_hooks") or {}),
+        "settings": settings,
+        "load_order": 100,
+        "is_settings_backup": False,
+        "files": ["manifest.json", "index.js"],
+    }
+
+
 def is_settings_backup_json(decoded: Any, filename: str = "") -> bool:
-    """判断一份 JSON 是否为某个插件导出的设置备份文件（而非独立规则/插件包）。"""
+    """判断一份 JSON 是否为某个插件导出的设置备份文件（而非独立规则/脚本/插件包）。"""
     if not isinstance(decoded, dict):
+        return False
+    if is_tavern_helper_script_json(decoded):
         return False
     # 明确包含插件包/正则脚本关键结构字段的，不视为纯设置备份
     plugin_structural_keys = {
@@ -1112,6 +1268,16 @@ def apply_user_plugins_to_turn(
 
     for plugin in plugins:
         try:
+            manifest_obj = json.loads(plugin.manifest_json or "{}")
+            if isinstance(manifest_obj, dict) and (
+                manifest_obj.get("_isSettingsBackup") is True
+                or manifest_obj.get("type") == "settings_backup"
+            ):
+                # 纯设置备份条目本身不参与每轮提示词/采样改写，避免意外污染上下文或参数
+                continue
+        except Exception:
+            pass
+        try:
             hooks = normalize_plugin_hooks(json.loads(plugin.hooks_json or "{}"))
         except Exception:
             continue
@@ -1123,8 +1289,9 @@ def apply_user_plugins_to_turn(
             merged_macros.update(hooks["macros"])
             changes.append(f"宏 {len(hooks['macros'])} 项")
 
-        # 2. Prompt injections
+        # 2. Prompt injections（带严格内容去重，避免重复注入同类系统指令导致上下文膨胀与复读）
         inj_count = 0
+        existing_texts = [str(m.get("content") or "") for m in out_messages]
         for inj in hooks["promptInjections"]:
             if not inj.get("enabled", True):
                 continue
@@ -1133,6 +1300,8 @@ def apply_user_plugins_to_turn(
                 text = text.replace(f"{{{{{mk}}}}}", mv)
             text = text.strip()
             if not text:
+                continue
+            if any(text in ex for ex in existing_texts):
                 continue
             role = inj["role"]
             pos = inj["position"]
@@ -1159,6 +1328,7 @@ def apply_user_plugins_to_turn(
                 depth = max(0, int(inj.get("depth") or 0))
                 insert_idx = max(0, len(out_messages) - depth)
                 out_messages.insert(insert_idx, {"role": role, "content": text})
+            existing_texts.append(text)
             inj_count += 1
         if inj_count:
             changes.append(f"提示词注入 {inj_count} 条")

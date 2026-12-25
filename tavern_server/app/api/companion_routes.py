@@ -1758,3 +1758,105 @@ async def regenerate_companion_reply(
         config_override=cfg, voice_opts=voice_opts,
     )
     return {**result, "sharedMemory": memory}
+
+
+@router.post("/companions/{character_id}/messages/{message_id}/continue")
+async def continue_companion_message(
+    character_id: str,
+    message_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """伴侣私聊气泡续写：保留原文并在末尾自然接续，不覆盖重写原句。"""
+    character = _get_accessible_character(db, user, character_id)
+    friend = _ensure_friend(db, user, character)
+    target = db.scalar(
+        select(CompanionMessage).where(
+            CompanionMessage.id == message_id,
+            CompanionMessage.friend_id == friend.id,
+        )
+    )
+    if target is None or target.role != "assistant":
+        raise HTTPException(status_code=404, detail="未找到可续写的角色消息")
+    original = (target.content or "").strip()
+    if not original:
+        raise HTTPException(status_code=400, detail="空消息无法续写")
+
+    prior_rows = db.scalars(
+        select(CompanionMessage)
+        .where(
+            CompanionMessage.friend_id == friend.id,
+            CompanionMessage.seq < target.seq,
+        )
+        .order_by(CompanionMessage.seq.desc())
+        .limit(8)
+    ).all()
+    prior_rows = list(reversed(prior_rows))
+    context: List[Dict[str, str]] = []
+    for row in prior_rows:
+        if (row.content or "").strip():
+            context.append(
+                {
+                    "role": "assistant" if row.role == "assistant" else "user",
+                    "content": row.content.strip(),
+                }
+            )
+    memory = _collect_shared_tavern_memory(db, user, character, friend.companion_memory_note)
+    cfg, effective_preset_id = _resolve_companion_config_for_character(db, user, character, friend)
+    preset_cfg = _resolve_companion_preset(db, user, effective_preset_id)
+    sys_prompt = (
+        f"你正在手机私聊中扮演「{character.name}」（{character.title}）。\n"
+        f"核心人设：{character.system_persona or character.tagline}\n"
+        f"{memory['promptBlock']}\n"
+        "请紧接在用户给出的【已发原句】末尾自然续写 1~2 句口语化内容（15~80字）：\n"
+        "1. 严禁重复或重写原句，直接输出紧跟在后面的新文字。\n"
+        "2. 不要使用 ||| 分隔符、不要输出标签或思考过程。"
+    )
+    llm_messages = (
+        [{"role": "system", "content": sys_prompt}]
+        + context
+        + [{"role": "user", "content": f"【已发原句（请直接从末尾续写，不要重复）】：\n{original}"}]
+    )
+
+    def save_continue(friend_obj: CompanionFriend, raw: str) -> Dict[str, Any]:
+        fresh_char = db.get(Character, character_id)
+        fresh_msg = db.get(CompanionMessage, message_id)
+        if fresh_char is None or fresh_msg is None:
+            raise HTTPException(status_code=404, detail="消息已不存在")
+        cleaned = re.sub(r"<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?</(?:think|thinking|thought|reasoning)\s*>", "", raw or "", flags=re.IGNORECASE).strip()
+        cleaned = cleaned.replace("|||", " ").strip().strip('"“”')
+        if original and cleaned:
+            max_check = min(len(original), len(cleaned), 32)
+            for overlap in range(max_check, 4, -1):
+                if original.endswith(cleaned[:overlap]):
+                    cleaned = cleaned[overlap:].lstrip()
+                    break
+        if len(cleaned) < 2:
+            cleaned = "对了，刚才那句话还没说完呢，你现在有空吗？"
+        ends_punct = bool(re.search(r"[。！？…\.!\?~～]$", original))
+        merged = f"{original}{'' if ends_punct else '，'}{cleaned}"
+        fresh_msg.content = merged
+        friend_obj.last_message_preview = merged[:120]
+        friend_obj.last_message_at = _now()
+        return {
+            "message": _message_dict(fresh_msg),
+            "previousContent": original,
+            "continuation": cleaned,
+            "companion": _serialize_friend(
+                friend_obj, fresh_char, has_tavern_memory=memory["hasTavernSession"]
+            ),
+        }
+
+    return await _call_user_llm(
+        db,
+        user,
+        llm_messages,
+        friend_id=friend.id,
+        request_key=None,
+        fingerprint=_request_fingerprint("continue", {"msgId": message_id, "len": len(original)}),
+        save_result=save_continue,
+        temperature=preset_cfg["temperature"],
+        max_tokens=220,
+        config_override=cfg,
+        voice_opts=None,
+    )

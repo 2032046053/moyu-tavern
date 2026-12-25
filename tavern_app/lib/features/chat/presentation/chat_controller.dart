@@ -7,6 +7,7 @@ import '../../../core/platform/local_subscription_service.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../characters/data/mock_character_repository.dart';
 import '../../image_gen/domain/image_gen_models.dart';
+import '../../image_gen/presentation/image_gen_controller.dart';
 import '../../worldbook/domain/worldbook_package.dart';
 import '../../worldbook/presentation/worldbook_controller.dart';
 import '../data/mock_chat_repository.dart';
@@ -325,10 +326,10 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     required this.userName,
     required this.enableStatusBar,
     required this.chatRepository,
-    required String openingMessage,
-    List<String> alternateGreetings = const <String>[],
-    required String initialLocation,
-    required int initialAffinity,
+    required this.openingMessage,
+    this.alternateGreetings = const <String>[],
+    required this.initialLocation,
+    required this.initialAffinity,
     required List<WorldbookPackageModel> downloadedBooks,
     this.onBalanceChanged,
     this.signedIn = false,
@@ -421,6 +422,10 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   final String userName;
   final bool enableStatusBar;
   final ChatRepository chatRepository;
+  final String openingMessage;
+  final List<String> alternateGreetings;
+  final String initialLocation;
+  final int initialAffinity;
   final VoidCallback? onBalanceChanged;
 
   /// 流式正文局部更新通道：仅由当前正在生成的消息气泡订阅，避免每次 chunk 重建整个聊天页
@@ -1738,7 +1743,88 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
 
   bool _isContinuingStory = false;
 
-  /// 剧情无缝续写（SillyTavern Continue 增强版）：紧贴指定 AI 回复末尾续写并保存，返回原内容支持一键撤销
+  static final RegExp _trailingMetaBlockRe = RegExp(
+    r'(?:\s*(?:<(moyu_choices|options|choices|status|status_bar|state)\b[^>]*>[\s\S]*?</\1>))+\s*$',
+    caseSensitive: false,
+  );
+
+  static ({String body, String trailingMeta}) _splitTrailingMetaBlocks(
+    String raw,
+  ) {
+    final m = _trailingMetaBlockRe.firstMatch(raw);
+    if (m == null) {
+      return (body: raw.trimRight(), trailingMeta: '');
+    }
+    final body = raw.substring(0, m.start).trimRight();
+    final trailing = m.group(0)?.trim() ?? '';
+    if (body.isEmpty) {
+      return (body: raw.trimRight(), trailingMeta: '');
+    }
+    return (body: body, trailingMeta: trailing);
+  }
+
+  static String _dedupeContinuationPrefix(
+    String original,
+    String continuation,
+  ) {
+    final orig = original.trimRight();
+    var cont = continuation.trimLeft();
+    if (orig.isEmpty || cont.isEmpty) return cont;
+    final tail = orig.length > 80 ? orig.substring(orig.length - 80) : orig;
+    final maxOverlap = math.min(tail.length, cont.length);
+    for (var overlap = maxOverlap; overlap >= 4; overlap--) {
+      if (tail.endsWith(cont.substring(0, overlap))) {
+        cont = cont.substring(overlap).trimLeft();
+        break;
+      }
+    }
+    return cont;
+  }
+
+  Future<String> _generateLocalSubscriptionContinuation({
+    required String charName,
+    required String bodyClean,
+    required String recentContext,
+    required String directionHint,
+  }) async {
+    final tailExcerpt = bodyClean.length > 2400
+        ? bodyClean.substring(bodyClean.length - 2400)
+        : bodyClean;
+    final promptMessages = <Map<String, String>>[
+      {
+        'role': 'system',
+        'content':
+            '你是顶级中文剧情小说续写助手。请严格紧贴角色「$charName」上一段未完或刚落笔的正文末尾继续往下续写。\n'
+            '硬性规则：\n'
+            '1. 严禁重复或改写原段已有句子，直接从最后一个字/标点之后自然接续。\n'
+            '2. 保持与原段完全一致的人称、文风、语气与人物性格。\n'
+            '3. 只输出纯续写正文（约 120～260 字），不要输出 <details>/<think>/<status>/<moyu_choices> 等元标签或标题说明。',
+      },
+      {
+        'role': 'user',
+        'content': [
+          if (recentContext.trim().isNotEmpty) '【前情提要】\n$recentContext',
+          '【需要紧贴末尾续写的原段正文】\n$tailExcerpt',
+          if (directionHint.trim().isNotEmpty) '【玩家指定续写方向】\n${directionHint.trim()}',
+          '请直接输出紧接原段末尾的续写正文：',
+        ].join('\n\n'),
+      },
+    ];
+    final buf = StringBuffer();
+    await for (final event in _subscriptions.streamCompletion(promptMessages)) {
+      if (!mounted) break;
+      final delta = event.textDelta ?? '';
+      if (delta.isNotEmpty) buf.write(delta);
+      if (event.done) break;
+    }
+    final cleaned = sanitizeSceneTextForImagePrompt(
+      buf.toString(),
+      maxChars: 2400,
+    );
+    return _dedupeContinuationPrefix(bodyClean, cleaned);
+  }
+
+  /// 剧情无缝续写（SillyTavern Continue 增强版）：紧贴指定 AI 回复末尾续写并保存，保留原文并支持一键撤销
   Future<({bool ok, String? previousContent, String? continuation})>
       continueAssistantMessage(
     String messageId, {
@@ -1752,13 +1838,21 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       return (ok: false, previousContent: null, continuation: null);
     }
     final msg = state.messages[idx];
-    if (msg.role != MessageRole.assistant || msg.isStreaming) {
+    if (msg.role != MessageRole.assistant || msg.isStreaming || msg.isVoice) {
       return (ok: false, previousContent: null, continuation: null);
     }
     final original = msg.content.trim();
     if (original.isEmpty) {
       return (ok: false, previousContent: null, continuation: null);
     }
+
+    final split = _splitTrailingMetaBlocks(original);
+    final bodyCore = split.body;
+    final trailingMeta = split.trailingMeta;
+    final cleanBodyForLlm =
+        sanitizeSceneTextForImagePrompt(bodyCore, maxChars: 2400);
+    final llmMessageContent =
+        cleanBodyForLlm.isNotEmpty ? cleanBodyForLlm : bodyCore;
 
     _isContinuingStory = true;
     state = state.copyWith(isGenerating: true, clearStreamError: true);
@@ -1768,28 +1862,51 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       final start = math.max(0, idx - 4);
       for (var i = start; i < idx; i++) {
         final m = state.messages[i];
-        final c = m.content.trim();
-        if (c.isEmpty) continue;
+        final rawC = m.content.trim();
+        if (rawC.isEmpty) continue;
+        final cleanedC = sanitizeSceneTextForImagePrompt(rawC, maxChars: 280);
+        final c = cleanedC.isNotEmpty ? cleanedC : rawC;
         final who = m.role == MessageRole.assistant ? charName : '玩家';
         recentLines.add('$who: ${c.length > 260 ? c.substring(0, 260) : c}');
       }
-      final res = await TavernPlayExtrasApi.instance.fetchContinueStory(
-        characterId: state.characterId,
-        characterName: charName,
-        messageContent: original,
-        recentContext: recentLines.join('\n'),
-        directionHint: directionHint,
-      );
+      final recentJoined = recentLines.join('\n');
+
+      String rawCont;
+      if (_subscriptions.state.isActive) {
+        rawCont = await _generateLocalSubscriptionContinuation(
+          charName: charName,
+          bodyClean: llmMessageContent,
+          recentContext: recentJoined,
+          directionHint: directionHint,
+        );
+      } else {
+        final res = await TavernPlayExtrasApi.instance.fetchContinueStory(
+          characterId: state.characterId,
+          characterName: charName,
+          messageContent: llmMessageContent,
+          recentContext: recentJoined,
+          directionHint: directionHint,
+        );
+        rawCont = sanitizeSceneTextForImagePrompt(
+          res.continuation,
+          maxChars: 2400,
+        );
+      }
+
       if (!mounted) {
         return (ok: false, previousContent: null, continuation: null);
       }
-      final cont = res.continuation.trim();
+      final cont = _dedupeContinuationPrefix(llmMessageContent, rawCont).trim();
       if (cont.isEmpty) {
         state = state.copyWith(isGenerating: false);
         return (ok: false, previousContent: null, continuation: null);
       }
-      final endsSentence = RegExp(r'[。！？…\.\!\?」』”"]$').hasMatch(original);
-      final merged = endsSentence ? '$original\n\n$cont' : '$original$cont';
+      final endsSentence = RegExp(r'[。！？…\.\!\?」』”"]$').hasMatch(bodyCore);
+      final stitchedBody =
+          endsSentence ? '$bodyCore\n\n$cont' : '$bodyCore$cont';
+      final merged = trailingMeta.isNotEmpty
+          ? '$stitchedBody\n\n$trailingMeta'
+          : stitchedBody;
       state = state.copyWith(isGenerating: false);
       final saved = await editMessage(messageId, merged);
       return (
@@ -1811,6 +1928,148 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         state = state.copyWith(isGenerating: false);
       }
     }
+  }
+
+  /// 同一张角色卡开启全新聊天：默认将当前对话自动归档到世界线树（随时可切回），并从开场白干净重开
+  Future<bool> startNewChat({
+    String title = '',
+    bool archiveCurrent = true,
+    int openingBranchIndex = 0,
+  }) async {
+    if (!mounted || state.isGenerating) return false;
+    stopGeneration();
+
+    if (_requiresRemote &&
+        TavernApiClient.instance.hasToken &&
+        (state.remoteChatId == null || state.remoteChatId!.isEmpty)) {
+      await _loadRemoteSession();
+      if (!mounted) return false;
+    }
+
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken &&
+        chatId != null &&
+        chatId.isNotEmpty) {
+      try {
+        final res = await TavernApiClient.instance.postJson(
+          '/api/chats/$chatId/new-chat',
+          <String, dynamic>{
+            'title': title.trim(),
+            'archiveCurrent': archiveCurrent,
+            'openingBranchIndex': openingBranchIndex,
+          },
+        );
+        if (!mounted) return false;
+        final rawMsgs = res['messages'];
+        if (rawMsgs is! List) return false;
+        final parsed = rawMsgs
+            .whereType<Map>()
+            .map((e) => _parseServerMessage(Map<String, dynamic>.from(e)))
+            .toList();
+        String? activeWlName;
+        final rawWls = res['worldlines'];
+        if (rawWls is List) {
+          for (final item in rawWls.whereType<Map>()) {
+            if (item['isActive'] == true) {
+              activeWlName = item['name']?.toString();
+              break;
+            }
+          }
+        }
+        streamingPatchNotifier.value = null;
+        state = state.copyWith(
+          messages: parsed,
+          activeWorldlineName: activeWlName ??
+              (title.trim().isNotEmpty ? title.trim() : '新聊天'),
+          contextTokensUsed:
+              (res['contextTokensUsed'] as num?)?.toInt() ?? 420,
+          hasMoreHistory: false,
+          isLoadingMore: false,
+          oldestSeq: 0,
+          totalMessages: parsed.length,
+          isGenerating: false,
+          clearActiveTask: true,
+          clearStreamError: true,
+        );
+        return true;
+      } catch (_) {
+        if (mounted) {
+          state = state.copyWith(
+            streamError: '开启新聊天失败，请检查网络连接后重试。',
+          );
+        }
+        return false;
+      }
+    }
+
+    // 离线 / 游客模式降级：先归档当前记录到本地存档，再生成干净开场白
+    if (archiveCurrent && state.messages.length > 1) {
+      final cpId = 'cp_${DateTime.now().microsecondsSinceEpoch}';
+      final preview = state.messages.last.content.trim();
+      _localCheckpoints.insert(
+        0,
+        _LocalCheckpointEntry(
+          ChatCheckpointSummary(
+            id: cpId,
+            title: '旧对话自动归档 #${_localCheckpoints.length + 1}',
+            note: '开启新聊天时自动保存',
+            messageCount: state.messages.length,
+            previewText:
+                preview.length > 80 ? '${preview.substring(0, 80)}…' : preview,
+            createdAt: DateTime.now().toIso8601String(),
+          ),
+          List<ChatMessage>.from(state.messages),
+        ),
+      );
+    }
+
+    final branches = <String>[
+      expandTavernMacros(
+        openingMessage,
+        charName: characterName,
+        userName: userName,
+      ),
+      for (final alt in alternateGreetings)
+        if (alt.trim().isNotEmpty)
+          expandTavernMacros(
+            alt.trim(),
+            charName: characterName,
+            userName: userName,
+          ),
+    ];
+    final safeIdx =
+        openingBranchIndex.clamp(0, math.max(0, branches.length - 1)).toInt();
+    final freshOpening = ChatMessage(
+      id: 'msg_opening_${DateTime.now().microsecondsSinceEpoch}',
+      role: MessageRole.assistant,
+      branches: branches,
+      activeBranchIndex: safeIdx,
+      statusData: enableStatusBar
+          ? CharacterStatusData(
+              timeText: '23:10 · 初遇',
+              location: initialLocation,
+              mood: '平静 · 略带好奇',
+              affinity: initialAffinity,
+              innerThought: '“今晚总算迎来了「$userName」这样有意思的访客。”',
+            )
+          : null,
+      createdAt: DateTime.now(),
+    );
+
+    streamingPatchNotifier.value = null;
+    state = state.copyWith(
+      messages: [freshOpening],
+      activeWorldlineName: title.trim().isNotEmpty ? title.trim() : '新聊天',
+      contextTokensUsed: 420,
+      hasMoreHistory: false,
+      isLoadingMore: false,
+      oldestSeq: 0,
+      totalMessages: 1,
+      isGenerating: false,
+      clearActiveTask: true,
+      clearStreamError: true,
+    );
+    return true;
   }
 
   Future<bool> deleteMessage(String messageId) async {

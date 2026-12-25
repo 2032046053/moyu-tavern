@@ -768,6 +768,18 @@ def parse_imported_preset_json(
             p["enabled"] = True
 
     # 自动补齐状态栏协议与动态状态插槽（若导入的 ST 预设中没有）
+    # 若第三方原生预设（如 Izumi_0923）自身已定义了输出格式/状态栏/选项规范，则默认关闭补充槽位避免双协议打架与剧情停滞；
+    # 用户仍可在预设管理器中随时手动勾选开启。
+    enabled_prompt_blob = "\n".join(
+        str(p.get("content") or "")
+        for p in converted
+        if p.get("enabled", True) and not p.get("is_slot", False)
+    ).lower()
+    preset_has_own_status_protocol = any(
+        token in enabled_prompt_blob
+        for token in ("<status", "status_bar", "summary_format", "状态栏", "<options", "</options>", "单行status")
+    )
+    auto_enable_status_slots = not preset_has_own_status_protocol
     existing_ids = {p["identifier"] for p in converted}
     if "status_bar_protocol" not in existing_ids:
         # 插在 chat_history 之前，保护静态前缀
@@ -781,7 +793,7 @@ def parse_imported_preset_json(
                 "identifier": "status_bar_protocol",
                 "name": "状态栏协议插槽（静态）",
                 "role": "system",
-                "enabled": True,
+                "enabled": auto_enable_status_slots,
                 "is_slot": True,
                 "injection_position": 0,
                 "injection_depth": 0,
@@ -794,7 +806,7 @@ def parse_imported_preset_json(
                 "identifier": "dynamic_status",
                 "name": "本轮动态状态变量",
                 "role": "system",
-                "enabled": True,
+                "enabled": auto_enable_status_slots,
                 "is_slot": True,
                 "injection_position": 1,
                 "injection_depth": 1,
@@ -803,3 +815,54 @@ def parse_imported_preset_json(
         )
 
     return name, description, sampling, normalize_prompts(converted)
+
+
+def normalize_sandbox_st_prompts(raw_prompts: Any) -> List[Dict[str, Any]]:
+    """兼容沙盒内第三方预设管理插件（如泉此方 / TavernHelper.replacePreset）回写的 ST 格式 prompts，
+    自动映射 chatHistory / worldInfoBefore / charDescription 等 marker，防止丢失 chat_history 位置或打乱启用状态。
+    """
+    if not isinstance(raw_prompts, list):
+        return normalize_prompts(raw_prompts)
+    converted: List[Dict[str, Any]] = []
+    seen_slots: set[str] = set()
+    for idx, p in enumerate(raw_prompts):
+        if not isinstance(p, dict):
+            continue
+        raw_ident = str(p.get("identifier") or f"entry_{idx}").strip()
+        if raw_ident in ("charPersonality", "scenario", "dialogueExamples"):
+            continue
+        if raw_ident in _ST_MARKER_MAP:
+            mapped_id, mapped_name = _ST_MARKER_MAP[raw_ident]
+            if mapped_id in seen_slots:
+                continue
+            seen_slots.add(mapped_id)
+            converted.append(
+                {
+                    "identifier": mapped_id,
+                    "name": str(p.get("name") or mapped_name).strip()[:80],
+                    "role": "system",
+                    "enabled": True if mapped_id == "chat_history" else _as_bool(p.get("enabled"), True),
+                    "is_slot": True,
+                    "injection_position": 1 if mapped_id == "world_info_after" else _as_int(p.get("injection_position"), 0),
+                    "injection_depth": 1 if mapped_id == "world_info_after" else _as_int(p.get("injection_depth"), 0),
+                    "content": "",
+                }
+            )
+            continue
+        is_marker = bool(p.get("marker", False))
+        content = str(p.get("content") or "")
+        if is_marker and not content.strip() and raw_ident not in SLOT_IDENTIFIERS:
+            continue
+        converted.append(
+            {
+                "identifier": raw_ident,
+                "name": str(p.get("name") or raw_ident).strip()[:80],
+                "role": str(p.get("role") or "system").strip().lower(),
+                "enabled": True if raw_ident == "chat_history" else _as_bool(p.get("enabled"), True),
+                "is_slot": bool(p.get("is_slot", False)) or (raw_ident in SLOT_IDENTIFIERS),
+                "injection_position": _as_int(p.get("injection_position"), 0),
+                "injection_depth": _as_int(p.get("injection_depth"), 0),
+                "content": content,
+            }
+        )
+    return normalize_prompts(converted)

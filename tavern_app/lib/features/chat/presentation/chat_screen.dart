@@ -45,9 +45,11 @@ class ChatScreen extends ConsumerStatefulWidget {
   const ChatScreen({
     super.key,
     required this.characterId,
+    this.autoOpenNewChat = false,
   });
 
   final String characterId;
+  final bool autoOpenNewChat;
 
   @override
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
@@ -71,6 +73,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   String? _justRevealedMessageId;
   int _revealNonce = 0;
   final ValueNotifier<String?> _externalInputSeed = ValueNotifier<String?>(null);
+  bool _autoNewChatTriggered = false;
 
   @override
   void initState() {
@@ -182,6 +185,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return DesktopChatStage(
         character: activeChar,
         live2dController: _live2dController,
+        autoOpenNewChat: widget.autoOpenNewChat,
       );
     }
 
@@ -327,7 +331,60 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       );
     }
 
-    void openWorldlineTree({String? forkMessageId, int? forkFloor}) {
+    late final void Function({String? forkMessageId, int? forkFloor})
+        openWorldlineTree;
+
+    Future<bool> openStartNewChatDialog() async {
+      if (session.isGenerating) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('当前正在生成回复，请先停止后再开启新聊天')),
+        );
+        return false;
+      }
+      final openings = <String>[
+        activeChar.openingMessage,
+        ...activeChar.alternateGreetings.where((e) => e.trim().isNotEmpty),
+      ];
+      final choice = await showStartNewChatDialog(
+        context,
+        characterName: activeChar.name,
+        accentColor: activeChar.accentColor,
+        openingGreetings: openings,
+        currentMessageCount: session.messages.length,
+      );
+      if (choice == null || !context.mounted) return false;
+      final ok = await controller.startNewChat(
+        title: choice.title,
+        archiveCurrent: choice.archiveCurrent,
+        openingBranchIndex: choice.openingBranchIndex,
+      );
+      if (!context.mounted) return false;
+      if (ok) {
+        final draftKey =
+            '${currentUser?.id ?? 'guest'}::${activeChar.id}${session.remoteChatId != null ? '::${session.remoteChatId}' : ''}';
+        unawaited(ChatDraftStore.instance.remove(draftKey));
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                choice.archiveCurrent
+                    ? '✨ 已为「${activeChar.name}」开启新聊天，原对话已自动归档'
+                    : '✨ 已清空当前对话并从开场白重新开始',
+              ),
+              action: choice.archiveCurrent
+                  ? SnackBarAction(
+                      label: '历史对话',
+                      onPressed: () => openWorldlineTree(),
+                    )
+                  : null,
+            ),
+          );
+      }
+      return ok;
+    }
+
+    openWorldlineTree = ({String? forkMessageId, int? forkFloor}) {
       showWorldlineTreeDialog(
         context: context,
         characterName: activeChar.name,
@@ -353,7 +410,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         onDiffWorldlines: controller.diffWorldlines,
         onMergeNodeToActive: controller.mergeWorldlineNode,
         onDeleteWorldline: controller.deleteWorldline,
+        onStartNewChat: openStartNewChatDialog,
       );
+    };
+
+    if (widget.autoOpenNewChat && !_autoNewChatTriggered) {
+      _autoNewChatTriggered = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(openStartNewChatDialog());
+        }
+      });
     }
 
     void openGroupTheater() {
@@ -662,6 +729,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       endDrawer: SessionControlDrawer(
         character: activeChar,
         live2dController: _live2dController,
+        onStartNewChat: () => unawaited(openStartNewChatDialog()),
+        onOpenWorldlines: () => openWorldlineTree(),
       ),
       body: ValueListenableBuilder<AmbientSoundState>(
         valueListenable: AmbientSoundController.instance,
@@ -911,7 +980,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               color: tokens.primaryText,
                             ),
                             onSelected: (v) async {
-                              if (v == 'companion_chat') {
+                              if (v == 'new_chat') {
+                                unawaited(openStartNewChatDialog());
+                              } else if (v == 'companion_chat') {
                                 await ref
                                     .read(companionDirectoryProvider.notifier)
                                     .addFriend(activeChar);
@@ -1066,6 +1137,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               }
 
                               return [
+                                buildToolItem(
+                                  value: 'new_chat',
+                                  icon: Icons.add_comment_outlined,
+                                  label: '开启新聊天（归档当前对话重开）',
+                                  tint: const Color(0xFF10B981),
+                                ),
                                 buildToolItem(
                                   value: 'companion_chat',
                                   icon: Icons.favorite_rounded,
@@ -1443,16 +1520,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                     triggerIllustrationForMessage(msg),
                                   )
                               : null,
-                      onContinueMessage: msg.id == latestAssistantId &&
-                              msg.role == MessageRole.assistant &&
+                      onContinueMessage: msg.role == MessageRole.assistant &&
                               !msg.isStreaming &&
+                              !msg.isVoice &&
                               msg.content.trim().isNotEmpty
                           ? () => unawaited(continueMessageWithUndo(msg))
                           : null,
                       onSelectPresetChoice: msg.role == MessageRole.assistant
                           ? (choiceText) {
                               if (!session.isGenerating) {
-                                unawaited(controller.sendUserMessage(choiceText));
+                                unawaited(
+                                  controller
+                                      .sendUserMessage(choiceText)
+                                      .then((ok) {
+                                    if (ok) {
+                                      _scrollAnchor.scrollOnSendIfFollowing();
+                                    }
+                                  }),
+                                );
                               }
                             }
                           : null,
@@ -1731,6 +1816,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               pluginSlashCommands:
                   ref.watch(pluginCenterProvider).slashCommands,
               onContinueLatest: continueLatestAssistant,
+              onStartNewChat: () => unawaited(openStartNewChatDialog()),
               externalInputSeed: _externalInputSeed,
               ambientBadgeText: ambientBadgeText,
               isGenerating: session.isGenerating,

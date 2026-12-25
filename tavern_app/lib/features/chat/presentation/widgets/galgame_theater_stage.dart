@@ -642,7 +642,7 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
                                       const SizedBox(width: 6),
                                       _GalgameMiniAction(
                                         icon: Icons.refresh_rounded,
-                                        label: '重演',
+                                        label: '重写',
                                         accent: accent,
                                         onTap: widget.onRegenerate!,
                                       ),

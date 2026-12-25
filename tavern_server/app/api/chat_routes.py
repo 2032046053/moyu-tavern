@@ -445,6 +445,7 @@ def _build_turn_prompt(
 
     lore = _collect_candidate_lore_entries(db=db, session=session, character=character)
     affinity = _latest_affinity(rows, character.initial_affinity)
+    current_location = _latest_location(rows, character.initial_location)
     _, _, preset = _resolve_session_preset(db, user, session)
     player, description, depth = _player_identity(db, user, session)
     config = normalize_compiler_config(session.context_compiler_config_json)
@@ -468,7 +469,7 @@ def _build_turn_prompt(
         user_name=player,
         user_persona=description,
         enable_status_bar=character.enable_status_bar,
-        initial_location=character.initial_location,
+        initial_location=current_location,
         current_affinity=affinity,
         candidate_lore_entries=lore,
         history=history[count:],
@@ -573,6 +574,21 @@ def _latest_affinity(messages: List[ChatMessageEntity], default_val: int) -> int
                 sd = json.loads(m.status_data_json)
                 if isinstance(sd, dict) and "affinity" in sd:
                     return int(sd["affinity"])
+            except Exception:
+                continue
+    return default_val
+
+
+def _latest_location(messages: List[ChatMessageEntity], default_val: str) -> str:
+    """提取最近一轮角色状态栏里的真实地点，避免多轮剧情推进后仍把陈旧的初始地点硬塞进动态提示词。"""
+    for m in reversed(messages):
+        if m.status_data_json:
+            try:
+                sd = json.loads(m.status_data_json)
+                if isinstance(sd, dict):
+                    loc = str(sd.get("location") or "").strip()
+                    if loc:
+                        return loc[:120]
             except Exception:
                 continue
     return default_val
@@ -1064,7 +1080,7 @@ def get_or_create_chat_session(
         user_name=player_name,
         user_persona=player_description,
         enable_status_bar=character.enable_status_bar,
-        initial_location=character.initial_location,
+        initial_location=_latest_location(msgs, character.initial_location),
         current_affinity=_latest_affinity(msgs, character.initial_affinity),
         candidate_lore_entries=candidate_lore,
         history=active_hist,

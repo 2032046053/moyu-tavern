@@ -561,28 +561,31 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
 
   Widget _buildRespectTavernBanner(TavernThemeTokens tokens) {
     final ov = _draftHooks.requestOverrides;
-    final respecting = ov.respectTavernSettings;
+    final allowOverride = !ov.respectTavernSettings;
     return Material(
       key: const Key('plugin_respect_tavern_card'),
-      color: respecting
-          ? const Color(0xFF38BDF8).withOpacityCompat(0.10)
-          : const Color(0xFFF59E0B).withOpacityCompat(0.11),
+      color: allowOverride
+          ? const Color(0xFFF59E0B).withOpacityCompat(0.11)
+          : const Color(0xFF38BDF8).withOpacityCompat(0.10),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(
-          color: respecting
-              ? const Color(0xFF38BDF8).withOpacityCompat(0.32)
-              : const Color(0xFFF59E0B).withOpacityCompat(0.42),
+          color: allowOverride
+              ? const Color(0xFFF59E0B).withOpacityCompat(0.42)
+              : const Color(0xFF38BDF8).withOpacityCompat(0.32),
         ),
       ),
       clipBehavior: Clip.antiAlias,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         child: SwitchListTile.adaptive(
+          key: const Key('plugin_allow_override_switch'),
           contentPadding: EdgeInsets.zero,
           dense: true,
           title: Text(
-            respecting ? '尊重酒馆原生参数（避免设置重叠）' : '已允许本插件覆盖酒馆参数',
+            allowOverride
+                ? '已允许本插件覆盖酒馆思考 / 流式 / 采样参数'
+                : '跟随酒馆原生参数（避免设置重叠）',
             style: TextStyle(
               fontSize: 13.2,
               fontWeight: FontWeight.w700,
@@ -590,25 +593,97 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
             ),
           ),
           subtitle: Text(
-            respecting
-                ? '仅生效本插件的提示词注入、正则、宏与指令；温度、思考档位与流式设置统一由酒馆右侧抽屉与预设控制，绝不重叠冲突。'
-                : '当前开启了本插件的思考/流式/采样覆盖，将优先于酒馆默认预设生效。',
+            allowOverride
+                ? '本插件下方的思考档位、流式模式或采样参数将优先于酒馆默认预设生效。'
+                : '默认仅执行本插件的面板、提示词注入、正则与宏；思考档位/温度/流式由酒馆原生设置控制，打开此开关可按需开启插件覆盖。',
             style: TextStyle(
               fontSize: 11.8,
               height: 1.4,
               color: tokens.secondaryText,
             ),
           ),
-          value: respecting,
-          onChanged: (v) {
+          value: allowOverride,
+          onChanged: (allow) {
             setState(() {
               _draftHooks = _draftHooks.copyWith(
-                requestOverrides: ov.copyWith(respectTavernSettings: v),
+                requestOverrides: ov.copyWith(respectTavernSettings: !allow),
               );
             });
           },
         ),
       ),
+    );
+  }
+
+  /// 插件自带 JSON 配置项可视化编辑区（支持开关、数字与文本键直接修改保存）
+  Widget _buildEditableSettingsEntries(TavernThemeTokens tokens) {
+    final editableEntries = _draftSettings.entries
+        .where((e) => !e.key.startsWith('__') && e.key != 'customSlots' && e.key != 'activeSlot')
+        .where((e) => e.value is bool || e.value is num || e.value is String)
+        .take(24)
+        .toList();
+    if (editableEntries.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 10),
+        Text(
+          '插件自带参数快速调节',
+          style: TextStyle(
+            fontSize: 12.6,
+            fontWeight: FontWeight.w700,
+            color: tokens.primaryText,
+          ),
+        ),
+        const SizedBox(height: 6),
+        ...editableEntries.map((entry) {
+          final k = entry.key;
+          final v = entry.value;
+          if (v is bool) {
+            return SwitchListTile.adaptive(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              title: Text(
+                k,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12.6, color: tokens.primaryText),
+              ),
+              value: v,
+              onChanged: (next) => setState(() => _draftSettings[k] = next),
+            );
+          }
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: TextFormField(
+              key: ValueKey('setting_field_${_plugin.id}_$k'),
+              initialValue: v.toString(),
+              keyboardType: v is num ? TextInputType.number : TextInputType.text,
+              style: TextStyle(fontSize: 12.5, color: tokens.primaryText),
+              decoration: InputDecoration(
+                labelText: k,
+                isDense: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              onChanged: (raw) {
+                if (v is int) {
+                  final parsed = int.tryParse(raw.trim());
+                  if (parsed != null) _draftSettings[k] = parsed;
+                } else if (v is double) {
+                  final parsed = double.tryParse(raw.trim());
+                  if (parsed != null) _draftSettings[k] = parsed;
+                } else {
+                  _draftSettings[k] = raw;
+                }
+              },
+            ),
+          );
+        }),
+      ],
     );
   }
 
@@ -669,8 +744,12 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
         ),
         const SizedBox(height: 12),
 
-        // 与酒馆原生参数隔离防重叠开关
+        // 与酒馆原生参数隔离防重叠开关（开启后可按需展开思考/流式覆盖控件，不再永久隐藏）
         _buildRespectTavernBanner(tokens),
+        if (!_draftHooks.requestOverrides.respectTavernSettings) ...[
+          const SizedBox(height: 12),
+          _buildOverrideControlsCard(tokens),
+        ],
         const SizedBox(height: 12),
 
         // 规则统计卡
@@ -724,14 +803,16 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
         // 若为设置备份 JSON 或包含自定义配置键，展示配置内容并支持一键迁移导入到对应沙盒插件
         if (_plugin.isSettingsBackup || settingKeys.isNotEmpty) ...[
           const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: tokens.scaffoldBg.withOpacityCompat(0.55),
+          Material(
+            color: tokens.scaffoldBg.withOpacityCompat(0.55),
+            shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: tokens.accent.withOpacityCompat(0.28)),
+              side: BorderSide(color: tokens.accent.withOpacityCompat(0.28)),
             ),
-            child: Column(
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
@@ -786,6 +867,7 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
                     }).toList(),
                   ),
                 ],
+                _buildEditableSettingsEntries(tokens),
                 const SizedBox(height: 8),
                 Container(
                   width: double.infinity,
@@ -807,6 +889,7 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
                   ),
                 ),
               ],
+            ),
             ),
           ),
         ],
@@ -1110,11 +1193,135 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
     );
   }
 
+  /// 可复用「插件覆盖酒馆思考/流式参数」设置卡（仅在用户主动打开覆盖开关或思考专控插件中展示）
+  Widget _buildOverrideControlsCard(TavernThemeTokens tokens) {
+    final ov = _draftHooks.requestOverrides;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tokens.scaffoldBg.withOpacityCompat(0.55),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFF59E0B).withOpacityCompat(0.32)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '插件思考与传输覆盖参数',
+            style: TextStyle(
+              fontSize: 13.2,
+              fontWeight: FontWeight.w700,
+              color: tokens.primaryText,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final item in const [
+                ('follow', '跟随预设'),
+                ('control', '思考控制'),
+                ('disable', '禁止思考'),
+              ])
+                ChoiceChip(
+                  label: Text(item.$2),
+                  selected: ov.thinkingMode == item.$1,
+                  onSelected: (_) {
+                    setState(() {
+                      _draftHooks = _draftHooks.copyWith(
+                        requestOverrides: ov.copyWith(
+                          thinkingMode: item.$1,
+                          reasoningEffort:
+                              item.$1 == 'control' && ov.reasoningEffort.isEmpty
+                                  ? 'medium'
+                                  : (item.$1 == 'disable'
+                                      ? 'none'
+                                      : ov.reasoningEffort),
+                        ),
+                      );
+                    });
+                  },
+                ),
+            ],
+          ),
+          if (ov.thinkingMode == 'control') ...[
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              value: const ['minimal', 'low', 'medium', 'high']
+                      .contains(ov.reasoningEffort)
+                  ? ov.reasoningEffort
+                  : 'medium',
+              dropdownColor: tokens.surfaceElevated,
+              decoration: const InputDecoration(
+                labelText: '思考控制档位 (Effort Level)',
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'minimal', child: Text('minimal（极轻）')),
+                DropdownMenuItem(value: 'low', child: Text('low（轻量）')),
+                DropdownMenuItem(value: 'medium', child: Text('medium（推荐均衡）')),
+                DropdownMenuItem(value: 'high', child: Text('high（深度推理）')),
+              ],
+              onChanged: (v) {
+                if (v == null) return;
+                setState(() {
+                  _draftHooks = _draftHooks.copyWith(
+                    requestOverrides: ov.copyWith(reasoningEffort: v),
+                  );
+                });
+              },
+            ),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ChoiceChip(
+                label: const Text('跟随默认（流式）'),
+                selected: ov.stream == null,
+                onSelected: (_) => setState(() {
+                  _draftHooks = _draftHooks.copyWith(
+                    requestOverrides: ov.copyWith(clearStream: true),
+                  );
+                }),
+              ),
+              ChoiceChip(
+                label: const Text('强制流式输出'),
+                selected: ov.stream == true,
+                onSelected: (_) => setState(() {
+                  _draftHooks = _draftHooks.copyWith(
+                    requestOverrides: ov.copyWith(stream: true),
+                  );
+                }),
+              ),
+              ChoiceChip(
+                label: const Text('非流式（整段返回）'),
+                selected: ov.stream == false,
+                onSelected: (_) => setState(() {
+                  _draftHooks = _draftHooks.copyWith(
+                    requestOverrides: ov.copyWith(stream: false),
+                  );
+                }),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildHooksEditorTab(TavernThemeTokens tokens) {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
       children: [
         _buildRespectTavernBanner(tokens),
+        if (!_draftHooks.requestOverrides.respectTavernSettings) ...[
+          const SizedBox(height: 12),
+          _buildOverrideControlsCard(tokens),
+        ],
         const SizedBox(height: 14),
         // 1. 提示词注入
         Row(

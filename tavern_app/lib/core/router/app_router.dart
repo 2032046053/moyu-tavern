@@ -195,9 +195,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: 'chat',
         pageBuilder: (context, state) {
           final characterId = state.pathParameters['characterId'] ?? '';
+          final autoOpenNewChat =
+              state.uri.queryParameters['newChat'] == '1';
           return _smoothSlidePage(
             key: state.pageKey,
-            child: ChatScreen(characterId: characterId),
+            child: ChatScreen(
+              characterId: characterId,
+              autoOpenNewChat: autoOpenNewChat,
+            ),
             beginOffset: const Offset(0.05, 0),
           );
         },

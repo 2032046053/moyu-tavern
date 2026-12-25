@@ -95,6 +95,20 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
               const Divider(height: 12),
               ListTile(
                 leading: const Icon(
+                  Icons.add_comment_outlined,
+                  color: Color(0xFF10B981),
+                ),
+                title: const Text('开启新聊天（同一张卡重开）'),
+                subtitle: const Text('自动归档当前对话至历史世界线，从开场白开启全新故事'),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  context.push(
+                    '/chat/${Uri.encodeComponent(card.id)}?newChat=1',
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(
                   Icons.favorite_rounded,
                   color: Color(0xFFFB7299),
                 ),

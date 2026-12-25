@@ -126,12 +126,28 @@ def expand_macros(text: str, char_name: str, user_name: str, *,
     return _MACRO_RE.sub(replace, text or "")
 
 
-_HISTORY_BLOCK_RE = re.compile(
-    r"<(status|think|thinking|img_prompt)>.*?</\1>|```status\s.*?```",
-    re.DOTALL | re.IGNORECASE,
+_HISTORY_STATUS_RE = re.compile(
+    r"<status\b[^>]*>[\s\S]*?</status\s*>|```status\s[\s\S]*?```",
+    re.IGNORECASE,
+)
+_HISTORY_COT_BLOCK_RE = re.compile(
+    r"<(think|thinking|thought|reasoning|cot|tucao|konatan_planning~?|planning|scratchpad|draft|img_prompt|story_state|moyu_choices)\b[^>]*>[\s\S]*?</\1\s*>",
+    re.IGNORECASE,
+)
+_HISTORY_DETAILS_BLOCK_RE = re.compile(
+    r"<details\b[^>]*>([\s\S]*?)</details\s*>",
+    re.IGNORECASE,
+)
+_HISTORY_COT_DETAILS_HINT_RE = re.compile(
+    r"stthink|think|thinking|thought|draft|cot|reason|analysis|review|check|planning|konatan|tucao|advice|options?|choices?|思维|思考|推理|草稿|审查|规划|吐槽|自检|选项|行动建议",
+    re.IGNORECASE,
 )
 _MOYU_CHOICES_BLOCK_RE = re.compile(
     r"<moyu_choices\b[^>]*>[\s\S]*?</moyu_choices\s*>",
+    re.IGNORECASE,
+)
+_DISPLAY_HTML_TEMPLATE_RE = re.compile(
+    r"<(?:style|script|svg|div|section|article|table|textarea|details|summary|button|iframe|!doctype|html|head)\b|triggerSlash|sendMessageAsUser|#send_textarea|```html",
     re.IGNORECASE,
 )
 
@@ -176,16 +192,47 @@ def split_card_prompt_scripts(raw_card_json, extra_rules=()):
     return filters, [script for index, script in enumerate(scripts) if index not in handled]
 
 
+def _strip_cot_details_for_history(content: str) -> str:
+    """从发给模型的历史 assistant 消息中剥离思维链/吐槽/规划/选项类 <details> 折叠块，
+    杜绝每轮几千字的 CoT 自检规划重复灌回上下文导致模型陷入复读与剧情停滞。
+    """
+    if not content or "<details" not in content.lower():
+        return content
+
+    def _replace_details(match: re.Match) -> str:
+        inner = match.group(1) or ""
+        sum_m = _SUMMARY_BLOCK_RE.search(inner)
+        summary_text = (sum_m.group(1) if sum_m else "")[:120]
+        if (
+            _HISTORY_COT_DETAILS_HINT_RE.search(summary_text)
+            or _HISTORY_COT_BLOCK_RE.search(inner)
+            or len(inner) >= 600
+            and _HISTORY_COT_DETAILS_HINT_RE.search(inner[:400])
+        ):
+            return ""
+        return match.group(0)
+
+    cleaned = _HISTORY_DETAILS_BLOCK_RE.sub(_replace_details, content)
+    return _MULTI_BLANK_LINE_RE.sub("\n\n", cleaned).strip()
+
+
 def clean_prompt_history(history, keep_recent=4, filters=()):
-    """仅清理较早的角色输出副本，保留玩家引用、近期状态和原始聊天记录（始终剥离前端互动选项卡协议块）。"""
+    """清理发往模型的历史对话副本（绝不改动数据库展示原文）：
+    - 所有 assistant 历史消息均始终剥离 <think>/<thinking>/<tucao>/<konatan_planning~>/<moyu_choices>/<story_state>
+      以及思维链/规划/吐槽类 <details> 折叠块，防止陈旧 CoT 占满上下文引发复读与剧情停滞；
+    - 仅较早于 keep_recent 窗口的旧消息才剥离轻量 <status> 状态块。
+    """
     cleaned = []
     cutoff = len(history) - keep_recent
     for index, item in enumerate(history):
         content = item.get("content", "").strip()
-        if item["role"] == "assistant" and "<moyu_choices" in content.lower():
-            content = _MOYU_CHOICES_BLOCK_RE.sub("", content).strip()
-        if index < cutoff and item["role"] == "assistant":
-            content = _HISTORY_BLOCK_RE.sub("", content).strip()
+        if item["role"] == "assistant":
+            if "<details" in content.lower():
+                content = _strip_cot_details_for_history(content)
+            content = _HISTORY_COT_BLOCK_RE.sub("", content).strip()
+            if index < cutoff:
+                content = _HISTORY_STATUS_RE.sub("", content).strip()
+            content = _MULTI_BLANK_LINE_RE.sub("\n\n", content).strip()
         for roles, pattern, count, low, high in filters:
             depth = len(history) - 1 - index
             if (low is not None and depth < low) or (high is not None and depth > high):
@@ -1045,6 +1092,18 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
 
         try:
             if for_prompt:
+                # 关键保护：未勾选 promptOnly 且替换串属于前端美化 HTML/CSS/JS/选项卡/折叠模板的正则，
+                # 绝不能在发送给模型的历史上下文中执行替换，防止大段 HTML/CSS/JS 或重复模板污染模型导致复读死循环！
+                if (
+                    not script.get("promptOnly")
+                    and replacement.strip()
+                    and (
+                        _is_web_frontend_template(replacement)
+                        or _is_choice_card_intent(script_name, source, replacement)
+                        or _DISPLAY_HTML_TEMPLATE_RE.search(replacement)
+                    )
+                ):
+                    continue
                 text = pattern.sub(lambda m: _expand_replacement(replacement, m, trim_strings), text,
                                    count=sub_count, timeout=1.5)
             elif not replacement.strip():

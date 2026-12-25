@@ -87,8 +87,21 @@ def prepare_cache_aware_payload(
     for idx, m in enumerate(messages):
         item = dict(m)
         if idx > 0 and squash_mid_system and item.get("role") == "system":
+            note_body = str(item.get("content") or "").strip()
+            if not note_body:
+                continue
+            # 合并相邻被降级的 [System Note]（以及相邻重复系统提示），避免给 Gemini/反代发出连续 4~8 条孤立 user 轮次破坏对话节奏
+            if (
+                out_messages
+                and out_messages[-1].get("role") == "user"
+                and str(out_messages[-1].get("content") or "").startswith("[System Note]\n")
+            ):
+                prev_content = str(out_messages[-1]["content"])
+                if note_body not in prev_content:
+                    out_messages[-1]["content"] = f"{prev_content}\n\n{note_body}"
+                continue
             item["role"] = "user"
-            item["content"] = f"[System Note]\n{item.get('content') or ''}"
+            item["content"] = f"[System Note]\n{note_body}"
         out_messages.append(item)
     extra_headers: Dict[str, str] = {}
 

@@ -142,6 +142,9 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
   }) async {
     final tokens = context.tavernTokens;
     final notifier = ref.read(companionChatProvider(widget.characterId).notifier);
+    final canContinue = !msg.isUser &&
+        msg.msgType == 'text' &&
+        msg.content.trim().isNotEmpty;
     await showTavernAdaptiveModal<void>(
       context: context,
       desktopMaxWidth: 380,
@@ -152,25 +155,85 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
           side: BorderSide(color: tokens.glassBorder),
         ),
         clipBehavior: Clip.antiAlias,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: Icon(Icons.copy_rounded, color: tokens.primaryText),
-                title: Text('复制消息', style: TextStyle(color: tokens.primaryText)),
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: msg.content));
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('已复制到剪贴板'),
-                      behavior: SnackBarBehavior.floating,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (canContinue)
+                  ListTile(
+                    key: const Key('companion_action_continue'),
+                    leading: const Icon(
+                      Icons.edit_road_rounded,
+                      color: Color(0xFF10B981),
                     ),
-                  );
-                },
-              ),
+                    title: Text(
+                      '✍️ 续写这一段（保留原文接续）',
+                      style: TextStyle(color: tokens.primaryText),
+                    ),
+                    onTap: () async {
+                      Navigator.pop(ctx);
+                      final messenger = ScaffoldMessenger.of(context);
+                      messenger
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          const SnackBar(
+                            content: Text('✍️ 正在紧贴末尾无缝续写…'),
+                            duration: Duration(seconds: 2),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      final res =
+                          await notifier.continueAssistantMessage(msg.id);
+                      if (!mounted) return;
+                      messenger.hideCurrentSnackBar();
+                      if (res.ok) {
+                        _scrollToBottom();
+                        messenger.showSnackBar(
+                          const SnackBar(
+                            content: Text('✍️ 已无缝续写并拼接至本条消息末尾'),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                if (canRegenerate)
+                  ListTile(
+                    key: const Key('companion_action_rewrite'),
+                    leading: Icon(
+                      Icons.refresh_rounded,
+                      color: tokens.secondaryAccent,
+                    ),
+                    title: Text(
+                      '🔄 重写此条回复（重新生成）',
+                      style: TextStyle(color: tokens.primaryText),
+                    ),
+                    onTap: () async {
+                      Navigator.pop(ctx);
+                      setState(() => _peekDuringGeneration = false);
+                      final ok = await notifier.regenerateLastReply();
+                      if (ok && mounted) _scrollToBottom();
+                    },
+                  ),
+                ListTile(
+                  leading: Icon(Icons.copy_rounded, color: tokens.primaryText),
+                  title: Text('复制消息', style: TextStyle(color: tokens.primaryText)),
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: msg.content));
+                    Navigator.pop(ctx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('已复制到剪贴板'),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  },
+                ),
               ListTile(
                 leading: Icon(Icons.reply_rounded, color: tokens.primaryText),
                 title: Text('引用回复', style: TextStyle(color: tokens.primaryText)),
@@ -267,17 +330,6 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                     }
                   },
                 ),
-              if (canRegenerate)
-                ListTile(
-                  leading: Icon(Icons.refresh_rounded, color: tokens.secondaryAccent),
-                  title: Text('重新生成回复', style: TextStyle(color: tokens.primaryText)),
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    setState(() => _peekDuringGeneration = false);
-                    final ok = await notifier.regenerateLastReply();
-                    if (ok && mounted) _scrollToBottom();
-                  },
-                ),
               ListTile(
                 leading: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
                 title: Text('删除消息', style: TextStyle(color: Theme.of(context).colorScheme.error)),
@@ -286,7 +338,8 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
                   await notifier.deleteMessage(msg.id);
                 },
               ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

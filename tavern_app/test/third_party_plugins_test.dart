@@ -343,12 +343,22 @@ void main() {
       await tester.tap(find.byKey(const Key('open_backup_detail_btn')));
       await tester.pumpAndSettle();
 
-      // 关键断言：普通脚本/设置备份卡片绝不能再强行挂载酒馆重叠的快捷档位/原生思考模式
+      // 关键断言：默认跟随酒馆原生参数，绝不强行挂载酒馆重叠的快捷档位/原生思考模式；
+      // 同时展示插件自带配置项可视化调节开关与一键迁移按钮；打开覆盖开关后可按需展开覆盖控件。
       expect(find.text('快捷档位'), findsNothing);
       expect(find.text('原生思考模式'), findsNothing);
       expect(find.text('输出传输模式'), findsNothing);
+      expect(find.text('跟随酒馆原生参数（避免设置重叠）'), findsOneWidget);
       expect(find.textContaining('识别为插件设置备份'), findsOneWidget);
       expect(find.text('导入到「Ny八股去除器」'), findsOneWidget);
+      expect(find.text('插件自带参数快速调节'), findsOneWidget);
+      expect(find.text('autoClean'), findsOneWidget);
+
+      // 打开「允许本插件覆盖」正向开关后，立刻展开插件思考与传输覆盖参数卡
+      await tester.tap(find.byKey(const Key('plugin_allow_override_switch')));
+      await tester.pumpAndSettle();
+      expect(find.text('已允许本插件覆盖酒馆思考 / 流式 / 采样参数'), findsOneWidget);
+      expect(find.text('插件思考与传输覆盖参数'), findsOneWidget);
     });
 
     testWidgets('FloatingPluginOverlay 在窄屏与桌面端展示可拖拽悬浮球并支持展开/收起非模态脚本浮窗',
@@ -443,6 +453,40 @@ void main() {
         expect(find.byKey(const Key('floating_plugin_window')), findsNothing);
         expect(find.byKey(const Key('floating_plugin_dock_pill')), findsOneWidget);
       }
+
+      // 验证桌面端展开右侧 306px 控制面板时，传入 rightClearance=332 后悬浮球自动避让，不遮挡右栏
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            pluginCenterProvider.overrideWith(
+              () => _FakePluginCenterNotifier(seedState),
+            ),
+          ],
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.values.first),
+            home: const Scaffold(
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Center(child: Text('桌面端聊天舞台')),
+                  FloatingPluginOverlay(
+                    characterId: 'char_demo',
+                    topClearance: 68,
+                    bottomClearance: 108,
+                    rightClearance: 332,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final dockRect =
+          tester.getRect(find.byKey(const Key('floating_plugin_dock_pill')));
+      expect(dockRect.right, lessThanOrEqualTo(1280.0 - 332.0 + 1.0));
 
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();

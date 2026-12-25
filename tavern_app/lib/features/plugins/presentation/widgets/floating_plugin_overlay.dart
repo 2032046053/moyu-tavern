@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -95,11 +97,13 @@ class FloatingPluginOverlay extends ConsumerStatefulWidget {
     required this.characterId,
     this.topClearance = 68,
     this.bottomClearance = 96,
+    this.rightClearance = 12,
   });
 
   final String characterId;
   final double topClearance;
   final double bottomClearance;
+  final double rightClearance;
 
   @override
   ConsumerState<FloatingPluginOverlay> createState() =>
@@ -160,10 +164,12 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
         if (!floatState.expanded) {
           const pillW = 152.0;
           const pillH = 38.0;
-          final defaultX = (maxW - pillW - (isDesktop ? 22 : 12)).clamp(8.0, (maxW - pillW - 8.0).clamp(8.0, maxW));
+          final effectiveRight = widget.rightClearance.clamp(8.0, math.max(8.0, maxW - pillW - 16.0));
+          final safeMaxX = (maxW - pillW - 8.0).clamp(8.0, maxW);
+          final defaultX = (maxW - pillW - effectiveRight).clamp(8.0, safeMaxX);
           final defaultY = (bottomMax - pillH - 8).clamp(topMin, (bottomMax - pillH).clamp(topMin, maxH));
           final pos = Offset(
-            (_dockPos?.dx ?? defaultX).clamp(8.0, (maxW - pillW - 8.0).clamp(8.0, maxW)),
+            (_dockPos?.dx ?? defaultX).clamp(8.0, safeMaxX),
             (_dockPos?.dy ?? defaultY).clamp(topMin, (bottomMax - pillH).clamp(topMin, maxH)),
           );
 

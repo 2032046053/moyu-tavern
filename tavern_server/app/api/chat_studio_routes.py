@@ -48,6 +48,7 @@ from ..services.wallet_holds import recover_expired
 from ..workers.generation_hub import generation_hub
 from .chat_routes import (
     _archive,
+    _build_opening_branches,
     _build_turn_prompt,
     _resolve_group_members,
     _claim_request,
@@ -568,6 +569,12 @@ class ForkWorldlineRequest(BaseModel):
     colorHex: str = "#8B5CF6"
 
 
+class StartNewChatRequest(BaseModel):
+    title: str = Field(default="", max_length=80)
+    archiveCurrent: bool = True
+    openingBranchIndex: int = Field(default=0, ge=0, le=50)
+
+
 class DiffWorldlinesRequest(BaseModel):
     leftWorldlineId: str
     rightWorldlineId: str
@@ -709,6 +716,112 @@ def fork_chat_worldline(
         "messages": [_serialize_message(m) for m in rebuilt_msgs]
         if rebuilt_msgs is not None
         else None,
+    }
+
+
+@router.post("/chats/{chat_id}/new-chat")
+def start_new_chat_for_same_character(
+    chat_id: str,
+    req: StartNewChatRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """同一张角色卡开启全新对话：默认自动归档当前聊天记录至历史世界线中（随时可切回），
+    并从角色开场白（含多开场白分支）开启一条干净的新聊天，同时保留已绑定的世界书、预设与温度。"""
+    session = _lock_worldline_session(db, current_user, chat_id)
+    character = db.get(Character, session.character_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="角色不存在")
+
+    rows = _load_session_messages(db, chat_id)
+    store = _ensure_worldline_store(session, rows)
+
+    opening_name, opening_persona, _ = _player_identity(db, current_user, session)
+    opening_branches = _build_opening_branches(
+        character, opening_name, opening_persona
+    )
+    if not opening_branches:
+        opening_branches = [character.opening_message or "「你好，欢迎光临墨屿酒馆。」"]
+    branch_idx = max(0, min(req.openingBranchIndex, len(opening_branches) - 1))
+
+    init_status = (
+        json.dumps(
+            {
+                "timeText": "23:10 · 新篇章",
+                "location": character.initial_location,
+                "mood": "平静 · 略带好奇",
+                "affinity": character.initial_affinity,
+                "innerThought": f"“今晚又迎来了「{opening_name}」，会展开怎样的新故事呢。”",
+            },
+            ensure_ascii=False,
+        )
+        if character.enable_status_bar
+        else ""
+    )
+    fresh_opening_snap = [
+        {
+            "id": f"open_{uuid.uuid4().hex[:10]}",
+            "seq": 1,
+            "role": "assistant",
+            "branches": opening_branches,
+            "activeBranchIndex": branch_idx,
+            "status": "done",
+            "statusDataJson": init_status,
+            "metaJson": "{}",
+            "voiceDurationSec": None,
+        }
+    ]
+
+    if req.archiveCurrent:
+        next_num = len(store["worldlines"]) + 1
+        title = req.title.strip() or f"新对话 #{next_num - 1}"
+        new_id = f"wl_{uuid.uuid4().hex[:10]}"
+        new_node = {
+            "id": new_id,
+            "name": title,
+            "tag": "新聊天",
+            "summary": "同一角色卡开启的全新对话（旧记录已保留，随时可切回）",
+            "parentWorldlineId": None,
+            "forkFromMessageId": None,
+            "forkFromSeq": 1,
+            "colorHex": "#10B981",
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "messageCount": 1,
+            "snapshotMessages": fresh_opening_snap,
+            "snapshotMemory": {},
+        }
+        store["worldlines"].append(new_node)
+        store["activeWorldlineId"] = new_id
+        rebuilt_msgs = _replace_session_messages_from_snapshot(db, session, new_node)
+        target_id = new_id
+    else:
+        active_node = next(
+            w for w in store["worldlines"] if w["id"] == store["activeWorldlineId"]
+        )
+        if req.title.strip():
+            active_node["name"] = req.title.strip()
+        active_node["snapshotMessages"] = fresh_opening_snap
+        active_node["snapshotMemory"] = {}
+        active_node["messageCount"] = 1
+        rebuilt_msgs = _replace_session_messages_from_snapshot(db, session, active_node)
+        target_id = active_node["id"]
+
+    session.worldlines_json = json.dumps(store, ensure_ascii=False)
+    session.updated_at = datetime.now(timezone.utc)
+    db.commit()
+
+    tree = build_worldline_tree(
+        store["worldlines"], store["activeWorldlineId"], len(rebuilt_msgs)
+    )
+    used_tokens = estimate_messages_tokens(
+        [{"role": "assistant", "content": opening_branches[branch_idx]}]
+    )
+    return {
+        "activeWorldlineId": store["activeWorldlineId"],
+        "createdWorldlineId": target_id,
+        "worldlines": tree,
+        "messages": [_serialize_message(m) for m in rebuilt_msgs],
+        "contextTokensUsed": used_tokens,
     }
 
 

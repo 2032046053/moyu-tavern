@@ -229,10 +229,28 @@ def build_tavern_messages(
     if card_post and not any(e.get("identifier") == "post_history_instructions" for e in prompts):
         prompts = [*prompts, {"identifier": "post_history_instructions", "role": "system"}]
 
-    recent_text = "\n".join(m.get("content", "") for m in history[-8:])
+    # 先清理历史消息中的 <details> 思维链 / 吐槽 / 规划 / 选项块，再进行世界书关键词扫描，
+    # 避免旧轮 CoT 规划里顺带提及的词条把几十条无关世界书永久锁死激活、撑爆上下文导致剧情停滞。
+    filters, card_scripts = split_card_prompt_scripts(raw_card_json, regex_rules)
+    clean_history = clean_prompt_history(history, keep_recent=keep_status, filters=filters)
+    preset_scripts = (active_preset.get("sampling") or {}).get("regex_scripts") if isinstance(active_preset.get("sampling"), dict) else None
+    all_regex_scripts = [*(preset_scripts or ()), *card_scripts]
+    if all_regex_scripts:
+        # 预设与角色卡自带正则：清理发送给模型的历史（跳过前端美化 HTML/CSS/JS 模板）
+        total_hist = len(clean_history)
+        for idx, item in enumerate(clean_history):
+            place = 2 if item["role"] == "assistant" else 1
+            depth = total_hist - 1 - idx
+            item["content"] = apply_regex_scripts(
+                item["content"], all_regex_scripts, placement=place, for_prompt=True,
+                depth=depth, char_name=char_name, user_name=user_name,
+            ) or item["content"]
+
+    lore_scan_history = clean_history if clean_history else history
+    recent_text = "\n".join(m.get("content", "") for m in lore_scan_history[-8:])
     zones = resolve_lorebook_zones(
         all_entries=candidate_lore_entries,
-        recent_messages_text=recent_text, history=history,
+        recent_messages_text=recent_text, history=lore_scan_history,
     )
     static_entries = [] if "worldbook_constant" in excluded else zones["static"]
     dynamic_entries = [] if "worldbook_dynamic" in excluded else zones["dynamic"]
@@ -247,6 +265,18 @@ def build_tavern_messages(
     # (depth, order_index, role, content)
     depth_injections: List[tuple[int, int, str, str]] = []
 
+    # 若第三方导入的原生预设（如 Izumi_0923）自身的非插槽条目已定义了 <status>/summary_format/单行status 输出规范，
+    # 自动跳过墨屿补齐的冲突状态栏插槽，避免双协议打架或每轮被硬塞陈旧的「当前场景/好感度」导致剧情停滞。
+    non_slot_enabled_text = "\n".join(
+        str(e.get("content") or "")
+        for e in prompts
+        if e.get("enabled", True) and not e.get("is_slot", False)
+    ).lower()
+    preset_defines_own_status = any(
+        tok in non_slot_enabled_text
+        for tok in ("<status", "summary_format", "单行status", "status_format", "</status>")
+    )
+
     seen_history_slot = False
     # ST 预设的 {{setvar}}/{{getvar}} 按条目编排顺序求值，同一次组装共享变量表
     variables: Dict[str, str] = {}
@@ -260,6 +290,8 @@ def build_tavern_messages(
         ident = str(entry.get("identifier") or "")
         role = str(entry.get("role") or "system")
         is_slot = bool(entry.get("is_slot", False))
+        if is_slot and preset_defines_own_status and ident in ("status_bar_protocol", "dynamic_status"):
+            continue
         inj_pos = int(entry.get("injection_position", 0))
         inj_depth = max(0, int(entry.get("injection_depth", 0)))
         if ident == "user_persona" and persona_depth >= 0:
@@ -313,21 +345,6 @@ def build_tavern_messages(
     if memory_note.strip():
         _append_or_merge_prefix(prefix_messages, "system", "【本会话剧情记忆】\n" + memory_note.strip())
 
-    # 历史消息清理 + 确定性分块截断
-    filters, card_scripts = split_card_prompt_scripts(raw_card_json, regex_rules)
-    clean_history = clean_prompt_history(history, keep_recent=keep_status, filters=filters)
-    preset_scripts = (active_preset.get("sampling") or {}).get("regex_scripts") if isinstance(active_preset.get("sampling"), dict) else None
-    all_regex_scripts = [*(preset_scripts or ()), *card_scripts]
-    if all_regex_scripts:
-        # 预设与角色卡自带正则：清理发送给模型的历史（旧回复里残留的推理/审查块）
-        total_hist = len(clean_history)
-        for idx, item in enumerate(clean_history):
-            place = 2 if item["role"] == "assistant" else 1
-            depth = total_hist - 1 - idx
-            item["content"] = apply_regex_scripts(
-                item["content"], all_regex_scripts, placement=place, for_prompt=True,
-                depth=depth, char_name=char_name, user_name=user_name,
-            ) or item["content"]
     # 本轮检索结果随用户输入变化，放在历史之后、预设后置指令之前。
     recalled_messages = []
     if archived_history:
@@ -387,7 +404,16 @@ def build_tavern_messages(
             }
         ]
     # 工坊注入和群聊指令也要参与最终预算，预览、发送与重新生成走同一套规则。
-    if story_state is not None and "story_state" not in excluded:
+    # 仅在用户实际配置或推进过 story_state（非空 "{}" 默认占位）时才注入，
+    # 避免未启用工坊的原生酒馆预设会话每轮被硬塞「时段：初夜 / 关系阶段：初遇」导致剧情原地踏步！
+    has_configured_story_state = False
+    if isinstance(story_state, dict):
+        has_configured_story_state = bool(story_state)
+    elif isinstance(story_state, str):
+        raw_ss = story_state.strip()
+        if raw_ss and raw_ss != "{}":
+            has_configured_story_state = True
+    if has_configured_story_state and "story_state" not in excluded:
         state = normalize_story_state(
             story_state, initial_location=initial_location, initial_affinity=current_affinity,
         )

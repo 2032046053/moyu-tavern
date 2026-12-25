@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,7 +8,10 @@ import 'package:tavern_app/features/characters/domain/character.dart';
 import 'package:tavern_app/features/chat/domain/chat_message.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/chat_input_bar.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/galgame_theater_stage.dart';
+import 'package:tavern_app/features/chat/presentation/widgets/message_item.dart';
+import 'package:tavern_app/features/chat/presentation/widgets/session_control_drawer.dart';
 import 'package:tavern_app/features/chat/presentation/widgets/tavern_phone_and_impersonate_sheets.dart';
+import 'package:tavern_app/features/chat/presentation/widgets/worldline_and_group_sheets.dart';
 
 Widget _wrapApp(Widget child) {
   return ProviderScope(
@@ -249,6 +253,190 @@ void main() {
         await tester.tap(find.byKey(const Key('slash_cmd_continue')));
         await tester.pumpAndSettle();
         expect(continuedFromSlash, isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '4. 气泡长按与右键菜单同时提供「续写这一段」与「重写此条回复」，回调互不混淆且 360x640 短屏可滚零溢出',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var continueCount = 0;
+        var rewriteCount = 0;
+        final msg = ChatMessage(
+          id: 'ai_bubble_1',
+          role: MessageRole.assistant,
+          branches: const ['夜风拂过木窗，她将温热的红茶推到你手边。'],
+          createdAt: DateTime(2026, 12, 25, 22, 0),
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            SingleChildScrollView(
+              child: ChatMessageItem(
+                message: msg,
+                characterName: '白露 绯羽',
+                accentColor: const Color(0xFFFB7299),
+                prefs: const UiPreferences(readingMode: ReadingMode.bubble),
+                isLatestAssistant: true,
+                isGenerating: false,
+                onSwipeBranch: (_) {},
+                onRegenerate: () => rewriteCount++,
+                onContinueMessage: () => continueCount++,
+                onPlayVoice: () {},
+                onPeekInnerThought: () {},
+                onCreatePolaroid: () {},
+                onCreateQuotePoster: () {},
+                onGenerateIllustration: () {},
+                onForkWorldline: () {},
+                onEdit: (_) {},
+                onDelete: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1) 长按气泡弹出操作面板：同时存在「续写这一段」与「重写此条回复」且点击续写仅触发 onContinueMessage
+        await tester.longPress(find.textContaining('她将温热的红茶推到你手边'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('action_continue_message')), findsOneWidget);
+        expect(find.byKey(const Key('action_rewrite_message')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('action_continue_message')));
+        await tester.pumpAndSettle();
+        expect(continueCount, 1);
+        expect(rewriteCount, 0);
+
+        // 2) 再次长按点击「重写此条回复」仅触发 onRegenerate
+        await tester.longPress(find.textContaining('她将温热的红茶推到你手边'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('action_rewrite_message')));
+        await tester.pumpAndSettle();
+        expect(continueCount, 1);
+        expect(rewriteCount, 1);
+
+        // 3) 桌面右键菜单同样同时包含「续写这一段」与「重写此条回复」
+        final center = tester.getCenter(find.textContaining('她将温热的红茶推到你手边'));
+        final gesture = await tester.startGesture(
+          center,
+          kind: PointerDeviceKind.mouse,
+          buttons: kSecondaryMouseButton,
+        );
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(find.textContaining('续写这一段'), findsOneWidget);
+        expect(find.textContaining('重写此条回复'), findsOneWidget);
+        await tester.tap(find.textContaining('续写这一段'));
+        await tester.pumpAndSettle();
+        expect(continueCount, 2);
+        expect(rewriteCount, 1);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '5. 同卡「开启新聊天」在右栏抽屉(306px)、/new 斜杠指令与多开场白确认弹窗均可用且零溢出',
+      (WidgetTester tester) async {
+        SharedPreferences.setMockInitialValues({});
+        tester.view.physicalSize = const Size(380, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var drawerNewChatTapped = false;
+        var drawerHistoryTapped = false;
+        var slashNewChatTapped = false;
+        ({String title, bool archiveCurrent, int openingBranchIndex})?
+            dialogResult;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Column(
+              children: [
+                Expanded(
+                  child: Center(
+                    child: SizedBox(
+                      width: 306,
+                      child: SessionControlDrawer(
+                        character: _char(),
+                        embedded: true,
+                        onStartNewChat: () => drawerNewChatTapped = true,
+                        onOpenWorldlines: () => drawerHistoryTapped = true,
+                      ),
+                    ),
+                  ),
+                ),
+                Builder(
+                  builder: (ctx) => TextButton(
+                    key: const Key('open_new_chat_dialog_test_btn'),
+                    onPressed: () async {
+                      dialogResult = await showStartNewChatDialog(
+                        ctx,
+                        characterName: '白露 绯羽',
+                        accentColor: const Color(0xFFFB7299),
+                        openingGreetings: const [
+                          '开场白一：夜色降临。',
+                          '开场白二：清晨阳光。',
+                        ],
+                        currentMessageCount: 6,
+                      );
+                    },
+                    child: const Text('测试弹窗'),
+                  ),
+                ),
+                ChatInputBar(
+                  isGenerating: false,
+                  accentColor: const Color(0xFFFB7299),
+                  blur: 8,
+                  characterId: 'char_feiyu',
+                  characterName: '白露 绯羽',
+                  onStartNewChat: () => slashNewChatTapped = true,
+                  onSend: (_) => true,
+                  onSendVoice: (_, __) {},
+                  onStop: () {},
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 右栏 306px 抽屉内「开启新聊天」与「历史对话」按钮均清晰可见且零溢出
+        await tester.tap(find.byKey(const Key('drawer_start_new_chat_btn')));
+        await tester.pump();
+        expect(drawerNewChatTapped, isTrue);
+
+        await tester.tap(find.byKey(const Key('drawer_open_worldlines_btn')));
+        await tester.pump();
+        expect(drawerHistoryTapped, isTrue);
+
+        // /new 斜杠指令触发开启新聊天
+        final field = find.byType(TextField).last;
+        await tester.enterText(field, '/new');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('slash_cmd_new')));
+        await tester.pumpAndSettle();
+        expect(slashNewChatTapped, isTrue);
+
+        // 确认弹窗支持命名、保留归档开关与多开场白选择
+        await tester.tap(find.byKey(const Key('open_new_chat_dialog_test_btn')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('start_new_chat_title_input')),
+          '校园初遇线',
+        );
+        await tester.tap(find.text('开场白 2'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('start_new_chat_confirm_btn')));
+        await tester.pumpAndSettle();
+        expect(dialogResult, isNotNull);
+        expect(dialogResult!.title, '校园初遇线');
+        expect(dialogResult!.archiveCurrent, isTrue);
+        expect(dialogResult!.openingBranchIndex, 1);
         expect(tester.takeException(), isNull);
       },
     );

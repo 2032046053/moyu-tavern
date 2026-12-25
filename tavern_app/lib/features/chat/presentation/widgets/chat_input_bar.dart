@@ -163,6 +163,7 @@ class ChatInputBar extends StatefulWidget {
     this.onOpenPhonePeek,
     this.onOpenImpersonate,
     this.onContinueLatest,
+    this.onStartNewChat,
     this.onOpenPlugins,
     this.pluginSlashCommands = const [],
     this.externalInputSeed,
@@ -194,6 +195,7 @@ class ChatInputBar extends StatefulWidget {
   final VoidCallback? onOpenPhonePeek;
   final VoidCallback? onOpenImpersonate;
   final VoidCallback? onContinueLatest;
+  final VoidCallback? onStartNewChat;
   final VoidCallback? onOpenPlugins;
   final List<PluginSlashCommand> pluginSlashCommands;
   final ValueNotifier<String?>? externalInputSeed;
@@ -240,12 +242,20 @@ class _ChatInputBarState extends State<ChatInputBar> {
           subtitle: '卡壳时按指定文风替你代写接戏动作与台词',
           onExecute: widget.onOpenImpersonate!,
         ),
+      if (widget.onStartNewChat != null)
+        _SlashCommandEntry(
+          cmd: '/new',
+          emoji: '🆕',
+          title: '开启新聊天（同一张卡重开）',
+          subtitle: '自动归档当前对话至历史世界线，从开场白开启全新故事',
+          onExecute: widget.onStartNewChat!,
+        ),
       if (widget.onContinueLatest != null)
         _SlashCommandEntry(
           cmd: '/continue',
           emoji: '✍️',
           title: '续写最新一段剧情',
-          subtitle: '紧贴角色上一句末尾无缝接着往下写，支持一键撤销',
+          subtitle: '保留原文紧贴末尾无缝续写下文，支持一键撤销',
           onExecute: widget.onContinueLatest!,
         ),
       if (widget.onOpenChronicle != null)
@@ -418,7 +428,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
       },
       onSendDirectly: (snippet) {
         if (!widget.isGenerating) {
-          unawaited(Future.sync(() => widget.onSend(snippet)));
+          unawaited(_submitText(snippet, clearInputIfMatch: false));
         }
       },
       onUseAsWhisper: widget.onDirectorWhisperChanged == null
@@ -446,7 +456,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
       },
       onSendText: (snippet) {
         if (!widget.isGenerating) {
-          unawaited(Future.sync(() => widget.onSend(snippet)));
+          unawaited(_submitText(snippet, clearInputIfMatch: false));
         }
       },
     );
@@ -469,7 +479,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
       },
       onSendText: (snippet) {
         if (!widget.isGenerating) {
-          unawaited(Future.sync(() => widget.onSend(snippet)));
+          unawaited(_submitText(snippet, clearInputIfMatch: false));
         }
       },
     );

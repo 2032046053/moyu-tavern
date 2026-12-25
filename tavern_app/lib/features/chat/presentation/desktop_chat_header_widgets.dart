@@ -38,6 +38,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     this.onOpenGiftDrawer,
     this.onOpenPhonePeek,
     this.onOpenImpersonate,
+    this.onStartNewChat,
     this.compactChrome = false,
   });
 
@@ -76,6 +77,7 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final VoidCallback? onOpenGiftDrawer;
   final VoidCallback? onOpenPhonePeek;
   final VoidCallback? onOpenImpersonate;
+  final VoidCallback? onStartNewChat;
   final bool compactChrome;
 
   @override
@@ -97,8 +99,10 @@ class _DesktopChatHeaderBar extends StatelessWidget {
           final barW = headerBox.maxWidth;
           final compactPills = barW < (isTouchTablet ? 700 : 640);
           final ultraCompact = barW < (isTouchTablet ? 560 : 520);
+          final showHeaderNewChatBtn =
+              onStartNewChat != null && barW >= (isTouchTablet ? 640 : 560);
           final modelMaxW =
-              ultraCompact ? 96.0 : (compactPills ? 128.0 : 176.0);
+              ultraCompact ? 96.0 : (compactPills ? 116.0 : 168.0);
 
           return Row(
             crossAxisAlignment: CrossAxisAlignment.center,
@@ -407,6 +411,42 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                 onTap: onOpenThemeWorkshop,
               ),
               const SizedBox(width: 4),
+              if (showHeaderNewChatBtn) ...[
+                Tooltip(
+                  message: '同一张卡开启新聊天（自动归档原对话，随时可切回）',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      key: const Key('desktop_header_new_chat_btn'),
+                      onTap: session.isGenerating ? null : onStartNewChat,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        width: btnExtent,
+                        height: btnExtent,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF10B981).withOpacityCompat(
+                            tokens.isDark ? 0.18 : 0.12,
+                          ),
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: const Color(0xFF10B981)
+                                .withOpacityCompat(0.45),
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.add_comment_outlined,
+                          size: isTouchTablet ? 17 : 15.5,
+                          color: session.isGenerating
+                              ? tokens.secondaryText.withOpacityCompat(0.45)
+                              : const Color(0xFF10B981),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
               PopupMenuButton<String>(
                 key: const Key('desktop_rp_tools_menu_btn'),
                 tooltip: '深度 RP 工具箱（搜索 / 金句书签 / 剧情存档 / 导出电子书）',
@@ -432,6 +472,9 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                 ),
                 onSelected: (v) {
                   switch (v) {
+                    case 'new_chat':
+                      onStartNewChat?.call();
+                      break;
                     case 'companion_chat':
                       onOpenCompanionChat?.call();
                       break;
@@ -547,6 +590,14 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                   }
 
                   return <PopupMenuEntry<String>>[
+                    if (onStartNewChat != null)
+                      buildToolItem(
+                        value: 'new_chat',
+                        icon: Icons.add_comment_outlined,
+                        label: '开启新聊天（归档当前对话重开）',
+                        badge: '新开',
+                        tint: const Color(0xFF10B981),
+                      ),
                     if (onOpenCompanionChat != null)
                       buildToolItem(
                         value: 'companion_chat',
