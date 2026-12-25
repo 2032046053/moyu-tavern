@@ -9,6 +9,7 @@ import '../../../../core/audio/voice_service.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../domain/chat_message.dart';
 import '../../../play_modes/presentation/trpg_dice_and_event_sheet.dart';
+import '../../../plugins/domain/tavern_plugin.dart';
 import 'chat_chronicle_and_gifts_sheets.dart';
 import 'chat_delights_sheets.dart';
 import 'chat_inspiration_and_lore_sheets.dart';
@@ -162,6 +163,8 @@ class ChatInputBar extends StatefulWidget {
     this.onOpenPhonePeek,
     this.onOpenImpersonate,
     this.onContinueLatest,
+    this.onOpenPlugins,
+    this.pluginSlashCommands = const [],
     this.externalInputSeed,
   });
 
@@ -191,6 +194,8 @@ class ChatInputBar extends StatefulWidget {
   final VoidCallback? onOpenPhonePeek;
   final VoidCallback? onOpenImpersonate;
   final VoidCallback? onContinueLatest;
+  final VoidCallback? onOpenPlugins;
+  final List<PluginSlashCommand> pluginSlashCommands;
   final ValueNotifier<String?>? externalInputSeed;
 
   @override
@@ -304,6 +309,31 @@ class _ChatInputBarState extends State<ChatInputBar> {
           title: '氛围白噪音与天气粒子',
           subtitle: '调节雨声/壁炉/海浪声与剧情天气特效',
           onExecute: widget.onOpenAmbientStage!,
+        ),
+      if (widget.onOpenPlugins != null)
+        _SlashCommandEntry(
+          cmd: '/plugins',
+          emoji: '🧩',
+          title: '第三方插件与扩展中心',
+          subtitle: '打开已安装的 SillyTavern 扩展面板与规则配置',
+          onExecute: widget.onOpenPlugins!,
+        ),
+      for (final pCmd in widget.pluginSlashCommands)
+        _SlashCommandEntry(
+          cmd: pCmd.name,
+          emoji: '⚡',
+          title: pCmd.description,
+          subtitle: pCmd.pluginName.isNotEmpty
+              ? '来自插件「${pCmd.pluginName}」'
+              : '第三方插件自定义指令',
+          onExecute: () {
+            final tpl = pCmd.template.isNotEmpty ? pCmd.template : pCmd.name;
+            _controller.value = TextEditingValue(
+              text: tpl,
+              selection: TextSelection.collapsed(offset: tpl.length),
+            );
+            _focusNode.requestFocus();
+          },
         ),
       _SlashCommandEntry(
         cmd: '/ooc',

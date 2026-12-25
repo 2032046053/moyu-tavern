@@ -11,6 +11,7 @@ import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../data/mock_character_repository.dart';
 import '../domain/character.dart';
 import '../domain/portrait_media.dart';
+import '../../worldbook/domain/worldbook_package.dart';
 import 'widgets/portrait_import_sheet.dart';
 
 /// 自定义创建酒馆 / 角色工坊界面
@@ -55,6 +56,10 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
   bool _saving = false;
   bool _uploadingPortrait = false;
   bool _syncingUrlProgrammatically = false;
+  List<WorldbookEntryModel> _pendingEmbeddedLorebook = const [];
+  String _pendingEmbeddedLorebookTitle = '';
+  String _pendingEmbeddedLorebookSummary = '';
+  String _pendingRawCardJson = '';
 
   static const List<String> _presetTags = [
     '奇幻',
@@ -343,7 +348,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          '导入角色卡（支持 PNG 原图 / JSON）',
+                          '导入角色卡（支持 PNG 原图 / JSON / CHARX）',
                           style: TextStyle(
                             fontSize: 16.5,
                             fontWeight: FontWeight.w700,
@@ -352,7 +357,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          '直接选取 SillyTavern / TavernAI 的 PNG 角色卡图片，自动提取角色人设、开场白、内嵌世界书并将原图设为立绘。\n提示：微信/QQ 转发保存时请勾选「原图」，避免被压缩为 JPG 导致元数据丢失。',
+                          '直接选取 SillyTavern / TavernAI 的 PNG、JSON 或 CHARX 角色卡，自动提取角色人设、开场白、配套世界书（同步加入我的世界书并自动绑定该角色）并将原图设为立绘。\n提示：微信/QQ 转发保存时请勾选「原图」，避免被压缩为 JPG 导致元数据丢失。',
                           style: TextStyle(
                             fontSize: 12,
                             height: 1.4,
@@ -370,7 +375,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                       final picked =
                                           await FilePicker.platform.pickFiles(
                                         type: FileType.custom,
-                                        allowedExtensions: ['png', 'json'],
+                                        allowedExtensions: ['png', 'json', 'charx'],
                                         withData: true,
                                       );
                                       if (!ctx.mounted || !mounted) return;
@@ -384,9 +389,9 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                         return;
                                       }
                                       setSheetState(() => uploadingCard = true);
-                                      final created = await ref
+                                      final imported = await ref
                                           .read(characterListProvider.notifier)
-                                          .importCharacterCardFile(
+                                          .importCharacterCardFileWithResult(
                                             bytes,
                                             filename: f.name.isEmpty
                                                 ? 'card.png'
@@ -395,11 +400,15 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                       if (!ctx.mounted || !sheetCtx.mounted || !mounted) return;
                                       Navigator.pop(sheetCtx);
                                       if (!mounted) return;
+                                      final created = imported.character;
+                                      final wbMsg = imported.hasCompanionWorldbook
+                                          ? '并同步导入配套世界书《${imported.worldbookTitle}》（${imported.worldbookEntries} 条设定，已自动绑定）'
+                                          : '已同步至酒馆书架';
                                       ScaffoldMessenger.of(context)
                                           .showSnackBar(
                                         SnackBar(
                                           content: Text(
-                                            '已成功导入角色卡「${created.name}」（含立绘与内嵌世界书）',
+                                            '已成功导入角色卡「${created.name}」，$wbMsg',
                                           ),
                                         ),
                                       );
@@ -429,8 +438,8 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                     size: 18),
                             label: Text(
                               uploadingCard
-                                  ? '正在解析 PNG / JSON 角色卡...'
-                                  : '选择 PNG 角色卡图片 / JSON 文件一键导入',
+                                  ? '正在解析角色卡与配套世界书...'
+                                  : '选择 PNG / JSON / CHARX 角色卡一键导入',
                             ),
                           ),
                         ),
@@ -493,17 +502,39 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                   if (parsed.firstMes.isNotEmpty) {
                                     _openingCtrl.text = parsed.firstMes;
                                   }
+                                  if (parsed.alternateGreetings.isNotEmpty) {
+                                    for (final c in _altGreetingCtrls) {
+                                      c.dispose();
+                                    }
+                                    _altGreetingCtrls
+                                      ..clear()
+                                      ..addAll(
+                                        parsed.alternateGreetings.map(
+                                          (g) => TextEditingController(text: g),
+                                        ),
+                                      );
+                                  }
                                   if (parsed.tags.isNotEmpty) {
                                     _selectedTags
                                       ..clear()
                                       ..addAll(parsed.tags);
                                   }
+                                  _pendingEmbeddedLorebook =
+                                      parsed.embeddedLorebook;
+                                  _pendingEmbeddedLorebookTitle =
+                                      parsed.embeddedLorebookTitle;
+                                  _pendingEmbeddedLorebookSummary =
+                                      parsed.embeddedLorebookSummary;
+                                  _pendingRawCardJson = parsed.rawJson;
                                 });
                                 Navigator.pop(sheetCtx);
+                                final loreTip = parsed.embeddedLorebook.isNotEmpty
+                                    ? '（含配套世界书《${parsed.embeddedLorebookTitle}》共 ${parsed.embeddedLorebook.length} 条，创建时自动导入并绑定）'
+                                    : '，可继续微调立绘与氛围';
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
                                     content: Text(
-                                      '已解析角色「${parsed.name}」，可继续微调立绘与氛围',
+                                      '已解析角色「${parsed.name}」$loreTip',
                                     ),
                                   ),
                                 );
@@ -586,7 +617,15 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
       final repository = ref.read(characterListProvider.notifier);
       final saved = _isEditing
           ? await repository.updateCustomTavern(newCard)
-          : await repository.addCustomTavern(newCard);
+          : await repository.addCustomTavern(
+              newCard,
+              embeddedLorebook: _pendingEmbeddedLorebook.isNotEmpty
+                  ? _pendingEmbeddedLorebook
+                  : null,
+              embeddedLorebookTitle: _pendingEmbeddedLorebookTitle,
+              embeddedLorebookSummary: _pendingEmbeddedLorebookSummary,
+              rawCardJson: _pendingRawCardJson,
+            );
       if (!mounted) return;
       if (_isEditing) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -594,6 +633,15 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
         );
         context.pop();
       } else {
+        if (_pendingEmbeddedLorebook.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '已创建「$name」并同步导入配套世界书《$_pendingEmbeddedLorebookTitle》（${_pendingEmbeddedLorebook.length} 条设定）',
+              ),
+            ),
+          );
+        }
         context.pushReplacement('/chat/${saved.id}');
       }
     } catch (e) {
@@ -612,6 +660,56 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
     required bool isDesktop,
   }) {
     return [
+      if (!_isEditing && _pendingEmbeddedLorebook.isNotEmpty)
+        Container(
+          key: const Key('pending_companion_worldbook_banner'),
+          margin: const EdgeInsets.only(bottom: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          decoration: BoxDecoration(
+            color: _selectedPalette.accentColor.withOpacityCompat(0.12),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _selectedPalette.accentColor.withOpacityCompat(0.36),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.auto_stories_rounded,
+                size: 19,
+                color: _selectedPalette.accentColor,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '已携带配套世界书《$_pendingEmbeddedLorebookTitle》（共 ${_pendingEmbeddedLorebook.length} 条设定），创建后将自动加入「我的世界书」并绑定至该角色',
+                  style: TextStyle(
+                    fontSize: 12.6,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '取消携带配套世界书',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  Icons.close_rounded,
+                  size: 18,
+                  color: tokens.secondaryText,
+                ),
+                onPressed: () {
+                  setState(() {
+                    _pendingEmbeddedLorebook = const [];
+                    _pendingEmbeddedLorebookTitle = '';
+                    _pendingEmbeddedLorebookSummary = '';
+                    _pendingRawCardJson = '';
+                  });
+                },
+              ),
+            ],
+          ),
+        ),
       // 1. 立绘底图与氛围色盘选择
       _FormSectionCard(
         title: '一、 角色背景立绘与色盘',

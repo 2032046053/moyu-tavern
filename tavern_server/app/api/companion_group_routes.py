@@ -606,6 +606,15 @@ def _collect_character_worldbook_snippet(
         if isinstance(emb, list):
             entries.extend(e for e in emb if isinstance(e, dict))
 
+    comp_wb_id = (getattr(character, "companion_worldbook_id", "") or "").strip()
+    if not entries and comp_wb_id:
+        wb_map = _batch_load_worldbooks(db, [comp_wb_id])
+        wb = wb_map.get(comp_wb_id)
+        if wb is not None:
+            wb_entries = _json_load(getattr(wb, "entries_json", "[]"), [])
+            if isinstance(wb_entries, list):
+                entries.extend(e for e in wb_entries if isinstance(e, dict))
+
     bound = _parse_bound_worldbooks(getattr(character, "bound_worldbooks_json", "") or "[]")
     wb_ids = [b["worldbookId"] for b in bound if b.get("enabled", True)]
     if wb_ids:

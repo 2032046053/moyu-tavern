@@ -72,8 +72,8 @@ def decode_access_token_claims(token: str) -> Optional[dict]:
             settings.jwt_secret,
             algorithms=[settings.jwt_algorithm],
         )
-        # 严格拒绝 2FA 临时挑战令牌冒充正式登录凭证
-        if payload.get("typ") == "2fa_challenge":
+        # 严格拒绝 2FA 临时挑战令牌与插件沙盒隔离令牌冒充正式登录凭证
+        if payload.get("typ") in ("2fa_challenge", "plugin_sandbox"):
             return None
         sub = str(payload.get("sub") or "")
         if not sub:
@@ -116,6 +116,42 @@ def decode_2fa_challenge_token(token: str) -> Optional[str]:
             algorithms=[settings.jwt_algorithm],
         )
         if payload.get("typ") != "2fa_challenge":
+            return None
+        return str(payload.get("sub") or "") or None
+    except jwt.PyJWTError:
+        return None
+
+
+def create_plugin_sandbox_token(user_id: str, plugin_id: str, *, ttl_minutes: int = 360) -> str:
+    """签发仅限单一第三方插件沙盒访问自身静态资源与状态接口的隔离令牌（不可访问主站任何其他 API）。"""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": user_id,
+        "pid": plugin_id,
+        "typ": "plugin_sandbox",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=ttl_minutes)).timestamp()),
+    }
+    return jwt.encode(
+        payload,
+        settings.jwt_secret,
+        algorithm=settings.jwt_algorithm,
+    )
+
+
+def decode_plugin_sandbox_token(token: str, expected_plugin_id: str) -> Optional[str]:
+    """校验插件沙盒令牌并返回绑定的 user_id；若插件 ID 不匹配或令牌类型不符立即拒绝。"""
+    settings = get_settings()
+    try:
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=[settings.jwt_algorithm],
+        )
+        if payload.get("typ") != "plugin_sandbox":
+            return None
+        if str(payload.get("pid") or "") != expected_plugin_id:
             return None
         return str(payload.get("sub") or "") or None
     except jwt.PyJWTError:

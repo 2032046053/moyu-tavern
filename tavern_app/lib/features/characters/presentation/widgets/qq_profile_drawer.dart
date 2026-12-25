@@ -513,6 +513,16 @@ class QqProfileSideDrawer extends ConsumerWidget {
                     },
                   ),
                   _DrawerMenuItem(
+                    icon: Icons.extension_rounded,
+                    iconColor: const Color(0xFF8B5CF6),
+                    title: '第三方插件与扩展中心',
+                    subtitle: '兼容 SillyTavern 扩展包 · 沙盒面板 · 思考档位与规则钩子',
+                    onTap: () {
+                      Navigator.pop(context);
+                      context.push('/plugins');
+                    },
+                  ),
+                  _DrawerMenuItem(
                     icon: Icons.library_books_rounded,
                     iconColor: const Color(0xFF3B82F6),
                     title: '导入世界书',

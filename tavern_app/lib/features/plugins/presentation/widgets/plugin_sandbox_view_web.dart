@@ -1,0 +1,92 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:js_interop';
+import 'dart:ui_web' as ui_web;
+
+import 'package:flutter/material.dart';
+import 'package:web/web.dart' as web;
+
+int _nextSandboxViewId = 0;
+
+Widget buildPluginSandboxView({
+  required String sandboxUrl,
+  VoidCallback? onStateSynced,
+}) {
+  return _WebPluginSandboxIframe(
+    sandboxUrl: sandboxUrl,
+    onStateSynced: onStateSynced,
+  );
+}
+
+class _WebPluginSandboxIframe extends StatefulWidget {
+  const _WebPluginSandboxIframe({
+    required this.sandboxUrl,
+    this.onStateSynced,
+  });
+
+  final String sandboxUrl;
+  final VoidCallback? onStateSynced;
+
+  @override
+  State<_WebPluginSandboxIframe> createState() =>
+      _WebPluginSandboxIframeState();
+}
+
+class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
+  late final String _viewType;
+  web.HTMLIFrameElement? _iframe;
+  StreamSubscription<web.MessageEvent>? _msgSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _viewType = 'moyu-plugin-sandbox-${++_nextSandboxViewId}';
+    ui_web.platformViewRegistry.registerViewFactory(_viewType, (int _) {
+      final frame = web.HTMLIFrameElement()
+        ..src = widget.sandboxUrl
+        ..style.border = 'none'
+        ..style.width = '100%'
+        ..style.height = '100%'
+        ..setAttribute(
+          'sandbox',
+          'allow-scripts allow-forms allow-same-origin',
+        );
+      _iframe = frame;
+      return frame;
+    });
+    _msgSub = web.EventStreamProviders.messageEvent
+        .forTarget(web.window)
+        .listen((ev) {
+      try {
+        final raw = ev.data.dartify();
+        if (raw is! String) return;
+        final parsed = jsonDecode(raw);
+        if (parsed is Map &&
+            parsed['source'] == 'moyu_plugin_sandbox' &&
+            parsed['type'] == 'state_synced') {
+          widget.onStateSynced?.call();
+        }
+      } catch (_) {}
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _WebPluginSandboxIframe oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sandboxUrl != widget.sandboxUrl && _iframe != null) {
+      _iframe!.src = widget.sandboxUrl;
+    }
+  }
+
+  @override
+  void dispose() {
+    _msgSub?.cancel();
+    _iframe = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return HtmlElementView(viewType: _viewType);
+  }
+}

@@ -142,6 +142,15 @@ Future<void> openGlobalDesktopCommandPalette({
       onSelected: () => router.push('/presets'),
     ),
     DesktopPaletteEntry(
+      id: 'nav_plugins',
+      title: '第三方插件与扩展中心',
+      subtitle: '安装兼容 SillyTavern 扩展包（GitHub / ZIP / JSON）与原生思考控制插件',
+      icon: Icons.extension_rounded,
+      kind: DesktopPaletteEntryKind.navigation,
+      keywords: const ['插件', '扩展', 'plugin', 'extension', 'sillytavern', '双马尾', '沙盒'],
+      onSelected: () => router.push('/plugins'),
+    ),
+    DesktopPaletteEntry(
       id: 'nav_wallet',
       title: '钱包与账单明细',
       subtitle: '查看酒馆余额、官方模型消耗记录与充值入口',

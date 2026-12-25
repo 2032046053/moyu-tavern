@@ -19,6 +19,7 @@ import '../../image_gen/domain/image_gen_models.dart';
 import '../../image_gen/presentation/image_gen_controller.dart';
 import '../../image_gen/presentation/image_gen_studio_widgets.dart';
 import '../../play_modes/presentation/inner_thought_and_diary_sheets.dart';
+import '../../plugins/presentation/plugin_controller.dart';
 import '../../settings/presentation/model_switcher_sheet.dart';
 import '../domain/chat_message.dart';
 import '../domain/chat_studio_models.dart';
@@ -1708,6 +1709,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               },
               onOpenPhonePeek: openPhonePeek,
               onOpenImpersonate: openImpersonateSheet,
+              onOpenPlugins: () =>
+                  context.push('/plugins?characterId=${activeChar.id}'),
+              pluginSlashCommands:
+                  ref.watch(pluginCenterProvider).slashCommands,
               onContinueLatest: continueLatestAssistant,
               externalInputSeed: _externalInputSeed,
               ambientBadgeText: ambientBadgeText,

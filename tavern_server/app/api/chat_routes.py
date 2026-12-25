@@ -30,12 +30,16 @@ from ..engine.model_context import (
     estimate_messages_tokens,
     infer_model_context_tokens,
 )
+from ..engine.plugin_engine import apply_user_plugins_to_turn
 from ..engine.preset_engine import get_default_preset_dict, normalize_prompts, normalize_sampling
 from ..engine.session_worldbooks import (
     _build_session_worldbooks_payload,
     _collect_candidate_lore_entries,
     _count_entry_zones,
     _parse_bound_worldbooks,
+    build_companion_binding_entry,
+    extract_character_book_meta,
+    maybe_promote_legacy_embedded_worldbook,
 )
 from ..engine.prompt_builder import build_tavern_messages
 from ..engine.story_studio import build_group_director_prompt, normalize_group_config, normalize_compiler_config
@@ -490,9 +494,17 @@ def _build_turn_prompt(
             "excerpt": summary.strip()[:160],
             "score": None,
         })
+    messages, merged_sampling, _plugin_audit = apply_user_plugins_to_turn(
+        db=db,
+        user_id=user.id,
+        messages=messages,
+        sampling=preset.get("sampling"),
+        char_name=character.name,
+        user_name=player,
+    )
     return _TurnPrompt(
         messages=messages, lore_hits=lore_hits, memory_hits=memory_hits, player_name=player, affinity=affinity,
-        sampling=preset.get("sampling"),
+        sampling=merged_sampling,
         needs_summary=opts.autoSummarize and count > session.merged_count
         and "memory_summary" not in config["excludedBlockIds"],
     )
@@ -870,10 +882,16 @@ def _get_or_create_session(db: Session, current_user: User, character: Character
         )
     )
     if not session:
+        initial_bindings: List[Dict[str, Any]] = []
+        comp_wb_id = (getattr(character, "companion_worldbook_id", "") or "").strip()
+        if comp_wb_id and db.get(WorldbookPackage, comp_wb_id) is not None:
+            meta = extract_character_book_meta(character)
+            initial_bindings.append(build_companion_binding_entry(comp_wb_id, meta, enabled=True))
         session = ChatSession(
             user_id=current_user.id,
             character_id=character.id,
             temperature=0.85,
+            bound_worldbooks_json=json.dumps(initial_bindings, ensure_ascii=False),
         )
         db.add(session)
         try:
@@ -942,7 +960,13 @@ def get_or_create_chat_session(
         raise HTTPException(status_code=404, detail="角色不存在")
 
     session = _get_or_create_session(db, current_user, character)
-    if db.new:
+    promoted_legacy = maybe_promote_legacy_embedded_worldbook(
+        db=db,
+        session=session,
+        character=character,
+        user=current_user,
+    )
+    if db.new or promoted_legacy:
         db.commit()
 
     opts = _options(session)
@@ -1283,7 +1307,9 @@ def _send_chat_message_sync(
         message_id=ai_msg.id,
         branch_index=0,
         prompt_messages=turn.messages,
-        temperature=session.temperature,
+        temperature=float(turn.sampling["temperature"])
+        if isinstance(turn.sampling, dict) and turn.sampling.get("temperature") is not None
+        else session.temperature,
         sampling=turn.sampling,
         user_id=current_user.id,
         char_name=character.name,
@@ -1385,7 +1411,9 @@ def _regenerate_last_reply_sync(
         message_id=target_msg.id,
         branch_index=new_branch_idx,
         prompt_messages=turn.messages,
-        temperature=session.temperature,
+        temperature=float(turn.sampling["temperature"])
+        if isinstance(turn.sampling, dict) and turn.sampling.get("temperature") is not None
+        else session.temperature,
         sampling=turn.sampling,
         user_id=current_user.id,
         char_name=character.name,

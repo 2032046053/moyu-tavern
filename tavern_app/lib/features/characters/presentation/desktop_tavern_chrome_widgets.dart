@@ -606,6 +606,16 @@ class _DesktopNavRail extends StatelessWidget {
                     onTap: () => context.push('/presets'),
                   ),
                   _RailNavButton(
+                    key: const Key('desktop_rail_nav_plugins'),
+                    glyph: TavernVectorGlyph.shield,
+                    iconKey: const Key('desktop_rail_icon_plugins'),
+                    label: '扩展插件',
+                    badge: 'ST兼容',
+                    selected: false,
+                    collapsed: collapsed,
+                    onTap: () => context.push('/plugins'),
+                  ),
+                  _RailNavButton(
                     key: const Key('desktop_rail_nav_model_hub'),
                     glyph: TavernVectorGlyph.modelHub,
                     iconKey: const Key('desktop_rail_icon_model_hub'),

@@ -17,6 +17,8 @@ import '../../../characters/domain/portrait_media.dart';
 import '../../../characters/presentation/widgets/portrait_import_sheet.dart';
 import '../../../image_gen/presentation/image_gen_controller.dart';
 import '../../../image_gen/presentation/image_gen_studio_widgets.dart';
+import '../../../plugins/presentation/plugin_controller.dart';
+import '../../../plugins/presentation/plugin_detail_sheet.dart';
 import '../../../presets/presentation/preset_controller.dart';
 import '../../../settings/presentation/custom_background_sheet.dart';
 import '../../../settings/presentation/font_picker_sheet.dart';
@@ -1355,6 +1357,99 @@ class SessionControlDrawer extends ConsumerWidget {
                 ],
               ),
               const SizedBox(height: 6),
+              // 第三方扩展插件快捷管理条（零遮挡直达已装插件沙盒与安装中心）
+              Builder(
+                builder: (ctx) {
+                  final pluginState = ref.watch(pluginCenterProvider);
+                  final activePlugins =
+                      pluginState.plugins.where((p) => p.isEnabled).toList();
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceGlass,
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(color: tokens.glassBorder),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.extension_rounded,
+                              size: 15,
+                              color: character.accentColor,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                activePlugins.isEmpty
+                                    ? '第三方扩展插件（ST 兼容）'
+                                    : '已启用 ${activePlugins.length} 个扩展插件',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.4,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              key: const Key('drawer_open_plugins_btn'),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () {
+                                if (!embedded) Navigator.pop(context);
+                                context.push('/plugins?characterId=${character.id}');
+                              },
+                              child: const Text(
+                                '插件中心',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (activePlugins.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: activePlugins.take(4).map((p) {
+                              return ActionChip(
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                avatar: Icon(
+                                  p.hasSandboxUi
+                                      ? Icons.web_asset_rounded
+                                      : Icons.tune_rounded,
+                                  size: 13,
+                                  color: character.accentColor,
+                                ),
+                                label: Text(
+                                  p.name,
+                                  style: const TextStyle(fontSize: 11.6),
+                                ),
+                                onPressed: () => showPluginDetailDialog(
+                                  context,
+                                  plugin: p,
+                                  activeCharacterId: character.id,
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
               Builder(
                 builder: (ctx) {
                   final presets = ref.watch(presetLibraryProvider).presets;
@@ -1524,31 +1619,37 @@ class SessionControlDrawer extends ConsumerWidget {
 
               const SizedBox(height: 8),
 
-              // 角色卡自带内嵌世界书开关
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                activeThumbColor: character.accentColor,
-                title: Text(
-                  '角色自带主世界观设定',
-                  style: TextStyle(
-                    fontSize: 13.2,
-                    fontWeight: FontWeight.w600,
-                    color: tokens.primaryText,
+              // 角色卡自带内嵌世界书开关（仅在存在未拆分的旧版内嵌词条或官方自带设定时展示，避免与已自动绑定的配套世界书重复误导）
+              if (session.embeddedConstantCount + session.embeddedSelectiveCount > 0 ||
+                  !character.isCustom) ...[
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  activeThumbColor: character.accentColor,
+                  title: Text(
+                    '角色自带主世界观设定',
+                    style: TextStyle(
+                      fontSize: 13.2,
+                      fontWeight: FontWeight.w600,
+                      color: tokens.primaryText,
+                    ),
                   ),
-                ),
-                subtitle: Text(
-                  '静态区常驻 | 角色卡内嵌设定',
-                  style: TextStyle(
-                    fontSize: 12.2,
-                    color: tokens.secondaryText,
+                  subtitle: Text(
+                    session.embeddedConstantCount +
+                                session.embeddedSelectiveCount >
+                            0
+                        ? '角色卡内嵌设定 | 静态常驻 ${session.embeddedConstantCount} 条 | 动态触发 ${session.embeddedSelectiveCount} 条'
+                        : '角色卡内嵌设定',
+                    style: TextStyle(
+                      fontSize: 12.2,
+                      color: tokens.secondaryText,
+                    ),
                   ),
+                  value: session.enableEmbeddedLorebook,
+                  onChanged: (_) => sessionNotifier.toggleEmbeddedLorebook(),
                 ),
-                value: session.enableEmbeddedLorebook,
-                onChanged: (_) => sessionNotifier.toggleEmbeddedLorebook(),
-              ),
-
-              const SizedBox(height: 6),
+                const SizedBox(height: 6),
+              ],
 
               // 已绑定的多本扩展世界书卡片列表
               if (session.boundWorldbooks.isEmpty)

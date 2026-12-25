@@ -1,0 +1,987 @@
+"""墨屿酒馆第三方插件引擎：
+- 兼容 SillyTavern manifest.json + JS/CSS 扩展包（GitHub URL / ZIP / JSON）安全安装与解压；
+- 提供服务端声明式钩子管线（提示词注入、正则脚本、采样与思考档位控制、自定义宏、斜杠指令）；
+- 提供严格 SSRF 校验、Zip-Slip 防护与插件运行日志环形记录。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import io
+import ipaddress
+import json
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import socket
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+import zipfile
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..models.entities import UserPlugin
+from .macro_and_status import apply_regex_scripts, expand_macros
+
+_MAX_ZIP_BYTES = 15 * 1024 * 1024
+_MAX_TOTAL_UNCOMPRESSED = 25 * 1024 * 1024
+_MAX_SINGLE_FILE_BYTES = 5 * 1024 * 1024
+_MAX_FILE_COUNT = 250
+_MAX_PLUGIN_LOGS = 50
+
+_ALLOWED_POSITIONS = (
+    "system_prefix",
+    "system_suffix",
+    "before_last_user",
+    "after_last_user",
+    "depth",
+)
+_ALLOWED_THINKING_MODES = ("follow", "control", "disable")
+_ALLOWED_REASONING_EFFORTS = ("", "none", "minimal", "low", "medium", "high")
+
+_SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
+_GITHUB_REPO_RE = re.compile(
+    r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/tree/([A-Za-z0-9_./-]+))?/?$"
+)
+
+
+def make_plugin_slug(raw: str, fallback: str = "plugin") -> str:
+    cleaned = _SLUG_CLEAN_RE.sub("-", (raw or "").strip().lower()).strip("-_")
+    return (cleaned[:64] or fallback)[:64]
+
+
+def _safe_float(val: Any, min_v: float, max_v: float) -> Optional[float]:
+    if val is None or val == "":
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    return max(min_v, min(max_v, num))
+
+
+def _safe_int(val: Any, min_v: int, max_v: int) -> Optional[int]:
+    if val is None or val == "":
+        return None
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return None
+    return max(min_v, min(max_v, num))
+
+
+def normalize_plugin_hooks(raw: Any) -> Dict[str, Any]:
+    """标准化插件声明式钩子结构，拦截异常字段与越界值。"""
+    src = raw if isinstance(raw, dict) else {}
+
+    # 1. Prompt injections
+    injections: List[Dict[str, Any]] = []
+    raw_inj = src.get("promptInjections")
+    if isinstance(raw_inj, list):
+        for idx, item in enumerate(raw_inj[:30]):
+            if not isinstance(item, dict):
+                continue
+            content = str(item.get("content") or "").strip()
+            if not content:
+                continue
+            pos = str(item.get("position") or "system_suffix").strip().lower()
+            if pos not in _ALLOWED_POSITIONS:
+                pos = "system_suffix"
+            role = str(item.get("role") or "system").strip().lower()
+            if role not in ("system", "user", "assistant"):
+                role = "system"
+            depth = _safe_int(item.get("depth"), 0, 20)
+            injections.append(
+                {
+                    "id": str(item.get("id") or f"inj_{idx + 1}")[:48],
+                    "name": str(item.get("name") or f"注入规则 {idx + 1}").strip()[:80],
+                    "position": pos,
+                    "role": role,
+                    "depth": depth if depth is not None else 1,
+                    "content": content[:8000],
+                    "enabled": item.get("enabled") is not False,
+                }
+            )
+
+    # 2. SillyTavern-compatible Regex scripts
+    regex_rules: List[Dict[str, Any]] = []
+    raw_rx = src.get("regexRules")
+    if isinstance(raw_rx, list):
+        for idx, item in enumerate(raw_rx[:50]):
+            if not isinstance(item, dict):
+                continue
+            find_rx = str(item.get("findRegex") or "").strip()
+            if not find_rx or len(find_rx) > 512:
+                continue
+            places_raw = item.get("placement")
+            if isinstance(places_raw, list):
+                places = [int(p) for p in places_raw if str(p).isdigit() and int(p) in (1, 2, 3)]
+            else:
+                places = [2]
+            if not places:
+                places = [2]
+            min_d = _safe_int(item.get("minDepth"), 0, 500)
+            max_d = _safe_int(item.get("maxDepth"), 0, 500)
+            regex_rules.append(
+                {
+                    "id": str(item.get("id") or f"rx_{idx + 1}")[:48],
+                    "scriptName": str(item.get("scriptName") or item.get("name") or f"正则 {idx + 1}").strip()[:80],
+                    "findRegex": find_rx,
+                    "replaceString": str(item.get("replaceString") or "")[:2000],
+                    "placement": places,
+                    "disabled": bool(item.get("disabled", False)),
+                    "promptOnly": bool(item.get("promptOnly", False)),
+                    "markdownOnly": bool(item.get("markdownOnly", False)),
+                    "runOnEdit": bool(item.get("runOnEdit", False)),
+                    "substituteRegex": int(item.get("substituteRegex") or 0) if str(item.get("substituteRegex") or "0").isdigit() else 0,
+                    "minDepth": min_d,
+                    "maxDepth": max_d,
+                }
+            )
+
+    # 3. Safe request / sampling / thinking overrides
+    raw_ov = src.get("requestOverrides") if isinstance(src.get("requestOverrides"), dict) else {}
+    thinking_mode = str(raw_ov.get("thinkingMode") or raw_ov.get("thinking_mode") or "follow").strip().lower()
+    if thinking_mode not in _ALLOWED_THINKING_MODES:
+        thinking_mode = "follow"
+    reasoning_effort = str(
+        raw_ov.get("reasoningEffort") or raw_ov.get("reasoning_effort") or ""
+    ).strip().lower()
+    if reasoning_effort not in _ALLOWED_REASONING_EFFORTS:
+        reasoning_effort = ""
+    stream_raw = raw_ov.get("stream")
+    stream_val: Optional[bool] = stream_raw if isinstance(stream_raw, bool) else None
+
+    overrides: Dict[str, Any] = {
+        "thinkingMode": thinking_mode,
+        "reasoningEffort": reasoning_effort,
+        "stream": stream_val,
+        "temperature": _safe_float(raw_ov.get("temperature"), 0.0, 2.0),
+        "top_p": _safe_float(raw_ov.get("top_p"), 0.01, 1.0),
+        "max_tokens": _safe_int(raw_ov.get("max_tokens"), 128, 65536),
+        "frequency_penalty": _safe_float(raw_ov.get("frequency_penalty"), -2.0, 2.0),
+        "presence_penalty": _safe_float(raw_ov.get("presence_penalty"), -2.0, 2.0),
+        "top_k": _safe_int(raw_ov.get("top_k"), 1, 500),
+        "min_p": _safe_float(raw_ov.get("min_p"), 0.0, 1.0),
+    }
+
+    # 4. Custom macros
+    macros: Dict[str, str] = {}
+    raw_macros = src.get("macros")
+    if isinstance(raw_macros, dict):
+        for k, v in list(raw_macros.items())[:40]:
+            ck = re.sub(r"[^A-Za-z0-9_.-]+", "", str(k or "").strip())[:48]
+            if ck:
+                macros[ck] = str(v or "")[:1000]
+
+    # 5. Custom slash commands
+    slash_commands: List[Dict[str, str]] = []
+    raw_cmds = src.get("slashCommands")
+    if isinstance(raw_cmds, list):
+        seen_cmds: set[str] = set()
+        for item in raw_cmds[:20]:
+            if not isinstance(item, dict):
+                continue
+            cname = str(item.get("name") or "").strip().lstrip("/")
+            cname = re.sub(r"[^A-Za-z0-9_-]+", "", cname)[:32]
+            if not cname or cname.lower() in seen_cmds:
+                continue
+            seen_cmds.add(cname.lower())
+            slash_commands.append(
+                {
+                    "name": f"/{cname}",
+                    "description": str(item.get("description") or "插件自定义指令").strip()[:120],
+                    "template": str(item.get("template") or "").strip()[:1000],
+                }
+            )
+
+    return {
+        "promptInjections": injections,
+        "regexRules": regex_rules,
+        "requestOverrides": overrides,
+        "macros": macros,
+        "slashCommands": slash_commands,
+    }
+
+
+def validate_public_https_url(raw_url: str) -> str:
+    """严格 SSRF 防护：仅允许公网 HTTPS 地址，拒绝回环/内网/链路本地/元数据 IP。"""
+    url = (raw_url or "").strip()
+    if not url:
+        raise ValueError("请输入插件下载地址或 GitHub 仓库链接")
+    parsed = urlparse(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("出于安全隔离要求，插件仅支持 HTTPS 公开地址安装")
+
+    host = parsed.hostname.strip().lower()
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        raise ValueError("禁止从本机或内网地址安装插件")
+
+    try:
+        direct_ip = ipaddress.ip_address(host)
+    except ValueError:
+        direct_ip = None
+
+    if direct_ip is not None:
+        if not direct_ip.is_global:
+            raise ValueError("禁止访问私有或保留 IP 网段")
+        return url
+
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"无法解析插件主机域名：{host}") from exc
+
+    if not infos:
+        raise ValueError(f"无法解析插件主机域名：{host}")
+    for info in infos:
+        ip_str = info[4][0]
+        ip_obj = ipaddress.ip_address(ip_str)
+        if not ip_obj.is_global:
+            raise ValueError("目标域名解析到非公网地址，已拦截")
+    return url
+
+
+def resolve_remote_install_candidates(raw_url: str) -> List[Tuple[str, str]]:
+    """将用户输入的 GitHub 仓库链接或直链解析为候选下载列表 [(download_url, kind)]。"""
+    clean = validate_public_https_url(raw_url)
+    gh_match = _GITHUB_REPO_RE.match(clean)
+    if gh_match:
+        owner, repo, branch = gh_match.group(1), gh_match.group(2), gh_match.group(3)
+        branches = [branch] if branch else ["main", "master"]
+        return [
+            (f"https://codeload.github.com/{owner}/{repo}/zip/refs/heads/{br}", "zip")
+            for br in branches
+        ]
+    lower = clean.lower().split("?", 1)[0]
+    if lower.endswith(".json"):
+        return [(clean, "json")]
+    return [(clean, "zip")]
+
+
+def _safe_rel_posix(raw_name: str) -> Optional[str]:
+    norm = raw_name.replace("\\", "/").lstrip("/")
+    if not norm or norm.endswith("/"):
+        return None
+    parts = PurePosixPath(norm).parts
+    if not parts or any(p in ("..", ".", "") or ":" in p for p in parts):
+        return None
+    return "/".join(parts)
+
+
+def extract_safe_plugin_zip(
+    zip_bytes: bytes,
+    target_dir: Path,
+    *,
+    fallback_name: str = "导入插件",
+) -> Dict[str, Any]:
+    """安全解压 SillyTavern / 墨屿插件 ZIP 包并解析 manifest.json（防 Zip-Slip 与软链逃逸）。"""
+    if not zip_bytes:
+        raise ValueError("插件压缩包为空")
+    if len(zip_bytes) > _MAX_ZIP_BYTES:
+        raise ValueError(f"插件包体积超过上限（最大 {_MAX_ZIP_BYTES // (1024 * 1024)} MB）")
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile as exc:
+        raise ValueError("不是有效的 .zip 插件压缩包") from exc
+
+    members: List[Tuple[zipfile.ZipInfo, str]] = []
+    total_size = 0
+    with zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            # 拒绝符号链接（Unix mode 0120000）
+            unix_mode = (info.external_attr >> 16) & 0o170000
+            if unix_mode == 0o120000:
+                continue
+            rel = _safe_rel_posix(info.filename)
+            if not rel:
+                continue
+            if rel.startswith("__MACOSX/") or "/.git/" in f"/{rel}":
+                continue
+            if info.file_size > _MAX_SINGLE_FILE_BYTES:
+                raise ValueError(f"插件内单文件过大：{rel}")
+            total_size += info.file_size
+            if total_size > _MAX_TOTAL_UNCOMPRESSED:
+                raise ValueError("插件解压后总大小超过 25 MB 限制")
+            members.append((info, rel))
+            if len(members) > _MAX_FILE_COUNT:
+                raise ValueError("插件内文件数量过多（上限 250 个）")
+
+        if not members:
+            raise ValueError("压缩包中未发现有效插件文件")
+
+        # 若所有文件都在同一个顶层目录（典型 GitHub 归档 repo-main/...），自动剥离顶层目录
+        top_dirs = {rel.split("/", 1)[0] for _, rel in members if "/" in rel}
+        has_root_file = any("/" not in rel for _, rel in members)
+        strip_prefix = ""
+        if not has_root_file and len(top_dirs) == 1:
+            strip_prefix = next(iter(top_dirs)) + "/"
+
+        normalized_files: List[Tuple[zipfile.ZipInfo, str]] = []
+        for info, rel in members:
+            sub = rel[len(strip_prefix) :] if strip_prefix and rel.startswith(strip_prefix) else rel
+            if sub:
+                normalized_files.append((info, sub))
+
+        # 查找 manifest.json（优先根目录，其次一级子目录）
+        manifest_entry = None
+        for info, rel in normalized_files:
+            if rel.lower() == "manifest.json":
+                manifest_entry = (info, rel)
+                break
+        if manifest_entry is None:
+            for info, rel in normalized_files:
+                if rel.lower().endswith("/manifest.json") and rel.count("/") == 1:
+                    sub_prefix = rel.rsplit("/", 1)[0] + "/"
+                    normalized_files = [
+                        (i, r[len(sub_prefix) :])
+                        for i, r in normalized_files
+                        if r.startswith(sub_prefix)
+                    ]
+                    manifest_entry = (info, "manifest.json")
+                    break
+
+        manifest: Dict[str, Any] = {}
+        if manifest_entry is not None:
+            try:
+                parsed_m = json.loads(zf.read(manifest_entry[0]).decode("utf-8-sig"))
+                if isinstance(parsed_m, dict):
+                    manifest = parsed_m
+            except Exception as exc:
+                raise ValueError(f"manifest.json 解析失败：{exc}") from exc
+
+        # 自动定位入口 JS 与 CSS
+        entry_js = str(manifest.get("js") or "").strip().lstrip("./")
+        entry_css = str(manifest.get("css") or "").strip().lstrip("./")
+        rel_set = {rel for _, rel in normalized_files}
+        rel_lower_map = {rel.lower(): rel for _, rel in normalized_files}
+
+        if entry_js and entry_js not in rel_set:
+            entry_js = rel_lower_map.get(entry_js.lower(), "")
+        if not entry_js:
+            for candidate in ("index.js", "main.js", "plugin.js"):
+                if candidate in rel_lower_map:
+                    entry_js = rel_lower_map[candidate]
+                    break
+        if entry_css and entry_css not in rel_set:
+            entry_css = rel_lower_map.get(entry_css.lower(), "")
+        if not entry_css and "style.css" in rel_lower_map:
+            entry_css = rel_lower_map["style.css"]
+
+        if not manifest and not entry_js:
+            raise ValueError("压缩包缺少 SillyTavern manifest.json 或入口 index.js 文件")
+
+        # 原子写入目标目录
+        if target_dir.exists():
+            shutil.rmtree(target_dir, ignore_errors=True)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        resolved_root = target_dir.resolve()
+        saved_files: List[str] = []
+        for info, rel in normalized_files:
+            dest = (resolved_root / rel).resolve()
+            if not str(dest).startswith(str(resolved_root)):
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(zf.read(info))
+            saved_files.append(rel)
+
+    display_name = str(
+        manifest.get("display_name") or manifest.get("name") or fallback_name
+    ).strip()[:160]
+    hooks = normalize_plugin_hooks(manifest.get("moyu_hooks") or manifest.get("hooks"))
+    has_hooks = bool(
+        hooks["promptInjections"]
+        or hooks["regexRules"]
+        or hooks["macros"]
+        or hooks["slashCommands"]
+        or hooks["requestOverrides"].get("thinkingMode") != "follow"
+        or hooks["requestOverrides"].get("stream") is not None
+    )
+    runtime_type = (
+        "hybrid"
+        if (entry_js and has_hooks)
+        else ("sillytavern_js" if entry_js else "declarative")
+    )
+
+    try:
+        loading_order = int(manifest.get("loading_order", 100) or 100)
+    except (TypeError, ValueError):
+        loading_order = 100
+
+    return {
+        "name": display_name or fallback_name,
+        "slug": make_plugin_slug(manifest.get("slug") or display_name, fallback="st-ext"),
+        "version": str(manifest.get("version") or "1.0.0").strip()[:40],
+        "author": str(manifest.get("author") or "第三方作者").strip()[:120],
+        "description": str(manifest.get("description") or "").strip()[:1000],
+        "home_page": str(manifest.get("homePage") or manifest.get("homepage") or "").strip()[:512],
+        "manifest": manifest,
+        "entry_js": entry_js,
+        "entry_css": entry_css,
+        "runtime_type": runtime_type,
+        "hooks": hooks,
+        "settings": manifest.get("default_settings") if isinstance(manifest.get("default_settings"), dict) else {},
+        "load_order": max(0, min(9999, loading_order)),
+        "files": saved_files,
+    }
+
+
+def parse_plugin_json_package(raw_bytes: bytes, filename: str = "plugin.json") -> Dict[str, Any]:
+    """解析墨屿声明式插件 JSON 或 SillyTavern 正则脚本包 JSON。"""
+    try:
+        decoded = json.loads(raw_bytes.decode("utf-8-sig"))
+    except Exception as exc:
+        raise ValueError(f"无法解析插件 JSON：{exc}") from exc
+
+    stem = Path(filename or "plugin.json").stem.strip() or "导入插件"
+
+    # 1. SillyTavern 单个正则脚本或正则脚本数组 -> 自动封装为插件
+    if isinstance(decoded, list) and any(isinstance(x, dict) and "findRegex" in x for x in decoded):
+        hooks = normalize_plugin_hooks({"regexRules": decoded})
+        return {
+            "name": f"{stem}（正则扩展）"[:160],
+            "slug": make_plugin_slug(stem, fallback="regex-pack"),
+            "version": "1.0.0",
+            "author": "SillyTavern 正则包",
+            "description": f"自动兼容导入的 SillyTavern 正则脚本插件，共 {len(hooks['regexRules'])} 条规则。",
+            "home_page": "",
+            "manifest": {"display_name": f"{stem}（正则扩展）", "type": "st_regex_pack"},
+            "entry_js": "",
+            "entry_css": "",
+            "runtime_type": "declarative",
+            "hooks": hooks,
+            "settings": {},
+            "load_order": 100,
+        }
+
+    if isinstance(decoded, dict) and "findRegex" in decoded:
+        name = str(decoded.get("scriptName") or stem).strip()[:160]
+        hooks = normalize_plugin_hooks({"regexRules": [decoded]})
+        return {
+            "name": name,
+            "slug": make_plugin_slug(name, fallback="regex-plugin"),
+            "version": "1.0.0",
+            "author": "SillyTavern 正则脚本",
+            "description": "兼容导入的单条 SillyTavern 正则脚本扩展。",
+            "home_page": "",
+            "manifest": decoded,
+            "entry_js": "",
+            "entry_css": "",
+            "runtime_type": "declarative",
+            "hooks": hooks,
+            "settings": {},
+            "load_order": 100,
+        }
+
+    if not isinstance(decoded, dict):
+        raise ValueError("不支持的插件 JSON 结构")
+
+    name = str(decoded.get("display_name") or decoded.get("name") or stem).strip()[:160]
+    raw_hooks = decoded.get("hooks") or decoded.get("moyu_hooks") or decoded
+    hooks = normalize_plugin_hooks(raw_hooks)
+    settings = decoded.get("settings") or decoded.get("default_settings") or {}
+    if not isinstance(settings, dict):
+        settings = {}
+    try:
+        order = int(decoded.get("loading_order") or decoded.get("loadOrder") or 100)
+    except (TypeError, ValueError):
+        order = 100
+
+    return {
+        "name": name,
+        "slug": make_plugin_slug(decoded.get("slug") or name, fallback="json-plugin"),
+        "version": str(decoded.get("version") or "1.0.0").strip()[:40],
+        "author": str(decoded.get("author") or "第三方作者").strip()[:120],
+        "description": str(decoded.get("description") or "").strip()[:1000],
+        "home_page": str(decoded.get("homePage") or decoded.get("homepage") or "").strip()[:512],
+        "manifest": decoded,
+        "entry_js": "",
+        "entry_css": "",
+        "runtime_type": "declarative",
+        "hooks": hooks,
+        "settings": settings,
+        "load_order": max(0, min(9999, order)),
+    }
+
+
+# ─────────────────────── 官方内置兼容模板（100% 合法安全） ───────────────────────
+
+_ST_COMPAT_INSPECTOR_JS = """import { eventSource, event_types, saveSettingsDebounced } from '../../../../script.js';
+import { extension_settings, getContext } from '../../../extensions.js';
+
+const EXT_KEY = 'st_compat_inspector';
+
+function ensureSettings() {
+  extension_settings[EXT_KEY] = Object.assign(
+    { enabled: true, customTag: '✨ 墨屿沙盒就绪', syncedCount: 0 },
+    extension_settings[EXT_KEY] || {},
+  );
+  return extension_settings[EXT_KEY];
+}
+
+function renderPanel() {
+  const ctx = getContext();
+  const s = ensureSettings();
+  const host = $('#extensions_settings');
+  host.empty();
+  const html = `
+    <div class="moyu-st-card">
+      <div class="moyu-st-header">
+        <div>
+          <div class="moyu-st-title">SillyTavern 兼容桥自检工具</div>
+          <div class="moyu-st-sub">验证 SillyTavern.getContext()、jQuery DOM、设置持久化与规则同步</div>
+        </div>
+        <span class="moyu-st-badge">运行中</span>
+      </div>
+      <div class="moyu-st-row">
+        <span>当前识别模型</span>
+        <strong id="st_insp_model">${ctx.oai_settings?.openai_model || '未读取'}</strong>
+      </div>
+      <div class="moyu-st-row">
+        <span>当前角色 / 玩家</span>
+        <strong>${ctx.name2 || '未进房'} / ${ctx.name1 || '旅人'}</strong>
+      </div>
+      <div class="moyu-st-field">
+        <label>自定义宏 {{plugin_badge}} 内容</label>
+        <input id="st_insp_tag" type="text" value="${String(s.customTag || '').replace(/"/g, '&quot;')}" />
+      </div>
+      <div class="moyu-st-actions">
+        <button id="st_insp_refresh" class="moyu-btn secondary">重新读取模型</button>
+        <button id="st_insp_save" class="moyu-btn primary">保存并同步至酒馆</button>
+      </div>
+    </div>
+  `;
+  host.append(html);
+
+  $('#st_insp_refresh').on('click', async () => {
+    if (window.MoyuPluginBridge?.refreshContext) {
+      const fresh = await window.MoyuPluginBridge.refreshContext();
+      $('#st_insp_model').text(fresh?.activeModel || '未配置');
+      window.toastr?.info('已重新读取当前酒馆模型与会话上下文');
+    }
+  });
+
+  $('#st_insp_save').on('click', async () => {
+    s.customTag = String($('#st_insp_tag').val() || '').trim() || '✨ 墨屿沙盒就绪';
+    s.syncedCount = Number(s.syncedCount || 0) + 1;
+    saveSettingsDebounced();
+    if (window.MoyuPluginBridge?.syncRuntimeHooks) {
+      await window.MoyuPluginBridge.syncRuntimeHooks({
+        macros: { plugin_badge: s.customTag },
+        slashCommands: [
+          {
+            name: '/plugin-ping',
+            description: '测试 SillyTavern 扩展沙盒与酒馆通信',
+            template: '（插件连通测试：' + s.customTag + '）',
+          },
+        ],
+      });
+    }
+    window.toastr?.success('已保存设置并同步宏与斜杠指令');
+  });
+}
+
+eventSource.on(event_types.APP_READY, renderPanel);
+if (document.readyState !== 'loading') {
+  renderPanel();
+}
+"""
+
+_ST_COMPAT_INSPECTOR_CSS = """
+.moyu-st-card {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  padding: 16px;
+}
+.moyu-st-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.moyu-st-title { font-size: 16px; font-weight: 700; }
+.moyu-st-sub { font-size: 12px; opacity: 0.72; margin-top: 2px; }
+.moyu-st-badge {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.moyu-st-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.18);
+  font-size: 13px;
+}
+.moyu-st-field { margin: 12px 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.moyu-st-field input {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(0, 0, 0, 0.25);
+  color: inherit;
+}
+.moyu-st-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+.moyu-btn {
+  border: none;
+  border-radius: 9px;
+  padding: 8px 14px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+}
+.moyu-btn.primary { background: #10b981; color: #052e16; }
+.moyu-btn.secondary { background: rgba(255, 255, 255, 0.12); color: inherit; }
+"""
+
+
+BUILTIN_PLUGIN_TEMPLATES: Dict[str, Dict[str, Any]] = {
+    "thinking-effort-studio": {
+        "templateId": "thinking-effort-studio",
+        "slug": "thinking-effort-studio",
+        "name": "原生思考与流式档位控制",
+        "version": "1.0.0",
+        "author": "墨屿官方扩展模板",
+        "description": "提供原生思考模式（跟随预设 / 档位控制 / 关闭）、Effort Level（minimal / low / medium / high）、流式/非流式切换与快捷自定义槽位，跨端原生生效。",
+        "runtimeType": "declarative",
+        "tags": ["原生思考", "Effort Level", "流式切换", "槽位管理"],
+        "defaultSettings": {
+            "activeSlot": "slot_stream_medium",
+            "customSlots": [],
+        },
+        "defaultHooks": normalize_plugin_hooks(
+            {
+                "requestOverrides": {
+                    "thinkingMode": "control",
+                    "reasoningEffort": "medium",
+                    "stream": True,
+                },
+                "slashCommands": [
+                    {
+                        "name": "/effort-high",
+                        "description": "提醒本轮采用深度推理思考节奏",
+                        "template": "((OOC: 本轮请更深入细致地展开心理与剧情细节描写))",
+                    }
+                ],
+            }
+        ),
+        "files": {},
+    },
+    "typography-and-regex-kit": {
+        "templateId": "typography-and-regex-kit",
+        "slug": "typography-and-regex-kit",
+        "name": "剧情排版与正则净化工具箱",
+        "version": "1.0.0",
+        "author": "墨屿官方扩展模板",
+        "description": "兼容 SillyTavern 正则管道：自动收敛多余空行、清理残留 HTML 注释标签，并提供自定义排版宏与快捷斜杠指令。",
+        "runtimeType": "declarative",
+        "tags": ["SillyTavern 正则", "正文净化", "宏与指令"],
+        "defaultSettings": {},
+        "defaultHooks": normalize_plugin_hooks(
+            {
+                "regexRules": [
+                    {
+                        "id": "rx_trim_blank_lines",
+                        "scriptName": "收敛多余连续空行",
+                        "findRegex": "/\\n{3,}/g",
+                        "replaceString": "\n\n",
+                        "placement": [2],
+                        "disabled": False,
+                    },
+                    {
+                        "id": "rx_strip_html_comments",
+                        "scriptName": "隐藏模型输出 HTML 注释",
+                        "findRegex": "/<!--[\\s\\S]*?-->/g",
+                        "replaceString": "",
+                        "placement": [2],
+                        "disabled": False,
+                    },
+                ],
+                "macros": {
+                    "story_pacing": "细腻克制、注重环境氛围与情绪留白",
+                },
+                "slashCommands": [
+                    {
+                        "name": "/pacing-slow",
+                        "description": "插入慢节奏细腻描写导演提示",
+                        "template": "((OOC: 请放慢当前场景节奏，着重刻画微表情与环境声光细节))",
+                    }
+                ],
+            }
+        ),
+        "files": {},
+    },
+    "st-compat-inspector": {
+        "templateId": "st-compat-inspector",
+        "slug": "st-compat-inspector",
+        "name": "SillyTavern 兼容桥自检工具",
+        "version": "1.0.0",
+        "author": "墨屿官方扩展模板",
+        "description": "标准 SillyTavern manifest.json + index.js + style.css 扩展包示例，在隔离沙盒中演示 SillyTavern.getContext()、jQuery DOM、模型读取与双向钩子同步。",
+        "runtimeType": "hybrid",
+        "tags": ["SillyTavern JS 沙盒", "开发者示例", "双向桥接"],
+        "defaultSettings": {"st_compat_inspector": {"customTag": "✨ 墨屿沙盒就绪"}},
+        "defaultHooks": normalize_plugin_hooks(
+            {
+                "macros": {"plugin_badge": "✨ 墨屿沙盒就绪"},
+                "slashCommands": [
+                    {
+                        "name": "/plugin-ping",
+                        "description": "测试 SillyTavern 扩展沙盒与酒馆通信",
+                        "template": "（插件连通测试：✨ 墨屿沙盒就绪）",
+                    }
+                ],
+            }
+        ),
+        "files": {
+            "manifest.json": json.dumps(
+                {
+                    "display_name": "SillyTavern 兼容桥自检工具",
+                    "loading_order": 100,
+                    "js": "index.js",
+                    "css": "style.css",
+                    "author": "墨屿官方扩展模板",
+                    "version": "1.0.0",
+                    "description": "演示 SillyTavern ES Module 导入与沙盒面板双向同步",
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            "index.js": _ST_COMPAT_INSPECTOR_JS,
+            "style.css": _ST_COMPAT_INSPECTOR_CSS,
+        },
+    },
+}
+
+
+def append_plugin_log_entry(
+    existing_logs_json: str,
+    *,
+    level: str = "info",
+    stage: str = "runtime",
+    message: str,
+) -> str:
+    try:
+        logs = json.loads(existing_logs_json or "[]")
+        if not isinstance(logs, list):
+            logs = []
+    except Exception:
+        logs = []
+    logs.append(
+        {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "level": level if level in ("info", "warn", "error") else "info",
+            "stage": str(stage or "runtime")[:32],
+            "message": str(message or "")[:400],
+        }
+    )
+    if len(logs) > _MAX_PLUGIN_LOGS:
+        logs = logs[-_MAX_PLUGIN_LOGS:]
+    return json.dumps(logs, ensure_ascii=False)
+
+
+def apply_user_plugins_to_turn(
+    db: Session,
+    user_id: str,
+    messages: List[Dict[str, str]],
+    sampling: Optional[Dict[str, Any]],
+    *,
+    char_name: str,
+    user_name: str,
+) -> Tuple[List[Dict[str, str]], Dict[str, Any], List[Dict[str, Any]]]:
+    """将当前用户已启用的全部插件钩子按 load_order 顺序应用到本轮对话请求中。
+
+    返回 (updated_messages, updated_sampling, applied_summary_list)。
+    """
+    plugins = db.scalars(
+        select(UserPlugin)
+        .where(UserPlugin.user_id == user_id, UserPlugin.is_enabled.is_(True))
+        .order_by(UserPlugin.load_order.asc(), UserPlugin.created_at.asc())
+    ).all()
+    if not plugins:
+        return list(messages), dict(sampling or {}), []
+
+    out_messages = [dict(m) for m in messages]
+    out_sampling = dict(sampling or {})
+    merged_regex: List[Dict[str, Any]] = list(out_sampling.get("regex_scripts") or [])
+    merged_macros: Dict[str, str] = {}
+    applied_summary: List[Dict[str, Any]] = []
+
+    for plugin in plugins:
+        try:
+            hooks = normalize_plugin_hooks(json.loads(plugin.hooks_json or "{}"))
+        except Exception:
+            continue
+
+        changes: List[str] = []
+
+        # 1. Macros
+        if hooks["macros"]:
+            merged_macros.update(hooks["macros"])
+            changes.append(f"宏 {len(hooks['macros'])} 项")
+
+        # 2. Prompt injections
+        inj_count = 0
+        for inj in hooks["promptInjections"]:
+            if not inj.get("enabled", True):
+                continue
+            text = expand_macros(inj["content"], char_name, user_name)
+            for mk, mv in merged_macros.items():
+                text = text.replace(f"{{{{{mk}}}}}", mv)
+            text = text.strip()
+            if not text:
+                continue
+            role = inj["role"]
+            pos = inj["position"]
+            if pos == "system_prefix":
+                if out_messages and out_messages[0].get("role") == "system":
+                    out_messages[0]["content"] = f"{text}\n\n{out_messages[0].get('content', '')}".strip()
+                else:
+                    out_messages.insert(0, {"role": role, "content": text})
+            elif pos == "system_suffix":
+                if out_messages and out_messages[0].get("role") == "system":
+                    out_messages[0]["content"] = f"{out_messages[0].get('content', '')}\n\n{text}".strip()
+                else:
+                    out_messages.insert(0, {"role": role, "content": text})
+            elif pos == "before_last_user":
+                insert_idx = len(out_messages)
+                for idx in range(len(out_messages) - 1, -1, -1):
+                    if out_messages[idx].get("role") == "user":
+                        insert_idx = idx
+                        break
+                out_messages.insert(insert_idx, {"role": role, "content": text})
+            elif pos == "after_last_user":
+                out_messages.append({"role": role, "content": text})
+            elif pos == "depth":
+                depth = max(0, int(inj.get("depth") or 0))
+                insert_idx = max(0, len(out_messages) - depth)
+                out_messages.insert(insert_idx, {"role": role, "content": text})
+            inj_count += 1
+        if inj_count:
+            changes.append(f"提示词注入 {inj_count} 条")
+
+        # 3. Regex rules (applied to prompt history AND forwarded to generation_hub for streaming/final display)
+        active_rx = [r for r in hooks["regexRules"] if not r.get("disabled")]
+        if active_rx:
+            merged_regex.extend(active_rx)
+            total_m = len(out_messages)
+            for idx, item in enumerate(out_messages):
+                role = item.get("role")
+                place = 2 if role == "assistant" else (1 if role == "user" else 3)
+                depth = total_m - 1 - idx
+                transformed = apply_regex_scripts(
+                    str(item.get("content") or ""),
+                    active_rx,
+                    placement=place,
+                    for_prompt=True,
+                    depth=depth,
+                    char_name=char_name,
+                    user_name=user_name,
+                )
+                if transformed:
+                    item["content"] = transformed
+            changes.append(f"正则 {len(active_rx)} 条")
+
+        # 4. Request / thinking / stream overrides
+        ov = hooks["requestOverrides"]
+        ov_applied: List[str] = []
+        if ov.get("thinkingMode") in ("control", "disable"):
+            out_sampling["thinking_mode"] = ov["thinkingMode"]
+            ov_applied.append(f"思考={ov['thinkingMode']}")
+        if ov.get("reasoningEffort"):
+            out_sampling["reasoning_effort"] = ov["reasoningEffort"]
+            ov_applied.append(f"effort={ov['reasoningEffort']}")
+        if ov.get("stream") is not None:
+            out_sampling["stream"] = ov["stream"]
+            ov_applied.append("流式" if ov["stream"] else "非流式")
+        for key in ("temperature", "top_p", "max_tokens", "frequency_penalty", "presence_penalty", "top_k", "min_p"):
+            if ov.get(key) is not None:
+                out_sampling[key] = ov[key]
+                ov_applied.append(f"{key}={ov[key]}")
+        if ov_applied:
+            changes.append("参数(" + ", ".join(ov_applied) + ")")
+
+        if changes:
+            applied_summary.append(
+                {
+                    "pluginId": plugin.id,
+                    "name": plugin.name,
+                    "summary": " / ".join(changes),
+                }
+            )
+            plugin.logs_json = append_plugin_log_entry(
+                plugin.logs_json,
+                level="info",
+                stage="prompt",
+                message=f"已对「{char_name}」生效：{'；'.join(changes)}",
+            )
+
+    # Expand custom plugin macros across all messages
+    if merged_macros:
+        for item in out_messages:
+            text = str(item.get("content") or "")
+            if "{{" in text:
+                for mk, mv in merged_macros.items():
+                    text = text.replace(f"{{{{{mk}}}}}", mv)
+                item["content"] = text
+
+    if merged_regex:
+        out_sampling["regex_scripts"] = merged_regex
+
+    return out_messages, out_sampling, applied_summary
+
+
+def collect_user_plugin_slash_commands(db: Session, user_id: str) -> List[Dict[str, Any]]:
+    plugins = db.scalars(
+        select(UserPlugin)
+        .where(UserPlugin.user_id == user_id, UserPlugin.is_enabled.is_(True))
+        .order_by(UserPlugin.load_order.asc(), UserPlugin.created_at.asc())
+    ).all()
+    commands: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for p in plugins:
+        try:
+            hooks = normalize_plugin_hooks(json.loads(p.hooks_json or "{}"))
+        except Exception:
+            continue
+        for cmd in hooks["slashCommands"]:
+            key = cmd["name"].lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            commands.append(
+                {
+                    "pluginId": p.id,
+                    "pluginName": p.name,
+                    "name": cmd["name"],
+                    "description": cmd["description"],
+                    "template": cmd["template"],
+                }
+            )
+    return commands
+
+
+def compute_plugin_dir_hash(plugin_dir: Path) -> str:
+    if not plugin_dir.is_dir():
+        return ""
+    h = hashlib.sha256()
+    for path in sorted(plugin_dir.rglob("*")):
+        if path.is_file():
+            rel = path.relative_to(plugin_dir).as_posix()
+            h.update(rel.encode("utf-8"))
+            h.update(b"\x00")
+            h.update(path.read_bytes())
+    return h.hexdigest()[:16]

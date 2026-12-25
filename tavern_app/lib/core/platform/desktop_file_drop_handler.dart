@@ -12,6 +12,7 @@ import '../theme/tavern_theme.dart';
 import '../../features/auth/presentation/auth_controller.dart';
 import '../../features/characters/data/mock_character_repository.dart';
 import '../../features/characters/domain/portrait_media.dart';
+import '../../features/plugins/presentation/plugin_controller.dart';
 import '../../features/presets/presentation/preset_controller.dart';
 import '../../features/worldbook/presentation/worldbook_controller.dart';
 import 'desktop_file_io.dart';
@@ -87,6 +88,8 @@ class _DesktopFileDropObserverState
       final activeCharId = _activeChatCharacterId();
       final isPng = lower.endsWith('.png');
       final isJson = lower.endsWith('.json');
+      final isCharx = lower.endsWith('.charx');
+      final isZip = lower.endsWith('.zip');
       final isMedia = lower.endsWith('.mp4') ||
           lower.endsWith('.webm') ||
           lower.endsWith('.webp') ||
@@ -95,7 +98,7 @@ class _DesktopFileDropObserverState
           lower.endsWith('.jpeg') ||
           isPng;
 
-      if (!isJson && !isMedia) {
+      if (!isJson && !isCharx && !isZip && !isMedia) {
         ScaffoldMessenger.of(navCtx).showSnackBar(
           SnackBar(content: Text('暂不支持拖入该格式：$fileName')),
         );
@@ -109,12 +112,20 @@ class _DesktopFileDropObserverState
           fileSizeKb: (bytes.length / 1024).toStringAsFixed(1),
           isPng: isPng,
           isJson: isJson,
+          isCharx: isCharx,
+          isZip: isZip,
           isMedia: isMedia,
           activeCharId: activeCharId,
           onImportCard: () async {
             Navigator.of(ctx).pop();
             await _doImportCharacterCard(navCtx, bytes, fileName);
           },
+          onInstallPlugin: (isZip || isJson)
+              ? () async {
+                  Navigator.of(ctx).pop();
+                  await _doInstallPlugin(navCtx, bytes, fileName);
+                }
+              : null,
           onImportWorldbook: isJson
               ? () async {
                   Navigator.of(ctx).pop();
@@ -178,13 +189,15 @@ class _DesktopFileDropObserverState
       SnackBar(content: Text('正在解析并导入角色卡「$fileName」…')),
     );
     try {
-      final res = await TavernApiClient.instance
-          .importCharacterCardBytes(bytes, filename: fileName);
-      final rawChar = res['character'];
-      await ref.read(characterListProvider.notifier).syncFromServer();
-      final name = rawChar is Map ? (rawChar['name']?.toString() ?? fileName) : fileName;
+      final imported = await ref
+          .read(characterListProvider.notifier)
+          .importCharacterCardFileWithResult(bytes, filename: fileName);
+      final name = imported.character.name;
+      final wbNote = imported.hasCompanionWorldbook
+          ? '，并同步导入配套世界书《${imported.worldbookTitle}》（${imported.worldbookEntries} 条设定）'
+          : '至酒馆大厅！';
       messenger?.showSnackBar(
-        SnackBar(content: Text('已成功导入角色卡「$name」至酒馆大厅！')),
+        SnackBar(content: Text('已成功导入角色卡「$name」$wbNote')),
       );
     } catch (e) {
       messenger?.showSnackBar(
@@ -202,7 +215,7 @@ class _DesktopFileDropObserverState
     try {
       final text = utf8.decode(bytes, allowMalformed: true);
       final res = await TavernApiClient.instance.postJson(
-        '/api/worldbooks/import-json',
+        '/api/worldbooks/import',
         {
           'rawJson': text,
           'title': fileName.replaceAll(RegExp(r'\.json$', caseSensitive: false), ''),
@@ -218,6 +231,31 @@ class _DesktopFileDropObserverState
     } catch (e) {
       messenger?.showSnackBar(
         SnackBar(content: Text('世界书导入失败：$e')),
+      );
+    }
+  }
+
+  Future<void> _doInstallPlugin(
+    BuildContext ctx,
+    Uint8List bytes,
+    String fileName,
+  ) async {
+    final messenger = ScaffoldMessenger.maybeOf(ctx);
+    messenger?.showSnackBar(
+      SnackBar(content: Text('正在安装第三方插件「$fileName」…')),
+    );
+    try {
+      final installed = await ref
+          .read(pluginCenterProvider.notifier)
+          .installFromFile(bytes, filename: fileName);
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text('已安装第三方插件「${installed.name}」（${installed.runtimeLabel}）'),
+        ),
+      );
+    } catch (e) {
+      messenger?.showSnackBar(
+        SnackBar(content: Text('插件安装失败：$e')),
       );
     }
   }
@@ -321,9 +359,12 @@ class _DesktopDropActionDialog extends StatelessWidget {
     required this.fileSizeKb,
     required this.isPng,
     required this.isJson,
+    required this.isCharx,
+    required this.isZip,
     required this.isMedia,
     required this.activeCharId,
     required this.onImportCard,
+    this.onInstallPlugin,
     this.onImportWorldbook,
     this.onImportPreset,
     this.onSetCharPortrait,
@@ -335,9 +376,12 @@ class _DesktopDropActionDialog extends StatelessWidget {
   final String fileSizeKb;
   final bool isPng;
   final bool isJson;
+  final bool isCharx;
+  final bool isZip;
   final bool isMedia;
   final String? activeCharId;
   final VoidCallback onImportCard;
+  final VoidCallback? onInstallPlugin;
   final VoidCallback? onImportWorldbook;
   final VoidCallback? onImportPreset;
   final VoidCallback? onSetCharPortrait;
@@ -385,13 +429,22 @@ class _DesktopDropActionDialog extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 14),
-            if (isPng || isJson)
+            if (isPng || isJson || isCharx)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: FilledButton.icon(
                   onPressed: onImportCard,
                   icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
-                  label: const Text('作为 SillyTavern 角色卡导入大厅'),
+                  label: const Text('作为 SillyTavern 角色卡导入大厅（含配套世界书）'),
+                ),
+              ),
+            if (onInstallPlugin != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: FilledButton.tonalIcon(
+                  onPressed: onInstallPlugin,
+                  icon: const Icon(Icons.extension_rounded, size: 18),
+                  label: const Text('作为第三方酒馆插件安装（兼容 SillyTavern）'),
                 ),
               ),
             if (onImportWorldbook != null)

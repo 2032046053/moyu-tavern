@@ -230,9 +230,13 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     if (j['bundledCharacter'] is Map<String, dynamic>) {
       final bc = j['bundledCharacter'] as Map<String, dynamic>;
       final rawBundledPortrait = (bc['portrait_url'] ?? '').toString().trim();
-      final resolvedBundledPortrait = rawBundledPortrait.isEmpty
+      var resolvedBundledPortrait = rawBundledPortrait.isEmpty
           ? TavernPortraitImage.sakuraBannerAnimated
           : TavernPortraitImage.normalizeBuiltInAsset(rawBundledPortrait);
+      if (resolvedBundledPortrait.startsWith('/uploads/')) {
+        resolvedBundledPortrait =
+            '${TavernApiClient.instance.baseUrl}$resolvedBundledPortrait';
+      }
       final bundledPoster =
           TavernPortraitImage.staticPosterForBuiltInAsset(resolvedBundledPortrait);
       final bundledType =
@@ -270,9 +274,12 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     }
 
     final cover = (j['coverUrl'] ?? '').toString().trim();
-    final resolvedCover = cover.isEmpty
+    var resolvedCover = cover.isEmpty
         ? TavernPortraitImage.sakuraBannerAnimated
         : TavernPortraitImage.normalizeBuiltInAsset(cover);
+    if (resolvedCover.startsWith('/uploads/')) {
+      resolvedCover = '${TavernApiClient.instance.baseUrl}$resolvedCover';
+    }
     final entriesCount =
         (j['entriesCount'] as num?)?.toInt() ?? entries.length;
     final constantCount = (j['constantCount'] as num?)?.toInt();
@@ -320,7 +327,8 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
             .catchError((_) => null),
       ]);
       final res = results[0];
-      if (res == null) return;
+      final mineRes = results[1];
+      if (res == null && mineRes == null) return;
 
       // 保留内存中已按需加载过的词条详情，避免刷新列表后丢失已展开缓存
       final prevLoadedEntries = <String, List<WorldbookEntryModel>>{};
@@ -345,10 +353,13 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
         return model;
       }
 
-      final list = res['worldbooks'];
-      final ownedSet = <String>{};
-      final books = <WorldbookPackageModel>[];
+      final list = res?['worldbooks'];
+      final ownedSet = <String>{
+        ...(state.downloadedByUser[userId] ?? const <String>{}),
+      };
+      final books = list is List ? <WorldbookPackageModel>[] : state.catalog;
       if (list is List) {
+        ownedSet.clear();
         for (final item in list.whereType<Map<String, dynamic>>()) {
           final model = mergeCachedEntries(_fromServerJson(item));
           books.add(model);
@@ -358,9 +369,10 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
         }
       }
 
-      final personalBooks = <WorldbookPackageModel>[];
-      final mineRes = results[1];
       final mineList = mineRes?['worldbooks'];
+      final personalBooks = mineList is List
+          ? <WorldbookPackageModel>[]
+          : (state.personalBooksByUser[userId] ?? const <WorldbookPackageModel>[]);
       if (mineList is List) {
         for (final item in mineList.whereType<Map<String, dynamic>>()) {
           final model = mergeCachedEntries(_fromServerJson(item));
@@ -381,6 +393,33 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
         },
       );
     } catch (_) {}
+  }
+
+  /// 将后端随角色卡同步导入返回的配套世界书即时合并到个人世界书架状态
+  void upsertServerWorldbook(Map<String, dynamic> rawWorldbook) {
+    final userId = ref.read(authControllerProvider).user?.id ?? 'u_guest';
+    final model = _fromServerJson(rawWorldbook);
+    if (model.id.trim().isEmpty) return;
+    final currentPersonal =
+        state.personalBooksByUser[userId] ?? const <WorldbookPackageModel>[];
+    final nextPersonal = [
+      model,
+      ...currentPersonal.where((b) => b.id != model.id),
+    ];
+    final nextOwned = {
+      ...(state.downloadedByUser[userId] ?? const <String>{}),
+      model.id,
+    };
+    state = state.copyWith(
+      downloadedByUser: {
+        ...state.downloadedByUser,
+        userId: nextOwned,
+      },
+      personalBooksByUser: {
+        ...state.personalBooksByUser,
+        userId: nextPersonal,
+      },
+    );
   }
 
   /// 按需加载单本世界书的完整词条详情并缓存到状态中
@@ -682,31 +721,64 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
       dynamic entriesRaw;
 
       if (decoded is Map<String, dynamic>) {
-        Map<String, dynamic> bookNode = decoded;
-        if (decoded['data'] is Map &&
-            (decoded['data'] as Map)['character_book'] is Map) {
-          bookNode = Map<String, dynamic>.from(
-            (decoded['data'] as Map)['character_book'] as Map,
-          );
-          title = (bookNode['name'] ??
-                  (decoded['data'] as Map)['name'] ??
+        dynamic extractBookNode(Map<String, dynamic> root) {
+          final data = root['data'] is Map
+              ? Map<String, dynamic>.from(root['data'] as Map)
+              : null;
+          const keys = ['character_book', 'lorebook', 'worldbook', 'world_info'];
+          for (final parent in [
+            if (data != null) data,
+            root,
+            if (data != null && data['extensions'] is Map)
+              Map<String, dynamic>.from(data['extensions'] as Map),
+            if (root['extensions'] is Map)
+              Map<String, dynamic>.from(root['extensions'] as Map),
+          ]) {
+            for (final k in keys) {
+              var cand = parent[k];
+              if (cand is String && cand.trim().isNotEmpty) {
+                try {
+                  cand = jsonDecode(cand);
+                } catch (_) {}
+              }
+              if (cand is Map && cand['entries'] != null) {
+                return Map<String, dynamic>.from(cand);
+              }
+              if (cand is List && cand.isNotEmpty) {
+                return cand;
+              }
+            }
+          }
+          return null;
+        }
+
+        final embeddedBook = extractBookNode(decoded);
+        if (embeddedBook is Map<String, dynamic>) {
+          title = (embeddedBook['name'] ??
+                  embeddedBook['title'] ??
+                  (decoded['data'] is Map ? (decoded['data'] as Map)['name'] : null) ??
+                  decoded['name'] ??
                   '')
               .toString()
               .trim();
-          summary = (bookNode['description'] ?? '').toString().trim();
-        } else if (decoded['character_book'] is Map) {
-          bookNode = Map<String, dynamic>.from(
-            decoded['character_book'] as Map,
-          );
-          title = (bookNode['name'] ?? '').toString().trim();
-          summary = (bookNode['description'] ?? '').toString().trim();
+          summary = (embeddedBook['description'] ?? embeddedBook['summary'] ?? '')
+              .toString()
+              .trim();
+          entriesRaw = embeddedBook['entries'];
+        } else if (embeddedBook is List) {
+          title = ((decoded['data'] is Map ? (decoded['data'] as Map)['name'] : null) ??
+                  decoded['name'] ??
+                  '')
+              .toString()
+              .trim();
+          entriesRaw = embeddedBook;
         } else {
           title = (decoded['name'] ?? decoded['title'] ?? '').toString().trim();
           summary = (decoded['description'] ?? decoded['summary'] ?? '')
               .toString()
               .trim();
+          entriesRaw = decoded['entries'];
         }
-        entriesRaw = bookNode['entries'];
       } else if (decoded is List) {
         entriesRaw = decoded;
       }
@@ -737,7 +809,9 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
                 .join(', ')
             : (keysRaw ?? '').toString().trim();
 
-        final secRaw = item['keysecondary'] ?? item['secondaryKeywords'];
+        final secRaw = item['secondary_keys'] ??
+            item['keysecondary'] ??
+            item['secondaryKeywords'];
         final secKeys = secRaw is List
             ? secRaw
                 .map((k) => k.toString().trim())
@@ -745,14 +819,21 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
                 .join(', ')
             : (secRaw ?? '').toString().trim();
 
+        final ext = item['extensions'] is Map
+            ? Map<String, dynamic>.from(item['extensions'] as Map)
+            : const <String, dynamic>{};
         final constant = item['constant'] == true ||
             item['isConstant'] == true ||
             keys.isEmpty;
-        final enabled = item['disable'] != true && item['enabled'] != false;
-        final order = (item['order'] as num?)?.toInt() ??
-            (item['insertion_order'] as num?)?.toInt() ??
+        final enabled = item['disable'] != true &&
+            item['enabled'] != false &&
+            ext['disable'] != true;
+        final order = (item['insertion_order'] as num?)?.toInt() ??
+            (item['order'] as num?)?.toInt() ??
             100;
-        final logic = (item['selectiveLogic'] as num?)?.toInt() ?? 0;
+        final logic = (item['selectiveLogic'] as num?)?.toInt() ??
+            (ext['selectiveLogic'] as num?)?.toInt() ??
+            0;
 
         final comment = (item['comment'] ??
                 item['title'] ??

@@ -26,6 +26,7 @@ from .api.fun_modes_routes import router as fun_modes_router
 from .api.image_gen_routes import router as image_gen_router
 from .api.mystery_routes import router as mystery_router
 from .api.play_modes_routes import router as play_modes_router
+from .api.plugin_routes import router as plugin_router
 from .api.portrait_routes import router as portrait_router
 from .api.preset_routes import router as preset_router
 from .api.tts_routes import router as tts_router
@@ -525,6 +526,7 @@ def create_app() -> FastAPI:
     app.include_router(companion_router)
     app.include_router(companion_group_router)
     app.include_router(play_modes_router)
+    app.include_router(plugin_router)
     app.include_router(fun_modes_router)
     app.include_router(image_gen_router)
     app.include_router(mystery_router)

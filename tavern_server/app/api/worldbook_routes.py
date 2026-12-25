@@ -1,17 +1,24 @@
 import json
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
+from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import get_current_user, require_admin_user
+from ..engine.card_parser import extract_embedded_worldbook
 from ..models.entities import (
     Character,
     ChatSession,
     User,
     UserWorldbookDownload,
     WorldbookPackage,
+)
+from ..services.storage_manager import (
+    cleanup_unreferenced_managed_files,
+    extract_worldbook_upload_urls,
 )
 from .character_routes import serialize_character
 from ..engine.lorebook_engine import simulate_lorebook_entries
@@ -82,6 +89,18 @@ def parse_sillytavern_worldbook_json(raw_json: str) -> tuple[str, str, List[Dict
     raw_entries: List[Any] = []
 
     if isinstance(decoded, dict):
+        # 优先兼容角色卡内嵌 character_book（含 data.character_book、顶层 character_book、extensions 等变体）
+        emb_entries, emb_meta = extract_embedded_worldbook(decoded)
+        if emb_entries and "entries" not in decoded:
+            inferred_title = str(
+                emb_meta.get("name")
+                or (decoded.get("data", {}).get("name") if isinstance(decoded.get("data"), dict) else "")
+                or decoded.get("name")
+                or ""
+            ).strip()
+            inferred_summary = str(emb_meta.get("description") or "").strip()
+            return inferred_title, inferred_summary, emb_entries
+
         book_node = decoded
         if isinstance(decoded.get("data"), dict) and isinstance(
             decoded["data"].get("character_book"), dict
@@ -123,7 +142,11 @@ def parse_sillytavern_worldbook_json(raw_json: str) -> tuple[str, str, List[Dict
         else:
             keys_str = str(raw_keys or "").strip()
 
-        raw_sec = item.get("keysecondary", item.get("secondaryKeywords", ""))
+        raw_sec = (
+            item.get("secondary_keys")
+            if "secondary_keys" in item
+            else item.get("keysecondary", item.get("secondaryKeywords", ""))
+        )
         if isinstance(raw_sec, list):
             sec_str = ", ".join(str(k).strip() for k in raw_sec if str(k).strip())
         else:
@@ -150,7 +173,11 @@ def parse_sillytavern_worldbook_json(raw_json: str) -> tuple[str, str, List[Dict
             order_val = 100
 
         try:
-            logic_val = int(item.get("selectiveLogic", 0))
+            ext = item.get("extensions") if isinstance(item.get("extensions"), dict) else {}
+            raw_logic = item.get("selectiveLogic")
+            if raw_logic is None:
+                raw_logic = ext.get("selectiveLogic", 0)
+            logic_val = int(raw_logic)
         except Exception:
             logic_val = 0
 
@@ -459,10 +486,14 @@ def remove_my_worldbook(
             pass
 
     wb = db.get(WorldbookPackage, book_id)
+    old_urls: set[str] = set()
     if wb and wb.is_private and wb.creator_id == current_user.id:
+        old_urls = extract_worldbook_upload_urls(wb)
         db.delete(wb)
 
     db.commit()
+    if old_urls:
+        cleanup_unreferenced_managed_files(db, old_urls, Path(get_settings().upload_dir))
     return {"ok": True}
 
 
@@ -596,6 +627,7 @@ def download_worldbook_to_account(
                             initial_affinity=int(bc.get("initial_affinity", 68)),
                             accent_hex=bc.get("accent_hex", wb.accent_hex),
                             portrait_url=bc.get("portrait_url", wb.cover_url),
+                            companion_worldbook_id=wb.id,
                             is_official=False,
                         )
                         db.add(cloned)

@@ -233,7 +233,7 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
-        allowedExtensions: const ['png', 'json'],
+        allowedExtensions: const ['png', 'json', 'charx'],
         withData: true,
       );
       if (result == null || result.files.isEmpty) return;
@@ -242,14 +242,18 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
       if (bytes == null || bytes.isEmpty) return;
 
       setState(() => _importingCard = true);
-      final created = await ref
+      final imported = await ref
           .read(characterListProvider.notifier)
-          .importCharacterCardFile(bytes, filename: file.name);
+          .importCharacterCardFileWithResult(bytes, filename: file.name);
       if (!mounted) return;
+      final created = imported.character;
       setState(() => _spotlightCharId = created.id);
       widget.onSelectTab(0);
+      final wbNote = imported.hasCompanionWorldbook
+          ? '，并同步导入配套世界书《${imported.worldbookTitle}》（${imported.worldbookEntries} 条设定）'
+          : '并同步至云端书架';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已导入角色卡「${created.name}」并同步至云端书架')),
+        SnackBar(content: Text('已导入角色卡「${created.name}」$wbNote')),
       );
     } catch (error) {
       if (!mounted) return;

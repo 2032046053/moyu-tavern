@@ -689,6 +689,34 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           ),
           onTap: () => showAppChangelogSheet(context),
         ),
+        const Divider(height: 12),
+        ListTile(
+          key: const Key('settings_plugins_center_tile'),
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          leading: Icon(
+            Icons.extension_rounded,
+            size: 20,
+            color: tokens.accent,
+          ),
+          title: Text(
+            '第三方插件与扩展中心',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: tokens.primaryText,
+            ),
+          ),
+          subtitle: Text(
+            '安装兼容 SillyTavern 扩展包（GitHub / ZIP / JSON）与原生思考控制插件',
+            style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+          ),
+          trailing: Icon(
+            Icons.chevron_right_rounded,
+            color: tokens.secondaryText,
+          ),
+          onTap: () => context.push('/plugins'),
+        ),
       ],
     );
   }

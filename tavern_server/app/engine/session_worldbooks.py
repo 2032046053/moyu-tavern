@@ -1,15 +1,188 @@
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .card_parser import extract_embedded_worldbook, normalize_lorebook_entries_list
 from ..models.entities import (
     Character,
     ChatSession,
+    User,
     UserWorldbookDownload,
     WorldbookPackage,
 )
+
+
+def build_companion_binding_entry(
+    worldbook_id: str,
+    book_meta: Optional[Dict[str, Any]] = None,
+    *,
+    enabled: bool = True,
+) -> Dict[str, Any]:
+    meta = book_meta if isinstance(book_meta, dict) else {}
+    try:
+        scan_depth = max(1, min(50, int(meta.get("scanDepth") or 8)))
+    except (TypeError, ValueError):
+        scan_depth = 8
+    try:
+        token_budget = max(128, min(32768, int(meta.get("tokenBudget") or 2048)))
+    except (TypeError, ValueError):
+        token_budget = 2048
+    recursive = meta.get("recursive") is not False
+    return {
+        "worldbookId": worldbook_id,
+        "enabled": bool(enabled),
+        "priority": 100,
+        "scanDepth": scan_depth,
+        "tokenBudget": token_budget,
+        "recursive": recursive,
+        "loadMode": "hybrid",
+    }
+
+
+def extract_character_book_meta(character: Character) -> Dict[str, Any]:
+    """从角色 raw_card_json 中读取原始 character_book 元数据（名称、简介、扫描深度与预算）。"""
+    default_meta: Dict[str, Any] = {
+        "name": "",
+        "description": "",
+        "scanDepth": 8,
+        "tokenBudget": 2048,
+        "recursive": True,
+    }
+    raw_json = getattr(character, "raw_card_json", "") or ""
+    if not raw_json or raw_json == "{}":
+        return default_meta
+    try:
+        parsed = json.loads(raw_json)
+        if isinstance(parsed, dict):
+            _, meta = extract_embedded_worldbook(parsed)
+            return meta
+    except Exception:
+        pass
+    return default_meta
+
+
+def ensure_character_companion_worldbook(
+    db: Session,
+    user: User,
+    character_name: str,
+    raw_entries: List[Any],
+    book_meta: Optional[Dict[str, Any]] = None,
+    *,
+    cover_url: str = "",
+    accent_hex: str = "#FB7299",
+) -> Optional[WorldbookPackage]:
+    """为角色卡内嵌世界书创建（或幂等复用）个人私有世界书包并加入当前用户书架。"""
+    entries = normalize_lorebook_entries_list(raw_entries)
+    if not entries:
+        return None
+
+    meta = book_meta if isinstance(book_meta, dict) else {}
+    clean_char_name = (character_name or "导入角色").strip() or "导入角色"
+    title = str(meta.get("name") or "").strip()[:160] or f"{clean_char_name} · 配套世界书"
+    summary = (
+        str(meta.get("description") or "").strip()[:500]
+        or f"随角色卡「{clean_char_name}」自动导入的配套世界书，共 {len(entries)} 条设定词条。"
+    )
+    entries_json = json.dumps(entries, ensure_ascii=False)
+    safe_cover = (cover_url or "").strip()[:512]
+    safe_accent = (accent_hex or "#FB7299").strip()[:16] or "#FB7299"
+
+    # 若当前用户已拥有同名且词条完全一致的私有世界书，直接幂等复用，避免重复导入刷屏
+    existing = db.scalar(
+        select(WorldbookPackage).where(
+            WorldbookPackage.creator_id == user.id,
+            WorldbookPackage.is_private.is_(True),
+            WorldbookPackage.title == title,
+            WorldbookPackage.entries_json == entries_json,
+        )
+    )
+    if existing is not None:
+        if not existing.cover_url and safe_cover:
+            existing.cover_url = safe_cover
+        has_dl = db.scalar(
+            select(UserWorldbookDownload.id).where(
+                UserWorldbookDownload.user_id == user.id,
+                UserWorldbookDownload.worldbook_id == existing.id,
+            )
+        )
+        if not has_dl:
+            db.add(UserWorldbookDownload(user_id=user.id, worldbook_id=existing.id))
+            db.flush()
+        return existing
+
+    wb = WorldbookPackage(
+        creator_id=user.id,
+        title=title,
+        author_name=user.nickname or "旅人",
+        summary=summary,
+        cover_url=safe_cover,
+        accent_hex=safe_accent,
+        tags_json=json.dumps(["角色卡配套", "个人导入"], ensure_ascii=False),
+        entries_json=entries_json,
+        bundled_character_json="",
+        downloads_count=1,
+        is_official=False,
+        is_published=False,
+        is_private=True,
+    )
+    db.add(wb)
+    db.flush()
+    db.add(UserWorldbookDownload(user_id=user.id, worldbook_id=wb.id))
+    db.flush()
+    return wb
+
+
+def maybe_promote_legacy_embedded_worldbook(
+    db: Session,
+    session: ChatSession,
+    character: Character,
+    user: User,
+) -> bool:
+    """将旧版导入时仅落库在 embedded_lorebook_json 中的配套世界书自动升级为个人世界书并绑定至会话。"""
+    if character.is_official or character.owner_id != user.id:
+        return False
+    if (getattr(character, "companion_worldbook_id", "") or "").strip():
+        return False
+    if not character.embedded_lorebook_json or character.embedded_lorebook_json.strip() in ("", "[]"):
+        return False
+    try:
+        parsed_emb = json.loads(character.embedded_lorebook_json)
+    except Exception:
+        return False
+    if not isinstance(parsed_emb, list) or not parsed_emb:
+        return False
+
+    meta = extract_character_book_meta(character)
+    wb = ensure_character_companion_worldbook(
+        db=db,
+        user=user,
+        character_name=character.name,
+        raw_entries=parsed_emb,
+        book_meta=meta,
+        cover_url=character.portrait_url if (character.portrait_url or "").startswith("/uploads/") else "",
+        accent_hex=character.accent_hex or "#FB7299",
+    )
+    if wb is None:
+        return False
+
+    character.companion_worldbook_id = wb.id
+    try:
+        disabled_ids = set(json.loads(session.disabled_lorebooks_json or "[]"))
+    except Exception:
+        disabled_ids = set()
+    bindings = _parse_bound_worldbooks(session.bound_worldbooks_json)
+    if not any(b["worldbookId"] == wb.id for b in bindings):
+        bindings.append(
+            build_companion_binding_entry(
+                wb.id,
+                meta,
+                enabled=("char_embedded" not in disabled_ids),
+            )
+        )
+        session.bound_worldbooks_json = json.dumps(bindings, ensure_ascii=False)
+    return True
 
 
 def _parse_bound_worldbooks(raw_json: str) -> List[Dict[str, Any]]:
@@ -90,9 +263,10 @@ def _build_session_worldbooks_payload(
     except Exception:
         disabled_ids = set()
 
-    # 1. 角色卡自带内嵌世界书
+    # 1. 角色卡自带内嵌世界书（若已升级为独立配套世界书包，则由 boundWorldbooks 统一管理，避免重复计数与双倍注入）
+    promoted_wb_id = (getattr(character, "companion_worldbook_id", "") or "").strip()
     emb_entries: List[Any] = []
-    if character.embedded_lorebook_json:
+    if not promoted_wb_id and character.embedded_lorebook_json:
         try:
             parsed_emb = json.loads(character.embedded_lorebook_json)
             if isinstance(parsed_emb, list):
@@ -202,6 +376,7 @@ def _build_session_worldbooks_payload(
             "totalEntries": len(emb_entries),
             "constantCount": emb_const,
             "selectiveCount": emb_sel,
+            "promotedWorldbookId": promoted_wb_id,
         },
         "boundWorldbooks": bound_list,
         "availableWorldbooks": available_list,
@@ -220,8 +395,9 @@ def _collect_candidate_lore_entries(
     except Exception:
         disabled_ids = set()
 
-    # 1. 角色卡自带内嵌世界书（默认遵循按词条规则）
-    if "char_embedded" not in disabled_ids and character.embedded_lorebook_json:
+    # 1. 角色卡自带内嵌世界书（仅在未升级为独立配套世界书包时注入，彻底杜绝重复注入与开关失效）
+    promoted_wb_id = (getattr(character, "companion_worldbook_id", "") or "").strip()
+    if not promoted_wb_id and "char_embedded" not in disabled_ids and character.embedded_lorebook_json:
         try:
             emb = json.loads(character.embedded_lorebook_json)
             if isinstance(emb, list):

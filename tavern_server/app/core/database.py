@@ -106,6 +106,7 @@ def run_lightweight_migrations() -> None:
                 "voice_config_json": "TEXT NOT NULL DEFAULT '{}'",
                 "image_appearance_prompt": "TEXT NOT NULL DEFAULT ''",
                 "alternate_greetings_json": "TEXT NOT NULL DEFAULT '[]'",
+                "companion_worldbook_id": "VARCHAR(48) NOT NULL DEFAULT ''",
             },
             "chat_messages": {
                 "meta_json": "TEXT NOT NULL DEFAULT '{}'",

@@ -18,6 +18,7 @@ import '../../features/fun_modes/presentation/slow_letters_screen.dart';
 import '../../features/play_modes/presentation/moments_screen.dart';
 import '../../features/play_modes/presentation/mystery_theater_screen.dart';
 import '../../features/play_modes/presentation/voice_call_screen.dart';
+import '../../features/plugins/presentation/plugin_center_screen.dart';
 import '../../features/presets/presentation/preset_manager_screen.dart';
 import '../../features/settings/presentation/app_settings_screen.dart';
 import '../../features/settings/presentation/model_hub_screen.dart';
@@ -146,6 +147,17 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               characterId: charId,
               initialPresetId: presetId,
             ),
+          );
+        },
+      ),
+      GoRoute(
+        path: '/plugins',
+        name: 'plugins',
+        pageBuilder: (context, state) {
+          final charId = state.uri.queryParameters['characterId'];
+          return _smoothSlidePage(
+            key: state.pageKey,
+            child: PluginCenterScreen(activeCharacterId: charId),
           );
         },
       ),

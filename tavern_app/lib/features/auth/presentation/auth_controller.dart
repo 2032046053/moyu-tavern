@@ -8,6 +8,7 @@ import '../../../core/theme/tavern_theme.dart';
 import '../../chat/presentation/widgets/chat_input_bar.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
+import '../../plugins/presentation/plugin_controller.dart';
 import '../../worldbook/presentation/worldbook_controller.dart';
 
 /// 上游模型条目（含模型 ID 与自动识别的上下文窗口大小）
@@ -454,6 +455,7 @@ class AuthController extends Notifier<AuthState> {
   void _syncRemoteCatalogs() {
     ref.read(characterListProvider.notifier).syncFromServer();
     ref.read(worldbookLibraryProvider.notifier).syncFromServer();
+    ref.read(pluginCenterProvider.notifier).syncFromServer();
   }
 
   // 顺序落盘，确保较早的移除操作不会删掉新登录的令牌。
@@ -477,6 +479,7 @@ class AuthController extends Notifier<AuthState> {
     await _writeToken(token);
     _checkEpoch(epoch);
     ref.read(characterListProvider.notifier).reset();
+    ref.read(pluginCenterProvider.notifier).reset();
   }
 
   Future<bool> login({
@@ -1371,6 +1374,7 @@ class AuthController extends Notifier<AuthState> {
     unawaited(ChatInputBar.clearAllDrafts());
     state = const AuthState();
     ref.read(characterListProvider.notifier).reset();
+    ref.read(pluginCenterProvider.notifier).reset();
     return removed;
   }
 }

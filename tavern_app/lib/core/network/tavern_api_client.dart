@@ -485,6 +485,27 @@ class TavernApiClient {
     return _decodeResponse(resp, epoch);
   }
 
+  /// 上传第三方插件包（.zip SillyTavern 扩展包或 .json 规则/正则插件）至后端安全安装
+  Future<Map<String, dynamic>> installPluginFileBytes(
+    Uint8List bytes, {
+    required String filename,
+  }) async {
+    final epoch = _sessionEpoch;
+    if (!hasToken) {
+      throw const ApiException('请先登录账号后再安装第三方插件');
+    }
+    final request =
+        http.MultipartRequest('POST', _uri('/api/plugins/install-file'));
+    request.headers['Authorization'] = 'Bearer $_accessToken';
+    request.files.add(
+      http.MultipartFile.fromBytes('file', bytes, filename: filename),
+    );
+    final streamed =
+        await _client.send(request).timeout(const Duration(seconds: 60));
+    final resp = await http.Response.fromStream(streamed);
+    return _decodeResponse(resp, epoch);
+  }
+
   /// 订阅后端异步生成任务 SSE 实时流
   Stream<({String event, Map<String, dynamic> data})> subscribeTaskSse(
     String taskId,

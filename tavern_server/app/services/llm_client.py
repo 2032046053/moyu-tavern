@@ -111,13 +111,25 @@ def prepare_cache_aware_payload(
                 str(out_messages[hist_tail_idx].get("content") or "")
             )
 
+    use_stream = samp.get("stream") is not False
     payload: Dict[str, Any] = {
         "model": model,
         "messages": out_messages,
         "temperature": temperature,
-        "stream": True,
-        "stream_options": {"include_usage": True},
+        "stream": use_stream,
     }
+    if use_stream:
+        payload["stream_options"] = {"include_usage": True}
+
+    # 注入原生思考档位控制（遵循标准 reasoning_effort 协议，自动清理冲突值）
+    thinking_mode = str(samp.get("thinking_mode") or "follow").strip().lower()
+    reasoning_effort = str(samp.get("reasoning_effort") or "").strip().lower()
+    if thinking_mode == "disable":
+        payload["reasoning_effort"] = "none"
+    elif thinking_mode == "control" and reasoning_effort in ("none", "minimal", "low", "medium", "high"):
+        payload["reasoning_effort"] = reasoning_effort
+    elif thinking_mode == "follow" and reasoning_effort in ("minimal", "low", "medium", "high"):
+        payload["reasoning_effort"] = reasoning_effort
 
     # 注入预设采样参数包（仅透传有效非默认值，避免部分中转/上游拒绝未知字段）
     if samp.get("top_p") is not None and 0 < float(samp["top_p"]) < 1.0:
@@ -271,6 +283,33 @@ async def stream_llm_completion(
     for attempt in range(max_connect_attempts):
         emitted_any = False
         try:
+            if not native and payload.get("stream") is False:
+                resp = await client.post(endpoint, headers=headers, json=payload)
+                resp.raise_for_status()
+                body_obj = resp.json()
+                if not isinstance(body_obj, dict):
+                    raise RuntimeError("上游模型非流式响应格式无效")
+                if body_obj.get("error") is not None:
+                    raise RuntimeError("上游模型非流式请求失败")
+                _extract_usage_from_chunk(body_obj, counters)
+                choices = body_obj.get("choices") or []
+                if choices and isinstance(choices[0], dict):
+                    choice0 = choices[0]
+                    finish_reason = choice0.get("finish_reason")
+                    if finish_reason:
+                        counters["finish_reason"] = str(finish_reason)
+                    msg = choice0.get("message")
+                    if isinstance(msg, dict):
+                        reasoning = msg.get("reasoning_content")
+                        if reasoning:
+                            emitted_any = True
+                            yield f"<think>{reasoning}</think>"
+                        content = msg.get("content")
+                        if content:
+                            emitted_any = True
+                            yield str(content)
+                return
+
             async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
                 resp.raise_for_status()
                 async for line in resp.aiter_lines():

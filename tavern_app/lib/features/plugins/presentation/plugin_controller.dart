@@ -1,0 +1,223 @@
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../core/network/tavern_api_client.dart';
+import '../domain/tavern_plugin.dart';
+
+@immutable
+class PluginCenterState {
+  const PluginCenterState({
+    this.plugins = const [],
+    this.templates = const [],
+    this.slashCommands = const [],
+    this.activeModel = '',
+    this.loading = false,
+    this.error,
+  });
+
+  final List<TavernPluginModel> plugins;
+  final List<PluginTemplateInfo> templates;
+  final List<PluginSlashCommand> slashCommands;
+  final String activeModel;
+  final bool loading;
+  final String? error;
+
+  int get enabledCount => plugins.where((p) => p.isEnabled).length;
+
+  PluginCenterState copyWith({
+    List<TavernPluginModel>? plugins,
+    List<PluginTemplateInfo>? templates,
+    List<PluginSlashCommand>? slashCommands,
+    String? activeModel,
+    bool? loading,
+    String? error,
+    bool clearError = false,
+  }) {
+    return PluginCenterState(
+      plugins: plugins ?? this.plugins,
+      templates: templates ?? this.templates,
+      slashCommands: slashCommands ?? this.slashCommands,
+      activeModel: activeModel ?? this.activeModel,
+      loading: loading ?? this.loading,
+      error: clearError ? null : (error ?? this.error),
+    );
+  }
+}
+
+class PluginCenterNotifier extends Notifier<PluginCenterState> {
+  @override
+  PluginCenterState build() => const PluginCenterState();
+
+  void reset() {
+    state = const PluginCenterState();
+  }
+
+  Future<void> syncFromServer() async {
+    if (!TavernApiClient.instance.hasToken) return;
+    state = state.copyWith(loading: true, clearError: true);
+    try {
+      final res = await TavernApiClient.instance.getJson('/api/plugins');
+      final rawPlugins = res['plugins'];
+      final rawTemplates = res['templates'];
+      final rawCmds = res['slashCommands'];
+      state = state.copyWith(
+        loading: false,
+        activeModel: (res['activeModel'] ?? '').toString(),
+        plugins: rawPlugins is List
+            ? rawPlugins
+                .whereType<Map<String, dynamic>>()
+                .map(TavernPluginModel.fromJson)
+                .toList()
+            : const [],
+        templates: rawTemplates is List
+            ? rawTemplates
+                .whereType<Map<String, dynamic>>()
+                .map(PluginTemplateInfo.fromJson)
+                .toList()
+            : const [],
+        slashCommands: rawCmds is List
+            ? rawCmds
+                .whereType<Map<String, dynamic>>()
+                .map(PluginSlashCommand.fromJson)
+                .toList()
+            : const [],
+      );
+    } catch (e) {
+      state = state.copyWith(loading: false, error: e.toString());
+    }
+  }
+
+  Future<TavernPluginModel> installFromUrl(String url) async {
+    final res = await TavernApiClient.instance.postJson(
+      '/api/plugins/install-url',
+      {'url': url.trim()},
+    );
+    final raw = res['plugin'];
+    if (raw is! Map<String, dynamic>) {
+      throw const ApiException('服务器未返回有效的插件信息');
+    }
+    final installed = TavernPluginModel.fromJson(raw);
+    await syncFromServer();
+    return installed;
+  }
+
+  Future<TavernPluginModel> installFromFile(
+    Uint8List bytes, {
+    required String filename,
+  }) async {
+    final res = await TavernApiClient.instance.installPluginFileBytes(
+      bytes,
+      filename: filename,
+    );
+    final raw = res['plugin'];
+    if (raw is! Map<String, dynamic>) {
+      throw const ApiException('服务器未返回有效的插件信息');
+    }
+    final installed = TavernPluginModel.fromJson(raw);
+    await syncFromServer();
+    return installed;
+  }
+
+  Future<TavernPluginModel> installTemplate(String templateId) async {
+    final res = await TavernApiClient.instance.postJson(
+      '/api/plugins/install-template',
+      {'templateId': templateId},
+    );
+    final raw = res['plugin'];
+    if (raw is! Map<String, dynamic>) {
+      throw const ApiException('模板安装失败');
+    }
+    final installed = TavernPluginModel.fromJson(raw);
+    await syncFromServer();
+    return installed;
+  }
+
+  Future<TavernPluginModel> fetchDetail(String pluginId) async {
+    final res = await TavernApiClient.instance.getJson('/api/plugins/$pluginId');
+    final raw = res['plugin'];
+    if (raw is! Map<String, dynamic>) {
+      throw const ApiException('无法加载插件详情');
+    }
+    final detail = TavernPluginModel.fromJson(raw);
+    state = state.copyWith(
+      activeModel: (res['activeModel'] ?? state.activeModel).toString(),
+      plugins: state.plugins
+          .map((p) => p.id == detail.id ? detail : p)
+          .toList(),
+    );
+    return detail;
+  }
+
+  Future<TavernPluginModel> togglePlugin(String pluginId, bool enabled) async {
+    return updatePlugin(pluginId, isEnabled: enabled);
+  }
+
+  Future<TavernPluginModel> updatePlugin(
+    String pluginId, {
+    bool? isEnabled,
+    int? loadOrder,
+    String? name,
+    Map<String, dynamic>? settings,
+    PluginHooksConfig? hooks,
+    bool clearLogs = false,
+  }) async {
+    final res = await TavernApiClient.instance.patchJson(
+      '/api/plugins/$pluginId',
+      {
+        if (isEnabled != null) 'isEnabled': isEnabled,
+        if (loadOrder != null) 'loadOrder': loadOrder,
+        if (name != null) 'name': name,
+        if (settings != null) 'settings': settings,
+        if (hooks != null) 'hooks': hooks.toJson(),
+        if (clearLogs) 'clearLogs': true,
+      },
+    );
+    final raw = res['plugin'];
+    if (raw is! Map<String, dynamic>) {
+      throw const ApiException('插件配置保存失败');
+    }
+    final updated = TavernPluginModel.fromJson(raw);
+    state = state.copyWith(
+      plugins: state.plugins
+          .map((p) => p.id == updated.id ? updated : p)
+          .toList(),
+    );
+    // 同步刷新斜杠指令与列表状态
+    await syncFromServer();
+    return updated;
+  }
+
+  Future<({bool updated, String message, TavernPluginModel plugin})>
+      checkRemoteUpdate(String pluginId) async {
+    final res = await TavernApiClient.instance.postJson(
+      '/api/plugins/$pluginId/check-update',
+      const {},
+    );
+    final raw = res['plugin'];
+    if (raw is! Map<String, dynamic>) {
+      throw const ApiException('检查更新返回异常');
+    }
+    final updated = TavernPluginModel.fromJson(raw);
+    await syncFromServer();
+    return (
+      updated: res['updated'] == true,
+      message: (res['message'] ?? '检查完成').toString(),
+      plugin: updated,
+    );
+  }
+
+  Future<void> uninstallPlugin(String pluginId) async {
+    await TavernApiClient.instance.deleteJson('/api/plugins/$pluginId');
+    state = state.copyWith(
+      plugins: state.plugins.where((p) => p.id != pluginId).toList(),
+    );
+    await syncFromServer();
+  }
+}
+
+final pluginCenterProvider =
+    NotifierProvider<PluginCenterNotifier, PluginCenterState>(
+  PluginCenterNotifier.new,
+);

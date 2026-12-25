@@ -12,10 +12,22 @@ from ..core.database import get_db
 from ..core.security import get_current_user
 from ..engine.card_parser import (
     embed_chara_into_png,
+    extract_charx_card,
+    extract_embedded_worldbook,
     extract_png_chara_json,
     normalize_character_card_dict,
+    normalize_lorebook_entries_list,
 )
-from ..models.entities import ChatRequestReceipt, ArchivedMemoryBlock, Character, ChatMessageEntity, ChatSession, User
+from ..engine.session_worldbooks import ensure_character_companion_worldbook
+from ..models.entities import (
+    ArchivedMemoryBlock,
+    Character,
+    ChatMessageEntity,
+    ChatRequestReceipt,
+    ChatSession,
+    User,
+    WorldbookPackage,
+)
 from ..services.portrait_media import (
     normalize_portrait_fields,
     save_live2d_bundle,
@@ -50,6 +62,10 @@ class CreateCharacterRequest(BaseModel):
     portraitType: Optional[str] = None
     portraitMeta: Optional[Dict[str, Any]] = None
     voiceConfig: Optional[Dict[str, Any]] = None
+    embeddedLorebook: Optional[List[Dict[str, Any]]] = None
+    embeddedLorebookTitle: Optional[str] = None
+    embeddedLorebookSummary: Optional[str] = None
+    rawCardJson: Optional[str] = None
 
 
 class UpdateCharacterRequest(BaseModel):
@@ -69,6 +85,10 @@ class UpdateCharacterRequest(BaseModel):
     portraitType: Optional[str] = None
     portraitMeta: Optional[Dict[str, Any]] = None
     voiceConfig: Optional[Dict[str, Any]] = None
+    embeddedLorebook: Optional[List[Dict[str, Any]]] = None
+    embeddedLorebookTitle: Optional[str] = None
+    embeddedLorebookSummary: Optional[str] = None
+    rawCardJson: Optional[str] = None
 
 
 class UpdateCharacterPortraitRequest(BaseModel):
@@ -163,7 +183,48 @@ def serialize_character(
         "portraitMeta": portrait_meta,
         "voiceConfig": voice_config,
         "lorebookCount": max(lore_count, 2 if c.is_official else lore_count),
+        "companionWorldbookId": (getattr(c, "companion_worldbook_id", "") or "").strip(),
         "isCustom": not c.is_official and c.owner_id == current_user_id,
+    }
+
+
+def _serialize_companion_worldbook(wb: Optional[WorldbookPackage]) -> Optional[Dict[str, Any]]:
+    if wb is None:
+        return None
+    try:
+        tags = json.loads(wb.tags_json)
+    except Exception:
+        tags = []
+    try:
+        entries = json.loads(wb.entries_json)
+        if not isinstance(entries, list):
+            entries = []
+    except Exception:
+        entries = []
+    constant_count = sum(
+        1
+        for e in entries
+        if isinstance(e, dict) and (e.get("isConstant") or e.get("constant"))
+    )
+    return {
+        "id": wb.id,
+        "title": wb.title,
+        "author": wb.author_name,
+        "summary": wb.summary,
+        "coverUrl": wb.cover_url,
+        "accentHex": wb.accent_hex,
+        "tags": tags,
+        "entries": entries,
+        "entriesLoaded": True,
+        "entriesCount": len(entries),
+        "constantCount": constant_count,
+        "selectiveCount": len(entries) - constant_count,
+        "downloadsCount": wb.downloads_count,
+        "bundledCharacter": None,
+        "isDownloaded": True,
+        "isPublished": wb.is_published,
+        "isPrivate": wb.is_private,
+        "targetGender": (wb.target_gender or "male"),
     }
 
 
@@ -233,6 +294,48 @@ def create_custom_character(
         tags=req.tags or ["自建"],
         persona=req.systemPersona.strip(),
     )
+
+    emb_entries: List[Dict[str, Any]] = []
+    book_meta: Dict[str, Any] = {
+        "name": (req.embeddedLorebookTitle or "").strip(),
+        "description": (req.embeddedLorebookSummary or "").strip(),
+        "scanDepth": 8,
+        "tokenBudget": 2048,
+        "recursive": True,
+    }
+    raw_card_str = "{}"
+    if req.rawCardJson and req.rawCardJson.strip():
+        try:
+            parsed_raw = json.loads(req.rawCardJson.strip())
+            if isinstance(parsed_raw, dict):
+                raw_card_str = json.dumps(parsed_raw, ensure_ascii=False)
+                raw_emb, raw_meta = extract_embedded_worldbook(parsed_raw)
+                if raw_emb:
+                    emb_entries = raw_emb
+                    if not book_meta["name"] and raw_meta.get("name"):
+                        book_meta["name"] = raw_meta["name"]
+                    if not book_meta["description"] and raw_meta.get("description"):
+                        book_meta["description"] = raw_meta["description"]
+                    book_meta["scanDepth"] = raw_meta.get("scanDepth", 8)
+                    book_meta["tokenBudget"] = raw_meta.get("tokenBudget", 2048)
+                    book_meta["recursive"] = raw_meta.get("recursive", True)
+        except Exception:
+            pass
+    if not emb_entries and req.embeddedLorebook:
+        emb_entries = normalize_lorebook_entries_list(req.embeddedLorebook)
+
+    companion_wb: Optional[WorldbookPackage] = None
+    if emb_entries:
+        companion_wb = ensure_character_companion_worldbook(
+            db=db,
+            user=current_user,
+            character_name=clean_name,
+            raw_entries=emb_entries,
+            book_meta=book_meta,
+            cover_url=norm_url if norm_url.startswith("/uploads/") else "",
+            accent_hex=req.accentHex,
+        )
+
     new_char = Character(
         owner_id=current_user.id,
         name=clean_name,
@@ -254,12 +357,19 @@ def create_custom_character(
         portrait_type=norm_type,
         portrait_meta_json=json.dumps(norm_meta, ensure_ascii=False),
         voice_config_json=json.dumps(norm_voice, ensure_ascii=False),
+        embedded_lorebook_json=json.dumps(emb_entries, ensure_ascii=False),
+        companion_worldbook_id=companion_wb.id if companion_wb else "",
+        raw_card_json=raw_card_str,
         is_official=False,
     )
     db.add(new_char)
     db.commit()
     db.refresh(new_char)
-    return {"character": serialize_character(new_char, current_user.id)}
+    return {
+        "character": serialize_character(new_char, current_user.id),
+        "worldbook": _serialize_companion_worldbook(companion_wb),
+        "importedWorldbookEntries": len(emb_entries),
+    }
 
 
 @router.post("/import-card")
@@ -276,14 +386,23 @@ async def import_character_card_file(
     filename = (file.filename or "").lower()
     raw_card: Optional[dict] = None
     saved_portrait_url = ""
+    charx_portrait: Optional[tuple[bytes, str]] = None
 
     is_png = filename.endswith(".png") or raw_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+    is_charx = filename.endswith((".charx", ".zip")) or raw_bytes[:4] == b"PK\x03\x04"
     if is_png:
         raw_card = extract_png_chara_json(raw_bytes)
         if not raw_card:
             raise HTTPException(
                 status_code=400,
                 detail="该 PNG 图片中未检测到 Character Card V2/V3 角色卡数据（若经微信/QQ转发未勾选原图，会导致元数据丢失）",
+            )
+    elif is_charx:
+        raw_card, charx_portrait = extract_charx_card(raw_bytes)
+        if not raw_card:
+            raise HTTPException(
+                status_code=400,
+                detail="该 CHARX/ZIP 文件中未检测到有效的 card.json 角色卡数据",
             )
     elif filename.endswith((".jpg", ".jpeg", ".webp")) or raw_bytes[:3] == b"\xff\xd8\xff":
         raise HTTPException(
@@ -292,7 +411,7 @@ async def import_character_card_file(
         )
     else:
         try:
-            decoded = json.loads(raw_bytes.decode("utf-8"))
+            decoded = json.loads(raw_bytes.decode("utf-8-sig"))
             if isinstance(decoded, dict):
                 raw_card = decoded
         except Exception:
@@ -313,6 +432,28 @@ async def import_character_card_file(
             data=raw_bytes,
             url_prefix="/uploads",
         )
+    elif charx_portrait is not None:
+        p_bytes, p_ext = charx_portrait
+        saved_portrait_url, _ = save_deduplicated_upload(
+            Path(get_settings().upload_dir),
+            prefix="card",
+            suffix=p_ext,
+            data=p_bytes,
+            url_prefix="/uploads",
+        )
+
+    embedded_entries = norm.get("embedded_entries") or []
+    companion_wb: Optional[WorldbookPackage] = None
+    if embedded_entries:
+        companion_wb = ensure_character_companion_worldbook(
+            db=db,
+            user=current_user,
+            character_name=norm["name"],
+            raw_entries=embedded_entries,
+            book_meta=norm.get("embedded_book_meta"),
+            cover_url=saved_portrait_url,
+            accent_hex="#FB7299",
+        )
 
     new_char = Character(
         owner_id=current_user.id,
@@ -326,14 +467,19 @@ async def import_character_card_file(
             norm.get("alternate_greetings") or [], ensure_ascii=False
         ),
         portrait_url=saved_portrait_url,
-        embedded_lorebook_json=json.dumps(norm["embedded_entries"], ensure_ascii=False),
+        embedded_lorebook_json=json.dumps(embedded_entries, ensure_ascii=False),
+        companion_worldbook_id=companion_wb.id if companion_wb else "",
         raw_card_json=json.dumps(raw_card, ensure_ascii=False),
         is_official=False,
     )
     db.add(new_char)
     db.commit()
     db.refresh(new_char)
-    return {"character": serialize_character(new_char, current_user.id)}
+    return {
+        "character": serialize_character(new_char, current_user.id),
+        "worldbook": _serialize_companion_worldbook(companion_wb),
+        "importedWorldbookEntries": len(embedded_entries),
+    }
 
 
 @router.get("/{character_id}/export")
@@ -373,6 +519,57 @@ def export_character_card(
         saved_alts = []
     data["alternate_greetings"] = [str(x).strip() for x in saved_alts if str(x or "").strip()]
     data.setdefault("extensions", {})
+    if not isinstance(data.get("character_book"), dict):
+        export_entries: List[Dict[str, Any]] = []
+        book_name = f"{character.name} · 配套世界书"
+        book_desc = ""
+        comp_wb_id = (getattr(character, "companion_worldbook_id", "") or "").strip()
+        if comp_wb_id:
+            comp_wb = db.get(WorldbookPackage, comp_wb_id)
+            if comp_wb is not None:
+                book_name = comp_wb.title or book_name
+                book_desc = comp_wb.summary or ""
+                try:
+                    parsed_wb = json.loads(comp_wb.entries_json or "[]")
+                    if isinstance(parsed_wb, list):
+                        export_entries = [e for e in parsed_wb if isinstance(e, dict)]
+                except Exception:
+                    export_entries = []
+        if not export_entries and character.embedded_lorebook_json:
+            try:
+                parsed_emb = json.loads(character.embedded_lorebook_json or "[]")
+                if isinstance(parsed_emb, list):
+                    export_entries = [e for e in parsed_emb if isinstance(e, dict)]
+            except Exception:
+                export_entries = []
+        if export_entries:
+            data["character_book"] = {
+                "name": book_name,
+                "description": book_desc,
+                "entries": [
+                    {
+                        "id": idx,
+                        "keys": [
+                            k.strip()
+                            for k in str(e.get("keywords") or "").replace("，", ",").split(",")
+                            if k.strip() and k.strip() != "常驻设定"
+                        ],
+                        "secondary_keys": [
+                            k.strip()
+                            for k in str(e.get("secondaryKeywords") or "").replace("，", ",").split(",")
+                            if k.strip()
+                        ],
+                        "comment": str(e.get("title") or f"设定 {idx + 1}"),
+                        "content": str(e.get("content") or ""),
+                        "constant": bool(e.get("isConstant") or e.get("constant")),
+                        "selective": bool(str(e.get("secondaryKeywords") or "").strip()),
+                        "insertion_order": int(e.get("order") or 100),
+                        "enabled": e.get("enabled") is not False,
+                        "extensions": {"selectiveLogic": int(e.get("selectiveLogic") or 0)},
+                    }
+                    for idx, e in enumerate(export_entries)
+                ],
+            }
     headers = {"Content-Disposition": f'attachment; filename="character.{format}"'}
     if format == "json":
         return Response(json.dumps(card, ensure_ascii=False, indent=2),

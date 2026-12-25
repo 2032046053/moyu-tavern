@@ -94,6 +94,10 @@ class TavernPortraitHostPlugin : FlutterPlugin {
             "icu.moyubooks.tavern/portrait_live2d",
             TavernLive2dWebViewFactory(messenger, cache),
         )
+        registry.registerViewFactory(
+            "icu.moyubooks.tavern/plugin_sandbox",
+            TavernPluginSandboxWebViewFactory(messenger),
+        )
         val appContext = binding.applicationContext
         ttsChannel = MethodChannel(messenger, "icu.moyubooks.tavern/tts_audio").apply {
             setMethodCallHandler { call, result ->
@@ -639,6 +643,106 @@ private class TavernLive2dPlatformView(
         channel.setMethodCallHandler(null)
         runCatching { webView.stopLoading() }
         runCatching { webView.removeJavascriptInterface("MoyuNativeHost") }
+        runCatching { webView.loadUrl("about:blank") }
+        runCatching { webView.destroy() }
+    }
+}
+
+private class TavernPluginSandboxWebViewFactory(
+    private val messenger: BinaryMessenger,
+) : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+    override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
+        @Suppress("UNCHECKED_CAST")
+        val params = args as? Map<String, Any?> ?: emptyMap()
+        return TavernPluginSandboxWebView(context, messenger, viewId, params)
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+private class TavernPluginSandboxWebView(
+    context: Context,
+    messenger: BinaryMessenger,
+    viewId: Int,
+    params: Map<String, Any?>,
+) : PlatformView, MethodChannel.MethodCallHandler {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val channel = MethodChannel(messenger, "icu.moyubooks.tavern/plugin_sandbox_$viewId")
+    private val webView: WebView
+    private var currentUrl: String = (params["url"] as? String)?.trim().orEmpty()
+    private val allowedHost: String = runCatching { URL(currentUrl).host.lowercase() }.getOrDefault("")
+    private var disposed = false
+
+    private inner class AndroidPluginJsBridge {
+        @JavascriptInterface
+        fun postMessage(rawJson: String?) {
+            if (disposed || rawJson.isNullOrBlank()) return
+            mainHandler.post {
+                if (!disposed) {
+                    channel.invokeMethod("sandboxMessage", rawJson)
+                }
+            }
+        }
+    }
+
+    init {
+        webView = WebView(context).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            }
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                ): Boolean {
+                    val reqUrl = request?.url ?: return true
+                    val scheme = reqUrl.scheme?.lowercase().orEmpty()
+                    val host = reqUrl.host?.lowercase().orEmpty()
+                    if (scheme != "http" && scheme != "https") return true
+                    return allowedHost.isNotEmpty() && host != allowedHost
+                }
+            }
+            addJavascriptInterface(AndroidPluginJsBridge(), "MoyuAndroidPluginBridge")
+        }
+        channel.setMethodCallHandler(this)
+        if (currentUrl.startsWith("http://") || currentUrl.startsWith("https://")) {
+            webView.loadUrl(currentUrl)
+        }
+    }
+
+    override fun getView(): View = webView
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (disposed) {
+            result.success(false)
+            return
+        }
+        when (call.method) {
+            "reload" -> {
+                webView.reload()
+                result.success(true)
+            }
+            "loadUrl" -> {
+                val nextUrl = call.argument<String>("url")?.trim().orEmpty()
+                if (nextUrl.startsWith("http://") || nextUrl.startsWith("https://")) {
+                    currentUrl = nextUrl
+                    webView.loadUrl(nextUrl)
+                }
+                result.success(true)
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    override fun dispose() {
+        disposed = true
+        channel.setMethodCallHandler(null)
+        runCatching { webView.stopLoading() }
+        runCatching { webView.removeJavascriptInterface("MoyuAndroidPluginBridge") }
         runCatching { webView.loadUrl("about:blank") }
         runCatching { webView.destroy() }
     }

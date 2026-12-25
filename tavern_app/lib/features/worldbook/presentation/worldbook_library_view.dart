@@ -696,7 +696,8 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
     final userGender = currentUser?.gender ?? '';
     final libState = ref.watch(worldbookLibraryProvider);
 
-    final ownedCount = libState.booksForUser(userId).length;
+    final ownedBooks = libState.booksForUser(userId);
+    final ownedCount = ownedBooks.length;
     final q = _searchQuery.trim().toLowerCase();
 
     final sectionBooks = libState.catalog.where((b) {
@@ -709,9 +710,11 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
       return true;
     }).toList();
 
+    final baseBooks = _onlyOwned ? ownedBooks : sectionBooks;
+
     // 统计当前书库高频标签（供桌面端控制台杂志风标签带快捷筛选）
     final tagCounter = <String, int>{};
-    for (final book in sectionBooks) {
+    for (final book in baseBooks) {
       for (final rawTag in book.tags) {
         final t = rawTag.trim();
         if (t.isNotEmpty) {
@@ -730,8 +733,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
             ? _selectedTag
             : null;
 
-    final books = sectionBooks.where((b) {
-      if (_onlyOwned && !libState.isDownloaded(userId, b.id)) return false;
+    final books = baseBooks.where((b) {
       if (activeTag != null && !b.tags.contains(activeTag)) return false;
       if (q.isEmpty) return true;
       return b.title.toLowerCase().contains(q) ||
@@ -942,7 +944,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                     ),
                     const SizedBox(height: 14),
                     Text(
-                      _onlyOwned ? '当前账号暂未下载任何世界书，快去免费领取吧' : '暂无匹配的世界书',
+                      _onlyOwned ? '当前账号暂无已领或导入的世界书，可免费领取或导入角色卡自带世界书' : '暂无匹配的世界书',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: isDesktop ? 14.5 : 13.5,

@@ -85,6 +85,7 @@ class Character(Base):
     voice_config_json: Mapped[str] = mapped_column(Text, default="{}")
     image_appearance_prompt: Mapped[str] = mapped_column(Text, default="")
     embedded_lorebook_json: Mapped[str] = mapped_column(Text, default="[]")
+    companion_worldbook_id: Mapped[str] = mapped_column(String(48), default="")
     raw_card_json: Mapped[str] = mapped_column(Text, default="{}")
     is_official: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -596,3 +597,32 @@ class FocusStudyRecord(Base):
     task_title: Mapped[str] = mapped_column(String(120), default="专注陪伴")
     companion_praise: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+
+
+class UserPlugin(Base):
+    """用户安装的第三方酒馆插件（兼容 SillyTavern manifest.json + JS/CSS 沙盒扩展与原生声明式规则插件）。"""
+
+    __tablename__ = "user_plugins"
+
+    id: Mapped[str] = mapped_column(String(48), primary_key=True, default=lambda: _uuid("plg"))
+    user_id: Mapped[str] = mapped_column(String(40), ForeignKey("users.id"), index=True, nullable=False)
+    slug: Mapped[str] = mapped_column(String(96), index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    version: Mapped[str] = mapped_column(String(40), default="1.0.0")
+    author: Mapped[str] = mapped_column(String(120), default="第三方作者")
+    description: Mapped[str] = mapped_column(Text, default="")
+    home_page: Mapped[str] = mapped_column(String(512), default="")
+    source_type: Mapped[str] = mapped_column(String(24), default="zip")  # git_url | zip | json | builtin_template
+    source_url: Mapped[str] = mapped_column(String(512), default="")
+    runtime_type: Mapped[str] = mapped_column(String(24), default="declarative")  # sillytavern_js | declarative | hybrid
+    manifest_json: Mapped[str] = mapped_column(Text, default="{}")
+    entry_js: Mapped[str] = mapped_column(String(256), default="")
+    entry_css: Mapped[str] = mapped_column(String(256), default="")
+    storage_dir: Mapped[str] = mapped_column(String(512), default="")
+    settings_json: Mapped[str] = mapped_column(Text, default="{}")
+    hooks_json: Mapped[str] = mapped_column(Text, default="{}")
+    logs_json: Mapped[str] = mapped_column(Text, default="[]")
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    load_order: Mapped[int] = mapped_column(Integer, default=100)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, default=_now)

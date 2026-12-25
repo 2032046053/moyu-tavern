@@ -5,8 +5,30 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/audio/character_tts_service.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
+import '../../auth/presentation/auth_controller.dart';
+import '../../worldbook/domain/worldbook_package.dart';
+import '../../worldbook/presentation/worldbook_controller.dart';
 import '../domain/character.dart';
 import '../domain/portrait_media.dart';
+
+/// 角色卡导入结果（同步携带后端自动入库的配套世界书信息）
+@immutable
+class CharacterCardImportResult {
+  const CharacterCardImportResult({
+    required this.character,
+    this.worldbookId,
+    this.worldbookTitle,
+    this.worldbookEntries = 0,
+  });
+
+  final CharacterCardModel character;
+  final String? worldbookId;
+  final String? worldbookTitle;
+  final int worldbookEntries;
+
+  bool get hasCompanionWorldbook =>
+      worldbookEntries > 0 && (worldbookTitle?.trim().isNotEmpty ?? false);
+}
 
 Color parseHexColor(String hex, {Color fallback = const Color(0xFFFB7299)}) {
   final cleaned = hex.trim().replaceFirst('#', '');
@@ -226,8 +248,8 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
     } catch (_) {}
   }
 
-  /// 直接上传 PNG / JSON 角色卡文件至后端解析（自动提取内嵌世界书并将 PNG 原图设为立绘）
-  Future<CharacterCardModel> importCharacterCardFile(
+  /// 直接上传 PNG / JSON / CHARX 角色卡文件至后端解析，自动提取配套世界书并同步世界书库状态
+  Future<CharacterCardImportResult> importCharacterCardFileWithResult(
     Uint8List bytes, {
     required String filename,
   }) async {
@@ -240,10 +262,53 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
       created,
       ...state.where((c) => c.id != created.id),
     ];
-    return created;
+
+    final rawWb = res['worldbook'];
+    String? wbId;
+    String? wbTitle;
+    var wbEntries = (res['importedWorldbookEntries'] as num?)?.toInt() ?? 0;
+    if (rawWb is Map<String, dynamic>) {
+      wbId = rawWb['id']?.toString();
+      wbTitle = rawWb['title']?.toString();
+      if (wbEntries <= 0) {
+        wbEntries = (rawWb['entriesCount'] as num?)?.toInt() ??
+            (rawWb['entries'] is List ? (rawWb['entries'] as List).length : 0);
+      }
+      ref.read(worldbookLibraryProvider.notifier).upsertServerWorldbook(rawWb);
+    }
+    if (wbEntries > 0 || rawWb is Map<String, dynamic>) {
+      await ref.read(worldbookLibraryProvider.notifier).syncFromServer();
+    }
+    return CharacterCardImportResult(
+      character: created,
+      worldbookId: wbId,
+      worldbookTitle: wbTitle,
+      worldbookEntries: wbEntries,
+    );
   }
 
-  Future<CharacterCardModel> addCustomTavern(CharacterCardModel card) async {
+  /// 直接上传 PNG / JSON / CHARX 角色卡文件至后端解析（兼容旧调用签名）
+  Future<CharacterCardModel> importCharacterCardFile(
+    Uint8List bytes, {
+    required String filename,
+  }) async {
+    final result = await importCharacterCardFileWithResult(
+      bytes,
+      filename: filename,
+    );
+    return result.character;
+  }
+
+  Future<CharacterCardModel> addCustomTavern(
+    CharacterCardModel card, {
+    List<WorldbookEntryModel>? embeddedLorebook,
+    String? embeddedLorebookTitle,
+    String? embeddedLorebookSummary,
+    String? rawCardJson,
+  }) async {
+    final hasEmbedded =
+        (embeddedLorebook != null && embeddedLorebook.isNotEmpty) ||
+            (rawCardJson != null && rawCardJson.trim().isNotEmpty);
     if (TavernApiClient.instance.hasToken) {
       final res =
           await TavernApiClient.instance.postJson('/api/characters', {
@@ -263,13 +328,57 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
         'portraitType': card.effectivePortraitType.apiValue,
         'portraitMeta': card.portraitMeta.toJson(),
         'voiceConfig': card.effectiveVoiceConfig.toJson(),
+        if (embeddedLorebook != null && embeddedLorebook.isNotEmpty)
+          'embeddedLorebook': embeddedLorebook
+              .map(
+                (e) => {
+                  'id': e.id,
+                  'title': e.title,
+                  'keywords': e.keywords,
+                  'secondaryKeywords': e.secondaryKeywords,
+                  'selectiveLogic': e.selectiveLogic,
+                  'content': e.content,
+                  'isConstant': e.isConstant,
+                  'order': e.order,
+                  'enabled': e.enabled,
+                },
+              )
+              .toList(),
+        if (embeddedLorebookTitle != null &&
+            embeddedLorebookTitle.trim().isNotEmpty)
+          'embeddedLorebookTitle': embeddedLorebookTitle.trim(),
+        if (embeddedLorebookSummary != null &&
+            embeddedLorebookSummary.trim().isNotEmpty)
+          'embeddedLorebookSummary': embeddedLorebookSummary.trim(),
+        if (rawCardJson != null && rawCardJson.trim().isNotEmpty)
+          'rawCardJson': rawCardJson.trim(),
       });
       final created = _readSavedCard(res);
       state = [created, ...state.where((c) => c.id != created.id)];
+      final rawWb = res['worldbook'];
+      if (rawWb is Map<String, dynamic>) {
+        ref.read(worldbookLibraryProvider.notifier).upsertServerWorldbook(rawWb);
+      }
+      if (hasEmbedded || rawWb is Map<String, dynamic>) {
+        await ref.read(worldbookLibraryProvider.notifier).syncFromServer();
+      }
       return created;
     }
 
     state = [card, ...state];
+    if (embeddedLorebook != null && embeddedLorebook.isNotEmpty) {
+      final userId = ref.read(authControllerProvider).user?.id ?? 'u_guest';
+      await ref.read(worldbookLibraryProvider.notifier).importPersonalWorldbook(
+            userId: userId,
+            title: (embeddedLorebookTitle ?? '').trim().isNotEmpty
+                ? embeddedLorebookTitle!.trim()
+                : '${card.name} · 配套世界书',
+            summary: (embeddedLorebookSummary ?? '').trim().isNotEmpty
+                ? embeddedLorebookSummary!.trim()
+                : '随角色卡「${card.name}」自动导入的配套世界书，共 ${embeddedLorebook.length} 条设定词条。',
+            entries: embeddedLorebook,
+          );
+    }
     return card;
   }
 
@@ -370,10 +479,16 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
     String title,
     String persona,
     String firstMes,
+    List<String> alternateGreetings,
     List<String> tags,
+    List<WorldbookEntryModel> embeddedLorebook,
+    String embeddedLorebookTitle,
+    String embeddedLorebookSummary,
+    String rawJson,
   })? tryParseCharacterCardJson(String rawJson) {
     try {
-      final decoded = jsonDecode(rawJson);
+      final cleanedRaw = rawJson.trim();
+      final decoded = jsonDecode(cleanedRaw);
       if (decoded is! Map<String, dynamic>) return null;
 
       final data = decoded['data'] is Map<String, dynamic>
@@ -387,7 +502,17 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
       final scenario = (data['scenario'] ?? '').toString().trim();
       final description = (data['description'] ?? '').toString().trim();
       final personality = (data['personality'] ?? '').toString().trim();
-      final firstMes = (data['first_mes'] ?? '').toString().trim();
+      final systemPrompt = (data['system_prompt'] ?? '').toString().trim();
+      final firstMes = (data['first_mes'] ?? data['firstMessage'] ?? '').toString().trim();
+
+      final rawAlts = data['alternate_greetings'];
+      final altGreetings = rawAlts is List
+          ? rawAlts
+              .map((e) => e?.toString().trim() ?? '')
+              .where((e) => e.isNotEmpty)
+              .take(20)
+              .toList()
+          : <String>[];
 
       final rawTags = data['tags'];
       final parsedTags = rawTags is List
@@ -399,17 +524,31 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
           : <String>[];
 
       final combinedPersona = [
+        if (systemPrompt.isNotEmpty) systemPrompt,
         if (description.isNotEmpty) description,
         if (personality.isNotEmpty) '性格特征：$personality',
         if (scenario.isNotEmpty) '酒馆场景：$scenario',
       ].join('\n\n');
+
+      final parsedBook =
+          WorldbookLibraryNotifier.parseSillyTavernWorldbook(cleanedRaw);
+      final embEntries = parsedBook?.entries ?? const <WorldbookEntryModel>[];
+      final embTitle = (parsedBook?.title ?? '').trim().isNotEmpty
+          ? parsedBook!.title.trim()
+          : (embEntries.isNotEmpty ? '$name · 配套世界书' : '');
+      final embSummary = (parsedBook?.summary ?? '').trim();
 
       return (
         name: name,
         title: creatorNotes.isNotEmpty ? creatorNotes : '自定义导入酒馆角色',
         persona: combinedPersona,
         firstMes: firstMes,
+        alternateGreetings: altGreetings,
         tags: parsedTags,
+        embeddedLorebook: embEntries,
+        embeddedLorebookTitle: embTitle,
+        embeddedLorebookSummary: embSummary,
+        rawJson: cleanedRaw,
       );
     } catch (_) {
       return null;
