@@ -193,3 +193,35 @@ def test_windows_dedicated_notes_and_silent_auto_notify_flag(windows_delivery):
     body = manifest.json()
     assert body["notifyAuto"] is False
     assert body["notes"]["title"] == "仅移动端改动同步构建"
+
+
+def test_windows_changelog_endpoint_returns_recent_builds(windows_delivery):
+    client, directory = windows_delivery
+    empty = client.get("/api/app/changelog?platform=windows")
+    assert empty.status_code == 200
+    assert empty.json()["items"] == []
+
+    _publish_win(
+        directory,
+        90,
+        b"MZ-90",
+        b"PK-90",
+        notes=AndroidReleaseNotes(title="桌面90", added=["新增A"]),
+    )
+    _publish_win(
+        directory,
+        91,
+        b"MZ-91",
+        b"PK-91",
+        notes=AndroidReleaseNotes(title="桌面91", optimized=["优化B"]),
+    )
+
+    resp = client.get("/api/app/changelog?platform=windows")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["platform"] == "windows"
+    assert body["latestBuild"] == 91
+    assert [it["build"] for it in body["items"]] == [91, 90]
+    assert body["items"][0]["isLatest"] is True
+    assert body["items"][0]["notes"]["title"] == "桌面91"
+    assert body["items"][1]["notes"]["added"] == ["新增A"]

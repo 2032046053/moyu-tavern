@@ -1,12 +1,12 @@
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Path as PathParameter
+from fastapi import APIRouter, HTTPException, Path as PathParameter, Query
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import ValidationError
 
 from ..core.config import get_settings
-from ..services.android_release import read_release
-from ..services.windows_release import read_windows_release
+from ..services.android_release import list_recent_releases, read_release
+from ..services.windows_release import list_recent_windows_releases, read_windows_release
 
 router = APIRouter(tags=["android-update"])
 
@@ -149,4 +149,56 @@ def versioned_windows_installer(
         media_type="application/vnd.microsoft.portable-executable",
         filename="MoyuTavern-Setup-win64.exe",
         headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+@router.get("/api/app/changelog")
+def app_release_changelog(
+    platform: str = Query(default="android", pattern=r"^(android|windows)$"),
+    limit: int = Query(default=10, ge=1, le=20),
+):
+    """返回指定平台近期正式发布版本的更新公告清单，供客户端设置页与下载中心随时回看。"""
+    settings = get_settings()
+    if platform == "windows":
+        releases = list_recent_windows_releases(
+            Path(settings.windows_release_dir),
+            limit=limit,
+        )
+        latest_build = releases[0].build if releases else 0
+        items = [
+            {
+                "build": rel.build,
+                "size": rel.installerSize,
+                "sha256": rel.installerSha256,
+                "portableSize": rel.portableSize,
+                "notifyAuto": rel.notifyAuto,
+                "isLatest": idx == 0,
+                **({"notes": rel.notes.model_dump(exclude_none=True)} if rel.notes is not None else {}),
+            }
+            for idx, rel in enumerate(releases)
+        ]
+    else:
+        releases = list_recent_releases(
+            Path(settings.android_release_dir),
+            limit=limit,
+        )
+        latest_build = releases[0].build if releases else 0
+        items = [
+            {
+                "build": rel.build,
+                "size": rel.size,
+                "sha256": rel.sha256,
+                "isLatest": idx == 0,
+                **({"notes": rel.notes.model_dump(exclude_none=True)} if rel.notes is not None else {}),
+            }
+            for idx, rel in enumerate(releases)
+        ]
+
+    return JSONResponse(
+        {
+            "platform": platform,
+            "latestBuild": latest_build,
+            "items": items,
+        },
+        headers={"Cache-Control": "no-store"},
     )

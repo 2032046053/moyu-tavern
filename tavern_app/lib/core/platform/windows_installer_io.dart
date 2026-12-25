@@ -138,6 +138,30 @@ Future<int> getPartialWindowsInstallerBytes({
   return 0;
 }
 
+/// 查询当前版本在本地已完整下载并通过 SHA-256 校验的安装包路径（存在即可跳过下载秒装）
+Future<String?> getCachedReadyWindowsInstallerPath({
+  required int build,
+  required int expectedSize,
+  String expectedSha256 = '',
+}) async {
+  if (!Platform.isWindows || Platform.environment.containsKey('FLUTTER_TEST')) {
+    return null;
+  }
+  if (build <= 0 || expectedSize <= 0) return null;
+  final target = _resolveWindowsInstallerTarget(
+    build: build,
+    expectedSha256: expectedSha256,
+  );
+  try {
+    if (await target.exists() && await target.length() == expectedSize) {
+      if (await _verifyFileSha256(target, expectedSha256)) {
+        return target.path;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 /// 核心通用 HTTP Range 断点续传引擎（支持多镜像接力、弱网自动重连退避、SHA-256 完整校验与跨平台单测）
 Future<WindowsDownloadOutcome> downloadFileWithResume({
   required List<String> urls,
@@ -147,6 +171,7 @@ Future<WindowsDownloadOutcome> downloadFileWithResume({
   required void Function(int downloaded, int total, int bytesPerSec) onProgress,
   void Function(int attempt, int maxRetries, int downloaded, int total)?
       onRetry,
+  void Function()? onVerifying,
   WindowsDownloadCancelToken? cancelToken,
   http.Client Function()? httpClientFactory,
   List<Duration> retryDelays = const [
@@ -411,6 +436,7 @@ Future<WindowsDownloadOutcome> downloadFileWithResume({
     }
 
     // 4. 校验完整 SHA-256 摘要，通过后原子落盘为正式安装程序
+    onVerifying?.call();
     if (await _verifyFileSha256(part, expectedSha256)) {
       if (await targetFile.exists()) {
         await targetFile.delete().catchError((_) => targetFile);
@@ -463,6 +489,7 @@ Future<WindowsDownloadOutcome> downloadWindowsInstallerToTemp({
   required void Function(int downloaded, int total, int bytesPerSec) onProgress,
   void Function(int attempt, int maxRetries, int downloaded, int total)?
       onRetry,
+  void Function()? onVerifying,
   WindowsDownloadCancelToken? cancelToken,
 }) async {
   if (!Platform.isWindows || Platform.environment.containsKey('FLUTTER_TEST')) {
@@ -479,6 +506,7 @@ Future<WindowsDownloadOutcome> downloadWindowsInstallerToTemp({
     expectedSha256: expectedSha256,
     onProgress: onProgress,
     onRetry: onRetry,
+    onVerifying: onVerifying,
     cancelToken: cancelToken,
   );
 }

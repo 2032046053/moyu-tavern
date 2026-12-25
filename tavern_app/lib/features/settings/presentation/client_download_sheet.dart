@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../core/android_update.dart' show formatApkSizeMb;
+import '../../../core/android_update.dart'
+    show ApkReleaseNotes, ReleaseNotesCard, formatApkSizeMb;
 import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/platform/external_link_opener.dart';
 import '../../../core/theme/tavern_theme.dart';
+import 'update_changelog_sheet.dart';
 
 const String _kGithubReleaseBase =
     'https://github.com/2032046053/moyu-tavern/releases/download/latest';
@@ -46,8 +48,14 @@ class _ClientDownloadPanelState extends State<_ClientDownloadPanel> {
   int? _winBuild;
   int? _winInstallerSize;
   int? _winPortableSize;
+  String _winInstallerSha256 = '';
+  String _winPortableSha256 = '';
+  ApkReleaseNotes? _winNotes;
   int? _apkBuild;
   int? _apkSize;
+  String _apkSha256 = '';
+  ApkReleaseNotes? _apkNotes;
+  bool _showLatestNotes = false;
   bool _loading = true;
 
   @override
@@ -77,10 +85,15 @@ class _ClientDownloadPanelState extends State<_ClientDownloadPanel> {
           _winBuild = win['build'] as int;
           _winInstallerSize = (win['installerSize'] as num?)?.toInt();
           _winPortableSize = (win['portableSize'] as num?)?.toInt();
+          _winInstallerSha256 = (win['installerSha256'] ?? '').toString().trim();
+          _winPortableSha256 = (win['portableSha256'] ?? '').toString().trim();
+          _winNotes = ApkReleaseNotes.tryParse(win['notes']);
         }
         if (apk != null && apk['build'] is int) {
           _apkBuild = apk['build'] as int;
           _apkSize = (apk['size'] as num?)?.toInt();
+          _apkSha256 = (apk['sha256'] ?? '').toString().trim();
+          _apkNotes = ApkReleaseNotes.tryParse(apk['notes']);
         }
       });
     } catch (_) {
@@ -234,6 +247,10 @@ class _ClientDownloadPanelState extends State<_ClientDownloadPanel> {
                   onSecondary: () =>
                       _triggerDownload(winGithubUrl, 'Windows 安装版（GitHub）'),
                   onCopy: () => _copyLink(winDirectUrl, 'Windows 安装版'),
+                  sha256: _winInstallerSha256,
+                  onCopySha256: _winInstallerSha256.isNotEmpty
+                      ? () => _copyLink(_winInstallerSha256, 'Windows 安装版 SHA-256 校验码')
+                      : null,
                 ),
                 const SizedBox(height: 10),
                 _DownloadCard(
@@ -254,6 +271,10 @@ class _ClientDownloadPanelState extends State<_ClientDownloadPanel> {
                     'Windows 便携版（GitHub）',
                   ),
                   onCopy: () => _copyLink(winPortDirectUrl, 'Windows 便携版'),
+                  sha256: _winPortableSha256,
+                  onCopySha256: _winPortableSha256.isNotEmpty
+                      ? () => _copyLink(_winPortableSha256, 'Windows 便携版 SHA-256 校验码')
+                      : null,
                 ),
                 const SizedBox(height: 10),
                 _DownloadCard(
@@ -274,7 +295,78 @@ class _ClientDownloadPanelState extends State<_ClientDownloadPanel> {
                   onSecondary: () =>
                       _triggerDownload(apkGithubUrl, 'Android 安装包（GitHub）'),
                   onCopy: () => _copyLink(apkDirectUrl, 'Android 安装包'),
+                  sha256: _apkSha256,
+                  onCopySha256: _apkSha256.isNotEmpty
+                      ? () => _copyLink(_apkSha256, 'Android 安装包 SHA-256 校验码')
+                      : null,
                 ),
+                if ((_winNotes != null && !_winNotes!.isEmpty) ||
+                    (_apkNotes != null && !_apkNotes!.isEmpty)) ...[
+                  const SizedBox(height: 12),
+                  InkWell(
+                    key: const Key('download_sheet_notes_toggle'),
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () =>
+                        setState(() => _showLatestNotes = !_showLatestNotes),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: tokens.accent.withOpacityCompat(0.10),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: tokens.accent.withOpacityCompat(0.28),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.campaign_rounded,
+                            size: 16,
+                            color: tokens.accent,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '查看最新正式版更新公告${(_winBuild ?? _apkBuild) != null ? ' (Build #${_winBuild ?? _apkBuild})' : ''}',
+                              style: TextStyle(
+                                fontSize: 12.6,
+                                fontWeight: FontWeight.w700,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                          ),
+                          Icon(
+                            _showLatestNotes
+                                ? Icons.keyboard_arrow_up_rounded
+                                : Icons.keyboard_arrow_down_rounded,
+                            size: 18,
+                            color: tokens.secondaryText,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (_showLatestNotes) ...[
+                    const SizedBox(height: 8),
+                    ReleaseNotesCard(notes: _winNotes ?? _apkNotes),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        key: const Key('download_sheet_full_changelog_btn'),
+                        onPressed: () => showAppChangelogSheet(context),
+                        icon: const Icon(Icons.history_rounded, size: 15),
+                        label: const Text(
+                          '查看完整双端更新日志',
+                          style: TextStyle(fontSize: 12.2),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
                 if (_loading)
                   Padding(
                     padding: const EdgeInsets.only(top: 10),
@@ -311,6 +403,8 @@ class _DownloadCard extends StatelessWidget {
     required this.secondaryLabel,
     required this.onSecondary,
     required this.onCopy,
+    this.sha256 = '',
+    this.onCopySha256,
   });
 
   final TavernThemeTokens tokens;
@@ -323,6 +417,8 @@ class _DownloadCard extends StatelessWidget {
   final String secondaryLabel;
   final VoidCallback onSecondary;
   final VoidCallback onCopy;
+  final String sha256;
+  final VoidCallback? onCopySha256;
 
   @override
   Widget build(BuildContext context) {
@@ -439,6 +535,24 @@ class _DownloadCard extends StatelessWidget {
                     style: TextStyle(fontSize: 12.6),
                   ),
                 ),
+                if (sha256.length >= 12 && onCopySha256 != null)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 8,
+                      ),
+                    ),
+                    onPressed: onCopySha256,
+                    child: Text(
+                      'SHA-256: ${sha256.substring(0, 8)}…',
+                      style: TextStyle(
+                        fontSize: 11.6,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ),
               ],
             ),
           ],

@@ -154,3 +154,41 @@ def test_publish_release_with_structured_announcement(delivery, tmp_path):
     assert repo_loaded is not None
     assert len(repo_loaded.added) >= 1
     assert len(repo_loaded.optimized) >= 1
+
+
+def test_android_changelog_lists_recent_builds_descending(delivery):
+    client, directory = delivery
+    empty = client.get("/api/app/changelog?platform=android")
+    assert empty.status_code == 200
+    assert empty.json() == {"platform": "android", "latestBuild": 0, "items": []}
+
+    s1 = directory.parent / "apk_71.apk"
+    s1.write_bytes(b"PK\x03\x04-71")
+    publish_release(
+        s1,
+        71,
+        directory,
+        notes=AndroidReleaseNotes(title="第71版", summary="修复A", added=["功能A"]),
+    )
+    s2 = directory.parent / "apk_72.apk"
+    s2.write_bytes(b"PK\x03\x04-72")
+    publish_release(
+        s2,
+        72,
+        directory,
+        notes=AndroidReleaseNotes(title="第72版", summary="修复B", optimized=["优化B"]),
+    )
+
+    resp = client.get("/api/app/changelog?platform=android&limit=5")
+    assert resp.status_code == 200
+    assert resp.headers["cache-control"] == "no-store"
+    body = resp.json()
+    assert body["platform"] == "android"
+    assert body["latestBuild"] == 72
+    assert [item["build"] for item in body["items"]] == [72, 71]
+    assert body["items"][0]["isLatest"] is True
+    assert body["items"][0]["notes"]["title"] == "第72版"
+    assert body["items"][1]["isLatest"] is False
+    assert body["items"][1]["notes"]["added"] == ["功能A"]
+
+    assert client.get("/api/app/changelog?platform=ios").status_code == 422

@@ -112,6 +112,8 @@ internal class ApkUpdate(
                     val hash = call.argument<String>("hash") ?: ""
                     if (build <= 0 || size <= 0 || !hash.matches(Regex("[0-9a-f]{64}"))) {
                         result.success(0L)
+                    } else if (isCachedApkValid(build, size, hash)) {
+                        result.success(size.toLong())
                     } else {
                         result.success(existingResumableBytes(build, size, hash))
                     }
@@ -393,7 +395,8 @@ internal class ApkUpdate(
                 "网络波动，已保留 ${formatMegabytes(downloadedBytes)}，正在自动断点续传 ($retryingAttempt/$MAX_CONSECUTIVE_FAILURES)…"
             else -> {
                 val speedPart = if (bytesPerSecond > 0L) " · ${formatSpeed(bytesPerSecond)}" else ""
-                "已下载 ${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}$speedPart"
+                val etaPart = formatEta(totalBytes - downloadedBytes, bytesPerSecond)
+                "已下载 ${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}$speedPart$etaPart"
             }
         }
         val subText = when {
@@ -501,6 +504,20 @@ internal class ApkUpdate(
         }
     }
 
+    private fun formatEta(remainingBytes: Long, bytesPerSecond: Long): String {
+        if (remainingBytes <= 0L || bytesPerSecond <= 0L) return ""
+        val sec = (remainingBytes / bytesPerSecond).coerceAtLeast(1L)
+        return when {
+            sec < 60L -> " · 剩${sec}秒"
+            sec < 3600L -> {
+                val m = sec / 60L
+                val s = sec % 60L
+                if (s > 0L) " · 剩${m}分${s}秒" else " · 剩${m}分钟"
+            }
+            else -> ""
+        }
+    }
+
     private fun launch(intent: Intent) {
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
@@ -605,6 +622,7 @@ internal class ApkUpdate(
                         connectTimeout = 15000
                         readTimeout = 30000
                         instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", "MoyuTavern-Android/0.2")
                         // 禁用自动透明 gzip，保证 Content-Range 与本地字节偏移严格 1:1 对齐
                         setRequestProperty("Accept-Encoding", "identity")
                         if (existing > 0L) {

@@ -7,8 +7,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'android_update.dart'
     show
         ApkReleaseNotes,
+        ReleaseNotesCard,
         formatApkDownloadSpeed,
         formatApkSizeMb,
+        formatUpdateEta,
         updateNavigatorKey;
 import 'network/tavern_api_client.dart';
 import 'platform/external_link_opener.dart';
@@ -21,6 +23,10 @@ const int kWindowsBuildNumber = int.fromEnvironment(
 );
 
 const String _kWinSkippedBuildPrefKey = 'moyu_win_skipped_update_build';
+const String _kWinLastSeenBuildPrefKey = 'moyu_win_last_seen_build';
+
+/// 启动安装器退出前执行的清理钩子（停止音频/释放本机订阅子进程文件锁，防止覆盖升级报 Code 5）
+Future<void> Function()? onBeforeWindowsInstallerExit;
 
 bool get supportsWindowsUpdate =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
@@ -102,11 +108,54 @@ Future<void> setSkippedWindowsUpdateBuild(int build) async {
   } catch (_) {}
 }
 
+Future<void> clearSkippedWindowsUpdateBuild() async {
+  try {
+    final sp = await SharedPreferences.getInstance();
+    await sp.remove(_kWinSkippedBuildPrefKey);
+  } catch (_) {}
+}
+
+/// 升级后首次启动新版时记录当前构建号；若较上次记录版本号递增则提示「已升级至 Build #X」
+Future<bool> notifyIfJustUpgradedWindowsBuild({
+  int currentBuild = kWindowsBuildNumber,
+  VoidCallback? onViewChangelog,
+}) async {
+  if (currentBuild <= 0) return false;
+  try {
+    final sp = await SharedPreferences.getInstance();
+    final prev = sp.getInt(_kWinLastSeenBuildPrefKey) ?? 0;
+    await sp.setInt(_kWinLastSeenBuildPrefKey, currentBuild);
+    if (prev > 0 && currentBuild > prev) {
+      final ctx = updateNavigatorKey.currentContext;
+      if (ctx != null && ctx.mounted) {
+        ScaffoldMessenger.maybeOf(ctx)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 6),
+              content: Text('🎉 已完成升级至 Windows 桌面版 Build #$currentBuild'),
+              action: onViewChangelog != null
+                  ? SnackBarAction(
+                      label: '查看更新内容',
+                      onPressed: onViewChangelog,
+                    )
+                  : null,
+            ),
+          );
+      }
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
 enum WindowsUpdateStage {
   idle,
   checking,
   downloading,
   retrying,
+  verifying,
   readyToInstall,
   failed,
 }
@@ -139,9 +188,16 @@ class WindowsUpdateProgress {
   bool get isBusy =>
       stage == WindowsUpdateStage.checking ||
       stage == WindowsUpdateStage.downloading ||
-      stage == WindowsUpdateStage.retrying;
+      stage == WindowsUpdateStage.retrying ||
+      stage == WindowsUpdateStage.verifying;
+
+  bool get isActiveTransfer =>
+      stage == WindowsUpdateStage.downloading ||
+      stage == WindowsUpdateStage.retrying ||
+      stage == WindowsUpdateStage.verifying;
 
   double? get fraction {
+    if (stage == WindowsUpdateStage.verifying) return null;
     final showBar = stage == WindowsUpdateStage.downloading ||
         stage == WindowsUpdateStage.retrying ||
         (stage == WindowsUpdateStage.failed && downloadedBytes > 0);
@@ -151,14 +207,29 @@ class WindowsUpdateProgress {
     return (downloadedBytes / totalBytes).clamp(0.0, 1.0);
   }
 
+  int? get percentInt {
+    final f = fraction;
+    if (f == null) return null;
+    return (f * 100).round().clamp(0, 100);
+  }
+
+  String get etaText {
+    if (stage != WindowsUpdateStage.downloading) return '';
+    final total = totalBytes > 0 ? totalBytes : (release?.installerSize ?? 0);
+    return formatUpdateEta(total - downloadedBytes, bytesPerSecond);
+  }
+
   String get summary {
     final total = totalBytes > 0 ? totalBytes : (release?.installerSize ?? 0);
+    final eta = etaText;
     return switch (stage) {
       WindowsUpdateStage.checking => '正在检查桌面端新版本…',
       WindowsUpdateStage.downloading =>
-        '后台下载中 ${formatApkSizeMb(downloadedBytes)} / ${formatApkSizeMb(total)} · ${formatApkDownloadSpeed(bytesPerSecond)}',
+        '后台下载中 ${formatApkSizeMb(downloadedBytes)} / ${formatApkSizeMb(total)} · ${formatApkDownloadSpeed(bytesPerSecond)}${eta.isNotEmpty ? ' · $eta' : ''}',
       WindowsUpdateStage.retrying =>
         '网络波动，已保留 ${formatApkSizeMb(downloadedBytes)} / ${formatApkSizeMb(total)}，正在自动断点续传 (${retryAttempt > 0 ? retryAttempt : 1}/$maxRetries)…',
+      WindowsUpdateStage.verifying =>
+        '正在校验安装包 SHA-256 完整性（${formatApkSizeMb(total)}）…',
       WindowsUpdateStage.readyToInstall =>
         '新版 Build #${release?.build ?? ''} 已就绪，点击立即安装升级',
       WindowsUpdateStage.failed => resumable && downloadedBytes > 0
@@ -176,6 +247,7 @@ final ValueNotifier<WindowsUpdateProgress> windowsUpdateProgress =
 
 bool _winAutoChecked = false;
 bool _winDialogOpen = false;
+DateTime? _lastWinCheck;
 WindowsDownloadCancelToken? _activeWinCancelToken;
 
 @visibleForTesting
@@ -184,11 +256,28 @@ void debugResetWindowsUpdateState() {
   _activeWinCancelToken = null;
   _winAutoChecked = false;
   _winDialogOpen = false;
+  _lastWinCheck = null;
   windowsUpdateProgress.value = const WindowsUpdateProgress();
 }
 
 void cancelWindowsBackgroundDownload() {
   _activeWinCancelToken?.cancel();
+}
+
+/// 展示 Windows 桌面端后台下载实时进度与暂停控制框（随时可收起，不打断游玩）
+Future<void> showWindowsDownloadProgressDialog() async {
+  final ctx = updateNavigatorKey.currentContext;
+  if (ctx == null || !ctx.mounted || _winDialogOpen) return;
+  _winDialogOpen = true;
+  try {
+    await showDialog<void>(
+      context: ctx,
+      barrierDismissible: true,
+      builder: (_) => const _WindowsDownloadProgressDialog(),
+    );
+  } finally {
+    _winDialogOpen = false;
+  }
 }
 
 String _resolveFullUrl(String raw) {
@@ -200,12 +289,25 @@ String _resolveFullUrl(String raw) {
   return '$base$clean';
 }
 
-/// 静默或手动检查 Windows 客户端更新
+/// 静默或手动检查 Windows 客户端更新（支持 1 小时节流复查、本地已下载包秒装与断点识别）
 Future<void> checkWindowsUpdate({bool manual = false}) async {
   if (!supportsWindowsUpdate) return;
-  if (!manual && _winAutoChecked) return;
-  if (windowsUpdateProgress.value.isBusy) return;
+  final current = windowsUpdateProgress.value;
+  if (current.isBusy) {
+    if (manual && current.isActiveTransfer) {
+      unawaited(showWindowsDownloadProgressDialog());
+    }
+    return;
+  }
+  final now = DateTime.now();
+  if (!manual &&
+      _winAutoChecked &&
+      _lastWinCheck != null &&
+      now.difference(_lastWinCheck!) < const Duration(hours: 1)) {
+    return;
+  }
   if (!manual) _winAutoChecked = true;
+  _lastWinCheck = now;
 
   if (manual) {
     windowsUpdateProgress.value =
@@ -237,6 +339,16 @@ Future<void> checkWindowsUpdate({bool manual = false}) async {
       return;
     }
 
+    // 1) 若同版本已在内存中或磁盘上完整下载并校验通过，直接秒弹安装提示，绝不重复下载
+    if (current.stage == WindowsUpdateStage.readyToInstall &&
+        current.release?.build == latest.build &&
+        current.release?.installerSha256 == latest.installerSha256 &&
+        (current.installerPath?.isNotEmpty ?? false)) {
+      windowsUpdateProgress.value = current;
+      _promptInstallReadyWindowsUpdate();
+      return;
+    }
+
     if (!manual) {
       final skippedBuild = await getSkippedWindowsUpdateBuild();
       if (!shouldPromptWindowsAutoUpdate(
@@ -249,13 +361,44 @@ Future<void> checkWindowsUpdate({bool manual = false}) async {
       }
     }
 
-    windowsUpdateProgress.value = WindowsUpdateProgress(
-      stage: WindowsUpdateStage.idle,
-      release: latest,
+    final cachedReadyPath = await getCachedReadyWindowsInstallerPath(
+      build: latest.build,
+      expectedSize: latest.installerSize,
+      expectedSha256: latest.installerSha256,
     );
-    _showWindowsUpdateDialog(latest);
+    if (cachedReadyPath != null && cachedReadyPath.isNotEmpty) {
+      windowsUpdateProgress.value = WindowsUpdateProgress(
+        stage: WindowsUpdateStage.readyToInstall,
+        release: latest,
+        downloadedBytes: latest.installerSize,
+        totalBytes: latest.installerSize,
+        installerPath: cachedReadyPath,
+      );
+      _promptInstallReadyWindowsUpdate();
+      return;
+    }
+
+    final partialBytes = await getPartialWindowsInstallerBytes(
+      build: latest.build,
+      expectedSize: latest.installerSize,
+      expectedSha256: latest.installerSha256,
+    );
+    final resumed =
+        (partialBytes > 0 && partialBytes < latest.installerSize) ? partialBytes : 0;
+
+    windowsUpdateProgress.value = WindowsUpdateProgress(
+      stage: resumed > 0 ? WindowsUpdateStage.failed : WindowsUpdateStage.idle,
+      release: latest,
+      downloadedBytes: resumed,
+      totalBytes: latest.installerSize,
+      resumable: resumed > 0,
+    );
+    _showWindowsUpdateDialog(latest, resumedBytes: resumed);
   } catch (_) {
-    windowsUpdateProgress.value = const WindowsUpdateProgress();
+    windowsUpdateProgress.value =
+        current.stage == WindowsUpdateStage.readyToInstall
+            ? current
+            : const WindowsUpdateProgress();
     if (manual) {
       _showSnack('检查更新失败，请检查网络连接后重试');
     }
@@ -264,10 +407,10 @@ Future<void> checkWindowsUpdate({bool manual = false}) async {
 
 Future<void> startWindowsBackgroundDownload(WindowsReleaseInfo release) async {
   final cur = windowsUpdateProgress.value;
-  if (cur.stage == WindowsUpdateStage.downloading ||
-      cur.stage == WindowsUpdateStage.retrying) {
+  if (cur.isActiveTransfer) {
     return;
   }
+  unawaited(clearSkippedWindowsUpdateBuild());
 
   var initialBytes = (cur.release?.build == release.build &&
           cur.release?.installerSha256 == release.installerSha256 &&
@@ -334,6 +477,16 @@ Future<void> startWindowsBackgroundDownload(WindowsReleaseInfo release) async {
         retryAttempt: attempt,
         maxRetries: maxRetries,
         resumable: dl > 0,
+      );
+    },
+    onVerifying: () {
+      windowsUpdateProgress.value = WindowsUpdateProgress(
+        stage: WindowsUpdateStage.verifying,
+        release: release,
+        downloadedBytes: release.installerSize,
+        totalBytes: release.installerSize,
+        bytesPerSecond: 0,
+        resumable: false,
       );
     },
   );
@@ -405,6 +558,11 @@ void _showWindowsFailureSnack(
 Future<void> promptInstallDownloadedWindowsUpdate() async {
   final p = windowsUpdateProgress.value.installerPath;
   if (p == null || p.isEmpty) return;
+  try {
+    await onBeforeWindowsInstallerExit
+        ?.call()
+        .timeout(const Duration(milliseconds: 600));
+  } catch (_) {}
   final ok = await launchWindowsInstallerAndExit(p);
   if (!ok) {
     _showSnack('无法启动安装程序，请手动从下载中心安装');
@@ -440,12 +598,13 @@ void _promptInstallReadyWindowsUpdate() {
   ).whenComplete(() => _winDialogOpen = false);
 }
 
-/// 构建 Windows 桌面端专属更新对话框（标题固定明确标示 Windows 桌面端，且支持「跳过此版本」记忆）
+/// 构建 Windows 桌面端专属更新对话框（标题固定明确标示 Windows 桌面端，支持断点续传识别与「跳过此版本」记忆）
 @visibleForTesting
 Widget buildWindowsUpdateDialog(
   BuildContext dialogCtx,
   WindowsReleaseInfo release, {
   int currentBuild = kWindowsBuildNumber,
+  int resumedBytes = 0,
 }) {
   final notes = release.notes;
   final currentLabel =
@@ -468,49 +627,41 @@ Widget buildWindowsUpdateDialog(
       ],
     ),
     content: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 420),
+      constraints: const BoxConstraints(maxWidth: 440, maxHeight: 380),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '$currentLabel安装包大小：${formatApkSizeMb(release.installerSize)} · 支持后台下载与静默覆盖升级',
+              '$currentLabel安装包大小：${formatApkSizeMb(release.installerSize)} · 支持后台断点续传与免管理员静默升级',
               style: const TextStyle(fontSize: 12.2),
             ),
-            if (notes != null && notes.title.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text(
-                notes.title,
-                style: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
+            if (resumedBytes > 0) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: Theme.of(dialogCtx)
+                      .colorScheme
+                      .primary
+                      .withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '⚡ 检测到本地已保留 ${formatApkSizeMb(resumedBytes)} 断点进度，点击「继续下载更新」直接接力续传。',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Theme.of(dialogCtx).colorScheme.primary,
+                  ),
                 ),
               ),
             ],
-            if (notes != null && notes.summary.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(notes.summary, style: const TextStyle(fontSize: 12.8)),
-            ],
-            if (notes != null && notes.added.isNotEmpty) ...[
+            if (notes != null && !notes.isEmpty) ...[
               const SizedBox(height: 10),
-              const Text(
-                '桌面端新增',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-              ),
-              ...notes.added.map(
-                (e) => Text('• $e', style: const TextStyle(fontSize: 12.4)),
-              ),
-            ],
-            if (notes != null && notes.optimized.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              const Text(
-                '体验优化',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-              ),
-              ...notes.optimized.map(
-                (e) => Text('• $e', style: const TextStyle(fontSize: 12.4)),
-              ),
+              ReleaseNotesCard(notes: notes),
             ],
           ],
         ),
@@ -544,19 +695,151 @@ Widget buildWindowsUpdateDialog(
           Navigator.of(dialogCtx).pop();
           startWindowsBackgroundDownload(release);
         },
-        child: const Text('后台下载更新'),
+        child: Text(resumedBytes > 0 ? '继续下载更新' : '后台下载更新'),
       ),
     ],
   );
 }
 
-void _showWindowsUpdateDialog(WindowsReleaseInfo release) {
+class _WindowsDownloadProgressDialog extends StatelessWidget {
+  const _WindowsDownloadProgressDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ValueListenableBuilder<WindowsUpdateProgress>(
+      valueListenable: windowsUpdateProgress,
+      builder: (context, progress, _) {
+        final buildNum = progress.release?.build ?? 0;
+        final pct = progress.percentInt;
+        final notes = progress.release?.notes;
+        final isReady = progress.stage == WindowsUpdateStage.readyToInstall;
+        final isVerifying = progress.stage == WindowsUpdateStage.verifying;
+        return AlertDialog(
+          key: const Key('windows_download_progress_dialog'),
+          title: Row(
+            children: [
+              Icon(
+                isReady
+                    ? Icons.verified_rounded
+                    : Icons.downloading_rounded,
+                size: 20,
+                color: scheme.primary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  isReady
+                      ? '桌面端新版 Build #$buildNum 已就绪'
+                      : '后台下载桌面端更新 · Build #$buildNum',
+                  style: const TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              if (pct != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '$pct%',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: scheme.primary,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420, maxHeight: 340),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      minHeight: 6,
+                      value: isReady ? 1.0 : progress.fraction,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    progress.summary,
+                    style: const TextStyle(
+                      fontSize: 12.8,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    isVerifying
+                        ? '正在核对 SHA-256 哈希签名，校验完成后自动弹出安装提示。'
+                        : '下载在后台静默进行并实时保留断点，可随时收起继续游玩或点击暂停。',
+                    style: const TextStyle(fontSize: 12, height: 1.4),
+                  ),
+                  if (notes != null && !notes.isEmpty) ...[
+                    const SizedBox(height: 10),
+                    ReleaseNotesCard(notes: notes),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            if (progress.isActiveTransfer && !isVerifying)
+              TextButton(
+                key: const Key('windows_pause_download_btn'),
+                onPressed: () {
+                  cancelWindowsBackgroundDownload();
+                  Navigator.of(context).pop();
+                },
+                child: const Text('暂停下载（保留断点）'),
+              ),
+            if (isReady)
+              FilledButton(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  promptInstallDownloadedWindowsUpdate();
+                },
+                child: const Text('立即安装'),
+              )
+            else
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('继续后台下载'),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+void _showWindowsUpdateDialog(
+  WindowsReleaseInfo release, {
+  int resumedBytes = 0,
+}) {
   final ctx = updateNavigatorKey.currentContext;
   if (ctx == null || _winDialogOpen) return;
   _winDialogOpen = true;
   showDialog<void>(
     context: ctx,
-    builder: (dialogCtx) => buildWindowsUpdateDialog(dialogCtx, release),
+    builder: (dialogCtx) => buildWindowsUpdateDialog(
+      dialogCtx,
+      release,
+      resumedBytes: resumedBytes,
+    ),
   ).whenComplete(() => _winDialogOpen = false);
 }
 

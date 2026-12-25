@@ -35,6 +35,13 @@ Future<int> getPartialWindowsInstallerBytes({
 }) async =>
     0;
 
+Future<String?> getCachedReadyWindowsInstallerPath({
+  required int build,
+  required int expectedSize,
+  String expectedSha256 = '',
+}) async =>
+    null;
+
 Future<WindowsDownloadOutcome> downloadWindowsInstallerToTemp({
   required List<String> urls,
   required int build,
@@ -42,6 +49,7 @@ Future<WindowsDownloadOutcome> downloadWindowsInstallerToTemp({
   String expectedSha256 = '',
   required void Function(int downloaded, int total, int bytesPerSec) onProgress,
   void Function(int attempt, int maxRetries, int downloaded, int total)? onRetry,
+  void Function()? onVerifying,
   WindowsDownloadCancelToken? cancelToken,
 }) async =>
     const WindowsDownloadOutcome(errorMessage: '当前平台不支持桌面端安装包下载');

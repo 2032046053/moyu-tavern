@@ -5,10 +5,15 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'platform/external_link_opener.dart';
 
 final updateNavigatorKey = GlobalKey<NavigatorState>();
 bool get supportsApkUpdate =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+const String _kAndroidSkippedBuildPrefKey = 'moyu_android_skipped_update_build';
 
 /// 将字节数格式化为易读 MB 字符串（例如 48.2 MB）
 String formatApkSizeMb(int bytes) {
@@ -24,6 +29,55 @@ String formatApkDownloadSpeed(int bytesPerSecond) {
   }
   final kb = (bytesPerSecond / 1024).round().clamp(1, 9999);
   return '$kb KB/s';
+}
+
+/// 将剩余下载时长格式化为易读字符串（例如 剩余约 18 秒 / 剩余约 2 分 10 秒）
+String formatUpdateEta(int remainingBytes, int bytesPerSecond) {
+  if (remainingBytes <= 0 || bytesPerSecond <= 0) return '';
+  final sec = (remainingBytes / bytesPerSecond).ceil().clamp(1, 86400);
+  if (sec < 60) return '剩余约 $sec 秒';
+  if (sec < 3600) {
+    final m = sec ~/ 60;
+    final s = sec % 60;
+    return s > 0 ? '剩余约 $m 分 $s 秒' : '剩余约 $m 分钟';
+  }
+  final h = sec ~/ 3600;
+  final m = (sec % 3600) ~/ 60;
+  return m > 0 ? '剩余约 $h 小时 $m 分' : '剩余约 $h 小时';
+}
+
+/// 纯函数：判断 Android 端自动检测是否应弹窗提醒更新
+bool shouldPromptAndroidAutoUpdate({
+  required int installedBuild,
+  required ApkRelease latest,
+  required int skippedBuild,
+}) {
+  if (installedBuild <= 0 || latest.build <= installedBuild) return false;
+  if (skippedBuild >= latest.build) return false;
+  return true;
+}
+
+Future<int> getSkippedAndroidUpdateBuild() async {
+  try {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getInt(_kAndroidSkippedBuildPrefKey) ?? 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+Future<void> setSkippedAndroidUpdateBuild(int build) async {
+  try {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setInt(_kAndroidSkippedBuildPrefKey, build);
+  } catch (_) {}
+}
+
+Future<void> clearSkippedAndroidUpdateBuild() async {
+  try {
+    final sp = await SharedPreferences.getInstance();
+    await sp.remove(_kAndroidSkippedBuildPrefKey);
+  } catch (_) {}
 }
 
 /// 手机端版本更新公告（结构化展示新增功能与体验优化）
@@ -138,6 +192,18 @@ class ApkUpdateProgress {
     if (stage == ApkUpdateStage.verifying) return null;
     if (totalBytes <= 0) return null;
     return (downloadedBytes / totalBytes).clamp(0.0, 1.0);
+  }
+
+  int? get percentInt {
+    final f = fraction;
+    if (f == null) return null;
+    return (f * 100).round().clamp(0, 100);
+  }
+
+  String get etaText {
+    if (stage != ApkUpdateStage.downloading) return '';
+    final total = totalBytes > 0 ? totalBytes : (release?.size ?? 0);
+    return formatUpdateEta(total - downloadedBytes, bytesPerSecond);
   }
 
   String get progressSummary {
@@ -462,13 +528,47 @@ Future<void> startBackgroundApkUpdate(
   }
 }
 
-/// 取消正在进行的后台更新下载
-Future<void> cancelBackgroundApkUpdate() async {
+/// 暂停正在进行的后台更新下载并完整保留本地断点分片
+Future<void> pauseBackgroundApkUpdate() async {
+  if (!supportsApkUpdate) return;
+  final current = apkUpdateProgress.value;
+  try {
+    await _channel.invokeMethod<bool>('cancelDownload', {
+      'deletePartial': false,
+    });
+  } catch (_) {}
+  if (current.release != null && current.downloadedBytes > 0) {
+    apkUpdateProgress.value = current.copyWith(
+      stage: ApkUpdateStage.failed,
+      bytesPerSecond: 0,
+      retryAttempt: 0,
+      resumable: true,
+      errorMessage:
+          '已暂停下载（保留 ${formatApkSizeMb(current.downloadedBytes)} 进度），点击可随时续传',
+    );
+  }
+}
+
+/// 取消正在进行的后台更新下载（默认清理断点分片）
+Future<void> cancelBackgroundApkUpdate({bool deletePartial = true}) async {
   if (!supportsApkUpdate) return;
   try {
-    await _channel.invokeMethod<bool>('cancelDownload');
+    await _channel.invokeMethod<bool>('cancelDownload', {
+      'deletePartial': deletePartial,
+    });
   } catch (_) {}
   apkUpdateProgress.value = const ApkUpdateProgress();
+}
+
+/// 展示安卓后台下载实时进度详情弹窗（支持暂停留断点、放弃取消与收起）
+Future<void> showAndroidDownloadProgressDialog() async {
+  final ctx = updateNavigatorKey.currentState?.overlay?.context;
+  if (ctx == null || !ctx.mounted) return;
+  await showDialog<void>(
+    context: ctx,
+    barrierDismissible: true,
+    builder: (_) => const _DownloadProgressDetailDialog(),
+  );
 }
 
 /// 手动或自动检查应用更新
@@ -533,9 +633,33 @@ Future<void> checkApkUpdate({bool manual = false}) async {
       return;
     }
 
-    if (!manual && _promptedBuild == release.build) return;
+    if (!manual) {
+      final skippedBuild = await getSkippedAndroidUpdateBuild();
+      if (!shouldPromptAndroidAutoUpdate(
+        installedBuild: installed,
+        latest: release,
+        skippedBuild: skippedBuild,
+      )) {
+        return;
+      }
+      if (_promptedBuild == release.build) return;
+    }
+
     final partialBytes = await _queryNativePartialBytes(release);
     if (!context.mounted) return;
+    // 若本地已缓存完整且通过校验的 APK（例如上次下载完未立即安装），直接秒弹安装提示无需重下
+    if (partialBytes >= release.size && release.size > 0) {
+      apkUpdateProgress.value = ApkUpdateProgress(
+        stage: ApkUpdateStage.readyToInstall,
+        release: release,
+        installedBuild: installed,
+        downloadedBytes: release.size,
+        totalBytes: release.size,
+      );
+      await _showReadyToInstallDialog(release);
+      return;
+    }
+
     _promptedBuild = release.build;
     await showDialog<void>(
       context: context,
@@ -693,7 +817,7 @@ class _UpdateAnnouncementDialog extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _ReleaseNotesCard(notes: notes),
+              ReleaseNotesCard(notes: notes),
               const SizedBox(height: 10),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -718,11 +842,55 @@ class _UpdateAnnouncementDialog extends StatelessWidget {
                   ),
                 ],
               ),
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  key: const Key('android_update_browser_download_btn'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: const Icon(Icons.open_in_browser_rounded, size: 15),
+                  label: const Text(
+                    '改用浏览器下载 APK',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  onPressed: () {
+                    Navigator.pop(context);
+                    unawaited(
+                      openExternalDownloadUrl(
+                        'https://tavern.moyubooks.icu/downloads/moyu-tavern-latest.apk',
+                      ),
+                    );
+                  },
+                ),
+              ),
             ],
           ),
         ),
       ),
       actions: [
+        TextButton(
+          key: const Key('android_update_skip_build_btn'),
+          onPressed: () async {
+            await setSkippedAndroidUpdateBuild(release.build);
+            if (context.mounted) {
+              Navigator.pop(context);
+              _showUpdateSnackBar(
+                context,
+                SnackBar(
+                  content: Text(
+                    '已跳过 Build #${release.build}，后续仍可在设置中手动检查更新',
+                  ),
+                ),
+              );
+            }
+          },
+          child: const Text('跳过此版本'),
+        ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('稍后'),
@@ -731,6 +899,7 @@ class _UpdateAnnouncementDialog extends StatelessWidget {
           icon: const Icon(Icons.download_rounded, size: 18),
           onPressed: () {
             Navigator.pop(context);
+            unawaited(clearSkippedAndroidUpdateBuild());
             unawaited(
               startBackgroundApkUpdate(
                 release,
@@ -745,9 +914,9 @@ class _UpdateAnnouncementDialog extends StatelessWidget {
   }
 }
 
-/// 更新公告卡片（结构化展示新增功能与优化项目）
-class _ReleaseNotesCard extends StatelessWidget {
-  const _ReleaseNotesCard({required this.notes});
+/// 更新公告卡片（结构化展示新增功能与优化项目，供 Android/Windows 弹窗、下载中心与更新日志共享）
+class ReleaseNotesCard extends StatelessWidget {
+  const ReleaseNotesCard({super.key, required this.notes});
 
   final ApkReleaseNotes? notes;
 
@@ -782,11 +951,11 @@ class _ReleaseNotesCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   (hasNotes && notes!.title.isNotEmpty)
-                      ? '更新公告 · ${notes!.title}'
+                      ? notes!.title
                       : '版本更新公告',
                   style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 13.2,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
               ),
@@ -907,34 +1076,98 @@ class _DownloadProgressDetailDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return ValueListenableBuilder<ApkUpdateProgress>(
       valueListenable: apkUpdateProgress,
       builder: (context, progress, _) {
         final buildNum = progress.release?.build ?? 0;
+        final pct = progress.percentInt;
+        final eta = progress.etaText;
+        final notes = progress.release?.notes;
         return AlertDialog(
-          title: Text('后台更新进行中 · Build #$buildNum'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+          key: const Key('android_download_progress_dialog'),
+          title: Row(
             children: [
-              LinearProgressIndicator(value: progress.fraction),
-              const SizedBox(height: 10),
-              Text(
-                progress.progressSummary,
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              Expanded(
+                child: Text(
+                  '后台更新进行中 · Build #$buildNum',
+                  style: const TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
               ),
-              const SizedBox(height: 6),
-              const Text(
-                '进度已同步至手机系统通知栏，可随时收起继续使用酒馆，下载完成后自动弹出安装提示。',
-                style: TextStyle(fontSize: 12, height: 1.4),
-              ),
+              if (pct != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.primary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '$pct%',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: scheme.primary,
+                    ),
+                  ),
+                ),
             ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380, maxHeight: 320),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      minHeight: 6,
+                      value: progress.fraction,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    eta.isNotEmpty
+                        ? '${progress.progressSummary}（$eta）'
+                        : progress.progressSummary,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    '进度已同步至手机系统通知栏，可随时收起继续使用酒馆，下载完成后自动弹出安装提示。',
+                    style: TextStyle(fontSize: 12, height: 1.4),
+                  ),
+                  if (notes != null && !notes.isEmpty) ...[
+                    const SizedBox(height: 10),
+                    ReleaseNotesCard(notes: notes),
+                  ],
+                ],
+              ),
+            ),
           ),
           actions: [
             TextButton(
+              key: const Key('android_pause_download_btn'),
               onPressed: () {
                 Navigator.pop(context);
-                unawaited(cancelBackgroundApkUpdate());
+                unawaited(pauseBackgroundApkUpdate());
+              },
+              child: const Text('暂停留断点'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.pop(context);
+                unawaited(cancelBackgroundApkUpdate(deletePartial: true));
               },
               child: const Text('取消下载'),
             ),
@@ -1023,7 +1256,7 @@ class _ReadyToInstallDialogState extends State<_ReadyToInstallDialog> {
               ),
               if (notes != null && !notes.isEmpty) ...[
                 const SizedBox(height: 10),
-                _ReleaseNotesCard(notes: notes),
+                ReleaseNotesCard(notes: notes),
               ],
               if (_message != null) ...[
                 const SizedBox(height: 10),

@@ -52,6 +52,29 @@ def read_windows_release(directory: Path, build: int | None = None) -> WindowsRe
     return release
 
 
+def list_recent_windows_releases(directory: Path, *, limit: int = 10) -> list[WindowsRelease]:
+    """按构建号降序返回本机已发布的有效 Windows 版本清单（用于桌面端与下载中心查看更新日志）。"""
+    if not directory.is_dir():
+        return []
+    cap = max(1, min(30, int(limit)))
+    by_build: dict[int, WindowsRelease] = {}
+    for entry in directory.iterdir():
+        if not (entry.is_dir() and entry.name.isdigit()):
+            continue
+        build_num = int(entry.name)
+        try:
+            rel = read_windows_release(directory, build_num)
+            by_build[rel.build] = rel
+        except Exception:
+            continue
+    try:
+        latest = read_windows_release(directory)
+        by_build.setdefault(latest.build, latest)
+    except Exception:
+        pass
+    return [by_build[b] for b in sorted(by_build.keys(), reverse=True)[:cap]]
+
+
 def _sha256_file(path: Path) -> tuple[int, str]:
     h = hashlib.sha256()
     size = 0

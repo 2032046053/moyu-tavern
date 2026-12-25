@@ -23,6 +23,7 @@ import 'font_picker_sheet.dart';
 import 'media_cache_tile.dart';
 import 'personal_backup_tile.dart';
 import 'rp_typography_studio.dart';
+import 'update_changelog_sheet.dart';
 import 'widgets/bubble_style_studio_sheet.dart';
 
 /// 全局设置与外观偏好页面（对话与配音大模型密钥接口已独立至「模型与语音接口」抽屉）
@@ -38,6 +39,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
   bool _clearingWinCache = false;
   bool _winAutoStart = false;
   bool _updatingAutoStart = false;
+  int _skippedUpdateBuild = 0;
 
   @override
   void initState() {
@@ -48,7 +50,31 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
     if (supportsWindowsUpdate) {
       _refreshWindowsCacheStats();
       _refreshWindowsAutoStart();
+      _refreshSkippedUpdateBuild();
+    } else if (supportsApkUpdate) {
+      _refreshSkippedUpdateBuild();
     }
+  }
+
+  Future<void> _refreshSkippedUpdateBuild() async {
+    final skipped = supportsWindowsUpdate
+        ? await getSkippedWindowsUpdateBuild()
+        : (supportsApkUpdate ? await getSkippedAndroidUpdateBuild() : 0);
+    if (!mounted) return;
+    setState(() => _skippedUpdateBuild = skipped);
+  }
+
+  Future<void> _restoreSkippedUpdateReminder() async {
+    if (supportsWindowsUpdate) {
+      await clearSkippedWindowsUpdateBuild();
+    } else if (supportsApkUpdate) {
+      await clearSkippedAndroidUpdateBuild();
+    }
+    if (!mounted) return;
+    setState(() => _skippedUpdateBuild = 0);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已恢复新版本自动更新提醒')),
+    );
   }
 
   Future<void> _refreshWindowsAutoStart() async {
@@ -213,18 +239,39 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                               ),
                             ),
                           )
-                        : Icon(
-                            Icons.chevron_right_rounded,
-                            color: tokens.secondaryText,
-                          ),
+                        : (isDownloading
+                            ? OutlinedButton(
+                                key: const Key('settings_apk_progress_btn'),
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
+                                  minimumSize: const Size(0, 28),
+                                ),
+                                onPressed: showAndroidDownloadProgressDialog,
+                                child: Text(
+                                  progress.percentInt != null
+                                      ? '${progress.percentInt}% · 暂停'
+                                      : '进度',
+                                  style: const TextStyle(fontSize: 11.8),
+                                ),
+                              )
+                            : Icon(
+                                Icons.chevron_right_rounded,
+                                color: tokens.secondaryText,
+                              )),
                     onTap: isReady
                         ? promptInstallDownloadedApk
-                        : (isFailedResume
-                            ? () => startBackgroundApkUpdate(
-                                  progress.release!,
-                                  installedBuild: progress.installedBuild,
-                                )
-                            : () => checkApkUpdate(manual: true)),
+                        : (isDownloading
+                            ? showAndroidDownloadProgressDialog
+                            : (isFailedResume
+                                ? () => startBackgroundApkUpdate(
+                                      progress.release!,
+                                      installedBuild: progress.installedBuild,
+                                    )
+                                : () => checkApkUpdate(manual: true))),
                   ),
                   if (isDownloading || canResume)
                     Padding(
@@ -251,9 +298,7 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
           ValueListenableBuilder<WindowsUpdateProgress>(
             valueListenable: windowsUpdateProgress,
             builder: (context, progress, _) {
-              final isDownloading =
-                  progress.stage == WindowsUpdateStage.downloading ||
-                      progress.stage == WindowsUpdateStage.retrying;
+              final isDownloading = progress.isActiveTransfer;
               final isReady =
                   progress.stage == WindowsUpdateStage.readyToInstall;
               final isFailedResume =
@@ -263,9 +308,11 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
               final titleText = isReady
                   ? '桌面端新版 Build #${progress.release?.build ?? ''} 已就绪'
                   : (isDownloading
-                      ? (progress.stage == WindowsUpdateStage.retrying
-                          ? '桌面端更新重连续传中 · Build #${progress.release?.build ?? ''}'
-                          : '后台下载桌面端新版 · Build #${progress.release?.build ?? ''}')
+                      ? (progress.stage == WindowsUpdateStage.verifying
+                          ? '正在校验桌面端安装包 · Build #${progress.release?.build ?? ''}'
+                          : (progress.stage == WindowsUpdateStage.retrying
+                              ? '桌面端更新重连续传中 · Build #${progress.release?.build ?? ''}'
+                              : '后台下载桌面端新版 · Build #${progress.release?.build ?? ''}'))
                       : (canResume
                           ? '桌面端更新已暂停 · Build #${progress.release?.build ?? ''}'
                           : '检查 Windows 桌面端更新'));
@@ -324,17 +371,40 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
                               ),
                             ),
                           )
-                        : Icon(
-                            Icons.chevron_right_rounded,
-                            color: tokens.secondaryText,
-                          ),
+                        : (isDownloading
+                            ? OutlinedButton(
+                                key: const Key('settings_windows_progress_btn'),
+                                style: OutlinedButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
+                                  minimumSize: const Size(0, 28),
+                                ),
+                                onPressed: showWindowsDownloadProgressDialog,
+                                child: Text(
+                                  progress.stage == WindowsUpdateStage.verifying
+                                      ? '校验中'
+                                      : (progress.percentInt != null
+                                          ? '${progress.percentInt}% · 暂停'
+                                          : '查看'),
+                                  style: const TextStyle(fontSize: 11.8),
+                                ),
+                              )
+                            : Icon(
+                                Icons.chevron_right_rounded,
+                                color: tokens.secondaryText,
+                              )),
                     onTap: isReady
                         ? promptInstallDownloadedWindowsUpdate
-                        : (isFailedResume
-                            ? () => startWindowsBackgroundDownload(
-                                  progress.release!,
-                                )
-                            : () => checkWindowsUpdate(manual: true)),
+                        : (isDownloading
+                            ? showWindowsDownloadProgressDialog
+                            : (isFailedResume
+                                ? () => startWindowsBackgroundDownload(
+                                      progress.release!,
+                                    )
+                                : () => checkWindowsUpdate(manual: true))),
                   ),
                   if (isDownloading || canResume)
                     Padding(
@@ -561,6 +631,64 @@ class _AppSettingsScreenState extends ConsumerState<AppSettingsScreen> {
             onTap: () => showClientDownloadSheet(context),
           ),
         ],
+        if (_skippedUpdateBuild > 0) ...[
+          const Divider(height: 12),
+          Row(
+            children: [
+              Icon(
+                Icons.notifications_off_outlined,
+                size: 17,
+                color: tokens.secondaryText,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  '已忽略 Build #$_skippedUpdateBuild 自动提醒',
+                  style: TextStyle(
+                    fontSize: 12.4,
+                    color: tokens.secondaryText,
+                  ),
+                ),
+              ),
+              TextButton(
+                key: const Key('settings_clear_skipped_update_btn'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: _restoreSkippedUpdateReminder,
+                child: const Text('恢复提醒'),
+              ),
+            ],
+          ),
+        ],
+        const Divider(height: 12),
+        ListTile(
+          key: const Key('settings_update_changelog_tile'),
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          leading: Icon(
+            Icons.new_releases_outlined,
+            size: 20,
+            color: tokens.accent,
+          ),
+          title: Text(
+            '版本更新日志与公告',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: tokens.primaryText,
+            ),
+          ),
+          subtitle: Text(
+            '随时回看 Windows 桌面端与安卓端近期新增功能与修复说明',
+            style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+          ),
+          trailing: Icon(
+            Icons.chevron_right_rounded,
+            color: tokens.secondaryText,
+          ),
+          onTap: () => showAppChangelogSheet(context),
+        ),
       ],
     );
   }

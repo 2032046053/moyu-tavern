@@ -20,6 +20,7 @@ import 'core/platform/web_env_helper.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/tavern_theme.dart';
 import 'core/windows_update.dart';
+import 'features/settings/presentation/update_changelog_sheet.dart';
 import 'shared/widgets/desktop_cinema_fx.dart';
 import 'shared/widgets/site_broadcast_overlay.dart';
 
@@ -69,27 +70,64 @@ class TavernApp extends ConsumerStatefulWidget {
   ConsumerState<TavernApp> createState() => _TavernAppState();
 }
 
-class _TavernAppState extends ConsumerState<TavernApp> {
+class _TavernAppState extends ConsumerState<TavernApp>
+    with WidgetsBindingObserver {
   Timer? _winUpdateTimer;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     desktopMuteAudioOnBossKey = () {
       unawaited(TtsAudioPlayer.instance.stop());
     };
-    if (TavernApiClient.instance.planKind == null && supportsWindowsUpdate && kWindowsBuildNumber > 0) {
-      _winUpdateTimer = Timer(const Duration(seconds: 3), () {
+    onBeforeWindowsInstallerExit = () async {
+      try {
+        await TtsAudioPlayer.instance.stop();
+      } catch (_) {}
+      try {
+        localSubscriptionManager.disconnect();
+      } catch (_) {}
+    };
+    if (TavernApiClient.instance.planKind == null &&
+        supportsWindowsUpdate &&
+        kWindowsBuildNumber > 0) {
+      _winUpdateTimer = Timer(const Duration(seconds: 3), () async {
+        if (!mounted) return;
+        await notifyIfJustUpgradedWindowsBuild(
+          onViewChangelog: () {
+            final ctx = updateNavigatorKey.currentContext;
+            if (ctx != null && ctx.mounted) {
+              unawaited(
+                showAppChangelogSheet(ctx, preferredPlatform: 'windows'),
+              );
+            }
+          },
+        );
         if (mounted) {
-          checkWindowsUpdate();
+          unawaited(checkWindowsUpdate());
         }
       });
     }
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        TavernApiClient.instance.planKind == null &&
+        supportsWindowsUpdate &&
+        kWindowsBuildNumber > 0) {
+      unawaited(checkWindowsUpdate());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _winUpdateTimer?.cancel();
+    if (onBeforeWindowsInstallerExit != null) {
+      onBeforeWindowsInstallerExit = null;
+    }
     localSubscriptionManager.disconnect();
     super.dispose();
   }

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../theme/tavern_theme.dart';
+import '../windows_update.dart';
 import 'desktop_window_helper.dart';
 import '../../shared/widgets/subscription_quota_pill.dart';
 
@@ -451,6 +452,11 @@ class _DesktopCustomTitleBar extends StatelessWidget {
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        _TitleBarUpdatePill(
+                          tokens: tokens,
+                          onShowTooltip: onShowTooltip,
+                          onHideTooltip: onHideTooltip,
+                        ),
                         ValueListenableBuilder<bool>(
                           valueListenable: desktopAlwaysOnTopNotifier,
                           builder: (context, isPinned, _) => _TitleBarIconBtn(
@@ -892,4 +898,156 @@ class _WindowGlyphPainter extends CustomPainter {
       oldDelegate.glyph != glyph ||
       oldDelegate.color != color ||
       oldDelegate.filled != filled;
+}
+
+/// 顶栏内嵌零遮挡桌面端更新进度胶囊（仅在下载、校验、断点暂停或安装就绪时显现，平时 0 占位）
+class _TitleBarUpdatePill extends StatefulWidget {
+  const _TitleBarUpdatePill({
+    required this.tokens,
+    required this.onShowTooltip,
+    required this.onHideTooltip,
+  });
+
+  final TavernThemeTokens tokens;
+  final void Function(String message, double rightInset) onShowTooltip;
+  final VoidCallback onHideTooltip;
+
+  @override
+  State<_TitleBarUpdatePill> createState() => _TitleBarUpdatePillState();
+}
+
+class _TitleBarUpdatePillState extends State<_TitleBarUpdatePill> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<WindowsUpdateProgress>(
+      valueListenable: windowsUpdateProgress,
+      builder: (context, progress, _) {
+        final isReady = progress.stage == WindowsUpdateStage.readyToInstall;
+        final isTransfer = progress.isActiveTransfer;
+        final isPausedResume = progress.stage == WindowsUpdateStage.failed &&
+            progress.resumable &&
+            progress.release != null;
+        if (!isReady && !isTransfer && !isPausedResume) {
+          return const SizedBox.shrink();
+        }
+
+        final pct = progress.percentInt;
+        final buildNum = progress.release?.build ?? 0;
+        final Color tone;
+        final String label;
+        final String tip;
+        final VoidCallback onTap;
+
+        if (isReady) {
+          tone = const Color(0xFF10B981);
+          label = '安装 #$buildNum';
+          tip = '桌面端 Build #$buildNum 已校验就绪，点击立即静默升级';
+          onTap = () => unawaited(promptInstallDownloadedWindowsUpdate());
+        } else if (progress.stage == WindowsUpdateStage.verifying) {
+          tone = widget.tokens.accent;
+          label = '校验中';
+          tip = '正在校验桌面端 Build #$buildNum 安装包 SHA-256 完整性…';
+          onTap = () => unawaited(showWindowsDownloadProgressDialog());
+        } else if (isPausedResume) {
+          tone = const Color(0xFFF59E0B);
+          label = pct != null ? '续传 $pct%' : '继续更新';
+          tip = '${progress.summary}（点击继续断点续传）';
+          onTap = () {
+            final rel = progress.release;
+            if (rel != null) {
+              unawaited(startWindowsBackgroundDownload(rel));
+            }
+          };
+        } else {
+          tone = widget.tokens.accent;
+          label = progress.stage == WindowsUpdateStage.retrying
+              ? '重连中'
+              : (pct != null ? '$pct%' : '更新中');
+          tip = '${progress.summary}（点击查看详情或暂停）';
+          onTap = () => unawaited(showWindowsDownloadProgressDialog());
+        }
+
+        return Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) {
+              setState(() => _hover = true);
+              widget.onShowTooltip(tip, 200);
+            },
+            onExit: (_) {
+              setState(() => _hover = false);
+              widget.onHideTooltip();
+            },
+            child: GestureDetector(
+              key: const Key('desktop_titlebar_update_pill'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                widget.onHideTooltip();
+                HapticFeedback.selectionClick();
+                onTap();
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                height: 24,
+                padding: const EdgeInsets.symmetric(horizontal: 8.5),
+                decoration: BoxDecoration(
+                  color: tone.withValues(
+                    alpha: _hover
+                        ? (widget.tokens.isDark ? 0.30 : 0.22)
+                        : (widget.tokens.isDark ? 0.20 : 0.14),
+                  ),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: tone.withValues(alpha: _hover ? 0.72 : 0.46),
+                    width: 0.9,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (isTransfer)
+                      SizedBox(
+                        width: 11,
+                        height: 11,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          value: progress.stage == WindowsUpdateStage.downloading
+                              ? progress.fraction
+                              : null,
+                          color: tone,
+                        ),
+                      )
+                    else
+                      Icon(
+                        isReady
+                            ? Icons.system_update_alt_rounded
+                            : Icons.play_arrow_rounded,
+                        size: 13,
+                        color: tone,
+                      ),
+                    const SizedBox(width: 4.5),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 11.2,
+                        fontWeight: FontWeight.w700,
+                        color: widget.tokens.isDark
+                            ? Colors.white.withValues(alpha: 0.94)
+                            : tone,
+                        decoration: TextDecoration.none,
+                        height: 1.05,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
