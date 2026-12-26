@@ -31,7 +31,10 @@ from ..engine.model_context import (
     estimate_messages_tokens,
     infer_model_context_tokens,
 )
-from ..engine.ny_bagu_engine import apply_ny_bagu_cleaner
+from ..engine.ny_bagu_engine import (
+    increment_ny_bagu_plugin_stats,
+    run_ny_bagu_pipeline,
+)
 from ..engine.plugin_engine import (
     apply_user_plugins_to_turn,
     collect_user_plugin_postprocessors,
@@ -293,6 +296,7 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
     story_state_diff: List[Dict[str, Any]] = []
     illustrations: List[Dict[str, Any]] = []
     inline_image_prompt = ""
+    plugin_clean_report: Optional[Dict[str, Any]] = None
     speaker_id = None
     speaker_name = None
     speaker_avatar = None
@@ -311,6 +315,8 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
                 if isinstance(meta_obj.get("illustrations"), list):
                     illustrations = meta_obj["illustrations"]
                 inline_image_prompt = str(meta_obj.get("inlineImagePrompt") or "")
+                if isinstance(meta_obj.get("pluginCleanReport"), dict):
+                    plugin_clean_report = meta_obj["pluginCleanReport"]
                 speaker_id = meta_obj.get("speakerCharacterId")
                 speaker_name = meta_obj.get("speakerName")
                 speaker_avatar = meta_obj.get("speakerAvatar")
@@ -321,6 +327,7 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
             story_state_diff = []
             illustrations = []
             inline_image_prompt = ""
+            plugin_clean_report = None
 
     return {
         "id": m.id,
@@ -336,6 +343,7 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
         "storyStateDiff": story_state_diff,
         "illustrations": illustrations,
         "inlineImagePrompt": inline_image_prompt,
+        "pluginCleanReport": plugin_clean_report,
         "speakerCharacterId": speaker_id,
         "speakerName": speaker_name,
         "speakerAvatar": speaker_avatar,
@@ -1735,6 +1743,8 @@ def commit_local_chat_reply(
     parsed_status: Optional[Dict[str, Any]] = None
     story_state_diff: List[Dict[str, Any]] = []
     inline_image_prompt = ""
+    plugin_clean_report: Optional[Dict[str, Any]] = None
+    ny_stats_increments: List[Dict[str, Any]] = []
     raw_content = req.rawContent or ""
     if req_status == "done" and not raw_content.strip():
         req_status = "error"
@@ -1765,15 +1775,11 @@ def commit_local_chat_reply(
             clean_prose = cleaned or clean_prose
         else:
             clean_prose = normalize_choice_blocks_for_display(clean_prose) or clean_prose
-        for ny_cfg in plugin_ny_bagu:
-            cleaned_ny = apply_ny_bagu_cleaner(
-                clean_prose,
-                ny_cfg,
-                streaming=False,
-                seed_key=message_id,
-            )
-            if cleaned_ny:
-                clean_prose = cleaned_ny
+        clean_prose, plugin_clean_report, ny_stats_increments = run_ny_bagu_pipeline(
+            clean_prose,
+            plugin_ny_bagu,
+            seed_key=message_id,
+        )
         if state_patch:
             cur_st = normalize_story_state(
                 getattr(session, "story_state_json", "{}"),
@@ -1799,15 +1805,20 @@ def commit_local_chat_reply(
                         meta_obj = {}
                     meta_obj["storyStateDiff"] = diff
                     msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
-        if inline_image_prompt:
+        if inline_image_prompt or plugin_clean_report:
             try:
                 meta_obj = json.loads(getattr(msg, "meta_json", "") or "{}")
                 if not isinstance(meta_obj, dict):
                     meta_obj = {}
             except Exception:
                 meta_obj = {}
-            meta_obj["inlineImagePrompt"] = inline_image_prompt
+            if inline_image_prompt:
+                meta_obj["inlineImagePrompt"] = inline_image_prompt
+            if plugin_clean_report:
+                meta_obj["pluginCleanReport"] = plugin_clean_report
             msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+        if ny_stats_increments:
+            increment_ny_bagu_plugin_stats(db, ny_stats_increments)
     elif req_status == "aborted":
         clean_prose = raw_content.strip() or "（已中断生成）"
     else:
@@ -1848,6 +1859,83 @@ def commit_local_chat_reply(
         "statusData": parsed_status,
         "storyStateDiff": story_state_diff,
         "inlineImagePrompt": inline_image_prompt,
+        "pluginCleanReport": plugin_clean_report,
+    }
+
+
+class ToggleCleanDraftRequest(BaseModel):
+    restore: bool = True
+
+
+@router.post("/chats/{chat_id}/messages/{message_id}/toggle-clean-draft")
+def toggle_message_clean_draft(
+    chat_id: str,
+    message_id: str,
+    req: ToggleCleanDraftRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """一键在 Ny八股去除器「原稿」与「去八股净化版」之间无损切换（同时兼容 review 模式的一键应用）。"""
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    msg = db.get(ChatMessageEntity, message_id)
+    if not msg or msg.chat_id != session.id:
+        raise HTTPException(status_code=404, detail="消息不存在")
+    try:
+        meta_obj = json.loads(getattr(msg, "meta_json", "") or "{}")
+        if not isinstance(meta_obj, dict):
+            meta_obj = {}
+    except Exception:
+        meta_obj = {}
+    report = meta_obj.get("pluginCleanReport")
+    if not isinstance(report, dict):
+        raise HTTPException(status_code=400, detail="该消息没有可切换的去八股底稿")
+    original_text = str(report.get("originalText") or "")
+    cleaned_text = str(report.get("cleanedText") or "")
+    if not original_text or not cleaned_text:
+        raise HTTPException(status_code=400, detail="该消息未保留底稿，无法切换原稿")
+
+    next_text = original_text if req.restore else cleaned_text
+    try:
+        branches = json.loads(msg.branches_json or '[""]')
+        if not isinstance(branches, list) or not branches:
+            branches = [""]
+    except Exception:
+        branches = [""]
+    active_idx = max(0, min(len(branches) - 1, int(msg.active_branch_index or 0)))
+    branches[active_idx] = next_text
+    msg.branches_json = json.dumps(branches, ensure_ascii=False)
+
+    report = dict(report)
+    report["restored"] = bool(req.restore)
+    if not req.restore and not report.get("statsCounted"):
+        pid = str(report.get("pluginId") or "").strip()
+        if pid:
+            increment_ny_bagu_plugin_stats(
+                db,
+                [
+                    {
+                        "pluginId": pid,
+                        "settingsKey": str(report.get("settingsKey") or "Ny-bagu-remover"),
+                        "messagesDelta": 1,
+                        "totalHits": int(report.get("totalHits") or 0),
+                        "regexHits": int(report.get("regexHits") or 0),
+                        "syntaxHits": int(report.get("syntaxHits") or 0),
+                    }
+                ],
+            )
+        report["statsCounted"] = True
+
+    meta_obj["pluginCleanReport"] = report
+    msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+    session.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(msg)
+    return {
+        "message": _serialize_message(msg),
+        "content": next_text,
+        "pluginCleanReport": report,
     }
 
 

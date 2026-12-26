@@ -14,7 +14,11 @@ from ..engine.macro_and_status import (
     extract_clean_reply_and_status,
     strip_partial_blocks_for_display,
 )
-from ..engine.ny_bagu_engine import apply_ny_bagu_cleaner
+from ..engine.ny_bagu_engine import (
+    apply_ny_bagu_cleaner,
+    increment_ny_bagu_plugin_stats,
+    run_ny_bagu_pipeline,
+)
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
 from ..models.entities import ChatMessageEntity, ChatSession, OfficialModel, User, WalletHold, WalletTransaction
 from ..services.admin_ops import check_user_daily_spend_limit, record_system_error
@@ -540,15 +544,11 @@ class GenerationHub:
                 clean_prose = cleaned or clean_prose
             else:
                 clean_prose = normalize_choice_blocks_for_display(clean_prose) or clean_prose
-            for ny_cfg in ny_bagu_configs:
-                cleaned_ny = apply_ny_bagu_cleaner(
-                    clean_prose,
-                    ny_cfg,
-                    streaming=False,
-                    seed_key=task_state.message_id,
-                )
-                if cleaned_ny:
-                    clean_prose = cleaned_ny
+            clean_prose, plugin_clean_report, ny_stats_increments = run_ny_bagu_pipeline(
+                clean_prose,
+                ny_bagu_configs,
+                seed_key=task_state.message_id,
+            )
 
             # 若上游模型因长度上限或安全策略提前截断，附带明确提示便于排查
             finish_reason = str(usage_out.get("finish_reason") or "").strip().lower()
@@ -618,7 +618,7 @@ class GenerationHub:
                                             meta_obj = {}
                                         meta_obj["storyStateDiff"] = diff
                                         msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
-                    if inline_image_prompt:
+                    if inline_image_prompt or plugin_clean_report:
                         msg_ent = finish_db.get(ChatMessageEntity, task_state.message_id)
                         if msg_ent is not None:
                             try:
@@ -627,8 +627,13 @@ class GenerationHub:
                                     meta_obj = {}
                             except Exception:
                                 meta_obj = {}
-                            meta_obj["inlineImagePrompt"] = inline_image_prompt
+                            if inline_image_prompt:
+                                meta_obj["inlineImagePrompt"] = inline_image_prompt
+                            if plugin_clean_report:
+                                meta_obj["pluginCleanReport"] = plugin_clean_report
                             msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+                    if ny_stats_increments:
+                        increment_ny_bagu_plugin_stats(finish_db, ny_stats_increments)
                     if model_snapshot is not None:
                         fresh_user = finish_db.get(User, user_id)
                         if fresh_user is None:
@@ -658,6 +663,8 @@ class GenerationHub:
                 done_payload["storyStateDiff"] = story_state_diff
             if inline_image_prompt:
                 done_payload["inlineImagePrompt"] = inline_image_prompt
+            if plugin_clean_report:
+                done_payload["pluginCleanReport"] = plugin_clean_report
             if billing_info is not None:
                 await self._broadcast(task_state, "billing_summary", billing_info)
                 done_payload["billing"] = billing_info

@@ -1699,6 +1699,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                         forkFloor: msgIndex + 1,
                       ),
                       onOpenStoryState: openStoryStateStudio,
+                      onToggleCleanDraft: (restore) =>
+                          controller.toggleMessageCleanDraft(
+                        msg.id,
+                        restore: restore,
+                      ),
                       isSearchHighlighted: _searchMatchIds.isNotEmpty &&
                           _activeSearchOrder < _searchMatchIds.length &&
                           _searchMatchIds[_activeSearchOrder] == msg.id,

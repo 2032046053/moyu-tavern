@@ -22,9 +22,15 @@ import zipfile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..core.config import get_settings
 from ..models.entities import UserPlugin
 from .macro_and_status import apply_regex_scripts, expand_macros
-from .ny_bagu_engine import apply_ny_bagu_cleaner, extract_ny_bagu_configs
+from .ny_bagu_engine import (
+    apply_ny_bagu_cleaner,
+    extract_default_ny_bagu_config_from_js,
+    extract_ny_bagu_configs,
+    synthesize_ny_bagu_config_from_bridged_regex,
+)
 
 _MAX_ZIP_BYTES = 25 * 1024 * 1024
 _MAX_TOTAL_UNCOMPRESSED = 45 * 1024 * 1024
@@ -1353,6 +1359,61 @@ def _extract_plugin_banned_words(settings_obj: Any) -> List[str]:
     return words
 
 
+def _read_plugin_entry_js_text(plugin: UserPlugin) -> str:
+    rel_dir = (getattr(plugin, "storage_dir", "") or "").strip().replace("\\", "/").lstrip("/")
+    entry_js = (getattr(plugin, "entry_js", "") or "").strip().replace("\\", "/").lstrip("/")
+    if not rel_dir or not entry_js or ".." in Path(rel_dir).parts or ".." in Path(entry_js).parts:
+        return ""
+    try:
+        root = (Path(get_settings().upload_dir).resolve().parent / "plugins").resolve()
+        target = (root / rel_dir / entry_js).resolve()
+        if not str(target).startswith(str(root)) or not target.is_file():
+            return ""
+        if target.stat().st_size > 2 * 1024 * 1024:
+            return ""
+        return target.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return ""
+
+
+def _resolve_plugin_ny_bagu_configs(
+    plugin: UserPlugin,
+    settings_obj: Dict[str, Any],
+    hooks: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """解析单个启用插件的 Ny八股配置（优先用户已保存 settings_json，尚未保存时自动从 index.js 或桥接正则兜底）。"""
+    cfgs = extract_ny_bagu_configs(
+        settings_obj,
+        plugin_id=plugin.id,
+        plugin_name=plugin.name,
+    )
+    if cfgs:
+        return cfgs
+    # 若用户仅停用了插件内的主开关（存在 Ny-bagu-remover 槽位但尚未含 regexRules），尊重其 enabled=False
+    for key, val in (settings_obj or {}).items():
+        if key != "__localStorage" and isinstance(val, dict):
+            if val.get("enabled") is False or val.get("masterSwitch") is False:
+                if "ny" in str(key).lower() or "bagu" in str(key).lower():
+                    return []
+    js_text = _read_plugin_entry_js_text(plugin)
+    if js_text:
+        fallback_js = extract_default_ny_bagu_config_from_js(
+            js_text,
+            plugin_id=plugin.id,
+            plugin_name=plugin.name,
+        )
+        if fallback_js is not None:
+            return [fallback_js]
+    fallback_br = synthesize_ny_bagu_config_from_bridged_regex(
+        hooks.get("regexRules") or (),
+        plugin_id=plugin.id,
+        plugin_name=plugin.name,
+    )
+    if fallback_br is not None:
+        return [fallback_br]
+    return []
+
+
 def apply_user_plugins_to_turn(
     db: Session,
     user_id: str,
@@ -1451,9 +1512,11 @@ def apply_user_plugins_to_turn(
 
         try:
             plugin_settings_obj = json.loads(plugin.settings_json or "{}")
+            if not isinstance(plugin_settings_obj, dict):
+                plugin_settings_obj = {}
         except Exception:
             plugin_settings_obj = {}
-        ny_bagu_cfgs = extract_ny_bagu_configs(plugin_settings_obj)
+        ny_bagu_cfgs = _resolve_plugin_ny_bagu_configs(plugin, plugin_settings_obj, hooks)
 
         # 3. Regex rules (applied to prompt history AND forwarded to generation_hub for streaming/final display)
         # 若该插件已识别出完整 Ny八股去除器原生设置，跳过其重复桥接的 st_ext_rx_* 副本，改由原生引擎完整执行（含保护区、对话隔离、句式优化与洗牌袋随机替换）
@@ -1484,25 +1547,27 @@ def apply_user_plugins_to_turn(
                     item["content"] = transformed
             changes.append(f"正则 {len(active_rx)} 条")
 
-        # 3B. 原生 Ny八股去除器后处理引擎（尊重 mode=silent/review、保护区、句式去味与洗牌袋随机选词）
-        active_ny_cfgs = [c for c in ny_bagu_cfgs if c.get("autoRewrite")]
-        if active_ny_cfgs:
-            merged_ny_bagu.extend(active_ny_cfgs)
-            total_ny_rules = sum(len(c.get("regexRules") or ()) for c in active_ny_cfgs)
-            for idx, item in enumerate(out_messages):
-                if item.get("role") != "assistant":
-                    continue
-                content_str = str(item.get("content") or "")
-                if not content_str:
-                    continue
-                for cfg in active_ny_cfgs:
-                    content_str = apply_ny_bagu_cleaner(
-                        content_str,
-                        cfg,
-                        streaming=False,
-                        seed_key=f"{chat_id or char_name}:hist_{idx}",
-                    )
-                item["content"] = content_str
+        # 3B. 原生 Ny八股去除器后处理引擎（同时支持 silent 自动改写与 review 标注预览，尊重保护区、句式去味与洗牌袋随机选词）
+        enabled_ny_cfgs = [c for c in ny_bagu_cfgs if c.get("enabled")]
+        if enabled_ny_cfgs:
+            merged_ny_bagu.extend(enabled_ny_cfgs)
+            auto_ny_cfgs = [c for c in enabled_ny_cfgs if c.get("autoRewrite")]
+            total_ny_rules = sum(len(c.get("regexRules") or ()) for c in enabled_ny_cfgs)
+            if auto_ny_cfgs:
+                for idx, item in enumerate(out_messages):
+                    if item.get("role") != "assistant":
+                        continue
+                    content_str = str(item.get("content") or "")
+                    if not content_str:
+                        continue
+                    for cfg in auto_ny_cfgs:
+                        content_str = apply_ny_bagu_cleaner(
+                            content_str,
+                            cfg,
+                            streaming=False,
+                            seed_key=f"{chat_id or char_name}:hist_{idx}",
+                        )
+                    item["content"] = content_str
             changes.append(f"去八股净化 {total_ny_rules} 条")
 
         # 4. Request / thinking / stream / prefill / session-id / anti-truncation overrides
@@ -1618,16 +1683,18 @@ def collect_user_plugin_postprocessors(
             pass
         try:
             settings_obj = json.loads(plugin.settings_json or "{}")
+            if not isinstance(settings_obj, dict):
+                settings_obj = {}
         except Exception:
             settings_obj = {}
-        cfgs = extract_ny_bagu_configs(settings_obj)
-        for cfg in cfgs:
-            if cfg.get("autoRewrite"):
-                ny_bagu_cfgs.append(cfg)
         try:
             hooks = normalize_plugin_hooks(json.loads(plugin.hooks_json or "{}"))
         except Exception:
             continue
+        cfgs = _resolve_plugin_ny_bagu_configs(plugin, settings_obj, hooks)
+        for cfg in cfgs:
+            if cfg.get("enabled"):
+                ny_bagu_cfgs.append(cfg)
         for r in hooks["regexRules"]:
             if r.get("disabled"):
                 continue

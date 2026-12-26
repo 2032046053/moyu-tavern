@@ -63,6 +63,7 @@ class ChatMessageItem extends StatelessWidget {
     this.onCreateCheckpoint,
     this.onForkWorldline,
     this.onOpenStoryState,
+    this.onToggleCleanDraft,
     this.isSearchHighlighted = false,
     this.onSelectPresetChoice,
     this.onFillPresetChoice,
@@ -110,6 +111,7 @@ class ChatMessageItem extends StatelessWidget {
   final VoidCallback? onCreateCheckpoint;
   final VoidCallback? onForkWorldline;
   final VoidCallback? onOpenStoryState;
+  final Future<bool> Function(bool restore)? onToggleCleanDraft;
   final bool isSearchHighlighted;
   final ValueChanged<String>? onSelectPresetChoice;
   final ValueChanged<String>? onFillPresetChoice;
@@ -620,6 +622,7 @@ class ChatMessageItem extends StatelessWidget {
                   if (!message.isStreaming &&
                       (onPeekInnerThought != null ||
                           onGenerateIllustration != null ||
+                          (message.pluginCleanReport?.shouldShowBadge ?? false) ||
                           message.worldbookHits.isNotEmpty ||
                           message.memoryHits.isNotEmpty ||
                           message.storyStateDiff.isNotEmpty))
@@ -655,6 +658,22 @@ class ChatMessageItem extends StatelessWidget {
                                       onGenerateIllustration!)
                                   : onGenerateIllustration!,
                               compact: true,
+                            ),
+                          if (message.pluginCleanReport?.shouldShowBadge ??
+                              false)
+                            _PluginCleanReportPill(
+                              key: Key(
+                                'message_plugin_clean_pill_${message.id}',
+                              ),
+                              report: message.pluginCleanReport!,
+                              accentColor: _effectiveSpeakerAccent,
+                              compact: true,
+                              onTap: () => showPluginCleanReportDialog(
+                                context,
+                                report: message.pluginCleanReport!,
+                                accentColor: _effectiveSpeakerAccent,
+                                onToggleDraft: onToggleCleanDraft,
+                              ),
                             ),
                           if (message.worldbookHits.isNotEmpty)
                             WorldbookHitsBadge(
@@ -954,6 +973,23 @@ class ChatMessageItem extends StatelessWidget {
                                             onGenerateIllustration!)
                                         : onGenerateIllustration!,
                                     compact: true,
+                                  ),
+                                if (message
+                                        .pluginCleanReport?.shouldShowBadge ??
+                                    false)
+                                  _PluginCleanReportPill(
+                                    key: Key(
+                                      'message_plugin_clean_pill_${message.id}',
+                                    ),
+                                    report: message.pluginCleanReport!,
+                                    accentColor: _effectiveSpeakerAccent,
+                                    compact: true,
+                                    onTap: () => showPluginCleanReportDialog(
+                                      context,
+                                      report: message.pluginCleanReport!,
+                                      accentColor: _effectiveSpeakerAccent,
+                                      onToggleDraft: onToggleCleanDraft,
+                                    ),
                                   ),
                                 if (message.worldbookHits.isNotEmpty)
                                   WorldbookHitsBadge(
@@ -1839,6 +1875,434 @@ class _IllustrationQuickPill extends StatelessWidget {
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Ny八股去除器等第三方文风净化插件在 AI 回复下方展示的独立提示与底稿切换胶囊
+class _PluginCleanReportPill extends StatelessWidget {
+  const _PluginCleanReportPill({
+    super.key,
+    required this.report,
+    required this.accentColor,
+    required this.onTap,
+    this.compact = false,
+  });
+
+  final PluginCleanReport report;
+  final Color accentColor;
+  final VoidCallback onTap;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final Color tone;
+    final IconData icon;
+    final String label;
+    final String tooltip;
+
+    if (report.isReviewPending) {
+      tone = tokens.isDark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
+      icon = Icons.find_replace_rounded;
+      label = '去八股待审 ${report.totalHits} 处';
+      tooltip = '${report.pluginName} 检测到 ${report.totalHits} 处八股描写，点击预览或一键替换';
+    } else if (report.restored) {
+      tone = tokens.secondaryText;
+      icon = Icons.history_rounded;
+      label = '已还原原稿 (${report.totalHits})';
+      tooltip = '已恢复 ${report.pluginName} 净化前原稿，点击查看明细或重新应用去八股';
+    } else {
+      tone = tokens.isDark ? const Color(0xFF34D399) : const Color(0xFF059669);
+      icon = Icons.auto_fix_high_rounded;
+      label = '已去八股 ${report.totalHits} 处';
+      tooltip = '${report.pluginName} 已净化本条回复 ${report.totalHits} 处，点击查看修改明细或一键恢复原稿';
+    }
+
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: tone.withValues(alpha: tokens.isDark ? 0.16 : 0.11),
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: tone.withValues(alpha: tokens.isDark ? 0.48 : 0.36),
+            width: 0.9,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 8 : 9,
+              vertical: compact ? 3.5 : 4.5,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: compact ? 13 : 14, color: tone),
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: compact ? 11 : 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 展示 Ny八股去除器在本条消息上的全部修改明细，并支持一键恢复原稿 / 重新应用去八股
+Future<void> showPluginCleanReportDialog(
+  BuildContext context, {
+  required PluginCleanReport report,
+  required Color accentColor,
+  Future<bool> Function(bool restore)? onToggleDraft,
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (dialogCtx) => _PluginCleanReportDialog(
+      initialReport: report,
+      accentColor: accentColor,
+      onToggleDraft: onToggleDraft,
+    ),
+  );
+}
+
+class _PluginCleanReportDialog extends StatefulWidget {
+  const _PluginCleanReportDialog({
+    required this.initialReport,
+    required this.accentColor,
+    this.onToggleDraft,
+  });
+
+  final PluginCleanReport initialReport;
+  final Color accentColor;
+  final Future<bool> Function(bool restore)? onToggleDraft;
+
+  @override
+  State<_PluginCleanReportDialog> createState() =>
+      _PluginCleanReportDialogState();
+}
+
+class _PluginCleanReportDialogState extends State<_PluginCleanReportDialog> {
+  late bool _restored;
+  bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _restored = widget.initialReport.restored;
+  }
+
+  Future<void> _handleToggle() async {
+    final cb = widget.onToggleDraft;
+    if (cb == null || _submitting) return;
+    final nextRestore = !_restored;
+    setState(() => _submitting = true);
+    try {
+      final ok = await cb(nextRestore);
+      if (!mounted) return;
+      if (ok) {
+        setState(() => _restored = nextRestore);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              nextRestore ? '已恢复本条消息去八股前的原稿' : '已应用去八股净化版本',
+            ),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('切换底稿失败，请稍后重试')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final report = widget.initialReport;
+    final emerald =
+        tokens.isDark ? const Color(0xFF34D399) : const Color(0xFF059669);
+    final danger =
+        tokens.isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626);
+    final amber =
+        tokens.isDark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
+
+    final statusLabel = (report.mode == 'review' && _restored)
+        ? '待审阅预览'
+        : (_restored ? '当前显示原稿' : '已自动去味');
+    final statusColor = (report.mode == 'review' && _restored)
+        ? amber
+        : (_restored ? tokens.secondaryText : emerald);
+
+    return Dialog(
+      backgroundColor: tokens.surfaceElevated,
+      surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: tokens.glassBorder),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 620),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: emerald.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Icons.auto_fix_high_rounded,
+                      size: 18,
+                      color: emerald,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          report.pluginName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '共 ${report.totalHits} 处 | 老套词汇 ${report.regexHits} 处 | 啰嗦句式 ${report.syntaxHits} 处',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: statusColor.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: statusColor.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Text(
+                      statusLabel,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: statusColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: report.hits.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 20),
+                        child: Center(
+                          child: Text(
+                            '已完成本条消息去八股净化',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ),
+                      )
+                    : ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: report.hits.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                        itemBuilder: (context, idx) {
+                          final hit = report.hits[idx];
+                          final tagColor =
+                              hit.isSyntax ? widget.accentColor : emerald;
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 11,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tokens.scaffoldBg.withValues(alpha: 0.58),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: tokens.glassBorder.withValues(alpha: 0.7),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 1.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: tagColor.withValues(alpha: 0.16),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        hit.isSyntax ? '句式' : '词汇',
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: tagColor,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        hit.ruleName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: tokens.secondaryText,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: danger.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(7),
+                                      ),
+                                      child: Text(
+                                        hit.before,
+                                        style: TextStyle(
+                                          fontSize: 12.2,
+                                          color: danger,
+                                          decoration:
+                                              TextDecoration.lineThrough,
+                                        ),
+                                      ),
+                                    ),
+                                    Icon(
+                                      Icons.arrow_forward_rounded,
+                                      size: 14,
+                                      color: tokens.secondaryText,
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: emerald.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(7),
+                                      ),
+                                      child: Text(
+                                        hit.after.isEmpty
+                                            ? '[已删去]'
+                                            : hit.after,
+                                        style: TextStyle(
+                                          fontSize: 12.2,
+                                          fontWeight: FontWeight.w700,
+                                          color: emerald,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  if (report.hasDraft && widget.onToggleDraft != null) ...[
+                    FilledButton.icon(
+                      key: const Key('plugin_clean_toggle_draft_btn'),
+                      onPressed: _submitting ? null : _handleToggle,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _restored ? emerald : widget.accentColor,
+                        foregroundColor: Colors.white,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: _submitting
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Icon(
+                              _restored
+                                  ? Icons.auto_fix_high_rounded
+                                  : Icons.restore_rounded,
+                              size: 16,
+                            ),
+                      label: Text(_restored ? '一键应用去八股' : '一键恢复原稿'),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('关闭'),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),

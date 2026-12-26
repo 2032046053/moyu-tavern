@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -432,39 +433,60 @@ _NEG_PAT_EN_2 = re.compile(
 _VERB_HEAD_RE = re.compile(r"^(?:在|因为|出于|为了|想|要|敢|能|会)")
 
 
-def _apply_negative_parallelism(text: str) -> str:
+def _apply_negative_parallelism(
+    text: str,
+    hits_out: Optional[List[Dict[str, str]]] = None,
+) -> str:
+    def _record(before: str, after: str) -> str:
+        if hits_out is not None and before != after:
+            hits_out.append(
+                {
+                    "type": "syntax",
+                    "ruleId": "negativeParallelism",
+                    "ruleName": "否定排比去味",
+                    "before": before[:120],
+                    "after": after[:120],
+                }
+            )
+        return after
+
     def _sub1(m: re.Match) -> str:
         subj = (m.group(1) or "").strip()
         tail = re.sub(r"^是+", "", (m.group(3) or "").strip()).strip()
         if subj:
             if _VERB_HEAD_RE.match(tail) and subj in ("他", "她", "它"):
-                return f"{subj}{tail}"
-            return f"{subj}是{tail}"
-        return f"是{tail}"
+                return _record(m.group(0), f"{subj}{tail}")
+            return _record(m.group(0), f"{subj}是{tail}")
+        return _record(m.group(0), f"是{tail}")
 
     def _sub2(m: re.Match) -> str:
         subj = (m.group(1) or "").strip()
         tail = re.sub(r"^是+", "", (m.group(3) or "").strip()).strip()
-        return f"{subj}是{tail}" if subj else f"是{tail}"
+        return _record(m.group(0), f"{subj}是{tail}" if subj else f"是{tail}")
 
     def _sub3(m: re.Match) -> str:
         subj = (m.group(1) or "").strip()
         tail = re.sub(r"^是+", "", (m.group(3) or "").strip()).strip()
-        return f"{subj}是{tail}" if subj else tail
+        return _record(m.group(0), f"{subj}是{tail}" if subj else tail)
 
     def _sub_en1(m: re.Match) -> str:
         verb = "was" if "was" in m.group(0).lower() else "is"
-        return f"It {verb} {m.group(2).strip()}"
+        return _record(m.group(0), f"It {verb} {m.group(2).strip()}")
 
     def _sub_en2(m: re.Match) -> str:
         body = m.group(2).strip()
-        return body[:1].upper() + body[1:] if body else body
+        out_val = body[:1].upper() + body[1:] if body else body
+        return _record(m.group(0), out_val)
 
     out = _NEG_PAT_1.sub(_sub1, text)
     out = _NEG_PAT_2.sub(_sub2, out)
     out = _NEG_PAT_3.sub(_sub3, out)
-    out = _NEG_PAT_4.sub(lambda m: f"更像是{m.group(2).strip()}", out)
-    out = _NEG_PAT_5.sub(lambda m: f"透出几分{m.group(2).strip()}", out)
+    out = _NEG_PAT_4.sub(
+        lambda m: _record(m.group(0), f"更像是{m.group(2).strip()}"), out
+    )
+    out = _NEG_PAT_5.sub(
+        lambda m: _record(m.group(0), f"透出几分{m.group(2).strip()}"), out
+    )
     out = _NEG_PAT_EN_1.sub(_sub_en1, out)
     out = _NEG_PAT_EN_2.sub(_sub_en2, out)
     return out
@@ -473,6 +495,7 @@ def _apply_negative_parallelism(text: str) -> str:
 def _apply_density_quota(
     segments: List[Tuple[str, str]],
     cfg: Dict[str, Any],
+    hits_out: Optional[List[Dict[str, str]]] = None,
 ) -> List[Tuple[str, str]]:
     words_raw = str(cfg.get("words") or "")
     words = [w.strip() for w in re.split(r"[,，、\s]+", words_raw) if len(w.strip()) >= 2]
@@ -489,7 +512,19 @@ def _apply_density_quota(
         w = m.group(0)
         c = counts.get(w, 0) + 1
         counts[w] = c
-        return w if c <= max_per else ""
+        if c <= max_per:
+            return w
+        if hits_out is not None:
+            hits_out.append(
+                {
+                    "type": "syntax",
+                    "ruleId": "densityQuota",
+                    "ruleName": "高频词限额",
+                    "before": w[:80],
+                    "after": "",
+                }
+            )
+        return ""
 
     return [
         (kind, pat.sub(_sub, val) if kind == "text" else val)
@@ -501,7 +536,11 @@ _TELEGRAPHIC_SKIP_HEAD_RE = re.compile(r"^(?:[#*>|-]|\d+\.|<|“|”|\"|「|」|
 _TELEGRAPHIC_SKIP_ANY_RE = re.compile(r"[“”\"「」『』<>]")
 
 
-def _apply_telegraphic_merge(text: str, cfg: Dict[str, Any]) -> str:
+def _apply_telegraphic_merge(
+    text: str,
+    cfg: Dict[str, Any],
+    hits_out: Optional[List[Dict[str, str]]] = None,
+) -> str:
     try:
         max_chars = max(2, int(cfg.get("maxChars", 8)))
     except (TypeError, ValueError):
@@ -553,6 +592,16 @@ def _apply_telegraphic_merge(text: str, cfg: Dict[str, Any]) -> str:
                 (re.sub(r"。$", "，", item) if idx < len(group) - 1 else item)
                 for idx, item in enumerate(group)
             )
+            if hits_out is not None:
+                hits_out.append(
+                    {
+                        "type": "syntax",
+                        "ruleId": "telegraphicMerge",
+                        "ruleName": "碎短句合并",
+                        "before": " / ".join(group)[:120],
+                        "after": merged[:120],
+                    }
+                )
             out.append(merged)
             i = last_idx + 1
         else:
@@ -588,34 +637,308 @@ _ECHO_EN_SENT_RE = re.compile(
 )
 
 
-def _apply_echo_finale_trim(segments: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+def _apply_echo_finale_trim(
+    segments: List[Tuple[str, str]],
+    hits_out: Optional[List[Dict[str, str]]] = None,
+) -> List[Tuple[str, str]]:
     out = list(segments)
     for idx in range(len(out) - 1, -1, -1):
         kind, val = out[idx]
         if kind != "text" or not val.strip():
             continue
         cur = val
+
+        def _record_trim(before_text: str, after_text: str) -> str:
+            if hits_out is not None and before_text.strip() != after_text.strip():
+                hits_out.append(
+                    {
+                        "type": "syntax",
+                        "ruleId": "echoFinaleTrim",
+                        "ruleName": "结尾升华裁除",
+                        "before": before_text.strip()[:120],
+                        "after": after_text.strip()[:40],
+                    }
+                )
+            return after_text
+
         for sent_re, clause_re in zip(_ECHO_CN_SENT_RES, _ECHO_CN_CLAUSE_RES):
             if sent_re.search(cur):
-                cur = sent_re.sub("", cur)
+                cur = sent_re.sub(lambda m: _record_trim(m.group(0), ""), cur)
                 continue
             if clause_re.search(cur):
                 cur = clause_re.sub(
-                    lambda m: "。" if m.group(2).startswith(("？", "?")) else m.group(2),
+                    lambda m: _record_trim(
+                        m.group(0),
+                        "。" if m.group(2).startswith(("？", "?")) else m.group(2),
+                    ),
                     cur,
                 )
         if _ECHO_EN_CLAUSE_RE.search(cur):
-            cur = _ECHO_EN_CLAUSE_RE.sub(lambda m: m.group(2), cur)
+            cur = _ECHO_EN_CLAUSE_RE.sub(
+                lambda m: _record_trim(m.group(0), m.group(2)), cur
+            )
         else:
-            cur = _ECHO_EN_SENT_RE.sub("", cur)
+            cur = _ECHO_EN_SENT_RE.sub(
+                lambda m: _record_trim(m.group(0), ""), cur
+            )
         out[idx] = (kind, cur)
         break
     return out
 
 
 # ---------------------------------------------------------------------------
-# 配置识别与全管线执行入口
+# 配置识别、JS 默认规则兜底提取与全管线执行入口
 # ---------------------------------------------------------------------------
+
+_DEFAULT_NY_SYNTAX_RULES: Dict[str, Any] = {
+    "negativeParallelism": {"enabled": True},
+    "densityQuota": {
+        "enabled": True,
+        "maxPerMessage": 2,
+        "words": "一丝, 仿佛, 宛如, 如同, 微微, 轻轻, 缓缓, 淡淡, 隐隐, 莫名",
+    },
+    "telegraphicMerge": {"enabled": True, "maxChars": 8, "minConsecutive": 2},
+    "echoFinaleTrim": {"enabled": True},
+}
+_NY_JS_DEFAULT_CACHE: Dict[str, Optional[Dict[str, Any]]] = {}
+_NY_JS_KEY_RE = re.compile(r"""\b(?:const|let|var)\s+[A-Za-z_$]\w*\s*=\s*["'](Ny-bagu-remover|ny-bagu-remover)["']""")
+_NY_JS_FIELD_STR_RE = {
+    k: re.compile(rf'(?:^|[,{{\s]){k}\s*:\s*"((?:\\.|[^"\\])*)"')
+    for k in ("id", "name", "pattern", "flags", "replacement", "category")
+}
+_NY_JS_FIELD_BOOL_RE = {
+    k: re.compile(rf'(?:^|[,{{\s]){k}\s*:\s*(true|false|!0|!1)\b')
+    for k in ("enabled", "applyToDialogue", "keepFirst")
+}
+
+
+def _decode_js_str_literal(raw: str) -> str:
+    try:
+        return json.loads('"' + raw + '"')
+    except Exception:
+        return raw
+
+
+def _parse_js_bool(raw: str) -> bool:
+    return raw in ("true", "!0")
+
+
+def extract_default_ny_bagu_config_from_js(
+    js_text: str,
+    *,
+    plugin_id: str = "",
+    plugin_name: str = "",
+) -> Optional[Dict[str, Any]]:
+    """当用户刚安装/启用 Ny八股去除器、尚未打开沙盒触发首次保存导致 settings_json 为空时，
+    直接从插件自身的 index.js 静态解析默认规则集，实现真正零配置开箱即用。
+    """
+    if not js_text or len(js_text) < 200:
+        return None
+    if "Ny-bagu-remover" not in js_text and "negativeParallelism" not in js_text:
+        return None
+
+    cache_key = hashlib.sha256(js_text.encode("utf-8", errors="ignore")).hexdigest()[:20]
+    cached = _NY_JS_DEFAULT_CACHE.get(cache_key)
+    if cached is not None or cache_key in _NY_JS_DEFAULT_CACHE:
+        if cached is None:
+            return None
+        return {
+            **cached,
+            "pluginId": plugin_id,
+            "pluginName": plugin_name or cached.get("pluginName") or "Ny八股去除器",
+        }
+
+    m_key = _NY_JS_KEY_RE.search(js_text)
+    settings_key = m_key.group(1) if m_key else "Ny-bagu-remover"
+
+    # 定位内置规则数组（如 ie=[{id:...,pattern:...,replacement:...}] 或 regexRules:[...]）
+    rules: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for arr_match in re.finditer(r'(?:[A-Za-z_$]\w*\s*=\s*|regexRules\s*:\s*)\[\s*\{', js_text):
+        start_bracket = js_text.find("[", arr_match.start())
+        if start_bracket == -1:
+            continue
+        depth = 0
+        in_str: Optional[str] = None
+        escaped = False
+        end_bracket = -1
+        scan_limit = min(len(js_text), start_bracket + 180000)
+        for i in range(start_bracket, scan_limit):
+            ch = js_text[i]
+            if in_str is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == in_str:
+                    in_str = None
+                continue
+            if ch in ('"', "'"):
+                in_str = ch
+                continue
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    end_bracket = i + 1
+                    break
+        if end_bracket == -1:
+            continue
+        arr_src = js_text[start_bracket:end_bracket]
+        if "pattern:" not in arr_src or "replacement:" not in arr_src:
+            continue
+
+        # 提取每个单层对象字面量 { ... }
+        obj_depth = 0
+        obj_start = -1
+        in_str = None
+        escaped = False
+        for i, ch in enumerate(arr_src):
+            if in_str is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == in_str:
+                    in_str = None
+                continue
+            if ch in ('"', "'"):
+                in_str = ch
+                continue
+            if ch == "{":
+                if obj_depth == 0:
+                    obj_start = i
+                obj_depth += 1
+            elif ch == "}":
+                obj_depth -= 1
+                if obj_depth == 0 and obj_start != -1:
+                    obj_src = arr_src[obj_start : i + 1]
+                    obj_start = -1
+                    m_pat = _NY_JS_FIELD_STR_RE["pattern"].search(obj_src)
+                    m_rep = _NY_JS_FIELD_STR_RE["replacement"].search(obj_src)
+                    if not m_pat or not m_rep:
+                        continue
+                    m_en = _NY_JS_FIELD_BOOL_RE["enabled"].search(obj_src)
+                    if m_en and not _parse_js_bool(m_en.group(1)):
+                        continue
+                    m_id = _NY_JS_FIELD_STR_RE["id"].search(obj_src)
+                    rid = _decode_js_str_literal(m_id.group(1)) if m_id else f"ny_def_{len(rules) + 1}"
+                    if rid in seen_ids:
+                        continue
+                    seen_ids.add(rid)
+                    m_name = _NY_JS_FIELD_STR_RE["name"].search(obj_src)
+                    m_flags = _NY_JS_FIELD_STR_RE["flags"].search(obj_src)
+                    m_cat = _NY_JS_FIELD_STR_RE["category"].search(obj_src)
+                    m_dial = _NY_JS_FIELD_BOOL_RE["applyToDialogue"].search(obj_src)
+                    m_kf = _NY_JS_FIELD_BOOL_RE["keepFirst"].search(obj_src)
+                    pat_val = _decode_js_str_literal(m_pat.group(1)).strip()
+                    if not pat_val or len(pat_val) > 512:
+                        continue
+                    rules.append(
+                        {
+                            "id": rid[:64],
+                            "name": (_decode_js_str_literal(m_name.group(1)) if m_name else rid)[:80],
+                            "pattern": pat_val,
+                            "flags": (_decode_js_str_literal(m_flags.group(1)) if m_flags else "g")[:10],
+                            "replacement": _decode_js_str_literal(m_rep.group(1))[:1000],
+                            "applyToDialogue": bool(m_dial and _parse_js_bool(m_dial.group(1))),
+                            "keepFirst": bool(m_kf and _parse_js_bool(m_kf.group(1))),
+                            "category": (_decode_js_str_literal(m_cat.group(1)) if m_cat else "")[:32],
+                        }
+                    )
+        if len(rules) >= 5:
+            break
+
+    if not rules:
+        if len(_NY_JS_DEFAULT_CACHE) >= 32:
+            _NY_JS_DEFAULT_CACHE.clear()
+        _NY_JS_DEFAULT_CACHE[cache_key] = None
+        return None
+
+    built = {
+        "pluginId": plugin_id,
+        "pluginName": plugin_name or "Ny八股去除器",
+        "settingsKey": settings_key,
+        "enabled": True,
+        "mode": "silent",
+        "autoRewrite": True,
+        "keepOriginal": True,
+        "protectDetails": True,
+        "protectDoubleCorner": True,
+        "protectDialogue": True,
+        "protectXml": True,
+        "customXmlTags": _DEFAULT_CUSTOM_XML_TAGS,
+        "syntaxRules": {k: dict(v) for k, v in _DEFAULT_NY_SYNTAX_RULES.items()},
+        "regexRules": rules[:200],
+    }
+    if len(_NY_JS_DEFAULT_CACHE) >= 32:
+        _NY_JS_DEFAULT_CACHE.clear()
+    _NY_JS_DEFAULT_CACHE[cache_key] = built
+    return dict(built)
+
+
+def synthesize_ny_bagu_config_from_bridged_regex(
+    regex_rules: Sequence[Dict[str, Any]],
+    *,
+    plugin_id: str = "",
+    plugin_name: str = "",
+    settings_key: str = "Ny-bagu-remover",
+) -> Optional[Dict[str, Any]]:
+    """兜底兼容：若插件尚未同步 settings_json 但 hooks_json 中已桥接了至少 2 条去八股候选池正则，
+    则自动合成为原生 Ny八股配置，确保照常产出底稿报告、每条消息提示胶囊与统计数据。
+    """
+    bridged = [
+        r
+        for r in (regex_rules or ())
+        if isinstance(r, dict)
+        and not r.get("disabled")
+        and str(r.get("id") or "").startswith("st_ext_rx_")
+    ]
+    pool_count = sum(
+        1
+        for r in bridged
+        if r.get("candidatePool")
+        or looks_like_candidate_pool_replacement(str(r.get("replaceString") or ""))
+    )
+    if pool_count < 2:
+        return None
+    converted: List[Dict[str, Any]] = []
+    for idx, r in enumerate(bridged[:200]):
+        pat = str(r.get("findRegex") or "").strip()
+        if not pat or len(pat) > 512:
+            continue
+        converted.append(
+            {
+                "id": str(r.get("id") or f"ny_br_{idx + 1}")[:64],
+                "name": str(r.get("scriptName") or f"规则 {idx + 1}")[:80],
+                "pattern": pat,
+                "flags": "g",
+                "replacement": str(r.get("replaceString") or "")[:1000],
+                "applyToDialogue": bool(r.get("applyToDialogue", False)),
+                "keepFirst": bool(r.get("keepFirst", False)),
+                "category": str(r.get("category") or "")[:32],
+            }
+        )
+    if not converted:
+        return None
+    return {
+        "pluginId": plugin_id,
+        "pluginName": plugin_name or "去八股插件",
+        "settingsKey": settings_key,
+        "enabled": True,
+        "mode": "silent",
+        "autoRewrite": True,
+        "keepOriginal": True,
+        "protectDetails": True,
+        "protectDoubleCorner": True,
+        "protectDialogue": True,
+        "protectXml": True,
+        "customXmlTags": _DEFAULT_CUSTOM_XML_TAGS,
+        "syntaxRules": {k: dict(v) for k, v in _DEFAULT_NY_SYNTAX_RULES.items()},
+        "regexRules": converted,
+    }
+
 
 def _is_ny_bagu_blob(obj: Any) -> bool:
     if not isinstance(obj, dict):
@@ -643,7 +966,12 @@ def _is_ny_bagu_blob(obj: Any) -> bool:
     )
 
 
-def extract_ny_bagu_configs(settings_obj: Any) -> List[Dict[str, Any]]:
+def extract_ny_bagu_configs(
+    settings_obj: Any,
+    *,
+    plugin_id: str = "",
+    plugin_name: str = "",
+) -> List[Dict[str, Any]]:
     """从插件 `settings_json` 提取所有 Ny八股去除器风格配置对象。
 
     即使插件处于停用或 `mode == "review"`（只标出来，我自己点）也会返回其归一化对象，
@@ -651,17 +979,17 @@ def extract_ny_bagu_configs(settings_obj: Any) -> List[Dict[str, Any]]:
     """
     if not isinstance(settings_obj, dict):
         return []
-    candidates: List[Dict[str, Any]] = []
+    candidates: List[Tuple[str, Dict[str, Any]]] = []
     if _is_ny_bagu_blob(settings_obj):
-        candidates.append(settings_obj)
+        candidates.append(("", settings_obj))
     for k, v in settings_obj.items():
         if k == "__localStorage":
             continue
         if _is_ny_bagu_blob(v):
-            candidates.append(v)
+            candidates.append((str(k), v))
 
     configs: List[Dict[str, Any]] = []
-    for blob in candidates:
+    for settings_key, blob in candidates:
         enabled = blob.get("enabled") is not False and blob.get("masterSwitch") is not False
         mode = str(blob.get("mode") or "silent").strip().lower()
         auto_rewrite = enabled and mode != "review"
@@ -698,9 +1026,13 @@ def extract_ny_bagu_configs(settings_obj: Any) -> List[Dict[str, Any]]:
         )
         configs.append(
             {
+                "pluginId": plugin_id,
+                "pluginName": plugin_name or "Ny八股去除器",
+                "settingsKey": settings_key or "Ny-bagu-remover",
                 "enabled": enabled,
                 "mode": mode,
                 "autoRewrite": auto_rewrite,
+                "keepOriginal": blob.get("keepOriginal") is not False,
                 "protectDetails": blob.get("protectDetails") is not False,
                 "protectDoubleCorner": blob.get("protectDoubleCorner") is not False,
                 "protectDialogue": blob.get("protectDialogue") is not False,
@@ -713,19 +1045,34 @@ def extract_ny_bagu_configs(settings_obj: Any) -> List[Dict[str, Any]]:
     return configs
 
 
-def apply_ny_bagu_cleaner(
+def apply_ny_bagu_cleaner_detailed(
     text: str,
     config: Dict[str, Any],
     *,
     streaming: bool = False,
     seed_key: str = "",
-) -> str:
-    """按 Ny八股去除器真实引擎语义执行文风净化与同义词洗牌袋随机替换。"""
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """按 Ny八股去除器真实引擎语义执行文风净化与同义词洗牌袋随机替换，并记录全部命中明细。"""
+    base_res = {
+        "outputText": text,
+        "cleanedText": text,
+        "originalText": text,
+        "changed": False,
+        "applied": False,
+        "hits": [],
+        "totalHits": 0,
+        "regexHits": 0,
+        "syntaxHits": 0,
+    }
     if not text or not text.strip():
-        return text
-    if not isinstance(config, dict) or not config.get("autoRewrite", False):
-        return text
+        return base_res
+    if not isinstance(config, dict) or not config.get("enabled", True):
+        return base_res
+    if not dry_run and not config.get("autoRewrite", False):
+        return base_res
 
+    hits: List[Dict[str, str]] = []
     segments = segment_protected_text(
         text,
         protect_details=bool(config.get("protectDetails", True)),
@@ -740,7 +1087,7 @@ def apply_ny_bagu_cleaner(
         neg_cfg = syntax.get("negativeParallelism")
         if not isinstance(neg_cfg, dict) or neg_cfg.get("enabled") is not False:
             segments = [
-                (k, _apply_negative_parallelism(v) if k == "text" else v)
+                (k, _apply_negative_parallelism(v, hits) if k == "text" else v)
                 for k, v in segments
             ]
 
@@ -760,6 +1107,7 @@ def apply_ny_bagu_cleaner(
         rep_tpl = str(rule.get("replacement") or "")
         leading, candidates, _ = parse_candidate_pool(rep_tpl)
         rule_id = str(rule.get("id") or rule.get("name") or "ny_rx")
+        rule_name = str(rule.get("name") or rule_id)[:60]
         apply_to_dialogue = bool(rule.get("applyToDialogue", False))
         keep_first = bool(rule.get("keepFirst", False))
         category = str(rule.get("category") or "")
@@ -783,7 +1131,18 @@ def apply_ny_bagu_cleaner(
                 if keep_first and hit_count == 1:
                     return matched
                 chosen_tpl = picker.pick(rule_id, rep_tpl)
-                return _expand_js_replacement(chosen_tpl, m)
+                replaced_val = _expand_js_replacement(chosen_tpl, m)
+                if replaced_val != matched:
+                    hits.append(
+                        {
+                            "type": "regex",
+                            "ruleId": rule_id[:64],
+                            "ruleName": rule_name,
+                            "before": matched[:80],
+                            "after": replaced_val[:80],
+                        }
+                    )
+                return replaced_val
 
             try:
                 replaced = pattern.sub(_sub_match, seg_val, count=sub_count, timeout=1.2)
@@ -796,15 +1155,240 @@ def apply_ny_bagu_cleaner(
     if not streaming and syntax is not None:
         dq_cfg = syntax.get("densityQuota")
         if isinstance(dq_cfg, dict) and dq_cfg.get("enabled") is not False:
-            segments = _apply_density_quota(segments, dq_cfg)
+            segments = _apply_density_quota(segments, dq_cfg, hits)
         tm_cfg = syntax.get("telegraphicMerge")
         if isinstance(tm_cfg, dict) and tm_cfg.get("enabled") is not False:
             segments = [
-                (k, _apply_telegraphic_merge(v, tm_cfg) if k == "text" else v)
+                (k, _apply_telegraphic_merge(v, tm_cfg, hits) if k == "text" else v)
                 for k, v in segments
             ]
         ef_cfg = syntax.get("echoFinaleTrim")
         if ef_cfg is None or (isinstance(ef_cfg, dict) and ef_cfg.get("enabled") is not False):
-            segments = _apply_echo_finale_trim(segments)
+            segments = _apply_echo_finale_trim(segments, hits)
 
-    return "".join(val for _, val in segments)
+    cleaned_text = "".join(val for _, val in segments)
+    changed = cleaned_text != text
+    regex_hits = sum(1 for h in hits if h.get("type") == "regex")
+    syntax_hits = sum(1 for h in hits if h.get("type") == "syntax")
+    return {
+        "outputText": text if dry_run else cleaned_text,
+        "cleanedText": cleaned_text,
+        "originalText": text,
+        "changed": changed,
+        "applied": changed and not dry_run,
+        "hits": hits[:40],
+        "totalHits": len(hits),
+        "regexHits": regex_hits,
+        "syntaxHits": syntax_hits,
+    }
+
+
+def apply_ny_bagu_cleaner(
+    text: str,
+    config: Dict[str, Any],
+    *,
+    streaming: bool = False,
+    seed_key: str = "",
+) -> str:
+    """按 Ny八股去除器真实引擎语义执行文风净化与同义词洗牌袋随机替换（返回纯文本）。"""
+    return str(
+        apply_ny_bagu_cleaner_detailed(
+            text,
+            config,
+            streaming=streaming,
+            seed_key=seed_key,
+            dry_run=False,
+        )["outputText"]
+    )
+
+
+def run_ny_bagu_pipeline(
+    text: str,
+    configs: Sequence[Dict[str, Any]],
+    *,
+    seed_key: str = "",
+) -> Tuple[str, Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """在单条 AI 回复落库前执行全部启用的 Ny八股配置，返回 `(final_prose, clean_report, stats_increments)`。"""
+    if not text or not text.strip() or not configs:
+        return text, None, []
+
+    original_text = text
+    working_text = text
+    all_hits: List[Dict[str, str]] = []
+    total_hits = 0
+    total_regex = 0
+    total_syntax = 0
+    stats_increments: List[Dict[str, Any]] = []
+    primary_cfg: Optional[Dict[str, Any]] = None
+    any_applied = False
+    any_review_changed = False
+    review_preview_text = text
+
+    for cfg in configs:
+        if not isinstance(cfg, dict) or not cfg.get("enabled", True):
+            continue
+        is_review = str(cfg.get("mode") or "silent").strip().lower() == "review"
+        res = apply_ny_bagu_cleaner_detailed(
+            working_text,
+            cfg,
+            streaming=False,
+            seed_key=seed_key,
+            dry_run=is_review,
+        )
+        if not res["changed"] or res["totalHits"] <= 0:
+            continue
+        if primary_cfg is None:
+            primary_cfg = cfg
+        total_hits += int(res["totalHits"])
+        total_regex += int(res["regexHits"])
+        total_syntax += int(res["syntaxHits"])
+        for h in res["hits"]:
+            if len(all_hits) < 40:
+                all_hits.append(h)
+        if is_review:
+            any_review_changed = True
+            review_preview_text = str(res["cleanedText"])
+        else:
+            any_applied = True
+            working_text = str(res["cleanedText"])
+            review_preview_text = working_text
+            pid = str(cfg.get("pluginId") or "").strip()
+            if pid:
+                stats_increments.append(
+                    {
+                        "pluginId": pid,
+                        "settingsKey": str(cfg.get("settingsKey") or "Ny-bagu-remover"),
+                        "messagesDelta": 1,
+                        "totalHits": int(res["totalHits"]),
+                        "regexHits": int(res["regexHits"]),
+                        "syntaxHits": int(res["syntaxHits"]),
+                    }
+                )
+
+    if total_hits <= 0 or primary_cfg is None:
+        return working_text, None, stats_increments
+
+    effective_mode = "silent" if any_applied else ("review" if any_review_changed else "silent")
+    keep_original = bool(primary_cfg.get("keepOriginal", True)) or effective_mode == "review"
+    cleaned_snapshot = working_text if any_applied else review_preview_text
+
+    report: Dict[str, Any] = {
+        "pluginId": str(primary_cfg.get("pluginId") or ""),
+        "pluginName": str(primary_cfg.get("pluginName") or "Ny八股去除器"),
+        "settingsKey": str(primary_cfg.get("settingsKey") or "Ny-bagu-remover"),
+        "mode": effective_mode,
+        "keepOriginal": keep_original,
+        "restored": not any_applied,
+        "statsCounted": any_applied,
+        "totalHits": total_hits,
+        "regexHits": total_regex,
+        "syntaxHits": total_syntax,
+        "originalText": original_text[:32000] if keep_original else "",
+        "cleanedText": cleaned_snapshot[:32000] if keep_original else "",
+        "hits": all_hits,
+    }
+    return working_text, report, stats_increments
+
+
+_STAT_COUNTER_KEYS = (
+    "totalMessagesProcessed",
+    "totalHitsCleaned",
+    "syntaxHits",
+    "regexHits",
+)
+
+
+def increment_ny_bagu_plugin_stats(db, stats_increments: Sequence[Dict[str, Any]]) -> None:
+    """将后端真实执行的去八股次数原子累加回 UserPlugin.settings_json[key]['stats']，
+    使插件自身的「效果统计」面板实时展示真实数字而非 0/0/0/0。
+    """
+    if not stats_increments:
+        return
+    import json
+    from datetime import datetime, timezone
+    from ..models.entities import UserPlugin
+
+    for inc in stats_increments:
+        pid = str(inc.get("pluginId") or "").strip()
+        if not pid:
+            continue
+        plugin = db.get(UserPlugin, pid)
+        if plugin is None:
+            continue
+        try:
+            settings_obj = json.loads(plugin.settings_json or "{}")
+            if not isinstance(settings_obj, dict):
+                settings_obj = {}
+        except Exception:
+            settings_obj = {}
+
+        s_key = str(inc.get("settingsKey") or "Ny-bagu-remover").strip() or "Ny-bagu-remover"
+        target_blob = settings_obj.get(s_key)
+        if not isinstance(target_blob, dict):
+            # 若此前已存有任意去八股对象则复用该 key，否则新建标准 Ny-bagu-remover 槽位
+            existing_key = next(
+                (k for k, v in settings_obj.items() if k != "__localStorage" and _is_ny_bagu_blob(v)),
+                None,
+            )
+            if existing_key is not None:
+                s_key = existing_key
+                target_blob = settings_obj[existing_key]
+            else:
+                target_blob = {}
+                settings_obj[s_key] = target_blob
+
+        stats = target_blob.get("stats")
+        if not isinstance(stats, dict):
+            stats = {}
+            target_blob["stats"] = stats
+
+        stats["totalMessagesProcessed"] = int(stats.get("totalMessagesProcessed") or 0) + int(
+            inc.get("messagesDelta") or 1
+        )
+        stats["totalHitsCleaned"] = int(stats.get("totalHitsCleaned") or 0) + int(
+            inc.get("totalHits") or 0
+        )
+        stats["syntaxHits"] = int(stats.get("syntaxHits") or 0) + int(
+            inc.get("syntaxHits") or 0
+        )
+        stats["regexHits"] = int(stats.get("regexHits") or 0) + int(
+            inc.get("regexHits") or 0
+        )
+        plugin.settings_json = json.dumps(settings_obj, ensure_ascii=False)
+        plugin.updated_at = datetime.now(timezone.utc)
+
+
+def merge_protected_ny_bagu_stats(
+    old_settings: Any,
+    new_settings: Any,
+) -> Any:
+    """在沙盒 PUT /state 写回 settings 时，保护服务端已累计的去八股统计数据，
+    防止保活沙盒内陈旧的 0/0/0/0 覆盖真实统计。
+    """
+    if not isinstance(old_settings, dict) or not isinstance(new_settings, dict):
+        return new_settings
+    merged = dict(new_settings)
+    for k, old_val in old_settings.items():
+        if k == "__localStorage" or not isinstance(old_val, dict):
+            continue
+        old_stats = old_val.get("stats")
+        if not isinstance(old_stats, dict) or not any(sk in old_stats for sk in _STAT_COUNTER_KEYS):
+            continue
+        inc_val = merged.get(k)
+        if not isinstance(inc_val, dict):
+            continue
+        inc_copy = dict(inc_val)
+        inc_stats = dict(inc_copy.get("stats")) if isinstance(inc_copy.get("stats"), dict) else {}
+        for sk in _STAT_COUNTER_KEYS:
+            try:
+                ov = int(old_stats.get(sk) or 0)
+            except (TypeError, ValueError):
+                ov = 0
+            try:
+                nv = int(inc_stats.get(sk) or 0)
+            except (TypeError, ValueError):
+                nv = 0
+            inc_stats[sk] = max(ov, nv)
+        inc_copy["stats"] = inc_stats
+        merged[k] = inc_copy
+    return merged

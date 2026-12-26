@@ -634,6 +634,13 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         .toList();
   }
 
+  static PluginCleanReport? _parsePluginCleanReport(dynamic raw) {
+    if (raw is! Map) return null;
+    final parsed = PluginCleanReport.fromJson(Map<String, dynamic>.from(raw));
+    if (parsed.totalHits <= 0) return null;
+    return parsed;
+  }
+
   static ChatMessage _parseServerMessage(Map<String, dynamic> m) {
     final rawBranches = m['branches'];
     final branches = rawBranches is List && rawBranches.isNotEmpty
@@ -651,6 +658,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       storyStateDiff: _parseStoryStateDiff(m['storyStateDiff']),
       illustrations: _parseIllustrations(m['illustrations']),
       inlineImagePrompt: (m['inlineImagePrompt'] ?? '').toString(),
+      pluginCleanReport: _parsePluginCleanReport(m['pluginCleanReport']),
       speakerCharacterId: m['speakerCharacterId']?.toString(),
       speakerName: m['speakerName']?.toString(),
       speakerAvatar: m['speakerAvatar']?.toString(),
@@ -1168,6 +1176,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       }
 
       var committedInlinePrompt = '';
+      PluginCleanReport? committedCleanReport;
       if (chatId != null) {
         try {
           if (!TavernApiClient.instance.hasToken) throw StateError('登录已失效');
@@ -1188,6 +1197,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           statusObj = _parseStatus(committed['statusData']);
           committedInlinePrompt =
               (committed['inlineImagePrompt'] ?? '').toString();
+          committedCleanReport =
+              _parsePluginCleanReport(committed['pluginCleanReport']);
         } catch (_) {
           if (!_current(token)) return;
           syncError = _syncError;
@@ -1201,6 +1212,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         overrideContent: finalContent,
         statusData: statusObj,
         inlineImagePrompt: committedInlinePrompt,
+        pluginCleanReport: committedCleanReport,
         markNotStreaming: true,
       );
       _cancelPendingStreamFlush();
@@ -1390,6 +1402,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     CharacterStatusData? statusData,
     List<StoryStateDiffItem>? storyStateDiff,
     String? inlineImagePrompt,
+    PluginCleanReport? pluginCleanReport,
     bool markNotStreaming = true,
   }) {
     final activePatch = streamingPatchNotifier.value;
@@ -1430,6 +1443,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
               (inlineImagePrompt != null && inlineImagePrompt.isNotEmpty)
                   ? inlineImagePrompt
                   : m.inlineImagePrompt,
+          pluginCleanReport: pluginCleanReport ?? m.pluginCleanReport,
         );
       }
       if (markNotStreaming && m.isStreaming) {
@@ -1500,6 +1514,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           final stateDiffs = _parseStoryStateDiff(frame.data['storyStateDiff']);
           final inlineImgPrompt =
               (frame.data['inlineImagePrompt'] ?? '').toString();
+          final cleanReport =
+              _parsePluginCleanReport(frame.data['pluginCleanReport']);
           final updated = _mergeBufferedStreamIntoMessages(
             messageId: messageId,
             branchIndex: branchIndex,
@@ -1507,6 +1523,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
             statusData: statusObj,
             storyStateDiff: stateDiffs,
             inlineImagePrompt: inlineImgPrompt,
+            pluginCleanReport: cleanReport,
             markNotStreaming: true,
           );
           _cancelPendingStreamFlush();
@@ -1971,6 +1988,66 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         state = state.copyWith(isGenerating: false);
       }
     }
+  }
+
+  /// 一键切换指定消息的「去八股净化版」与「保留原稿」（支持云端持久写回与本地预览回退）
+  Future<bool> toggleMessageCleanDraft(
+    String messageId, {
+    required bool restore,
+  }) async {
+    if (!mounted) return false;
+    final idx = state.messages.indexWhere((m) => m.id == messageId);
+    if (idx == -1) return false;
+    final msg = state.messages[idx];
+    final report = msg.pluginCleanReport;
+    if (report == null || !report.hasDraft) return false;
+
+    final chatId = state.remoteChatId;
+    if (TavernApiClient.instance.hasToken &&
+        chatId != null &&
+        chatId.isNotEmpty) {
+      try {
+        final res = await TavernApiClient.instance.postJson(
+          '/api/chats/$chatId/messages/$messageId/toggle-clean-draft',
+          <String, dynamic>{'restore': restore},
+        );
+        if (!mounted) return false;
+        final nextContent = (res['content'] ?? '').toString();
+        final nextReport = _parsePluginCleanReport(res['pluginCleanReport']) ??
+            report.copyWith(restored: restore);
+        final updated = state.messages.map((m) {
+          if (m.id != messageId) return m;
+          final branches = [...m.branches];
+          final bIdx = m.activeBranchIndex.clamp(0, branches.length - 1);
+          if (nextContent.isNotEmpty) {
+            branches[bIdx] = nextContent;
+          }
+          return m.copyWith(
+            branches: branches,
+            pluginCleanReport: nextReport,
+          );
+        }).toList();
+        state = state.copyWith(messages: updated);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    final localNext = restore ? report.originalText : report.cleanedText;
+    if (localNext.isEmpty) return false;
+    final updated = state.messages.map((m) {
+      if (m.id != messageId) return m;
+      final branches = [...m.branches];
+      final bIdx = m.activeBranchIndex.clamp(0, branches.length - 1);
+      branches[bIdx] = localNext;
+      return m.copyWith(
+        branches: branches,
+        pluginCleanReport: report.copyWith(restored: restore),
+      );
+    }).toList();
+    state = state.copyWith(messages: updated);
+    return true;
   }
 
   /// 同一张角色卡开启全新聊天：默认将当前对话自动归档到世界线树（随时可切回），并从开场白干净重开

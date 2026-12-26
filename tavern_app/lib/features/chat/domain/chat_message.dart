@@ -171,7 +171,116 @@ class ChatCostEstimate {
   }
 }
 
-/// 聊天消息实体（支持多分支 Swipe、流式状态、世界书命中透视、剧情状态 diff、群聊发言人归属与语音消息气泡）
+/// Ny八股去除器等第三方文风净化插件在单条回复上的单处修改明细
+@immutable
+class PluginCleanHitItem {
+  const PluginCleanHitItem({
+    required this.type,
+    required this.ruleId,
+    required this.ruleName,
+    required this.before,
+    required this.after,
+  });
+
+  final String type; // regex | syntax
+  final String ruleId;
+  final String ruleName;
+  final String before;
+  final String after;
+
+  bool get isSyntax => type == 'syntax';
+
+  factory PluginCleanHitItem.fromJson(Map<String, dynamic> json) {
+    return PluginCleanHitItem(
+      type: (json['type'] ?? 'regex').toString(),
+      ruleId: (json['ruleId'] ?? '').toString(),
+      ruleName: (json['ruleName'] ?? '去八股规则').toString(),
+      before: (json['before'] ?? '').toString(),
+      after: (json['after'] ?? '').toString(),
+    );
+  }
+}
+
+/// 单条 AI 回复附带的去八股净化报告与可还原底稿元数据
+@immutable
+class PluginCleanReport {
+  const PluginCleanReport({
+    required this.pluginId,
+    required this.pluginName,
+    this.mode = 'silent',
+    this.keepOriginal = true,
+    this.restored = false,
+    this.totalHits = 0,
+    this.regexHits = 0,
+    this.syntaxHits = 0,
+    this.originalText = '',
+    this.cleanedText = '',
+    this.hits = const <PluginCleanHitItem>[],
+  });
+
+  final String pluginId;
+  final String pluginName;
+  final String mode; // silent | review
+  final bool keepOriginal;
+  final bool restored;
+  final int totalHits;
+  final int regexHits;
+  final int syntaxHits;
+  final String originalText;
+  final String cleanedText;
+  final List<PluginCleanHitItem> hits;
+
+  bool get hasDraft =>
+      originalText.trim().isNotEmpty && cleanedText.trim().isNotEmpty;
+
+  bool get isReviewPending => mode == 'review' && restored;
+
+  bool get shouldShowBadge =>
+      totalHits > 0 && (keepOriginal || mode == 'review');
+
+  PluginCleanReport copyWith({
+    bool? restored,
+  }) {
+    return PluginCleanReport(
+      pluginId: pluginId,
+      pluginName: pluginName,
+      mode: mode,
+      keepOriginal: keepOriginal,
+      restored: restored ?? this.restored,
+      totalHits: totalHits,
+      regexHits: regexHits,
+      syntaxHits: syntaxHits,
+      originalText: originalText,
+      cleanedText: cleanedText,
+      hits: hits,
+    );
+  }
+
+  factory PluginCleanReport.fromJson(Map<String, dynamic> json) {
+    final rawHits = json['hits'];
+    final parsedHits = rawHits is List
+        ? rawHits
+            .whereType<Map>()
+            .map((e) => PluginCleanHitItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList()
+        : const <PluginCleanHitItem>[];
+    return PluginCleanReport(
+      pluginId: (json['pluginId'] ?? '').toString(),
+      pluginName: (json['pluginName'] ?? 'Ny八股去除器').toString(),
+      mode: (json['mode'] ?? 'silent').toString(),
+      keepOriginal: json['keepOriginal'] != false,
+      restored: json['restored'] == true,
+      totalHits: (json['totalHits'] as num?)?.toInt() ?? parsedHits.length,
+      regexHits: (json['regexHits'] as num?)?.toInt() ?? 0,
+      syntaxHits: (json['syntaxHits'] as num?)?.toInt() ?? 0,
+      originalText: (json['originalText'] ?? '').toString(),
+      cleanedText: (json['cleanedText'] ?? '').toString(),
+      hits: parsedHits,
+    );
+  }
+}
+
+/// 聊天消息实体（支持多分支 Swipe、流式状态、世界书命中透视、剧情状态 diff、去八股底稿、群聊发言人归属与语音消息气泡）
 @immutable
 class ChatMessage {
   const ChatMessage({
@@ -186,6 +295,7 @@ class ChatMessage {
     this.storyStateDiff = const <StoryStateDiffItem>[],
     this.illustrations = const <MessageIllustrationItem>[],
     this.inlineImagePrompt = '',
+    this.pluginCleanReport,
     this.speakerCharacterId,
     this.speakerName,
     this.speakerAvatar,
@@ -206,6 +316,7 @@ class ChatMessage {
   final List<StoryStateDiffItem> storyStateDiff;
   final List<MessageIllustrationItem> illustrations;
   final String inlineImagePrompt;
+  final PluginCleanReport? pluginCleanReport;
   final String? speakerCharacterId;
   final String? speakerName;
   final String? speakerAvatar;
@@ -232,6 +343,7 @@ class ChatMessage {
     List<StoryStateDiffItem>? storyStateDiff,
     List<MessageIllustrationItem>? illustrations,
     String? inlineImagePrompt,
+    PluginCleanReport? pluginCleanReport,
     String? speakerCharacterId,
     String? speakerName,
     String? speakerAvatar,
@@ -249,6 +361,7 @@ class ChatMessage {
       storyStateDiff: storyStateDiff ?? this.storyStateDiff,
       illustrations: illustrations ?? this.illustrations,
       inlineImagePrompt: inlineImagePrompt ?? this.inlineImagePrompt,
+      pluginCleanReport: pluginCleanReport ?? this.pluginCleanReport,
       speakerCharacterId: speakerCharacterId ?? this.speakerCharacterId,
       speakerName: speakerName ?? this.speakerName,
       speakerAvatar: speakerAvatar ?? this.speakerAvatar,

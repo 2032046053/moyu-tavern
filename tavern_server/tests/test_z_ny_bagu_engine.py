@@ -12,18 +12,25 @@ if "DATABASE_URL" not in os.environ:
     os.environ["UPLOAD_DIR"] = str(Path(_tmp_dir) / "uploads")
     os.environ["JWT_SECRET"] = "moyu-ny-bagu-engine-secret-2026"
 
+from fastapi.testclient import TestClient  # noqa: E402
+
 from app.core.database import Base, SessionLocal, engine, run_lightweight_migrations  # noqa: E402
-from app.core.security import hash_password  # noqa: E402
+from app.core.security import create_access_token, create_plugin_sandbox_token, hash_password  # noqa: E402
 from app.engine.macro_and_status import apply_regex_scripts  # noqa: E402
 from app.engine.ny_bagu_engine import (  # noqa: E402
     apply_ny_bagu_cleaner,
+    extract_default_ny_bagu_config_from_js,
     extract_ny_bagu_configs,
+    increment_ny_bagu_plugin_stats,
+    merge_protected_ny_bagu_stats,
+    run_ny_bagu_pipeline,
 )
 from app.engine.plugin_engine import (  # noqa: E402
     apply_user_plugins_to_turn,
     collect_user_plugin_postprocessors,
 )
-from app.models.entities import User, UserPlugin  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models.entities import Character, ChatMessageEntity, ChatSession, User, UserPlugin  # noqa: E402
 
 
 def _create_user_with_ny_plugin(*, mode: str = "silent", enabled: bool = True) -> str:
@@ -336,7 +343,8 @@ def test_plugin_pipeline_uses_native_ny_bagu_and_respects_review_mode():
     # UI 分类名「女性器官代称（蜜穴/幽谷）」不应被当成避雷词注入 system prompt
     assert not any("女性器官代称" in m["content"] for m in msgs if m["role"] == "system")
 
-    # 2) review 模式（「只标出来，我自己点」）：绝不静默改写正文，也不回退执行旧版 st_ext_rx_*
+    # 2) review 模式（「只标出来，我自己点」）：绝不静默改写正文，也不回退执行旧版 st_ext_rx_*，
+    #    但向后处理管线传递 autoRewrite=False 的配置以便 dry_run 生成每条消息待审提示胶囊。
     uid_review = _create_user_with_ny_plugin(mode="review", enabled=True)
     with SessionLocal() as db:
         msgs_r, samp_r, _ = apply_user_plugins_to_turn(
@@ -352,7 +360,175 @@ def test_plugin_pipeline_uses_native_ny_bagu_and_respects_review_mode():
             user_name="兽兽",
             chat_id="chat_ny_review",
         )
-    assert not samp_r.get("ny_bagu_configs")
+    assert len(samp_r.get("ny_bagu_configs") or ()) == 1
+    assert samp_r["ny_bagu_configs"][0]["autoRewrite"] is False
+    assert samp_r["ny_bagu_configs"][0]["mode"] == "review"
     assert not any(str(r.get("id") or "").startswith("st_ext_rx_") for r in samp_r.get("regex_scripts") or ())
     assert msgs_r[1]["content"] == "双腿间的蜜穴与透明的蜜露。"
     assert extract_ny_bagu_configs({"regexRules": [{"pattern": "a", "replacement": "b / c"}], "mode": "review"})[0]["autoRewrite"] is False
+
+
+def test_ny_bagu_detailed_hits_stats_and_toggle_clean_draft_roundtrip():
+    uid = _create_user_with_ny_plugin(mode="silent", enabled=True)
+    with SessionLocal() as db:
+        plugin = db.query(UserPlugin).filter(UserPlugin.user_id == uid).first()
+        assert plugin is not None
+        plugin_id = plugin.id
+        _, ny_cfgs = collect_user_plugin_postprocessors(db, uid)
+        assert len(ny_cfgs) == 1
+
+        raw = "双腿间的蜜穴湿了，透明的蜜露滴落。那不是错觉，而是本能。"
+        cleaned, report, increments = run_ny_bagu_pipeline(raw, ny_cfgs, seed_key="msg_stat_1")
+        assert cleaned != raw
+        assert report is not None
+        assert report["totalHits"] >= 3
+        assert report["regexHits"] >= 2
+        assert report["syntaxHits"] >= 1
+        assert report["originalText"] == raw
+        assert report["cleanedText"] == cleaned
+        assert report["restored"] is False
+        assert len(report["hits"]) >= 3
+        assert len(increments) == 1
+
+        increment_ny_bagu_plugin_stats(db, increments)
+        db.commit()
+        db.refresh(plugin)
+        saved_settings = json.loads(plugin.settings_json)
+        stats = saved_settings["ny_bagu_remover"]["stats"]
+        assert stats["totalMessagesProcessed"] == 1
+        assert stats["totalHitsCleaned"] == report["totalHits"]
+        assert stats["regexHits"] == report["regexHits"]
+        assert stats["syntaxHits"] == report["syntaxHits"]
+
+        # 创建测试角色与会话消息，验证 toggle-clean-draft 一键恢复原稿 / 重新应用
+        char = Character(
+            id=f"ch_ny_{uuid.uuid4().hex[:8]}",
+            owner_id=uid,
+            name="星野奏",
+            title="主唱",
+            opening_message="你好。",
+            system_persona="测试角色",
+        )
+        db.add(char)
+        sess = ChatSession(
+            id=f"cs_ny_{uuid.uuid4().hex[:8]}",
+            user_id=uid,
+            character_id=char.id,
+        )
+        db.add(sess)
+        msg = ChatMessageEntity(
+            id=f"cm_ny_{uuid.uuid4().hex[:8]}",
+            chat_id=sess.id,
+            seq=1,
+            role="assistant",
+            branches_json=json.dumps([cleaned], ensure_ascii=False),
+            active_branch_index=0,
+            status="done",
+            meta_json=json.dumps({"pluginCleanReport": report}, ensure_ascii=False),
+        )
+        db.add(msg)
+        db.commit()
+        chat_id, msg_id = sess.id, msg.id
+
+    token = create_access_token(uid)
+    stoken = create_plugin_sandbox_token(uid, plugin_id)
+    client = TestClient(app)
+
+    # 1) 沙盒写回陈旧的 0/0/0/0 stats 时，服务端必须保留已累计的真实统计数据
+    stale_payload = {
+        "ny_bagu_remover": {
+            "enabled": True,
+            "mode": "silent",
+            "regexRules": [],
+            "stats": {
+                "totalMessagesProcessed": 0,
+                "totalHitsCleaned": 0,
+                "syntaxHits": 0,
+                "regexHits": 0,
+            },
+        }
+    }
+    put_resp = client.put(
+        f"/api/plugins/sandbox/{plugin_id}/state?stoken={stoken}",
+        json={"settings": stale_payload, "logStage": "init_sync"},
+    )
+    assert put_resp.status_code == 200
+    protected_stats = put_resp.json()["state"]["settings"]["ny_bagu_remover"]["stats"]
+    assert protected_stats["totalMessagesProcessed"] == 1
+    assert protected_stats["totalHitsCleaned"] == report["totalHits"]
+
+    # 2) GET /state?lite=1 轻量返回最新 stats，host.html 包含 init_sync 与 refreshLiteServerStats
+    lite_resp = client.get(f"/api/plugins/sandbox/{plugin_id}/state?lite=1&stoken={stoken}")
+    assert lite_resp.status_code == 200
+    assert lite_resp.json()["settings"]["ny_bagu_remover"]["stats"]["totalMessagesProcessed"] == 1
+    host_resp = client.get(f"/api/plugins/sandbox/{plugin_id}/host.html?stoken={stoken}")
+    assert host_resp.status_code == 200
+    assert "flushMergedSettingsAndDirectives('init_sync'" in host_resp.text
+    assert "refreshLiteServerStats" in host_resp.text
+
+    # 3) 一键恢复原稿 -> 再一键重新应用去八股
+    headers = {"Authorization": f"Bearer {token}"}
+    res_restore = client.post(
+        f"/api/chats/{chat_id}/messages/{msg_id}/toggle-clean-draft",
+        json={"restore": True},
+        headers=headers,
+    )
+    assert res_restore.status_code == 200
+    assert res_restore.json()["content"] == raw
+    assert res_restore.json()["pluginCleanReport"]["restored"] is True
+
+    res_reapply = client.post(
+        f"/api/chats/{chat_id}/messages/{msg_id}/toggle-clean-draft",
+        json={"restore": False},
+        headers=headers,
+    )
+    assert res_reapply.status_code == 200
+    assert res_reapply.json()["content"] == cleaned
+    assert res_reapply.json()["pluginCleanReport"]["restored"] is False
+
+
+def test_ny_bagu_zero_open_js_fallback_and_review_mode_dry_run():
+    sample_js = (
+        'const I="Ny-bagu-remover";'
+        'const ye={enabled:!0,mode:"silent",keepOriginal:!0,syntaxRules:{negativeParallelism:{enabled:!0}}};'
+        'const ie=['
+        '{id:"phys_pupil_quake",name:"瞳孔地震",pattern:"瞳孔地震|眼神骤缩",flags:"g",replacement:"眼神一紧 / 目光微凝",enabled:!0},'
+        '{id:"sens_voice_husky",name:"大提琴嗓音",pattern:"如同大提琴般低沉",flags:"g",replacement:"声音沉了下来 / 嗓音低哑",enabled:!0},'
+        '{id:"nsfw_vagina",name:"器官代称",pattern:"(双腿间的)蜜穴",flags:"g",replacement:"$1阴道 / 穴口",enabled:!0,category:"nsfw"},'
+        '{id:"disabled_rule",name:"已停用",pattern:"不会替换",flags:"g",replacement:"替换词",enabled:!1},'
+        '{id:"r4",name:"倒吸凉气",pattern:"倒吸一口凉气",flags:"g",replacement:"猛地屏住呼吸 / 脊背发紧",enabled:!0},'
+        '{id:"r5",name:"空气凝固",pattern:"空气仿佛凝固了",flags:"g",replacement:"屋里一下子静了下来 / 四周沉寂无声",enabled:!0}'
+        '];'
+    )
+    cfg = extract_default_ny_bagu_config_from_js(sample_js, plugin_id="plg_demo", plugin_name="Ny八股去除器")
+    assert cfg is not None
+    assert cfg["settingsKey"] == "Ny-bagu-remover"
+    assert len(cfg["regexRules"]) == 5  # disabled_rule 已自动过滤
+    assert cfg["keepOriginal"] is True
+
+    text = "她瞳孔地震，倒吸一口凉气，空气仿佛凝固了。不会替换。"
+    cleaned, report, incs = run_ny_bagu_pipeline(text, [cfg], seed_key="fallback_1")
+    assert "瞳孔地震" not in cleaned
+    assert "倒吸一口凉气" not in cleaned
+    assert "不会替换" in cleaned
+    assert report is not None and report["totalHits"] == 3
+    assert len(incs) == 1
+
+    # review 模式：正文原样不动，但产出完整待审 hits 与 cleanedText，且不提前扣增 stats
+    review_cfg = {**cfg, "mode": "review", "autoRewrite": False}
+    out_r, report_r, incs_r = run_ny_bagu_pipeline(text, [review_cfg], seed_key="fallback_review_1")
+    assert out_r == text
+    assert report_r is not None
+    assert report_r["mode"] == "review"
+    assert report_r["restored"] is True
+    assert report_r["totalHits"] == 3
+    assert report_r["cleanedText"] != text
+    assert incs_r == []
+
+    # merge_protected_ny_bagu_stats 单元测试
+    merged = merge_protected_ny_bagu_stats(
+        {"Ny-bagu-remover": {"stats": {"totalMessagesProcessed": 5, "totalHitsCleaned": 22, "syntaxHits": 4, "regexHits": 18}}},
+        {"Ny-bagu-remover": {"enabled": True, "stats": {"totalMessagesProcessed": 0, "totalHitsCleaned": 0, "syntaxHits": 0, "regexHits": 0}}},
+    )
+    assert merged["Ny-bagu-remover"]["stats"]["totalMessagesProcessed"] == 5
+    assert merged["Ny-bagu-remover"]["stats"]["totalHitsCleaned"] == 22

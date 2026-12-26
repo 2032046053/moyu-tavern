@@ -2340,6 +2340,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                           forkFloor: msgIndex + 1,
                                         ),
                                         onOpenStoryState: openStoryStateStudio,
+                                        onToggleCleanDraft: (restore) =>
+                                            controller.toggleMessageCleanDraft(
+                                          msg.id,
+                                          restore: restore,
+                                        ),
                                         isSearchHighlighted:
                                             _searchMatchIds.isNotEmpty &&
                                                 _activeSearchOrder <

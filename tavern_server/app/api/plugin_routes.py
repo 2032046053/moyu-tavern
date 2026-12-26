@@ -35,6 +35,7 @@ from ..core.security import (
     decode_plugin_sandbox_token,
     get_current_user,
 )
+from ..engine.ny_bagu_engine import merge_protected_ny_bagu_stats
 from ..engine.plugin_engine import (
     BUILTIN_PLUGIN_TEMPLATES,
     append_plugin_log_entry,
@@ -1442,7 +1443,14 @@ def update_user_plugin(
     if req.name is not None and req.name.strip():
         plugin.name = req.name.strip()[:160]
     if req.settings is not None:
-        plugin.settings_json = json.dumps(req.settings, ensure_ascii=False)
+        try:
+            old_settings = json.loads(plugin.settings_json or "{}")
+            if not isinstance(old_settings, dict):
+                old_settings = {}
+        except Exception:
+            old_settings = {}
+        merged_settings = merge_protected_ny_bagu_stats(old_settings, req.settings)
+        plugin.settings_json = json.dumps(merged_settings, ensure_ascii=False)
     if req.hooks is not None:
         normalized_hooks = normalize_plugin_hooks(req.hooks)
         plugin.hooks_json = json.dumps(normalized_hooks, ensure_ascii=False)
@@ -1984,6 +1992,7 @@ def _build_sandbox_state_payload(
 def get_sandbox_plugin_state(
     plugin_id: str,
     characterId: str = Query(default=""),
+    lite: bool = Query(default=False),
     stoken: Optional[str] = Query(default=None),
     x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
     moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
@@ -1996,6 +2005,8 @@ def get_sandbox_plugin_state(
         stoken_header=x_plugin_sandbox_token,
         stoken_cookie=moyu_plg_stoken,
     )
+    if lite:
+        return _build_sandbox_lightweight_state(plugin)
     return _build_sandbox_state_payload(db, plugin, user, character_id=characterId)
 
 
@@ -2038,7 +2049,14 @@ def sync_sandbox_plugin_state(
         stoken_cookie=moyu_plg_stoken,
     )
     if req.settings is not None:
-        plugin.settings_json = json.dumps(req.settings, ensure_ascii=False)
+        try:
+            old_settings = json.loads(plugin.settings_json or "{}")
+            if not isinstance(old_settings, dict):
+                old_settings = {}
+        except Exception:
+            old_settings = {}
+        merged_settings = merge_protected_ny_bagu_stats(old_settings, req.settings)
+        plugin.settings_json = json.dumps(merged_settings, ensure_ascii=False)
     if req.hooks is not None:
         if req.mergeHooks:
             try:
@@ -4161,6 +4179,63 @@ def _render_sandbox_host_html(
       presetManagerShim,
       saveSettingsDebounced,
     }};
+    function _syncServerStatsIntoSandbox(freshSettings) {{
+      if (!freshSettings || typeof freshSettings !== 'object') return;
+      let latestStats = null;
+      for (const [k, val] of Object.entries(freshSettings)) {{
+        if (k === '__localStorage' || !val || typeof val !== 'object' || !val.stats || typeof val.stats !== 'object') continue;
+        if (!extension_settings[k] || typeof extension_settings[k] !== 'object') {{
+          extension_settings[k] = val;
+        }} else {{
+          if (!extension_settings[k].stats || typeof extension_settings[k].stats !== 'object') {{
+            extension_settings[k].stats = {{}};
+          }}
+          for (const sk of ['totalMessagesProcessed', 'totalHitsCleaned', 'syntaxHits', 'regexHits']) {{
+            if (typeof val.stats[sk] === 'number') {{
+              const cur = Number(extension_settings[k].stats[sk] || 0);
+              extension_settings[k].stats[sk] = Math.max(cur, val.stats[sk]);
+            }}
+          }}
+        }}
+        latestStats = extension_settings[k].stats;
+      }}
+      if (latestStats) {{
+        try {{ _lastSavedSettingsJson = JSON.stringify(extension_settings || {{}}); }} catch (_) {{}}
+        // 同步刷新当前已渲染在 DOM 中的 Ny八股去除器统计卡片数值（零重载实时展示）
+        const labelToVal = {{
+          '已净化的回复': latestStats.totalMessagesProcessed,
+          '累计干掉八股': latestStats.totalHitsCleaned,
+          '改掉啰嗦句式': latestStats.syntaxHits,
+          '替换老套词汇': latestStats.regexHits,
+        }};
+        try {{
+          document.querySelectorAll('div, span, p, small').forEach((el) => {{
+            const txt = (el.textContent || '').trim();
+            if (!(txt in labelToVal)) return;
+            const targetVal = labelToVal[txt];
+            if (typeof targetVal !== 'number') return;
+            const prev = el.previousElementSibling;
+            if (prev && /^\\d+$/.test((prev.textContent || '').trim())) {{
+              prev.textContent = String(targetVal);
+            }}
+          }});
+        }} catch (_) {{}}
+      }}
+    }}
+
+    let _lastLiteStatsSyncTs = 0;
+    function refreshLiteServerStats() {{
+      const now = Date.now();
+      if (now - _lastLiteStatsSyncTs < 2200) return;
+      _lastLiteStatsSyncTs = now;
+      fetch('./state?lite=1&stoken=' + encodeURIComponent(STOKEN))
+        .then(r => r.ok ? r.json() : null)
+        .then(fresh => {{
+          if (fresh && fresh.settings) _syncServerStatsIntoSandbox(fresh.settings);
+        }})
+        .catch(() => {{}});
+    }}
+
     window.MoyuPluginBridge = {{
       async refreshContext() {{
         const q = INITIAL.characterId ? ('&characterId=' + encodeURIComponent(INITIAL.characterId)) : '';
@@ -4170,6 +4245,7 @@ def _render_sandbox_host_html(
         stContext.name1 = fresh.userName || stContext.name1;
         stContext.name2 = fresh.characterName || stContext.name2;
         stContext.chat = fresh.chat || [];
+        if (fresh.settings) _syncServerStatsIntoSandbox(fresh.settings);
         if (Array.isArray(fresh.presets)) {{
           presetState.list = fresh.presets;
           presetState.activeId = fresh.activePresetId || presetState.activeId;
@@ -4439,11 +4515,22 @@ def _render_sandbox_host_html(
       }} catch (_) {{}}
     }});
 
+    window.addEventListener('focus', () => refreshLiteServerStats());
+    window.addEventListener('pointerdown', () => refreshLiteServerStats(), {{ passive: true }});
+    document.addEventListener('visibilitychange', () => {{
+      if (!document.hidden) refreshLiteServerStats();
+    }});
+    document.addEventListener('click', (e) => {{
+      const txt = String(e.target?.textContent || '');
+      if (txt.includes('效果统计')) setTimeout(() => refreshLiteServerStats(), 80);
+    }});
+
     window.addEventListener('load', () => {{
       eventSource.emit(event_types.SETTINGS_LOADED, extension_settings);
       eventSource.emit(event_types.APP_READY);
       setTimeout(inspectFloatingWidgets, 260);
-      setTimeout(scheduleDerivedDirectivesSync, 900);
+      setTimeout(() => flushMergedSettingsAndDirectives('init_sync', '已自动同步扩展初始配置'), 750);
+      setTimeout(() => flushMergedSettingsAndDirectives('init_sync', '已自动同步扩展初始配置'), 2200);
     }});
   }})();
   </script>
