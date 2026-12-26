@@ -334,15 +334,28 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   perCharacterBackgroundMeta:
                       livePrefs.backgroundMetaByKey['char:${liveChar.id}'],
                 );
+                final msgStatus = msgToDraw.statusData;
+                final statusPayload = msgStatus == null
+                    ? null
+                    : <String, dynamic>{
+                        if (msgStatus.timeText.trim().isNotEmpty)
+                          'timeText': msgStatus.timeText.trim(),
+                        if (msgStatus.location.trim().isNotEmpty)
+                          'location': msgStatus.location.trim(),
+                        if (msgStatus.mood.trim().isNotEmpty)
+                          'mood': msgStatus.mood.trim(),
+                      };
                 final res = await ref
                     .read(imageGenControllerProvider.notifier)
                     .generateIllustration(
                       chatId: remoteChatId,
                       messageId: msgToDraw.id,
                       characterId: liveChar.id,
-                      prompt: msgToDraw.inlineImagePrompt,
+                      // 留空由服务端按写词模式统一融合画风、外貌与当前剧情，避免绕过独立写词模型
+                      prompt: '',
                       sceneText: msgToDraw.content,
                       referencePortraitUrl: refPortraitUrl,
+                      statusData: statusPayload,
                     );
                 controller.appendMessageIllustration(
                   msgToDraw.id,
@@ -648,11 +661,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           ? msg.speakerName!
           : liveChar.name;
       final prevFailure = imgState.failureForMessage(msg.id);
+      final msgStatus = msg.statusData;
+      final statusPayload = msgStatus == null
+          ? null
+          : <String, dynamic>{
+              if (msgStatus.timeText.trim().isNotEmpty)
+                'timeText': msgStatus.timeText.trim(),
+              if (msgStatus.location.trim().isNotEmpty)
+                'location': msgStatus.location.trim(),
+              if (msgStatus.mood.trim().isNotEmpty)
+                'mood': msgStatus.mood.trim(),
+            };
+      final preferInline = imgState.config.promptWriterMode == 'inline_tag';
       final seedPrompt = initialPrompt.isNotEmpty
           ? initialPrompt
           : ((forceOpenComposer && (prevFailure?.prompt.isNotEmpty ?? false))
               ? prevFailure!.prompt
-              : msg.inlineImagePrompt);
+              : (preferInline ? msg.inlineImagePrompt : ''));
       final seedNegative = initialNegative.isNotEmpty
           ? initialNegative
           : (forceOpenComposer ? (prevFailure?.negativePrompt ?? '') : '');
@@ -672,6 +697,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           initialNegative: seedNegative,
           referencePortraitUrl: refPortraitUrl,
           alternateBackgroundUrl: altBgUrl,
+          statusData: statusPayload,
           onIllustrationGenerated: (item) =>
               controller.appendMessageIllustration(msg.id, item),
           onWalletBalanceChanged: () => unawaited(
@@ -688,10 +714,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               chatId: chatId,
               messageId: msg.id,
               characterId: liveChar.id,
-              prompt: seedPrompt,
+              // 非手动显式传入时留空，让服务端统一校验并套用画风/外貌与当前剧情写词
+              prompt: initialPrompt,
               negativePrompt: seedNegative,
               sceneText: msg.content,
               referencePortraitUrl: refPortraitUrl,
+              statusData: statusPayload,
             );
         controller.appendMessageIllustration(msg.id, res.illustration);
         if (res.cost > 0) {

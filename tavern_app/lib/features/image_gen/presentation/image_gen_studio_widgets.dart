@@ -11,6 +11,36 @@ import '../../auth/presentation/auth_controller.dart';
 import '../domain/image_gen_models.dart';
 import 'image_gen_controller.dart';
 
+/// 将后端返回的提示词来源标识格式化为易懂的中文标签
+String formatImagePromptSourceLabel(String rawSource) {
+  final s = rawSource.trim();
+  if (s.isEmpty) return '';
+  if (s.startsWith('llm_vision:')) {
+    final model = s.substring('llm_vision:'.length).trim();
+    return model.isNotEmpty ? 'AI 视觉写词 ($model)' : 'AI 视觉写词';
+  }
+  if (s.startsWith('llm_cinematic:')) {
+    final model = s.substring('llm_cinematic:'.length).trim();
+    return model.isNotEmpty ? 'AI 意境写词 ($model)' : 'AI 意境写词';
+  }
+  if (s.startsWith('llm:')) {
+    final model = s.substring('llm:'.length).trim();
+    return model.isNotEmpty ? 'AI 剧情写词 ($model)' : 'AI 剧情写词';
+  }
+  switch (s) {
+    case 'inline_tag':
+      return '正文随文标签';
+    case 'fallback':
+      return '离线场景提取';
+    case 'manual':
+      return '手动编辑词';
+    case 'local_preview':
+      return '本地预览词';
+    default:
+      return s;
+  }
+}
+
 /// 解析生图相对路径为可渲染的完整 URL
 String resolveIllustrationUrl(String rawUrl) {
   final clean = rawUrl.trim();
@@ -900,7 +930,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                   ),
                 ),
                 subtitle: Text(
-                  '写词与多模态生图均实时跟随当前展示的新立绘，不再停留在导入时的旧立绘',
+                  '仅参考当前立绘的五官、发色与瞳色，场景环境、光影与动作仍严格跟随当前剧情',
                   style: TextStyle(fontSize: 11.6, color: tokens.secondaryText),
                 ),
               ),
@@ -1265,6 +1295,7 @@ Future<void> showStoryIllustrationComposerSheet(
   String initialNegative = '',
   String referencePortraitUrl = '',
   String alternateBackgroundUrl = '',
+  Map<String, dynamic>? statusData,
   required ValueChanged<MessageIllustrationItem> onIllustrationGenerated,
   VoidCallback? onWalletBalanceChanged,
 }) async {
@@ -1283,6 +1314,7 @@ Future<void> showStoryIllustrationComposerSheet(
       initialNegative: initialNegative,
       referencePortraitUrl: referencePortraitUrl,
       alternateBackgroundUrl: alternateBackgroundUrl,
+      statusData: statusData,
       onIllustrationGenerated: onIllustrationGenerated,
       onWalletBalanceChanged: onWalletBalanceChanged,
     ),
@@ -1301,6 +1333,7 @@ class _StoryIllustrationComposerSheet extends ConsumerStatefulWidget {
     required this.initialNegative,
     this.referencePortraitUrl = '',
     this.alternateBackgroundUrl = '',
+    this.statusData,
     required this.onIllustrationGenerated,
     this.onWalletBalanceChanged,
   });
@@ -1315,6 +1348,7 @@ class _StoryIllustrationComposerSheet extends ConsumerStatefulWidget {
   final String initialNegative;
   final String referencePortraitUrl;
   final String alternateBackgroundUrl;
+  final Map<String, dynamic>? statusData;
   final ValueChanged<MessageIllustrationItem> onIllustrationGenerated;
   final VoidCallback? onWalletBalanceChanged;
 
@@ -1428,6 +1462,7 @@ class _StoryIllustrationComposerSheetState
             referencePortraitUrl: _effectiveReferencePortraitUrl,
             usePortraitReference: _usePortraitReference,
             forceRedraft: forceRedraft,
+            statusData: widget.statusData,
           );
       if (!mounted) return;
       setState(() {
@@ -1469,6 +1504,7 @@ class _StoryIllustrationComposerSheetState
             size: _size,
             referencePortraitUrl: _effectiveReferencePortraitUrl,
             usePortraitReference: _usePortraitReference,
+            statusData: widget.statusData,
           );
       widget.onIllustrationGenerated(res.illustration);
       if (res.cost > 0) {
@@ -1659,8 +1695,8 @@ class _StoryIllustrationComposerSheetState
                                     const SizedBox(height: 2),
                                     Text(
                                       _usePortraitReference
-                                          ? 'AI 写词与生图将严格跟随左侧这张当前立绘形象'
-                                          : '开启后写词与生图将直接参考角色当前立绘',
+                                          ? '仅保留角色五官发色瞳色，场景与光影 100% 跟随当前剧情'
+                                          : '开启后写词与生图将参考角色当前立绘外貌',
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
@@ -1780,7 +1816,7 @@ class _StoryIllustrationComposerSheetState
                         ),
                         decoration: InputDecoration(
                           labelText: _promptSource.isNotEmpty
-                              ? '第 1 步 · 生图正向提示词（来源：$_promptSource，可自由微调）'
+                              ? '第 1 步 · 生图正向提示词（来源：${formatImagePromptSourceLabel(_promptSource)}，可自由微调）'
                               : '第 1 步 · 生图正向提示词（即将喂入生图模型）',
                           border: const OutlineInputBorder(),
                         ),
@@ -1945,11 +1981,12 @@ Future<void> showIllustrationLightbox(
                         children: [
                           Expanded(
                             child: Text(
-                              '🎨 剧情插画 · ${item.model.isNotEmpty ? item.model : item.provider} (${item.size})',
-                              maxLines: 1,
+                              '🎨 剧情插画 | ${item.model.isNotEmpty ? item.model : item.provider} (${item.size})'
+                              '${item.promptSource.isNotEmpty ? " | ${formatImagePromptSourceLabel(item.promptSource)}" : ""}',
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 13.5,
+                                fontSize: 13.2,
                                 fontWeight: FontWeight.w800,
                                 color: tokens.primaryText,
                               ),

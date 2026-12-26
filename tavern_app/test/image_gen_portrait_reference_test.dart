@@ -161,5 +161,23 @@ void main() {
       expect(find.text('已关闭立绘参考（仅按文本描述绘制）'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    test('formatImagePromptSourceLabel 正确格式化各类写词来源标识', () {
+      expect(
+        formatImagePromptSourceLabel('llm_vision:gemini-2.5-pro'),
+        'AI 视觉写词 (gemini-2.5-pro)',
+      );
+      expect(
+        formatImagePromptSourceLabel('llm_cinematic:gemini-2.5-pro'),
+        'AI 意境写词 (gemini-2.5-pro)',
+      );
+      expect(
+        formatImagePromptSourceLabel('llm:deepseek-chat'),
+        'AI 剧情写词 (deepseek-chat)',
+      );
+      expect(formatImagePromptSourceLabel('inline_tag'), '正文随文标签');
+      expect(formatImagePromptSourceLabel('fallback'), '离线场景提取');
+      expect(formatImagePromptSourceLabel('manual'), '手动编辑词');
+    });
   });
 }

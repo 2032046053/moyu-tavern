@@ -511,6 +511,7 @@ class ImageGenController extends StateNotifier<ImageGenState> {
     String referencePortraitUrl = '',
     bool? usePortraitReference,
     bool forceRedraft = false,
+    Map<String, dynamic>? statusData,
   }) async {
     if (!TavernApiClient.instance.hasToken) {
       final appearance = state.config.characterAppearances[characterId] ?? '';
@@ -547,6 +548,8 @@ class ImageGenController extends StateNotifier<ImageGenState> {
         if (usePortraitReference != null)
           'usePortraitReference': usePortraitReference,
         if (forceRedraft) 'forceRedraft': true,
+        if (statusData != null && statusData.isNotEmpty)
+          'statusData': statusData,
       },
       timeout: const Duration(seconds: 60),
     );
@@ -625,6 +628,7 @@ class ImageGenController extends StateNotifier<ImageGenState> {
     String officialImageModelId = '',
     String referencePortraitUrl = '',
     bool? usePortraitReference,
+    Map<String, dynamic>? statusData,
   }) async {
     var lastKnownPrompt = prompt.trim();
     var lastKnownNegative = negativePrompt.trim();
@@ -660,6 +664,8 @@ class ImageGenController extends StateNotifier<ImageGenState> {
           'referencePortraitUrl': referencePortraitUrl.trim(),
         if (usePortraitReference != null)
           'usePortraitReference': usePortraitReference,
+        if (statusData != null && statusData.isNotEmpty)
+          'statusData': statusData,
       };
 
       Map<String, dynamic>? finalResult;

@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models.entities import Character, OfficialModel, User
+from . import chatgpt_plan, gemini_plan
 from .llm_client import resolve_llm_credentials
 from .upstream_models import query_upstream_models
 
@@ -110,23 +111,39 @@ _PROVIDER_SUGGESTED_IMAGE_MODELS: Dict[str, List[Dict[str, Any]]] = {
 }
 
 DEFAULT_WRITER_SYSTEM_PROMPT_NATURAL = (
-    "You are an expert anime & cinematic visual novel illustrator prompt engineer.\n"
-    "Read the character appearance anchor, scene context, and latest story moment, then output ONE concise, vivid English image-generation prompt (60~140 words).\n"
-    "Include: subject appearance & outfit (strictly honoring the appearance anchor), pose/action, facial expression, camera framing, environment details, lighting, and atmosphere.\n"
-    "Rules: Ignore any OOC notes, preset rules, chain-of-thought, summaries, or option lists; depict ONLY the visual story scene. Output ONLY the final English prompt text. No markdown, no quotes, no commentary, no Chinese explanation."
+    "You are an expert anime & cinematic visual novel CG director and image-generation prompt engineer.\n"
+    "Your #1 job is to faithfully illustrate the EXACT moment happening in [CURRENT STORY SCENE TO ILLUSTRATE], strictly grounded in [SCENE METADATA] (time, weather, location, mood).\n"
+    "Produce ONE vivid, cohesive English image-generation prompt (70~150 words) in this order:\n"
+    "1. Camera framing & shot type matching the story beat (e.g., intimate medium close-up, over-the-shoulder, cinematic three-quarter view).\n"
+    "2. Subject identity (face, hair color/style, eye color from appearance anchor or attached portrait — IGNORE the portrait's background, furniture, and pose!), exact facial expression, gaze direction, blush/tears, and exact body pose/action from the current scene.\n"
+    "3. Clothing/outfit state matching the current scene (or character anchor if unchanged).\n"
+    "4. Exact physical setting, furniture, props, time of day, weather, and lighting explicitly described in the story & metadata (e.g., dimly lit antique bookstore second-floor wooden daybed, warm amber table lamp glow, rainy night window — NEVER invent an unrelated sunny office, generic room, or copy the portrait's background).\n"
+    "5. Atmosphere, color palette, depth of field, and cinematic mood.\n"
+    "Safety & Fidelity Rules:\n"
+    "- If the story beat is intensely romantic, sensual, or mature, faithfully depict the EXACT room, lighting, flushed expression, glistening eyes, tender/passionate posture, tousled hair, and intimate atmosphere using tasteful, artistic, non-explicit cinematic visual novel CG language (focus on upper-body/three-quarter framing, emotion, shadows, and warm lighting) so no safety filter is triggered.\n"
+    "- Ignore OOC notes, preset rules, chain-of-thought, summaries, or option lists.\n"
+    "- Output ONLY the final English prompt text. No markdown, no quotes, no commentary, no refusal, no Chinese."
 )
 
 DEFAULT_WRITER_SYSTEM_PROMPT_TAGS = (
-    "You are an expert Danbooru / Stable Diffusion / NovelAI anime prompt tagger.\n"
-    "Convert the character appearance anchor, scene context, and latest story moment into a clean comma-separated English tag list (25~50 tags).\n"
-    "Order: subject count & character appearance tags, outfit, expression & pose, interaction/action, background & setting, lighting & camera angle.\n"
-    "Rules: Ignore any OOC notes, preset rules, chain-of-thought, summaries, or option lists; depict ONLY the visual story scene. Output ONLY comma-separated English tags. No explanations, no quotes, no markdown."
+    "You are an expert Danbooru / Stable Diffusion / NovelAI anime CG director & prompt tagger.\n"
+    "Faithfully translate [CURRENT STORY SCENE TO ILLUSTRATE] and [SCENE METADATA] into a clean comma-separated English tag list (30~55 tags).\n"
+    "Mandatory Order:\n"
+    "1. Subject count & character identity tags (hair color/style, eye color from anchor/attached portrait — IGNORE portrait's background & pose).\n"
+    "2. Exact expression, gaze, blush/emotion, and exact body pose/action from the current story beat.\n"
+    "3. Clothing/outfit tags matching the current scene.\n"
+    "4. Exact location, furniture, props, time of day, weather, and lighting from the story & metadata (NEVER copy the portrait's background or invent unrelated scenery).\n"
+    "5. Camera angle, framing, color tone, and cinematic atmosphere.\n"
+    "Safety & Fidelity Rules:\n"
+    "- For intensely romantic or mature story beats, keep the exact setting, dim/warm lighting, flushed cheeks, glistening eyes, posture, and romantic tension using tasteful artistic anime CG tags (non-explicit) so generation never gets refused.\n"
+    "- Ignore OOC notes, preset rules, chain-of-thought, summaries, or option lists.\n"
+    "- Output ONLY comma-separated English tags. No explanations, no quotes, no markdown, no Chinese."
 )
 
 INLINE_IMG_PROMPT_PROTOCOL = (
     "【剧情插画提示词协议】\n"
     "在每轮角色回复正文的最末尾，另起一行附加一段单行英文生图提示词，使用 <img_prompt> 标签包裹（正文中绝不要提及此标签）：\n"
-    "<img_prompt>简洁生动的英文画面描述，包含角色外貌服装、此刻动作表情、构图视角、环境光影与氛围</img_prompt>"
+    "<img_prompt>严格贴合本轮最新剧情场景、时间天气、室内外地点家具、光影氛围、角色神情动作与构图视角的简洁生动英文画面描述（不要套用与剧情无关的固定背景；若涉及亲密浪漫情节，用含蓄唯美的电影感光影与神态构图表达）</img_prompt>"
 )
 
 DEFAULT_STYLE_PRESETS: List[Dict[str, str]] = [
@@ -653,19 +670,319 @@ def _openai_images_edits_endpoint(base_url: str) -> str:
     return f"{clean}/v1/images/edits"
 
 
+_WRITER_REFUSAL_RE = re.compile(
+    r"(?:"
+    r"\b(?:i\s+cannot|i\s+can['’]t|i['’]m\s+sorry|i\s+am\s+sorry|as\s+an\s+ai|unable\s+to\s+(?:fulfill|generate|create|comply)|"
+    r"cannot\s+(?:generate|create|fulfill|provide|depict)|violates?\s+(?:my|our|the)?\s*(?:safety|content|usage)\s*polic|"
+    r"sexually\s+explicit|explicit\s+sexual\s+content|nsfw\s+content\s+is\s+not\s+allowed)\b|"
+    r"(?:抱歉|对不起|很抱歉).{0,16}(?:无法|不能|不便).{0,16}(?:生成|提供|满足|描绘|创作)|"
+    r"无法(?:生成|提供|描绘)(?:涉及|包含)?(?:色情|露骨|成人|不当|违规)"
+    r")",
+    re.IGNORECASE,
+)
+
+_WRITER_PLACEHOLDER_HINTS = (
+    "严格贴合本轮最新剧情场景",
+    "简洁生动英文画面描述",
+    "不要套用与剧情无关的固定背景",
+    "current story scene to illustrate",
+    "output only the final english prompt",
+)
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+
+# 离线/降级时的中英剧情视觉线索映射（按类别有序提取，确保兜底提示词也紧扣真实场景、时间光影与情绪动作）
+_FALLBACK_CUE_GROUPS: List[Tuple[str, List[Tuple[Tuple[str, ...], str]]]] = [
+    (
+        "time_weather",
+        [
+            (("雨歇", "雨后", "刚停雨"), "after the rain, wet window glass, quiet night air"),
+            (("暴雨", "大雨", "雨夜", "下雨", "细雨", "雨滴", "雨声"), "rainy atmosphere, raindrops on window"),
+            (("深夜", "午夜", "子夜", "夜深", "夜沉", "夜晚", "黑夜", "今夜", "夜色", "晚上", "19:", "20:", "21:", "22:", "23:", "00:", "01:", "02:"), "nighttime"),
+            (("黄昏", "傍晚", "夕阳", "日落", "余晖", "暮色"), "warm golden hour twilight dusk"),
+            (("清晨", "黎明", "破晓", "晨光", "早晨"), "soft early morning dawn light"),
+            (("大雪", "飘雪", "雪夜", "下雪", "风雪"), "falling snow, winter chill"),
+            (("月光", "月色", "明月", "冷月"), "silvery moonlight"),
+            (("星空", "繁星", "星夜", "银河"), "starry night sky"),
+        ],
+    ),
+    (
+        "lighting",
+        [
+            (("昏黄", "暖黄", "台灯", "床头灯", "油灯"), "dim warm amber table lamp lighting, soft intimate shadows"),
+            (("烛光", "蜡烛", "摇曳"), "flickering warm candlelight, chiaroscuro shadows"),
+            (("霓虹", "灯红酒绿", "赛博"), "glowing neon reflections, colorful rim light"),
+            (("壁炉", "炉火", "篝火", "火光"), "warm crackling firelight glow"),
+            (("阳光", "日光", "午后", "窗外阳光"), "warm dappled sunlight streaming through window"),
+            (("昏暗", "幽暗", "微光", "暗淡"), "dim moody low-key lighting, deep atmospheric shadows"),
+        ],
+    ),
+    (
+        "setting",
+        [
+            (("古书店", "旧书店", "书店", "书房", "书架", "典籍"), "cozy vintage antique bookstore interior, wooden bookshelves lined with old books"),
+            (("矮榻", "榻上", "软榻", "榻榻米", "罗汉床"), "traditional low wooden daybed with soft cushions and rumpled blankets"),
+            (("起居室", "卧室", "卧房", "闺房", "床边", "床上", "被窝", "枕边"), "intimate private bedroom living quarters, rumpled sheets and warm wooden interior"),
+            (("酒馆", "吧台", "酒杯", "包厢"), "atmospheric cozy wooden tavern interior, warm lantern glow"),
+            (("咖啡", "茶馆", "茶室", "甜品"), "warm cozy cafe tearoom interior, wooden table and teacups"),
+            (("温泉", "浴室", "浴池", "水汽", "雾气"), "steamy wooden hot spring bathhouse, rising warm mist"),
+            (("教室", "校园", "天台", "走廊", "图书馆"), "Japanese school interior with tall windows"),
+            (("海边", "沙滩", "海岸", "海风", "码头"), "scenic ocean shoreline with gentle waves"),
+            (("森林", "树林", "花园", "庭院", "樱花"), "lush atmospheric outdoor garden courtyard"),
+            (("街头", "街道", "小巷", "夜市", "车站"), "atmospheric city street background"),
+            (("宫殿", "古堡", "大殿", "殿内", "寝宫"), "ornate classical palace chamber with draped curtains"),
+            (("车厢", "列车", "马车", "后座"), "cozy dim vehicle interior looking out the window"),
+        ],
+    ),
+    (
+        "appearance_from_text",
+        [
+            (("琥珀棕", "琥珀色", "琥珀眼", "琥珀眸"), "warm amber-brown eyes"),
+            (("酒红", "赤红", "绯红眼", "红眸"), "crimson eyes"),
+            (("碧绿", "翠绿", "绿眸", "翡翠"), "emerald green eyes"),
+            (("蔚蓝", "海蓝", "蓝眸", "苍蓝"), "sapphire blue eyes"),
+            (("紫眸", "紫罗兰", "淡紫眼"), "violet eyes"),
+            (("金眸", "金色眼", "鎏金"), "golden eyes"),
+            (("银发", "白发", "雪发"), "flowing silver-white hair"),
+            (("黑发", "乌发", "墨发", "青丝"), "long lustrous dark black hair"),
+            (("金发", "浅金发"), "blonde hair"),
+            (("粉发", "樱粉发"), "soft pink hair"),
+            (("眼镜", "金丝框", "圆框"), "delicate glasses"),
+            (("旗袍", "改良旗袍"), "elegant Chinese qipao dress"),
+            (("和服", "浴衣"), "traditional Japanese kimono"),
+            (("汉服", "广袖", "长袍"), "flowing traditional Chinese hanfu robe"),
+            (("睡衣", "真丝", "浴袍", "薄衫", "长裙", "衬衫", "毛衣"), "soft draped indoor attire"),
+        ],
+    ),
+    (
+        "expression_pose",
+        [
+            (("潮红", "绯红", "红晕", "脸红", "泛红", "红潮"), "deeply flushed cheeks, rosy blush"),
+            (("水光", "潋滟", "雾蒙蒙", "迷离", "眼眶微红", "含泪", "泪光"), "glistening misty eyes, tender vulnerable gaze"),
+            (("溺爱", "纵容", "温柔", "眷恋", "深情", "宠溺"), "affectionate tender loving expression"),
+            (("羞涩", "害羞", "不好意思", "低头", "偏过"), "shyly turning head slightly away, bashful sideways glance"),
+            (("颤抖", "微颤", "喘息", "急促", "断续"), "parted lips, breathless emotional expression"),
+            (("笑意", "微笑", "轻笑", "勾唇", "嘴角上扬"), "soft alluring gentle smile"),
+            (("惊愕", "惊讶", "愣住", "睁大"), "wide-eyed surprised expression"),
+            (("冷漠", "清冷", "面无表情", "冷淡"), "cool composed aloof expression"),
+            (("拥抱", "抱紧", "怀里", "依偎", "相拥", "环住"), "intimate close embrace, leaning warmly together"),
+            (("回眸", "回头", "偏头", "侧脸", "手腕", "扣住"), "reclining posture, graceful turning-back over-the-shoulder glance, reaching hand delicately gripping"),
+            (("牵手", "十指相扣", "握住手"), "gently holding hands"),
+            (("坐", "倚靠", "靠在", "蜷缩"), "relaxed reclining seated posture"),
+            (("站", "伫立", "走近", "伸手"), "standing gracefully, reaching out gently"),
+        ],
+    ),
+]
+
+
+def _is_writer_refusal(text: str) -> bool:
+    s = (text or "").strip()
+    if not s:
+        return True
+    if len(s) < 18:
+        return True
+    if _WRITER_REFUSAL_RE.search(s):
+        return True
+    low = s.lower()
+    if any(hint in low for hint in _WRITER_PLACEHOLDER_HINTS):
+        return True
+    return False
+
+
+def _is_mostly_cjk(text: str) -> bool:
+    s = re.sub(r"\s+", "", text or "")
+    if len(s) < 12:
+        return False
+    cjk_count = len(_CJK_CHAR_RE.findall(s))
+    return (cjk_count / len(s)) > 0.45
+
+
+def is_valid_inline_image_prompt(text: str) -> bool:
+    cleaned = _clean_prompt_output(text)
+    if not cleaned or _is_writer_refusal(cleaned):
+        return False
+    if _is_mostly_cjk(cleaned):
+        return False
+    return True
+
+
+def _is_thinking_style_model(model_name: str) -> bool:
+    low = (model_name or "").strip().lower()
+    return any(
+        tok in low
+        for tok in (
+            "gemini-2.5",
+            "gemini-3",
+            "gemini-4",
+            "gemini",
+            "reasoner",
+            "r1",
+            "thinking",
+            "qwq",
+            "o1",
+            "o3",
+            "o4",
+        )
+    )
+
+
+def _extract_scene_visual_cues(
+    scene_text: str,
+    status_data: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """从当前剧情正文与状态栏中提取真实可视化英文场景线索（时间/天气/光影/地点家具/神情姿态）。"""
+    blob_parts: List[str] = []
+    if isinstance(status_data, dict):
+        for k in ("timeText", "time", "weather", "location", "mood", "clothing", "outfit", "action", "scene"):
+            val = str(status_data.get(k) or "").strip()
+            if val:
+                blob_parts.append(val)
+    if scene_text:
+        blob_parts.append(scene_text)
+    blob = "\n".join(blob_parts)
+    if not blob.strip():
+        return []
+
+    cues: List[str] = []
+    seen: set[str] = set()
+    for _group_name, pairs in _FALLBACK_CUE_GROUPS:
+        group_hits = 0
+        for keywords, eng in pairs:
+            if any(kw in blob for kw in keywords):
+                if eng not in seen:
+                    seen.add(eng)
+                    cues.append(eng)
+                    group_hits += 1
+                    if group_hits >= 3:
+                        break
+    return cues
+
+
+def _build_scene_grounded_fallback_prompt(
+    *,
+    char_name: str,
+    appearance: str,
+    current_scene: str,
+    status_data: Optional[Dict[str, Any]],
+    extra_instruction: str,
+    prompt_format: str,
+) -> str:
+    """当写词大模型不可用或拒答时，基于当前剧情正文 + 状态栏提取的真实视觉线索构造高相关性场景提示词。"""
+    cues = _extract_scene_visual_cues(current_scene, status_data)
+    parts: List[str] = []
+    if prompt_format == "tags":
+        parts.append("1girl, solo")
+    else:
+        parts.append("cinematic anime visual novel CG medium close-up")
+    if appearance:
+        parts.append(appearance)
+    else:
+        parts.append(f"expressive anime character ({char_name})")
+    if cues:
+        parts.extend(cues)
+    else:
+        parts.append("emotional storytelling moment, warm cinematic lighting, detailed indoor atmosphere")
+    if extra_instruction.strip():
+        parts.append(extra_instruction.strip()[:160])
+    parts.append("shallow depth of field, rich atmospheric depth, strictly matching story scene")
+    return ", ".join(p for p in parts if p)
+
+
+def _extract_writer_text_from_response(resp: Any) -> str:
+    """兼容提取 OpenAI JSON / SSE 流 / Gemini 原生 / Anthropic 原生写词响应文本。"""
+    headers = getattr(resp, "headers", None) or {}
+    ctype = str(headers.get("content-type") or "").lower()
+    raw_body_text = str(getattr(resp, "text", "") or "")
+    if "text/event-stream" in ctype or raw_body_text.lstrip().startswith("data:"):
+        chunks: List[str] = []
+        for line in raw_body_text.splitlines():
+            s = line.strip()
+            if not s.startswith("data:"):
+                continue
+            payload = s[5:].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                obj = json.loads(payload)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            choices = obj.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                delta = choices[0].get("delta") or choices[0].get("message") or {}
+                c = delta.get("content") if isinstance(delta, dict) else None
+                if isinstance(c, str):
+                    chunks.append(c)
+            elif obj.get("type") == "content_block_delta":
+                d = obj.get("delta") or {}
+                if isinstance(d, dict) and isinstance(d.get("text"), str):
+                    chunks.append(d["text"])
+            elif isinstance(obj.get("candidates"), list):
+                for cand in obj["candidates"]:
+                    parts = ((cand.get("content") or {}).get("parts")) if isinstance(cand, dict) else None
+                    if isinstance(parts, list):
+                        for p in parts:
+                            if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str):
+                                chunks.append(p["text"])
+        return "".join(chunks)
+
+    try:
+        body = resp.json()
+    except Exception:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+
+    # 1) OpenAI chat completions
+    choices = body.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        msg = choices[0].get("message") or {}
+        content = msg.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return " ".join(
+                str(p.get("text") or "")
+                for p in content
+                if isinstance(p, dict) and p.get("text")
+            )
+
+    # 2) Anthropic native /v1/messages
+    if isinstance(body.get("content"), list):
+        return " ".join(
+            str(p.get("text") or "")
+            for p in body["content"]
+            if isinstance(p, dict) and p.get("type") == "text" and p.get("text")
+        )
+
+    # 3) Gemini native :generateContent
+    candidates = body.get("candidates")
+    if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict):
+        parts = ((candidates[0].get("content") or {}).get("parts"))
+        if isinstance(parts, list):
+            return " ".join(
+                str(p.get("text") or "")
+                for p in parts
+                if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str)
+            )
+    return ""
+
+
 async def compose_story_image_prompt(
     *,
     db: Session,
     user: User,
     character: Optional[Character],
     scene_excerpt: str,
+    current_scene: str = "",
+    prior_context: str = "",
     status_data: Optional[Dict[str, Any]] = None,
     extra_instruction: str = "",
     cfg_override: Optional[Dict[str, Any]] = None,
     reference_portrait_url: str = "",
     reference_image: Optional[Tuple[bytes, str]] = None,
 ) -> Dict[str, str]:
-    """第 1 阶段：调用独立写词模块，结合角色当前生效立绘（视觉参考）+ 当前剧情 + 外貌锚点生成生图提示词。"""
+    """第 1 阶段：调用独立写词模块，以「当前这一幕剧情 + 状态栏时间/地点/心境」为主导、以当前立绘仅作人物相貌锚点，生成紧扣剧情的英文生图提示词。"""
     cfg = cfg_override if cfg_override is not None else normalize_image_gen_config(
         getattr(user, "image_gen_config_json", "{}")
     )
@@ -694,136 +1011,287 @@ async def compose_story_image_prompt(
     char_name = character.name if character else "anime character"
     char_title = character.title if character else ""
     char_persona = (
-        strip_non_story_for_image_prompt(character.system_persona, max_chars=360)
+        strip_non_story_for_image_prompt(character.system_persona, max_chars=260)
         if character and character.system_persona
         else ""
     )
-    clean_excerpt = strip_non_story_for_image_prompt(scene_excerpt, max_chars=1600)
+
+    # 严格分离「当前要画的那一幕」与「前文衔接背景」，杜绝旧轮场景喧宾夺主
+    primary_scene = strip_non_story_for_image_prompt(
+        current_scene or scene_excerpt,
+        max_chars=1500,
+    )
+    clean_prior = strip_non_story_for_image_prompt(prior_context, max_chars=520) if prior_context else ""
 
     status_bits: List[str] = []
     if isinstance(status_data, dict):
-        if status_data.get("timeText"):
-            status_bits.append(f"Time/Weather: {status_data['timeText']}")
+        time_val = status_data.get("timeText") or status_data.get("time")
+        if time_val:
+            status_bits.append(f"Time/Weather: {time_val}")
+        if status_data.get("weather"):
+            status_bits.append(f"Weather: {status_data['weather']}")
         if status_data.get("location"):
             status_bits.append(f"Location: {status_data['location']}")
         if status_data.get("mood"):
             status_bits.append(f"Mood: {status_data['mood']}")
+        outfit_val = status_data.get("outfit") or status_data.get("clothing")
+        if outfit_val:
+            status_bits.append(f"Outfit: {outfit_val}")
+        action_val = status_data.get("action") or status_data.get("scene")
+        if action_val:
+            status_bits.append(f"Scene Note: {action_val}")
 
-    user_parts: List[str] = [
-        f"Character: {char_name} ({char_title})",
-    ]
-    if loaded_ref is not None:
+    user_parts: List[str] = []
+    if primary_scene:
         user_parts.append(
-            "Current Active Character Portrait (AUTHORITATIVE VISUAL REFERENCE): "
-            "The attached image is the character's LATEST active portrait (possibly replaced by the user after importing the card). "
-            "Strictly extract and preserve this attached portrait's face, hairstyle, hair color, eye color, body build, and current outfit/style. "
-            "If any older card text conflicts with the attached portrait image, ALWAYS follow the attached current portrait image."
-        )
-    if appearance:
-        user_parts.append(f"User Character Appearance Notes: {appearance}")
-    elif char_persona and loaded_ref is None:
-        user_parts.append(f"Character Persona Reference: {char_persona}")
-    elif char_persona:
-        user_parts.append(
-            f"Character Background Context (secondary to attached portrait appearance): {char_persona}"
+            "[CURRENT STORY SCENE TO ILLUSTRATE — PRIMARY FOCUS]\n"
+            + primary_scene
         )
     if status_bits:
-        user_parts.append("Scene Metadata: " + " | ".join(status_bits))
-    if clean_excerpt:
-        user_parts.append("Latest Story Scene:\n" + clean_excerpt)
+        user_parts.append(
+            "[SCENE METADATA — AUTHORITATIVE TIME, LOCATION & MOOD]\n"
+            + " | ".join(status_bits)
+        )
+    if clean_prior:
+        user_parts.append(
+            "[BRIEF PRIOR CONTEXT — FOR CONTINUITY ONLY, DO NOT ILLUSTRATE OLD SCENES]\n"
+            + clean_prior
+        )
+    user_parts.append(f"[CHARACTER IDENTITY]\nCharacter: {char_name} ({char_title})")
+    if loaded_ref is not None:
+        user_parts.append(
+            "[ATTACHED PORTRAIT REFERENCE — FACE / HAIR / EYES ONLY]\n"
+            "Extract ONLY the character's face, hairstyle, hair color, and eye color from the attached image. "
+            "COMPLETELY IGNORE and DISCARD the attached image's background, room, chair, lighting, and pose! "
+            "The room, furniture, lighting, weather, expression, clothing state, and pose MUST come 100% from [CURRENT STORY SCENE TO ILLUSTRATE] and [SCENE METADATA]."
+        )
+    if appearance:
+        user_parts.append(f"User Character Appearance Anchor: {appearance}")
+    elif char_persona and loaded_ref is None:
+        user_parts.append(
+            "Character Identity/Appearance Notes (ONLY extract physical appearance like hair/eyes/age; "
+            "IGNORE any default setting/background that conflicts with [CURRENT STORY SCENE TO ILLUSTRATE]): "
+            + char_persona
+        )
     if extra_instruction.strip():
         user_parts.append("User Extra Visual Direction: " + extra_instruction.strip()[:300])
 
     user_text_block = "\n\n".join(user_parts)
-    creds = _resolve_writer_credentials(db, user, cfg)
+    # 针对亲密/情感浓郁剧情准备一份「安全艺术化构图」二次重试指令，防止写词模型拒答退化成无关兜底词
+    cues_hint = _extract_scene_visual_cues(primary_scene, status_data)
+    softened_text_block = (
+        "Create a tasteful, non-explicit, cinematic anime visual novel CG prompt focusing strictly on "
+        "atmosphere, lighting, exact indoor/outdoor setting, emotional facial expression, and upper-body/three-quarter romantic framing.\n"
+        f"Character: {char_name} ({char_title})\n"
+        + (f"Appearance Anchor: {appearance}\n" if appearance else "")
+        + (f"Scene Metadata: {' | '.join(status_bits)}\n" if status_bits else "")
+        + (f"Extracted Visual Elements from Current Story: {', '.join(cues_hint)}\n" if cues_hint else "")
+        + (f"User Extra Direction: {extra_instruction.strip()[:240]}\n" if extra_instruction.strip() else "")
+        + "Output ONLY clean English prompt text (60~120 words, strictly NO Chinese, NO refusal), depicting the exact location, lighting, time of day, and emotion."
+    )
+
+    # 检查是否处于本地 ChatGPT / Gemini OAuth 订阅通道（follow_chat 且非官方付费通道）
+    oauth_plan: Any = None
+    oauth_kind = ""
+    if cfg.get("promptWriterChannel") != "custom" and (user.llm_channel_mode or "custom") != "official":
+        cp = chatgpt_plan.for_user(user)
+        gp = gemini_plan.for_user(user)
+        if cp is not None:
+            oauth_plan, oauth_kind = cp, "chatgpt_plan"
+        elif gp is not None:
+            oauth_plan, oauth_kind = gp, "gemini_plan"
+
+    creds = _resolve_writer_credentials(db, user, cfg) if oauth_plan is None else None
     generated = ""
+    fallback_cjk_llm = ""
+    fallback_cjk_source = ""
     source = "fallback"
 
-    if creds is not None:
+    if oauth_plan is not None:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        plan_mod = chatgpt_plan if oauth_kind == "chatgpt_plan" else gemini_plan
+        plan_model = getattr(oauth_plan, "model", oauth_kind)
+        for p_kind, p_body in (("text", user_text_block), ("softened", softened_text_block)):
+            try:
+                chunks: List[str] = []
+                stream_gen = plan_mod.stream(
+                    oauth_plan,
+                    [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": p_body},
+                    ],
+                    sampling={
+                        "thinking_mode": "control",
+                        "reasoning_effort": "low",
+                        "max_tokens": 2048,
+                        "temperature": 0.65,
+                    },
+                )
+                try:
+                    async for delta in stream_gen:
+                        if isinstance(delta, str):
+                            chunks.append(delta)
+                finally:
+                    await stream_gen.aclose()
+                cleaned_out = _clean_prompt_output("".join(chunks))
+                if cleaned_out and not _is_writer_refusal(cleaned_out):
+                    if not custom_sys and _is_mostly_cjk(cleaned_out) and p_kind != "softened":
+                        fallback_cjk_llm = cleaned_out
+                        fallback_cjk_source = f"llm:{plan_model}"
+                        continue
+                    generated = cleaned_out
+                    source = f"llm_cinematic:{plan_model}" if p_kind == "softened" else f"llm:{plan_model}"
+                    break
+            except Exception:
+                continue
+
+    elif creds is not None:
         base_url, api_key, model = creds
         # 释放可能持有的 SQLite 读事务，防止阻塞写操作
         try:
             db.rollback()
         except Exception:
             pass
-        endpoint = _openai_chat_endpoint(base_url)
-        headers: Dict[str, str] = {**_DEFAULT_HTTP_HEADERS, "Content-Type": "application/json"}
-        if api_key.strip():
-            headers["Authorization"] = f"Bearer {api_key.strip()}"
 
-        message_variants: List[List[Dict[str, Any]]] = []
-        if loaded_ref is not None:
-            ref_b64 = base64.b64encode(loaded_ref[0]).decode("ascii")
-            message_variants.append(
-                [
-                    {"role": "system", "content": sys_prompt},
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:{loaded_ref[1]};base64,{ref_b64}"},
-                            },
-                            {"type": "text", "text": user_text_block},
-                        ],
-                    },
-                ]
-            )
-        message_variants.append(
-            [
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_text_block},
-            ]
+        is_native_gem = _is_native_gemini_base(base_url)
+        is_native_claude = (
+            urlsplit(_validate_upstream_http_url(base_url)).hostname == "api.anthropic.com"
+            or urlsplit(_validate_upstream_http_url(base_url)).path.rstrip("/").endswith("/v1/messages")
         )
+        headers: Dict[str, str] = {**_DEFAULT_HTTP_HEADERS, "Content-Type": "application/json"}
+        if is_native_gem:
+            endpoint = _gemini_native_generate_endpoint(base_url, model)
+            if api_key.strip():
+                headers["x-goog-api-key"] = api_key.strip()
+        elif is_native_claude:
+            clean_b = _validate_upstream_http_url(base_url)
+            endpoint = clean_b if clean_b.lower().endswith("/messages") else clean_b.removesuffix("/v1") + "/v1/messages"
+            headers["x-api-key"] = api_key.strip()
+            headers["anthropic-version"] = "2023-06-01"
+        else:
+            endpoint = _openai_chat_endpoint(base_url)
+            if api_key.strip():
+                headers["Authorization"] = f"Bearer {api_key.strip()}"
 
-        timeout = httpx.Timeout(connect=10.0, read=28.0, write=15.0, pool=10.0)
+        # 构建逐级调用方案：
+        # 1) 携带立绘视觉参考（若有）+ 完整当前剧情；
+        # 2) 纯文本 + 完整当前剧情（兼容纯文本写词模型或拒收多模态的中转站）；
+        # 3) 若前两轮因思考耗尽/安全拒答/误输出纯中文返回空或拒答词，自动以艺术化英文场景线索版重试一次确保 100% 紧扣剧情。
+        call_plans: List[Tuple[str, bool, str]] = []
+        if loaded_ref is not None and not is_native_claude:
+            call_plans.append(("vision", True, user_text_block))
+        call_plans.append(("text", False, user_text_block))
+        call_plans.append(("softened", False, softened_text_block))
+
+        is_thinking_model = _is_thinking_style_model(model)
+        timeout = httpx.Timeout(connect=10.0, read=45.0, write=15.0, pool=10.0)
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            for variant_idx, messages in enumerate(message_variants):
+            for plan_kind, attach_image, prompt_body in call_plans:
                 try:
-                    payload: Dict[str, Any] = {
-                        "model": model.strip(),
-                        "messages": messages,
-                        "temperature": 0.75,
-                        "max_tokens": 360,
-                        "stream": False,
-                    }
-                    resp = await client.post(endpoint, json=payload, headers=headers)
-                    if resp.status_code < 400:
-                        body = resp.json()
-                        choices = body.get("choices") if isinstance(body, dict) else None
-                        raw_text = ""
-                        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-                            msg = choices[0].get("message") or {}
-                            content = msg.get("content")
-                            if isinstance(content, str):
-                                raw_text = content
-                            elif isinstance(content, list):
-                                raw_text = " ".join(
-                                    str(p.get("text") or "")
-                                    for p in content
-                                    if isinstance(p, dict) and p.get("text")
-                                )
-                        generated = _clean_prompt_output(raw_text)
-                        if generated:
-                            source = f"llm_vision:{model}" if (loaded_ref is not None and variant_idx == 0) else f"llm:{model}"
+                    payload_variants: List[Dict[str, Any]] = []
+                    if is_native_gem:
+                        parts_list: List[Dict[str, Any]] = []
+                        if attach_image and loaded_ref is not None:
+                            ref_b64 = base64.b64encode(loaded_ref[0]).decode("ascii")
+                            parts_list.append({"inlineData": {"mimeType": loaded_ref[1], "data": ref_b64}})
+                        parts_list.append({"text": prompt_body})
+                        base_gem_payload: Dict[str, Any] = {
+                            "systemInstruction": {"parts": [{"text": sys_prompt}]},
+                            "contents": [{"role": "user", "parts": parts_list}],
+                            "generationConfig": {"temperature": 0.65, "maxOutputTokens": 2048},
+                        }
+                        if is_thinking_model:
+                            with_budget = {
+                                **base_gem_payload,
+                                "generationConfig": {
+                                    "temperature": 0.65,
+                                    "maxOutputTokens": 2048,
+                                    "thinkingConfig": {"thinkingBudget": 256},
+                                },
+                            }
+                            payload_variants.append(with_budget)
+                        payload_variants.append(base_gem_payload)
+                    elif is_native_claude:
+                        payload_variants.append(
+                            {
+                                "model": model.strip(),
+                                "system": sys_prompt,
+                                "messages": [{"role": "user", "content": prompt_body}],
+                                "temperature": 0.65,
+                                "max_tokens": 2048,
+                            }
+                        )
+                    else:
+                        if attach_image and loaded_ref is not None:
+                            ref_b64 = base64.b64encode(loaded_ref[0]).decode("ascii")
+                            user_content: Any = [
+                                {
+                                    "type": "image_url",
+                                    "image_url": {"url": f"data:{loaded_ref[1]};base64,{ref_b64}"},
+                                },
+                                {"type": "text", "text": prompt_body},
+                            ]
+                        else:
+                            user_content = prompt_body
+                        base_oai_payload: Dict[str, Any] = {
+                            "model": model.strip(),
+                            "messages": [
+                                {"role": "system", "content": sys_prompt},
+                                {"role": "user", "content": user_content},
+                            ],
+                            "temperature": 0.65,
+                            # 留足 2048 输出空间，避免 Gemini / R1 等思考模型烧完思考返回空正文
+                            "max_tokens": 2048,
+                            "stream": False,
+                        }
+                        if is_thinking_model:
+                            payload_variants.append({**base_oai_payload, "reasoning_effort": "low"})
+                        payload_variants.append(base_oai_payload)
+
+                    resp = None
+                    for v_idx, payload in enumerate(payload_variants):
+                        resp = await client.post(endpoint, json=payload, headers=headers)
+                        if resp.status_code in (400, 422) and v_idx < len(payload_variants) - 1:
+                            continue
+                        break
+
+                    if resp is not None and resp.status_code < 400:
+                        raw_text = _extract_writer_text_from_response(resp)
+                        cleaned_out = _clean_prompt_output(raw_text)
+                        if cleaned_out and not _is_writer_refusal(cleaned_out):
+                            cand_source = (
+                                f"llm_vision:{model}"
+                                if plan_kind == "vision"
+                                else (f"llm_cinematic:{model}" if plan_kind == "softened" else f"llm:{model}")
+                            )
+                            if not custom_sys and _is_mostly_cjk(cleaned_out) and plan_kind != "softened":
+                                if not fallback_cjk_llm:
+                                    fallback_cjk_llm = cleaned_out
+                                    fallback_cjk_source = cand_source
+                                continue
+                            generated = cleaned_out
+                            source = cand_source
                             break
                 except Exception:
-                    generated = ""
                     continue
 
+    if not generated and fallback_cjk_llm:
+        generated = fallback_cjk_llm
+        source = fallback_cjk_source
+
     if not generated:
-        # 离线/未配写词模型时确定性构建高可用英文场景词
-        fallback_parts: List[str] = []
-        if appearance:
-            fallback_parts.append(appearance)
-        else:
-            fallback_parts.append(f"expressive anime portrait of {char_name}")
-        if status_bits:
-            fallback_parts.append(", ".join(status_bits))
-        if extra_instruction.strip():
-            fallback_parts.append(extra_instruction.strip()[:160])
-        fallback_parts.append("emotional storytelling visual novel scene, detailed atmospheric lighting")
-        generated = ", ".join(p for p in fallback_parts if p)
+        # 离线/未配写词模型时基于真实剧情线索 + 状态栏构造紧扣剧情的英文场景词
+        generated = _build_scene_grounded_fallback_prompt(
+            char_name=char_name,
+            appearance=appearance,
+            current_scene=primary_scene,
+            status_data=status_data,
+            extra_instruction=extra_instruction,
+            prompt_format=prompt_format,
+        )
 
     # 拼装画风前缀（避免重复）
     final_prompt = generated
@@ -1395,8 +1863,9 @@ async def _call_openai_images(
         ref_ext = _detect_image_suffix(ref_bytes)
         multipart_headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
         ref_prompt = (
-            "Strictly preserve the exact character identity, face, hairstyle, hair color, eye color, "
-            "and current visual design from the provided reference character portrait, and depict them in this new story scene: "
+            "Character Identity Reference ONLY: keep the character's face, hairstyle, hair color, and eye color "
+            "from the provided portrait, but DO NOT copy its background, room, chair, lighting, or pose. "
+            "Completely replace the environment, lighting, camera angle, clothing state, and pose to faithfully depict this story scene: "
             + prompt
         )
         try:
@@ -1496,10 +1965,11 @@ async def _call_chat_image(
     ref_b64 = base64.b64encode(reference_image[0]).decode("ascii") if reference_image is not None else ""
     ref_mime = reference_image[1] if reference_image is not None else ""
     ref_instruction = (
-        f"Use the attached image as the strict visual identity reference for the character's CURRENT appearance "
-        f"(preserve this exact character's face, hairstyle, hair color, eye color, and design from this current portrait, "
-        f"while rendering them in a new composition/pose for the story scene below). "
-        f"Generate a high-quality illustration (aspect {size}):\n{full_prompt}"
+        f"Use the attached image ONLY as the character's facial & hair identity reference "
+        f"(preserve the face, hairstyle, hair color, and eye color). "
+        f"DO NOT copy the reference image's background, room, furniture, chair, daytime lighting, or pose! "
+        f"Completely replace the scene, background, lighting, camera framing, expression, and pose to 100% faithfully illustrate the story prompt below "
+        f"(aspect {size}):\n{full_prompt}"
     )
     text_only_instruction = f"Generate a high-quality illustration (aspect {size}) matching this prompt:\n{full_prompt}"
 

@@ -33,6 +33,7 @@ from ..services.image_gen_service import (
     DEFAULT_WRITER_SYSTEM_PROMPT_NATURAL,
     DEFAULT_WRITER_SYSTEM_PROMPT_TAGS,
     compose_story_image_prompt,
+    is_valid_inline_image_prompt,
     load_reference_portrait_image,
     normalize_image_gen_config,
     public_image_gen_config,
@@ -112,6 +113,7 @@ class DraftImagePromptRequest(BaseModel):
     referencePortraitUrl: str = Field(default="", max_length=1024)
     usePortraitReference: Optional[bool] = None
     forceRedraft: bool = False
+    statusData: Optional[Dict[str, Any]] = None
 
 
 class GenerateStoryImageRequest(BaseModel):
@@ -127,6 +129,7 @@ class GenerateStoryImageRequest(BaseModel):
     officialImageModelId: str = ""
     referencePortraitUrl: str = Field(default="", max_length=1024)
     usePortraitReference: Optional[bool] = None
+    statusData: Optional[Dict[str, Any]] = None
 
 
 class QueryImageGenModelsRequest(BaseModel):
@@ -286,12 +289,17 @@ def _collect_story_context(
     message_id: str,
     character_id: str,
     scene_text: str,
-) -> tuple[Optional[ChatSession], Optional[ChatMessageEntity], Optional[Character], str, Optional[Dict[str, Any]]]:
+    client_status_data: Optional[Dict[str, Any]] = None,
+) -> tuple[Optional[ChatSession], Optional[ChatMessageEntity], Optional[Character], str, str, Optional[Dict[str, Any]]]:
+    """分别提取 (session, target_msg, character, current_scene, prior_context, status_data)，
+    确保当前目标消息正文完整作为主画面依据，前 1~2 轮仅作紧凑衔接背景，不再把旧剧情混进主画面或截断当前楼层。
+    """
     session: Optional[ChatSession] = None
     target_msg: Optional[ChatMessageEntity] = None
     character: Optional[Character] = None
     status_data: Optional[Dict[str, Any]] = None
-    excerpt_parts: List[str] = []
+    prior_parts: List[str] = []
+    db_target_scene = ""
 
     if chat_id.strip():
         cand_session = db.get(ChatSession, chat_id.strip())
@@ -310,16 +318,15 @@ def _collect_story_context(
                             ChatMessageEntity.seq <= target_msg.seq,
                         )
                         .order_by(ChatMessageEntity.seq.desc())
-                        .limit(4)
+                        .limit(3)
                     ).all()
                     recent = list(reversed(recent))
                 else:
-                    # 开场白 / 尚未落库的临时消息 ID：宽容回退到会话最近消息 + scene_text，绝不直接报 404
                     recent = db.scalars(
                         select(ChatMessageEntity)
                         .where(ChatMessageEntity.chat_id == session.id)
                         .order_by(ChatMessageEntity.seq.desc())
-                        .limit(4)
+                        .limit(3)
                     ).all()
                     recent = list(reversed(recent))
             else:
@@ -327,23 +334,29 @@ def _collect_story_context(
                     select(ChatMessageEntity)
                     .where(ChatMessageEntity.chat_id == session.id)
                     .order_by(ChatMessageEntity.seq.desc())
-                    .limit(4)
+                    .limit(3)
                 ).all()
                 recent = list(reversed(recent))
                 if recent:
                     target_msg = recent[-1]
 
-            for m in recent:
+            for idx_m, m in enumerate(recent):
                 try:
                     branches = json.loads(m.branches_json or '[""]')
                     idx = max(0, min(len(branches) - 1, int(m.active_branch_index or 0)))
                     raw_txt = str(branches[idx] or "").strip()
                 except Exception:
                     raw_txt = ""
-                txt = strip_non_story_for_image_prompt(raw_txt, max_chars=480)
-                if txt:
-                    role_label = "User" if m.role == "user" else (character.name if character else "Character")
-                    excerpt_parts.append(f"{role_label}: {txt}")
+                is_target = (target_msg is not None and m.id == target_msg.id) or (
+                    target_msg is None and idx_m == len(recent) - 1
+                )
+                if is_target:
+                    db_target_scene = strip_non_story_for_image_prompt(raw_txt, max_chars=1600)
+                else:
+                    txt = strip_non_story_for_image_prompt(raw_txt, max_chars=260)
+                    if txt:
+                        role_label = "User" if m.role == "user" else (character.name if character else "Character")
+                        prior_parts.append(f"{role_label}: {txt}")
                 if m.status_data_json:
                     try:
                         parsed_st = json.loads(m.status_data_json)
@@ -359,13 +372,22 @@ def _collect_story_context(
         if ch and (ch.is_official or ch.owner_id == current_user.id):
             character = ch
 
-    clean_scene = strip_non_story_for_image_prompt(scene_text, max_chars=1800)
-    if clean_scene:
-        # 避免与数据库最后一条已清洗的剧情消息重复拼接
-        if not excerpt_parts or clean_scene[:120] not in excerpt_parts[-1]:
-            excerpt_parts.append(clean_scene)
+    clean_scene = strip_non_story_for_image_prompt(scene_text, max_chars=1600)
+    # 优先使用更完整的当前楼层原文（前端直传或数据库目标楼层），绝不把当前楼层截成 480 字后丢弃全文
+    current_scene = clean_scene if len(clean_scene) >= len(db_target_scene) else db_target_scene
+    if not current_scene:
+        current_scene = clean_scene or db_target_scene
+    prior_context = "\n".join(prior_parts)
 
-    return session, target_msg, character, "\n".join(excerpt_parts), status_data
+    # 若客户端附带实时状态栏（例如刚流式完成或未落库楼层），合并补全缺失的时间/地点/心境字段
+    if isinstance(client_status_data, dict) and client_status_data:
+        merged_status = dict(status_data) if isinstance(status_data, dict) else {}
+        for k, v in client_status_data.items():
+            if v is not None and str(v).strip() and not str(merged_status.get(k) or "").strip():
+                merged_status[k] = v
+        status_data = merged_status or status_data
+
+    return session, target_msg, character, current_scene, prior_context, status_data
 
 
 @router.post("/prompt-draft")
@@ -375,13 +397,14 @@ async def draft_story_image_prompt(
     db: Session = Depends(get_db),
 ):
     """第 1 阶段：根据当前故事上下文 + 角色外貌锚点生成生图提示词草稿（供预览微调或直接出图）。"""
-    _sess, target_msg, character, excerpt, status_data = _collect_story_context(
+    _sess, target_msg, character, current_scene, prior_context, status_data = _collect_story_context(
         db,
         current_user,
         chat_id=req.chatId,
         message_id=req.messageId,
         character_id=req.characterId,
         scene_text=req.sceneText,
+        client_status_data=req.statusData,
     )
     cfg = normalize_image_gen_config(getattr(current_user, "image_gen_config_json", "{}"))
     if req.usePortraitReference is not None:
@@ -392,11 +415,17 @@ async def draft_story_image_prompt(
         else ""
     )
 
-    # 若正文内嵌标签模式已为该消息提取了 <img_prompt> 且未要求额外重改/强制重撰，可直接作为高速初稿返回
-    if target_msg is not None and not req.extraInstruction.strip() and not req.forceRedraft:
+    # 仅在用户处于正文内嵌标签模式（inline_tag）且提取的 <img_prompt> 通过英文质量校验时复用；
+    # 在独立画师写词模式（separate）下始终调用独立写词模型，避免旧/劣质伴生标签跳过画师写词。
+    if (
+        cfg.get("promptWriterMode") == "inline_tag"
+        and target_msg is not None
+        and not req.extraInstruction.strip()
+        and not req.forceRedraft
+    ):
         meta = _load_message_meta(target_msg)
         inline_p = str(meta.get("inlineImagePrompt") or "").strip()
-        if inline_p:
+        if inline_p and is_valid_inline_image_prompt(inline_p):
             appearance = resolve_character_appearance(current_user, character)
             style_prefix = str(cfg.get("stylePrefix") or "").strip()
             parts = [p for p in (style_prefix, appearance, inline_p) if p]
@@ -413,7 +442,9 @@ async def draft_story_image_prompt(
         db=db,
         user=current_user,
         character=character,
-        scene_excerpt=excerpt,
+        scene_excerpt=current_scene,
+        current_scene=current_scene,
+        prior_context=prior_context,
         status_data=status_data,
         extra_instruction=req.extraInstruction,
         cfg_override=cfg,
@@ -429,6 +460,7 @@ class _PreparedImageGenJob:
     target_message_id: Optional[str]
     character_id: Optional[str]
     excerpt: str
+    prior_context: str
     status_data: Optional[Dict[str, Any]]
     cfg: Dict[str, Any]
     extra_instruction: str
@@ -525,13 +557,14 @@ def _prepare_image_gen_job(
     current_user: User,
     req: GenerateStoryImageRequest,
 ) -> _PreparedImageGenJob:
-    session, target_msg, character, excerpt, status_data = _collect_story_context(
+    session, target_msg, character, current_scene, prior_context, status_data = _collect_story_context(
         db,
         current_user,
         chat_id=req.chatId,
         message_id=req.messageId,
         character_id=req.characterId,
         scene_text=req.sceneText,
+        client_status_data=req.statusData,
     )
     cfg = normalize_image_gen_config(getattr(current_user, "image_gen_config_json", "{}"))
 
@@ -603,8 +636,14 @@ def _prepare_image_gen_job(
             )
 
     inline_prompt_candidate = ""
-    if target_msg is not None and not req.extraInstruction.strip():
-        inline_prompt_candidate = str(_load_message_meta(target_msg).get("inlineImagePrompt") or "").strip()
+    if (
+        cfg.get("promptWriterMode") == "inline_tag"
+        and target_msg is not None
+        and not req.extraInstruction.strip()
+    ):
+        cand_inline = str(_load_message_meta(target_msg).get("inlineImagePrompt") or "").strip()
+        if cand_inline and is_valid_inline_image_prompt(cand_inline):
+            inline_prompt_candidate = cand_inline
     appearance_prompt = resolve_character_appearance(current_user, character)
     use_portrait_reference = (
         bool(req.usePortraitReference)
@@ -622,7 +661,8 @@ def _prepare_image_gen_job(
         session_id=session.id if session is not None else None,
         target_message_id=target_msg.id if target_msg is not None else None,
         character_id=character.id if character is not None else None,
-        excerpt=excerpt,
+        excerpt=current_scene,
+        prior_context=prior_context,
         status_data=status_data,
         cfg=cfg,
         extra_instruction=req.extraInstruction,
@@ -684,6 +724,8 @@ async def _execute_prepared_image_gen_job(
                     user=stage1_user,
                     character=stage1_char,
                     scene_excerpt=job.excerpt,
+                    current_scene=job.excerpt,
+                    prior_context=job.prior_context,
                     status_data=job.status_data,
                     extra_instruction=job.extra_instruction,
                     cfg_override=stage1_cfg,
