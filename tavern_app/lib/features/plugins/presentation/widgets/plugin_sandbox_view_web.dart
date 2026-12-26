@@ -13,6 +13,7 @@ int _nextSandboxViewId = 0;
 
 Widget buildPluginSandboxView({
   required String sandboxUrl,
+  bool isVisible = true,
   VoidCallback? onStateSynced,
   ValueChanged<String>? onSlashCommand,
   VoidCallback? onChatMutated,

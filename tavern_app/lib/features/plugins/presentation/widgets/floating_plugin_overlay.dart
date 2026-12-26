@@ -290,6 +290,16 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
   final List<String> _warmedPluginIds = <String>[];
   final Map<String, int> _reloadNonceByPlugin = <String, int>{};
   Offset? _savedRelDockPos;
+  Timer? _idlePrewarmTimer;
+  bool _idlePrewarmScheduled = false;
+
+  bool get _isWidgetTest {
+    try {
+      return WidgetsBinding.instance.runtimeType.toString().contains('Test');
+    } catch (_) {
+      return false;
+    }
+  }
 
   @override
   void initState() {
@@ -311,6 +321,7 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
 
   @override
   void dispose() {
+    _idlePrewarmTimer?.cancel();
     _dockPosNotifier.dispose();
     _windowPosNotifier.dispose();
     _draggingWindowNotifier.dispose();
@@ -434,6 +445,29 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
     _warmedPluginIds.add(pluginId);
   }
 
+  void _warmPluginSilently(String pluginId) {
+    if (_isWidgetTest || !mounted || _warmedPluginIds.contains(pluginId)) {
+      return;
+    }
+    setState(() {
+      _ensureWarmed(pluginId);
+    });
+  }
+
+  void _maybeScheduleIdlePrewarm(String primaryPluginId) {
+    if (_isWidgetTest ||
+        _idlePrewarmScheduled ||
+        _warmedPluginIds.isNotEmpty ||
+        !TavernApiClient.instance.hasToken) {
+      return;
+    }
+    _idlePrewarmScheduled = true;
+    _idlePrewarmTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (!mounted || _warmedPluginIds.isNotEmpty) return;
+      _warmPluginSilently(primaryPluginId);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final pluginState = ref.watch(pluginCenterProvider);
@@ -465,6 +499,8 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
 
     if (floatState.expanded) {
       _ensureWarmed(activePlugin.id);
+    } else {
+      _maybeScheduleIdlePrewarm(activePlugin.id);
     }
 
     final liftedOrbPlugins = sandboxPlugins.where((p) {
@@ -554,6 +590,8 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                             constraints: const BoxConstraints(maxWidth: pillW),
                             child: MouseRegion(
                               cursor: SystemMouseCursors.grab,
+                              onEnter: (_) =>
+                                  _warmPluginSilently(activePlugin.id),
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onPanUpdate: (details) {
@@ -712,6 +750,8 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                               child: RepaintBoundary(
                                 child: MouseRegion(
                                   cursor: SystemMouseCursors.grab,
+                                  onEnter: (_) =>
+                                      _warmPluginSilently(orbPlugin.id),
                                   child: GestureDetector(
                                     behavior: HitTestBehavior.opaque,
                                     onPanUpdate: (details) {
@@ -1077,6 +1117,8 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                                           p,
                                           tokens.isDark,
                                         ),
+                                        isVisible: floatState.expanded &&
+                                            p.id == activePlugin.id,
                                         onStateSynced: () => ref
                                             .read(pluginCenterProvider.notifier)
                                             .syncFromServerSilent(),

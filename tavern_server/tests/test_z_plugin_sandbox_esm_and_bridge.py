@@ -254,3 +254,39 @@ def test_minified_esm_ny_bagu_and_classic_iife_twintail_sandbox_and_activation()
         assert any("神色微微一松" in m["content"] for m in msgs if m["role"] == "assistant")
         assert any("一丝笑意" in m["content"] for m in msgs if m["role"] == "system")
         assert len(applied) == 2
+
+        # 4) 验证 host.html 包含桌面端防原生弹窗闪烁护航（页面内 select 弹层、DOM tooltip、alert/open 拦截）
+        #    以及精确光标滚轮 + 滚动条拖拽接管逻辑，且所有内联 JS 语法零错误
+        host_html_resp = client.get(
+            f"/api/plugins/sandbox/{tt_id}/host.html?stoken={tt_stoken}&theme=dark&floating=1"
+        )
+        assert host_html_resp.status_code == 200
+        html_doc = host_html_resp.text
+        for needle in (
+            "moyu_select_popover",
+            "moyu_dom_tooltip",
+            "wheel_scroll",
+            "_applyHostWheelScroll",
+            "_findScrollbarHit",
+            "moyu-dragging-scrollbar",
+            "window.chrome?.webview?.addEventListener",
+            "window.alert =",
+            "window.open =",
+        ):
+            assert needle in html_doc, f"host.html 缺少桌面端护航能力: {needle}"
+
+        # 若系统安装了 node，直接对渲染后的完整内联 <script> 做真实 JS 语法校验，杜绝 f-string 转义错误
+        import re
+        import shutil
+        import subprocess
+
+        inline_scripts = re.findall(r"<script>\s*([\s\S]*?)\s*</script>", html_doc)
+        assert inline_scripts, "未找到沙盒内联脚本"
+        if shutil.which("node"):
+            check_proc = subprocess.run(
+                ["node", "-e", "const fs=require('fs'); new Function(fs.readFileSync(0,'utf8'));"],
+                input=inline_scripts[0].encode("utf-8"),
+                capture_output=True,
+                timeout=15,
+            )
+            assert check_proc.returncode == 0, check_proc.stderr.decode("utf-8", errors="ignore")

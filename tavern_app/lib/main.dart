@@ -17,6 +17,7 @@ import 'core/platform/desktop_window_helper.dart';
 import 'core/platform/desktop_workspace_prefs.dart';
 import 'core/platform/local_subscription_service.dart';
 import 'core/platform/web_env_helper.dart';
+import 'core/platform/windows_webview_env.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/tavern_theme.dart';
 import 'core/windows_update.dart';
@@ -78,6 +79,7 @@ class _TavernAppState extends ConsumerState<TavernApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    scheduleWindowsWebView2Prewarm();
     desktopMuteAudioOnBossKey = () {
       unawaited(TtsAudioPlayer.instance.stop());
     };

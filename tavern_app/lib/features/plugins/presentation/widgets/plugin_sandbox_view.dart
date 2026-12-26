@@ -79,6 +79,7 @@ class PluginSandboxView extends StatelessWidget {
   const PluginSandboxView({
     super.key,
     required this.sandboxUrl,
+    this.isVisible = true,
     this.onStateSynced,
     this.onSlashCommand,
     this.onChatMutated,
@@ -87,6 +88,7 @@ class PluginSandboxView extends StatelessWidget {
   });
 
   final String sandboxUrl;
+  final bool isVisible;
   final VoidCallback? onStateSynced;
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onChatMutated;
@@ -97,6 +99,7 @@ class PluginSandboxView extends StatelessWidget {
   Widget build(BuildContext context) {
     return impl.buildPluginSandboxView(
       sandboxUrl: sandboxUrl,
+      isVisible: isVisible,
       onStateSynced: onStateSynced,
       onSlashCommand: onSlashCommand,
       onChatMutated: onChatMutated,

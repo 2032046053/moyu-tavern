@@ -78,6 +78,8 @@ router = APIRouter(prefix="/api/plugins", tags=["plugins"])
 
 _SANDBOX_COOKIE_NAME = "moyu_plg_stoken"
 _MAX_REMOTE_DOWNLOAD_BYTES = 25 * 1024 * 1024
+_ESM_DETECTION_CACHE: Dict[tuple, bool] = {}
+_REWRITTEN_JS_CACHE: Dict[tuple, bytes] = {}
 _ABS_ST_IMPORT_RE = re.compile(
     r"""((?:from|import)\s*\(?\s*['"])/(script\.js|scripts/[^'"]+)(['"])""",
 )
@@ -1834,17 +1836,24 @@ def _sandbox_worldbook_entries_to_internal(
     return out
 
 
-def _serialize_preset_for_sandbox(pr: PromptPreset) -> Dict[str, Any]:
+def _serialize_preset_for_sandbox(
+    pr: PromptPreset,
+    *,
+    include_prompts: bool = True,
+) -> Dict[str, Any]:
     try:
         p_sampling = normalize_sampling(json.loads(pr.sampling_json or "{}"))
     except Exception:
         p_sampling = normalize_sampling({})
-    try:
-        p_prompts = normalize_prompts(json.loads(pr.prompts_json or "[]"))
-    except Exception:
-        p_prompts = normalize_prompts([])
-    st_prompts, prompt_order = serialize_preset_prompts_for_st_sandbox(p_prompts)
-    rx_scripts = p_sampling.get("regex_scripts") if isinstance(p_sampling.get("regex_scripts"), list) else []
+    if include_prompts:
+        try:
+            p_prompts = normalize_prompts(json.loads(pr.prompts_json or "[]"))
+        except Exception:
+            p_prompts = normalize_prompts([])
+        st_prompts, prompt_order = serialize_preset_prompts_for_st_sandbox(p_prompts)
+        rx_scripts = p_sampling.get("regex_scripts") if isinstance(p_sampling.get("regex_scripts"), list) else []
+    else:
+        st_prompts, prompt_order, rx_scripts = [], [], []
     return {
         "id": pr.id,
         "name": pr.name,
@@ -1862,6 +1871,8 @@ def _build_sandbox_state_payload(
     plugin: UserPlugin,
     user: User,
     character_id: str = "",
+    *,
+    for_host_boot: bool = False,
 ) -> Dict[str, Any]:
     active_model = _resolve_active_model_label(db, user)
     char_name = ""
@@ -1889,11 +1900,12 @@ def _build_sandbox_state_payload(
                                 bound_wb_ids.append(str(b["worldbookId"]))
                 except Exception:
                     pass
+                chat_limit = 20 if for_host_boot else 40
                 rows = db.scalars(
                     select(ChatMessageEntity)
                     .where(ChatMessageEntity.chat_id == sess.id)
                     .order_by(ChatMessageEntity.seq.desc())
-                    .limit(40)
+                    .limit(chat_limit)
                 ).all()
                 for row in reversed(rows):
                     try:
@@ -1907,19 +1919,35 @@ def _build_sandbox_state_payload(
                         branches_str = [""]
                         idx = 0
                         text = ""
-                    recent_chat.append(
-                        {
-                            "id": row.id,
-                            "seq": int(row.seq or 0),
-                            "name": user.nickname if row.role == "user" else char_name,
-                            "is_user": row.role == "user",
-                            "is_system": False,
-                            "mes": text,
-                            "swipes": branches_str,
-                            "swipe_id": idx,
-                            "send_date": row.created_at.isoformat() if row.created_at else "",
-                        }
-                    )
+                    if for_host_boot:
+                        trimmed_text = text[:6000]
+                        recent_chat.append(
+                            {
+                                "id": row.id,
+                                "seq": int(row.seq or 0),
+                                "name": user.nickname if row.role == "user" else char_name,
+                                "is_user": row.role == "user",
+                                "is_system": False,
+                                "mes": trimmed_text,
+                                "swipes": [trimmed_text],
+                                "swipe_id": 0,
+                                "send_date": row.created_at.isoformat() if row.created_at else "",
+                            }
+                        )
+                    else:
+                        recent_chat.append(
+                            {
+                                "id": row.id,
+                                "seq": int(row.seq or 0),
+                                "name": user.nickname if row.role == "user" else char_name,
+                                "is_user": row.role == "user",
+                                "is_system": False,
+                                "mes": text,
+                                "swipes": branches_str,
+                                "swipe_id": idx,
+                                "send_date": row.created_at.isoformat() if row.created_at else "",
+                            }
+                        )
 
     preset_rows = db.scalars(
         select(PromptPreset)
@@ -1934,10 +1962,21 @@ def _build_sandbox_state_payload(
     ).all()
     preset_summaries: List[Dict[str, Any]] = []
     active_preset_name = ""
+    full_extra_budget = 3
     for pr in preset_rows:
-        if pr.id == active_preset_id:
+        is_active = pr.id == active_preset_id
+        if is_active:
             active_preset_name = pr.name
-        preset_summaries.append(_serialize_preset_for_sandbox(pr))
+        include_full = True
+        if for_host_boot and not is_active:
+            if full_extra_budget > 0:
+                full_extra_budget -= 1
+                include_full = True
+            else:
+                include_full = False
+        preset_summaries.append(
+            _serialize_preset_for_sandbox(pr, include_prompts=include_full)
+        )
     if not active_preset_name and preset_summaries:
         active_preset_name = preset_summaries[0]["name"]
         active_preset_id = preset_summaries[0]["id"]
@@ -2138,9 +2177,18 @@ def _render_sandbox_host_html(
             entry_file = (base_dir / entry_js_rel).resolve()
             if str(entry_file).startswith(str(base_dir.resolve())) and entry_file.is_file():
                 try:
-                    # 完整扫描入口 JS（上限 2MB），兼容 Rollup/esbuild 压缩的无空格 ESM `import{...}from"..."` 以及文件后段的 import/export
-                    sample_js = entry_file.read_text(encoding="utf-8-sig", errors="ignore")[: 2 * 1024 * 1024]
-                    use_es_module = bool(_ES_MODULE_SYNTAX_RE.search(sample_js))
+                    st = entry_file.stat()
+                    cache_key = (str(entry_file), int(st.st_mtime_ns), int(st.st_size))
+                    cached_esm = _ESM_DETECTION_CACHE.get(cache_key)
+                    if cached_esm is not None:
+                        use_es_module = cached_esm
+                    else:
+                        # 完整扫描入口 JS（上限 2MB），兼容 Rollup/esbuild 压缩的无空格 ESM `import{...}from"..."` 以及文件后段的 import/export
+                        sample_js = entry_file.read_text(encoding="utf-8-sig", errors="ignore")[: 2 * 1024 * 1024]
+                        use_es_module = bool(_ES_MODULE_SYNTAX_RE.search(sample_js))
+                        if len(_ESM_DETECTION_CACHE) >= 128:
+                            _ESM_DETECTION_CACHE.clear()
+                        _ESM_DETECTION_CACHE[cache_key] = use_es_module
                 except Exception:
                     use_es_module = True
     script_type_attr = ' type="module"' if use_es_module else ""
@@ -2183,6 +2231,99 @@ def _render_sandbox_host_html(
       overflow-x: hidden;
       -webkit-overflow-scrolling: touch;
       scroll-behavior: auto;
+    }}
+    html.moyu-dragging-scrollbar, html.moyu-dragging-scrollbar * {{
+      user-select: none !important;
+      -webkit-user-select: none !important;
+      cursor: grabbing !important;
+    }}
+    /* 清晰易抓取的桌面端自定义滚动条，配合下方 JS 滚轮与拖拽护航确保电脑端 100% 顺滑可控 */
+    ::-webkit-scrollbar {{
+      width: 11px;
+      height: 11px;
+    }}
+    ::-webkit-scrollbar-track {{
+      background: {"rgba(31,36,48,0.05)" if is_light else "rgba(255,255,255,0.04)"};
+      border-radius: 999px;
+    }}
+    ::-webkit-scrollbar-thumb {{
+      background: {"rgba(31,36,48,0.28)" if is_light else "rgba(255,255,255,0.24)"};
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+      min-height: 28px;
+    }}
+    ::-webkit-scrollbar-thumb:hover {{
+      background: {"rgba(251,114,153,0.65)" if is_light else "rgba(251,114,153,0.72)"};
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }}
+    ::-webkit-scrollbar-corner {{
+      background: transparent;
+    }}
+    /* 页面内自定义下拉选择弹层（替代 Windows WebView2 离屏合成模式下会一闪一闪弹出的系统原生 <select> 弹窗） */
+    #moyu_select_popover {{
+      position: fixed;
+      z-index: 2147483645;
+      min-width: 150px;
+      max-width: min(360px, calc(100vw - 16px));
+      max-height: 260px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding: 5px;
+      border-radius: 12px;
+      background: {panel_bg};
+      color: {fg_color};
+      border: 1px solid {"rgba(31,36,48,0.18)" if is_light else "rgba(255,255,255,0.18)"};
+      box-shadow: 0 14px 36px rgba(0, 0, 0, {"0.20" if is_light else "0.52"});
+      display: none;
+    }}
+    .moyu-select-group {{
+      padding: 5px 8px 3px;
+      font-size: 11px;
+      font-weight: 700;
+      opacity: 0.6;
+    }}
+    .moyu-select-opt {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 12.8px;
+      line-height: 1.35;
+      cursor: pointer;
+      user-select: none;
+      word-break: break-word;
+    }}
+    .moyu-select-opt:hover {{
+      background: rgba(251, 114, 153, 0.16);
+    }}
+    .moyu-select-opt.selected {{
+      background: rgba(251, 114, 153, 0.24);
+      font-weight: 700;
+    }}
+    .moyu-select-opt.disabled {{
+      opacity: 0.42;
+      pointer-events: none;
+    }}
+    /* 页面内轻量悬浮提示（替代 WebView2 离屏合成模式下会闪出到左上角的系统原生 title tooltip 窗口） */
+    #moyu_dom_tooltip {{
+      position: fixed;
+      z-index: 2147483644;
+      max-width: min(280px, calc(100vw - 16px));
+      padding: 5px 9px;
+      border-radius: 8px;
+      font-size: 11.8px;
+      line-height: 1.4;
+      color: #fff;
+      background: rgba(15, 20, 32, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.36);
+      pointer-events: none;
+      display: none;
+      word-break: break-word;
     }}
     #extensions_settings, #extensions_settings2, #form_sheld, #sheld, #chat, #right-nav-panel, #left-nav-panel {{
       contain: layout style;
@@ -4367,7 +4508,7 @@ def _render_sandbox_host_html(
       const bodyChildren = Array.from(document.body.children).filter(el => {{
         if (!el || el.nodeType !== 1) return false;
         const id = el.id || '';
-        return !['moyu_script_buttons_bar','moyu_float_helper','top-bar','top-settings-holder','extensionsMenu','extensions_settings','extensions_settings2','qr--bar','nonQRFormItems','send_form','form_sheld','sheld','chat','right-nav-panel','left-nav-panel','moyu_toast_stack','moyu_hidden_st_inputs'].includes(id)
+        return !['moyu_script_buttons_bar','moyu_float_helper','moyu_select_popover','moyu_dom_tooltip','top-bar','top-settings-holder','extensionsMenu','extensions_settings','extensions_settings2','qr--bar','nonQRFormItems','send_form','form_sheld','sheld','chat','right-nav-panel','left-nav-panel','moyu_toast_stack','moyu_hidden_st_inputs'].includes(id)
           && !el.classList.contains('moyu-sandbox-banner')
           && !el.classList.contains('moyu-popup-backdrop')
           && el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE' && el.tagName !== 'LINK';
@@ -4383,7 +4524,9 @@ def _render_sandbox_host_html(
           el.style.maxHeight = 'calc(100vh - 16px)';
           const r = el.getBoundingClientRect();
           if (r.width > 0 && r.height > 0 && r.width <= 180 && r.height <= 110) {{
-            _primaryFloatTrigger = el;
+            if (!_primaryFloatTrigger || !_lastBallMetaSig) {{
+              _primaryFloatTrigger = el;
+            }}
           }}
           if (cs.display === 'none') {{
             _primaryHiddenModal = el;
@@ -4494,10 +4637,355 @@ def _render_sandbox_host_html(
       persistState({{ logLevel: 'error', logStage: 'js_error', logMessage: msg }}).catch(() => {{}});
     }});
 
-    window.addEventListener('message', (ev) => {{
+    // 6. 桌面端 WebView2 离屏合成专属护航：
+    //    (a) 用页面内 #moyu_select_popover 接管所有 <select>，彻底根治点击下拉框时系统原生窗口一闪一闪弹出的顽疾；
+    //    (b) 用页面内 #moyu_dom_tooltip 接管原生 title 属性、并拦截 window.alert / window.open / target=_blank 防止原生弹窗闪现；
+    //    (c) 接收宿主转发的精确鼠标坐标滚轮事件（修复 webview_windows 把滚轮坐标硬编码为 0,0 导致内层面板无法滚轮滚动的缺陷）；
+    //    (d) 接管桌面端垂直/水平滚动条滑块拖拽与轨道点击，确保电脑端所有滚动条 100% 顺滑可控。
+    try {{
+      window.alert = (msg) => {{ showToast(String(msg ?? ''), 'info'); }};
+      window.open = (url) => {{
+        if (url) showToast('已拦截外部弹窗：' + String(url).slice(0, 72), 'info');
+        return null;
+      }};
+    }} catch (_) {{}}
+
+    let _selectPopoverEl = null;
+    let _activeSelectEl = null;
+    function _ensureSelectPopover() {{
+      if (_selectPopoverEl && document.body.contains(_selectPopoverEl)) return _selectPopoverEl;
+      _selectPopoverEl = document.createElement('div');
+      _selectPopoverEl.id = 'moyu_select_popover';
+      document.body.appendChild(_selectPopoverEl);
+      return _selectPopoverEl;
+    }}
+    function _closeSelectPopover() {{
+      if (_selectPopoverEl) _selectPopoverEl.style.display = 'none';
+      _activeSelectEl = null;
+    }}
+    function _openSelectPopover(sel) {{
+      if (!sel || sel.disabled || sel.multiple || (sel.size && sel.size > 1)) return;
+      if (_activeSelectEl === sel && _selectPopoverEl && _selectPopoverEl.style.display === 'block') {{
+        _closeSelectPopover();
+        return;
+      }}
+      const pop = _ensureSelectPopover();
+      pop.innerHTML = '';
+      _activeSelectEl = sel;
+      const appendOption = (opt) => {{
+        const row = document.createElement('div');
+        row.className = 'moyu-select-opt' + (opt.selected ? ' selected' : '') + (opt.disabled ? ' disabled' : '');
+        const txt = document.createElement('span');
+        txt.textContent = opt.textContent || opt.label || opt.value || '';
+        row.appendChild(txt);
+        if (opt.selected) {{
+          const chk = document.createElement('span');
+          chk.textContent = '✓';
+          chk.style.opacity = '0.85';
+          row.appendChild(chk);
+        }}
+        row.addEventListener('mousedown', (ev) => {{ ev.preventDefault(); ev.stopPropagation(); }});
+        row.addEventListener('click', (ev) => {{
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (opt.disabled) return;
+          const prevVal = sel.value;
+          sel.value = opt.value;
+          opt.selected = true;
+          _closeSelectPopover();
+          if (sel.value !== prevVal || true) {{
+            sel.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            sel.dispatchEvent(new Event('change', {{ bubbles: true }}));
+          }}
+        }});
+        pop.appendChild(row);
+      }};
+      Array.from(sel.children).forEach((child) => {{
+        if (child.tagName === 'OPTGROUP') {{
+          const grp = document.createElement('div');
+          grp.className = 'moyu-select-group';
+          grp.textContent = child.label || '';
+          pop.appendChild(grp);
+          Array.from(child.children).forEach((o) => {{ if (o.tagName === 'OPTION') appendOption(o); }});
+        }} else if (child.tagName === 'OPTION') {{
+          appendOption(child);
+        }}
+      }});
+      const r = sel.getBoundingClientRect();
+      pop.style.display = 'block';
+      pop.style.minWidth = Math.max(150, Math.min(360, Math.round(r.width))) + 'px';
+      const popH = Math.min(260, pop.scrollHeight + 12);
+      const popW = Math.min(360, Math.max(pop.offsetWidth, r.width));
+      let top = r.bottom + 4;
+      if (top + popH > window.innerHeight - 8 && r.top - popH - 4 >= 8) {{
+        top = r.top - popH - 4;
+      }}
+      top = Math.max(8, Math.min(window.innerHeight - popH - 8, top));
+      const left = Math.max(8, Math.min(window.innerWidth - popW - 8, r.left));
+      pop.style.top = Math.round(top) + 'px';
+      pop.style.left = Math.round(left) + 'px';
+      const selRow = pop.querySelector('.moyu-select-opt.selected');
+      if (selRow && selRow.scrollIntoView) {{
+        try {{ selRow.scrollIntoView({{ block: 'nearest' }}); }} catch (_) {{}}
+      }}
+    }}
+
+    document.addEventListener('pointerdown', (e) => {{
+      const sel = e.target && e.target.closest ? e.target.closest('select') : null;
+      if (sel && !sel.disabled && !sel.multiple && !(sel.size && sel.size > 1)) {{
+        e.preventDefault();
+        e.stopPropagation();
+        _openSelectPopover(sel);
+        return;
+      }}
+      if (_selectPopoverEl && _selectPopoverEl.style.display === 'block' && !_selectPopoverEl.contains(e.target)) {{
+        _closeSelectPopover();
+      }}
+    }}, true);
+    document.addEventListener('mousedown', (e) => {{
+      const sel = e.target && e.target.closest ? e.target.closest('select') : null;
+      if (sel && !sel.disabled && !sel.multiple && !(sel.size && sel.size > 1)) {{
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    }}, true);
+    document.addEventListener('click', (e) => {{
+      const sel = e.target && e.target.closest ? e.target.closest('select') : null;
+      if (sel && !sel.disabled && !sel.multiple && !(sel.size && sel.size > 1)) {{
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }}
+      const anchor = e.target && e.target.closest ? e.target.closest('a[target="_blank"]') : null;
+      if (anchor) {{
+        e.preventDefault();
+        e.stopPropagation();
+        const href = anchor.getAttribute('href') || '';
+        if (href) showToast('沙盒内已屏蔽外链弹窗：' + href.slice(0, 64), 'info');
+      }}
+    }}, true);
+    document.addEventListener('keydown', (e) => {{
+      if (e.key === 'Escape' && _activeSelectEl) {{
+        _closeSelectPopover();
+        return;
+      }}
+      const sel = document.activeElement && document.activeElement.tagName === 'SELECT' ? document.activeElement : null;
+      if (sel && !sel.multiple && !(sel.size && sel.size > 1) && (e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowDown')) {{
+        e.preventDefault();
+        _openSelectPopover(sel);
+      }}
+    }}, true);
+
+    // 拦截原生 title tooltip，改由页面内轻量提示呈现（防止 WebView2 弹出错位原生 tooltip 窗口闪烁）
+    let _domTipEl = null;
+    let _domTipTimer = null;
+    function _hideDomTooltip() {{
+      clearTimeout(_domTipTimer);
+      if (_domTipEl) _domTipEl.style.display = 'none';
+    }}
+    document.addEventListener('pointerover', (e) => {{
+      let cur = e.target;
+      let found = null;
+      while (cur && cur.nodeType === 1) {{
+        if (cur.hasAttribute('title')) {{
+          const t = (cur.getAttribute('title') || '').trim();
+          if (t) cur.setAttribute('data-moyu-title', t);
+          cur.removeAttribute('title');
+        }}
+        if (!found && cur.getAttribute('data-moyu-title')) found = cur;
+        cur = cur.parentElement;
+      }}
+      _hideDomTooltip();
+      if (!found) return;
+      const tipText = (found.getAttribute('data-moyu-title') || '').trim();
+      if (!tipText) return;
+      const px = e.clientX || 24;
+      const py = e.clientY || 24;
+      _domTipTimer = setTimeout(() => {{
+        if (!_domTipEl || !document.body.contains(_domTipEl)) {{
+          _domTipEl = document.createElement('div');
+          _domTipEl.id = 'moyu_dom_tooltip';
+          document.body.appendChild(_domTipEl);
+        }}
+        _domTipEl.textContent = tipText;
+        _domTipEl.style.display = 'block';
+        const tw = _domTipEl.offsetWidth || 160;
+        const th = _domTipEl.offsetHeight || 28;
+        const left = Math.max(8, Math.min(window.innerWidth - tw - 8, px + 10));
+        const top = Math.max(8, Math.min(window.innerHeight - th - 8, py + 16));
+        _domTipEl.style.left = Math.round(left) + 'px';
+        _domTipEl.style.top = Math.round(top) + 'px';
+      }}, 420);
+    }}, true);
+    document.addEventListener('pointerdown', _hideDomTooltip, true);
+    document.addEventListener('pointerleave', _hideDomTooltip, true);
+
+    // 精确命中光标下可滚动容器的滚轮引擎 + 桌面端滚动条滑块/轨道拖拽接管
+    let _lastHostWheelTs = 0;
+    function _isScrollableAxis(el, vertical) {{
+      if (!el || el.nodeType !== 1) return false;
+      const root = document.scrollingElement || document.documentElement;
+      if (el === root || el === document.documentElement || el === document.body) {{
+        return vertical ? (root.scrollHeight > root.clientHeight + 1) : (root.scrollWidth > root.clientWidth + 1);
+      }}
+      const cs = getComputedStyle(el);
+      const ov = vertical ? cs.overflowY : cs.overflowX;
+      if (!/(auto|scroll|overlay)/.test(ov)) return false;
+      return vertical ? (el.scrollHeight > el.clientHeight + 1) : (el.scrollWidth > el.clientWidth + 1);
+    }}
+    function _deepElementFromPoint(x, y) {{
+      let el = document.elementFromPoint(x, y);
+      let guard = 0;
+      while (el && el.shadowRoot && guard++ < 6) {{
+        const inner = el.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === el) break;
+        el = inner;
+      }}
+      return el;
+    }}
+    function _applyHostWheelScroll(x, y, dx, dy) {{
+      _lastHostWheelTs = performance.now();
+      _hideDomTooltip();
+      const root = document.scrollingElement || document.documentElement;
+      const startEl = _deepElementFromPoint(
+        Math.max(1, Math.min(window.innerWidth - 1, Number(x) || 0)),
+        Math.max(1, Math.min(window.innerHeight - 1, Number(y) || 0))
+      );
+      let remY = Number(dy) || 0;
+      let remX = Number(dx) || 0;
+      const chain = [];
+      let node = startEl;
+      while (node && node.nodeType === 1) {{
+        chain.push(node);
+        node = node.parentElement || (node.getRootNode && node.getRootNode().host) || null;
+      }}
+      if (!chain.includes(root)) chain.push(root);
+      for (const el of chain) {{
+        if (Math.abs(remY) > 0.1 && _isScrollableAxis(el, true)) {{
+          const target = (el === document.body || el === document.documentElement) ? root : el;
+          const before = target.scrollTop;
+          const maxY = Math.max(0, target.scrollHeight - target.clientHeight);
+          const next = Math.max(0, Math.min(maxY, before + remY));
+          if (Math.abs(next - before) > 0.1) {{
+            target.scrollTop = next;
+            remY -= (next - before);
+          }}
+        }}
+        if (Math.abs(remX) > 0.1 && _isScrollableAxis(el, false)) {{
+          const target = (el === document.body || el === document.documentElement) ? root : el;
+          const before = target.scrollLeft;
+          const maxX = Math.max(0, target.scrollWidth - target.clientWidth);
+          const next = Math.max(0, Math.min(maxX, before + remX));
+          if (Math.abs(next - before) > 0.1) {{
+            target.scrollLeft = next;
+            remX -= (next - before);
+          }}
+        }}
+        if (Math.abs(remY) <= 0.1 && Math.abs(remX) <= 0.1) break;
+      }}
+    }}
+
+    window.addEventListener('wheel', (e) => {{
+      const now = performance.now();
+      if (now - _lastHostWheelTs < 150 || (e.clientX === 0 && e.clientY === 0)) {{
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    }}, {{ capture: true, passive: false }});
+
+    // 桌面端滚动条轨道点击与滑块拖拽接管（弥补 WebView2 离屏合成模式下原生滚动条不响应鼠标拖拽的短板）
+    let _sbDrag = null;
+    function _findScrollbarHit(clientX, clientY, startEl) {{
+      const root = document.scrollingElement || document.documentElement;
+      const candidates = [];
+      let cur = startEl;
+      while (cur && cur.nodeType === 1) {{
+        candidates.push(cur);
+        cur = cur.parentElement;
+      }}
+      if (!candidates.includes(root)) candidates.push(root);
+      for (const el of candidates) {{
+        const isRoot = el === root || el === document.body || el === document.documentElement;
+        const target = isRoot ? root : el;
+        const rect = isRoot
+          ? {{ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight, width: window.innerWidth, height: window.innerHeight }}
+          : target.getBoundingClientRect();
+        if (_isScrollableAxis(target, true)) {{
+          const sbW = Math.max(14, (rect.width - target.clientWidth) + 3);
+          if (clientX >= rect.right - sbW && clientX <= rect.right + 2 && clientY >= rect.top && clientY <= rect.bottom) {{
+            return {{ el: target, axis: 'y', rect }};
+          }}
+        }}
+        if (_isScrollableAxis(target, false)) {{
+          const sbH = Math.max(14, (rect.height - target.clientHeight) + 3);
+          if (clientY >= rect.bottom - sbH && clientY <= rect.bottom + 2 && clientX >= rect.left && clientX <= rect.right) {{
+            return {{ el: target, axis: 'x', rect }};
+          }}
+        }}
+      }}
+      return null;
+    }}
+    document.addEventListener('mousedown', (e) => {{
+      if (e.button !== 0) return;
+      const hit = _findScrollbarHit(e.clientX, e.clientY, e.target);
+      if (!hit) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const el = hit.el;
+      const isY = hit.axis === 'y';
+      const trackLen = isY ? hit.rect.height : hit.rect.width;
+      const viewLen = isY ? el.clientHeight : el.clientWidth;
+      const contentLen = isY ? el.scrollHeight : el.scrollWidth;
+      const maxScroll = Math.max(1, contentLen - viewLen);
+      const thumbLen = Math.max(28, Math.min(trackLen * 0.85, (viewLen / Math.max(1, contentLen)) * trackLen));
+      const playable = Math.max(1, trackLen - thumbLen);
+      const curScroll = isY ? el.scrollTop : el.scrollLeft;
+      const thumbStart = (isY ? hit.rect.top : hit.rect.left) + (curScroll / maxScroll) * playable;
+      const clickPos = isY ? e.clientY : e.clientX;
+      const clickedThumb = clickPos >= thumbStart - 4 && clickPos <= thumbStart + thumbLen + 4;
+      if (!clickedThumb) {{
+        const ratio = Math.max(0, Math.min(1, (clickPos - (isY ? hit.rect.top : hit.rect.left) - thumbLen / 2) / playable));
+        if (isY) el.scrollTop = ratio * maxScroll;
+        else el.scrollLeft = ratio * maxScroll;
+      }}
+      _sbDrag = {{
+        el,
+        isY,
+        startPos: clickPos,
+        startScroll: isY ? el.scrollTop : el.scrollLeft,
+        maxScroll,
+        playable,
+      }};
+      document.documentElement.classList.add('moyu-dragging-scrollbar');
+    }}, true);
+    window.addEventListener('mousemove', (e) => {{
+      if (!_sbDrag) return;
+      if ((e.buttons & 1) === 0) {{
+        _sbDrag = null;
+        document.documentElement.classList.remove('moyu-dragging-scrollbar');
+        return;
+      }}
+      const delta = (_sbDrag.isY ? e.clientY : e.clientX) - _sbDrag.startPos;
+      const next = Math.max(0, Math.min(_sbDrag.maxScroll, _sbDrag.startScroll + (delta / _sbDrag.playable) * _sbDrag.maxScroll));
+      if (_sbDrag.isY) _sbDrag.el.scrollTop = next;
+      else _sbDrag.el.scrollLeft = next;
+    }}, true);
+    function _endScrollbarDrag() {{
+      if (!_sbDrag) return;
+      _sbDrag = null;
+      document.documentElement.classList.remove('moyu-dragging-scrollbar');
+    }}
+    window.addEventListener('mouseup', _endScrollbarDrag, true);
+    window.addEventListener('blur', _endScrollbarDrag);
+
+    function _handleHostBridgeMessage(raw) {{
       try {{
-        const data = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+        const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
         if (!data || data.source !== 'moyu_host') return;
+        if (data.type === 'wheel_scroll') {{
+          _applyHostWheelScroll(data.x, data.y, data.dx, data.dy);
+          return;
+        }}
         if (data.type === 'toggle_floating_panel') {{
           toggleScriptFloatingPanel();
           return;
@@ -4513,7 +5001,11 @@ def _render_sandbox_host_html(
           }}).catch(() => {{}});
         }}
       }} catch (_) {{}}
-    }});
+    }}
+    window.addEventListener('message', (ev) => _handleHostBridgeMessage(ev.data));
+    try {{
+      window.chrome?.webview?.addEventListener && window.chrome.webview.addEventListener('message', (ev) => _handleHostBridgeMessage(ev.data));
+    }} catch (_) {{}}
 
     window.addEventListener('focus', () => refreshLiteServerStats());
     window.addEventListener('pointerdown', () => refreshLiteServerStats(), {{ passive: true }});
@@ -5349,7 +5841,13 @@ def serve_plugin_sandbox_host(
         stoken_header=x_plugin_sandbox_token,
         stoken_cookie=moyu_plg_stoken,
     )
-    initial_state = _build_sandbox_state_payload(db, plugin, user, character_id=characterId)
+    initial_state = _build_sandbox_state_payload(
+        db,
+        plugin,
+        user,
+        character_id=characterId,
+        for_host_boot=True,
+    )
     html_body = _render_sandbox_host_html(
         plugin=plugin,
         initial_state=initial_state,
@@ -5434,20 +5932,29 @@ def serve_sandbox_scripts_and_assets(
         raw_bytes = target.read_bytes()
         if target.suffix.lower() in (".js", ".mjs"):
             mime = "application/javascript; charset=utf-8"
-            # 1) 重写根路径导入的 SillyTavern 核心模块为沙盒绝对路径
-            # 2) 将脚本对 window.parent / window.top / parent.SillyTavern 等酒馆宿主引用安全指向沙盒宿主窗口，
-            #    避免在 Flutter Web iframe 下尝试访问外层 Flutter SPA 导致面板挂载失败或跨域异常
-            try:
-                js_text = raw_bytes.decode("utf-8-sig")
-                rewritten = _ABS_ST_IMPORT_RE.sub(
-                    lambda m: f"{m.group(1)}/api/plugins/sandbox/{plugin.id}/{m.group(2)}{m.group(3)}",
-                    js_text,
-                )
-                rewritten = _PARENT_HOST_PROP_RE.sub("window.__MOYU_HOST_WINDOW__", rewritten)
-                rewritten = _BARE_PARENT_ST_RE.sub(r"window.__MOYU_HOST_WINDOW__.\1", rewritten)
-                raw_bytes = rewritten.encode("utf-8")
-            except Exception:
-                pass
+            js_cache_key = (plugin.id, rel_file, int(stat.st_mtime_ns), int(stat.st_size))
+            cached_js = _REWRITTEN_JS_CACHE.get(js_cache_key)
+            if cached_js is not None:
+                raw_bytes = cached_js
+            else:
+                # 1) 重写根路径导入的 SillyTavern 核心模块为沙盒绝对路径
+                # 2) 将脚本对 window.parent / window.top / parent.SillyTavern 等酒馆宿主引用安全指向沙盒宿主窗口，
+                #    避免在 Flutter Web iframe 下尝试访问外层 Flutter SPA 导致面板挂载失败或跨域异常
+                try:
+                    js_text = raw_bytes.decode("utf-8-sig")
+                    rewritten = _ABS_ST_IMPORT_RE.sub(
+                        lambda m: f"{m.group(1)}/api/plugins/sandbox/{plugin.id}/{m.group(2)}{m.group(3)}",
+                        js_text,
+                    )
+                    rewritten = _PARENT_HOST_PROP_RE.sub("window.__MOYU_HOST_WINDOW__", rewritten)
+                    rewritten = _BARE_PARENT_ST_RE.sub(r"window.__MOYU_HOST_WINDOW__.\1", rewritten)
+                    raw_bytes = rewritten.encode("utf-8")
+                except Exception:
+                    pass
+                if len(raw_bytes) <= 2 * 1024 * 1024:
+                    if len(_REWRITTEN_JS_CACHE) >= 48:
+                        _REWRITTEN_JS_CACHE.clear()
+                    _REWRITTEN_JS_CACHE[js_cache_key] = raw_bytes
         elif target.suffix.lower() == ".css":
             mime = "text/css; charset=utf-8"
         elif target.suffix.lower() == ".html":

@@ -8,6 +8,8 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:tavern_portrait_host/tavern_portrait_host.dart';
 import 'package:webview_windows/webview_windows.dart';
+
+import '../../core/platform/windows_webview_env.dart';
 import '../../core/platform/desktop_window_helper.dart';
 import '../../core/platform/windows_media_cache.dart';
 import '../../features/characters/domain/portrait_media.dart';
@@ -513,6 +515,8 @@ class _WindowsLive2dWebViewStageState extends State<_WindowsLive2dWebViewStage> 
 
   Future<void> _initWebView() async {
     try {
+      await ensureWindowsWebView2EnvironmentReady();
+      if (_disposed || !mounted) return;
       await _webController.initialize();
       _nativeCreated = true;
       if (_disposed || !mounted) {

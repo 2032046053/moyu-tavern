@@ -1922,6 +1922,7 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
                                   'sb_${_plugin.id}_$_sandboxReloadNonce',
                                 ),
                                 sandboxUrl: sandboxUrl,
+                                isVisible: _tabCtrl.index == 0,
                                 onStateSynced: () => _refreshDetail(),
                                 onPresetChanged: () => unawaited(
                                   ref

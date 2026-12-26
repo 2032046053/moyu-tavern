@@ -162,26 +162,26 @@ void main() {
             findsOneWidget,
           );
 
-          // 3) 切换到 Ny八股去除器，验证双插件同时留在保活 IndexedStack 中
+          // 3) 切换到 Ny八股去除器，验证双插件同时留在保活 IndexedStack 中，且仅当前可见标签处于高刷活跃态
           await tester.tap(find.text('Ny八股去除器'));
           await tester.pump();
           expect(tester.takeException(), isNull);
-          expect(
+          final twintailInactiveSb = tester.widget<PluginSandboxView>(
             find.byKey(
               const Key('float_sb_plg_twintail_0'),
               skipOffstage: false,
             ),
-            findsOneWidget,
           );
-          expect(
+          final nyActiveSb = tester.widget<PluginSandboxView>(
             find.byKey(
               const Key('float_sb_plg_nybagu_0'),
               skipOffstage: false,
             ),
-            findsOneWidget,
           );
+          expect(twintailInactiveSb.isVisible, isFalse);
+          expect(nyActiveSb.isVisible, isTrue);
 
-          // 4) 点击最小化按钮收起回悬浮球：浮窗对外不可见，但保活沙盒实例仍在后台存活（0ms 秒开）
+          // 4) 点击最小化按钮收起回悬浮球：浮窗对外不可见，保活沙盒自动切入低能耗 isVisible=false（0ms 秒开）
           await tester
               .tap(find.byKey(const Key('floating_plugin_minimize_btn')));
           await tester.pumpAndSettle();
@@ -190,13 +190,13 @@ void main() {
             find.byKey(const Key('floating_plugin_window')),
             findsNothing,
           );
-          expect(
+          final minimizedNySb = tester.widget<PluginSandboxView>(
             find.byKey(
-              const Key('float_sb_plg_twintail_0'),
+              const Key('float_sb_plg_nybagu_0'),
               skipOffstage: false,
             ),
-            findsOneWidget,
           );
+          expect(minimizedNySb.isVisible, isFalse);
           expect(orbFinder, findsOneWidget);
 
           container.dispose();
