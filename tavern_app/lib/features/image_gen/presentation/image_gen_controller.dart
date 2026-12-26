@@ -4,7 +4,56 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/tavern_api_client.dart';
+import '../../characters/domain/character.dart';
+import '../../characters/domain/portrait_media.dart';
 import '../domain/image_gen_models.dart';
+
+/// 从角色专属自定义背景/立绘配置中提取可作为生图参考的图片 URL（视频/Live2D 自动取 posterUrl）
+String resolvePerCharacterBackgroundImageUrl(
+  String? bgUrl,
+  Map<String, dynamic>? bgMeta,
+) {
+  final rawBg = (bgUrl ?? '').trim();
+  if (rawBg.isEmpty) return '';
+  if (isRenderableImageUrl(rawBg)) {
+    return resolveTavernMediaUrl(rawBg);
+  }
+  if (bgMeta != null) {
+    for (final key in const ['posterUrl', 'widePosterUrl', 'mediaUrl']) {
+      final cand = (bgMeta[key] ?? '').toString().trim();
+      if (isRenderableImageUrl(cand)) {
+        return resolveTavernMediaUrl(cand);
+      }
+    }
+  }
+  return '';
+}
+
+/// 解析角色当前在界面上实际生效的生图参考立绘 URL：
+/// - 自定义角色：优先取最新更换后的 character.avatarPortraitSource（即最新上传/绑定的立绘，绝不退回初始旧图），若为无封面视频则回退角色专属背景图；
+/// - 官方角色：因「换动态立绘」写入角色专属背景，若用户配置了角色专属图则优先参考该新图，否则回退官方默认立绘封面。
+String resolveActivePortraitReferenceUrl(
+  CharacterCardModel character, {
+  String? perCharacterBackgroundUrl,
+  Map<String, dynamic>? perCharacterBackgroundMeta,
+}) {
+  final customBgImg = resolvePerCharacterBackgroundImageUrl(
+    perCharacterBackgroundUrl,
+    perCharacterBackgroundMeta,
+  );
+  final charPortraitImg = (character.avatarPortraitSource ?? '').trim();
+  if (!character.isCustom && customBgImg.isNotEmpty) {
+    return customBgImg;
+  }
+  if (charPortraitImg.isNotEmpty && isRenderableImageUrl(charPortraitImg)) {
+    return resolveTavernMediaUrl(charPortraitImg);
+  }
+  final rawPortrait = (character.portraitAssetOrUrl ?? '').trim();
+  if (rawPortrait.isNotEmpty && isRenderableImageUrl(rawPortrait)) {
+    return resolveTavernMediaUrl(rawPortrait);
+  }
+  return customBgImg;
+}
 
 final _detailsBlockRe = RegExp(
   r'<details\b[^>]*>[\s\S]*?</details\s*>',
@@ -304,6 +353,7 @@ class ImageGenController extends StateNotifier<ImageGenState> {
         'writerModel': state.config.writerModel,
         'autoGenerate': state.config.autoGenerate,
         'confirmBeforeGenerate': state.config.confirmBeforeGenerate,
+        'usePortraitReference': state.config.usePortraitReference,
         'sdSteps': state.config.sdSteps,
         'sdCfgScale': state.config.sdCfgScale,
         'characterAppearances': state.config.characterAppearances,
@@ -458,6 +508,9 @@ class ImageGenController extends StateNotifier<ImageGenState> {
     String characterId = '',
     String sceneText = '',
     String extraInstruction = '',
+    String referencePortraitUrl = '',
+    bool? usePortraitReference,
+    bool forceRedraft = false,
   }) async {
     if (!TavernApiClient.instance.hasToken) {
       final appearance = state.config.characterAppearances[characterId] ?? '';
@@ -474,6 +527,10 @@ class ImageGenController extends StateNotifier<ImageGenState> {
         appearanceTag: appearance,
         stylePreset: state.config.stylePreset,
         source: 'local_preview',
+        referencePortraitUrl:
+            (usePortraitReference ?? state.config.usePortraitReference)
+                ? referencePortraitUrl
+                : '',
       );
     }
     final cleanScene = sanitizeSceneTextForImagePrompt(sceneText);
@@ -485,6 +542,11 @@ class ImageGenController extends StateNotifier<ImageGenState> {
         'characterId': characterId,
         'sceneText': cleanScene,
         'extraInstruction': extraInstruction,
+        if (referencePortraitUrl.trim().isNotEmpty)
+          'referencePortraitUrl': referencePortraitUrl.trim(),
+        if (usePortraitReference != null)
+          'usePortraitReference': usePortraitReference,
+        if (forceRedraft) 'forceRedraft': true,
       },
       timeout: const Duration(seconds: 60),
     );
@@ -561,6 +623,8 @@ class ImageGenController extends StateNotifier<ImageGenState> {
     String size = '',
     String channelMode = '',
     String officialImageModelId = '',
+    String referencePortraitUrl = '',
+    bool? usePortraitReference,
   }) async {
     var lastKnownPrompt = prompt.trim();
     var lastKnownNegative = negativePrompt.trim();
@@ -592,6 +656,10 @@ class ImageGenController extends StateNotifier<ImageGenState> {
         'size': size,
         'channelMode': channelMode,
         'officialImageModelId': officialImageModelId,
+        if (referencePortraitUrl.trim().isNotEmpty)
+          'referencePortraitUrl': referencePortraitUrl.trim(),
+        if (usePortraitReference != null)
+          'usePortraitReference': usePortraitReference,
       };
 
       Map<String, dynamic>? finalResult;

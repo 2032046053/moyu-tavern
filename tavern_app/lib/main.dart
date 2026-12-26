@@ -21,6 +21,8 @@ import 'core/platform/windows_webview_env.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/tavern_theme.dart';
 import 'core/windows_update.dart';
+import 'features/characters/data/mock_character_repository.dart';
+import 'features/companion/presentation/companion_controller.dart';
 import 'features/settings/presentation/update_changelog_sheet.dart';
 import 'shared/widgets/desktop_cinema_fx.dart';
 import 'shared/widgets/site_broadcast_overlay.dart';
@@ -74,6 +76,10 @@ class TavernApp extends ConsumerStatefulWidget {
 class _TavernAppState extends ConsumerState<TavernApp>
     with WidgetsBindingObserver {
   Timer? _winUpdateTimer;
+  DateTime? _lastResumeCloudSyncAt;
+
+  bool get _isWidgetTest =>
+      WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
 
   @override
   void initState() {
@@ -115,11 +121,21 @@ class _TavernAppState extends ConsumerState<TavernApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed &&
-        TavernApiClient.instance.planKind == null &&
+    if (state != AppLifecycleState.resumed) return;
+    if (TavernApiClient.instance.planKind == null &&
         supportsWindowsUpdate &&
         kWindowsBuildNumber > 0) {
       unawaited(checkWindowsUpdate());
+    }
+    if (!_isWidgetTest && TavernApiClient.instance.hasToken) {
+      final now = DateTime.now();
+      if (_lastResumeCloudSyncAt == null ||
+          now.difference(_lastResumeCloudSyncAt!) >=
+              const Duration(seconds: 15)) {
+        _lastResumeCloudSyncAt = now;
+        unawaited(ref.read(characterListProvider.notifier).syncFromServer());
+        unawaited(ref.read(companionDirectoryProvider.notifier).refresh());
+      }
     }
   }
 

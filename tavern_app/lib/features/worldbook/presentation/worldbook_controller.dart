@@ -207,6 +207,9 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     final rawEntries = j['entries'];
     final entries = rawEntries is List
         ? rawEntries.whereType<Map<String, dynamic>>().map((e) {
+          final rawDelay = e['delayUntilRecursion'];
+          final delayBool = rawDelay == true ||
+              (rawDelay is num && rawDelay.toInt() > 0);
           return WorldbookEntryModel(
             id: (e['id'] ?? '').toString(),
             title: (e['title'] ?? '设定').toString(),
@@ -217,6 +220,18 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
             selectiveLogic: (e['selectiveLogic'] as num?)?.toInt() ?? 0,
             order: (e['order'] as num?)?.toInt() ?? 100,
             enabled: e['enabled'] != false && e['disable'] != true,
+            ignoreBudget: e['ignoreBudget'] == true,
+            excludeRecursion: e['excludeRecursion'] == true,
+            preventRecursion: e['preventRecursion'] == true,
+            delayUntilRecursion: delayBool,
+            selective: e['selective'] != false,
+            caseSensitive: e['caseSensitive'] is bool
+                ? e['caseSensitive'] as bool
+                : null,
+            matchWholeWords: e['matchWholeWords'] is bool
+                ? e['matchWholeWords'] as bool
+                : null,
+            entryScanDepth: (e['entryScanDepth'] as num?)?.toInt(),
           );
           }).toList()
         : <WorldbookEntryModel>[];
@@ -305,6 +320,7 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
       bundledCharacter: bundled,
       isOfficial: j['isOfficial'] == true,
       isPrivate: j['isPrivate'] == true,
+      canEdit: j['canEdit'] == true || j['isPrivate'] == true,
       targetGender: (j['targetGender'] ?? 'male').toString().trim().toLowerCase(),
     );
   }
@@ -472,21 +488,7 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
             if (bindToCharacterId != null && bindToCharacterId.isNotEmpty)
               'bindToCharacterId': bindToCharacterId,
             'shareToLibrary': false,
-            'entries': entries
-                .map(
-                  (e) => {
-                    'id': e.id,
-                    'title': e.title,
-                    'keywords': e.keywords,
-                    'secondaryKeywords': e.secondaryKeywords,
-                    'selectiveLogic': e.selectiveLogic,
-                    'content': e.content,
-                    'isConstant': e.isConstant,
-                    'order': e.order,
-                    'enabled': e.enabled,
-                  },
-                )
-                .toList(),
+            'entries': entries.map((e) => e.toApiJson()).toList(),
           },
         );
         if (res['worldbook'] is Map<String, dynamic>) {
@@ -681,21 +683,7 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
       'coverUrl': newBook.coverAsset,
       'accentHex': colorToHex(newBook.accentColor),
       'tags': newBook.tags,
-      'entries': newBook.entries
-          .map(
-            (e) => <String, dynamic>{
-              'id': e.id,
-              'title': e.title,
-              'keywords': e.keywords,
-              'secondaryKeywords': e.secondaryKeywords,
-              'selectiveLogic': e.selectiveLogic,
-              'content': e.content,
-              'isConstant': e.isConstant,
-              'order': e.order,
-              'enabled': e.enabled,
-            },
-          )
-          .toList(),
+      'entries': newBook.entries.map((e) => e.toApiJson()).toList(),
       if (bc != null)
         'bundledCharacter': {
           'name': bc.name,
@@ -900,6 +888,25 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
             isConstant: constant,
             order: order,
             enabled: enabled,
+            ignoreBudget: item['ignoreBudget'] == true ||
+                ext['ignoreBudget'] == true,
+            excludeRecursion: item['excludeRecursion'] == true ||
+                ext['excludeRecursion'] == true,
+            preventRecursion: item['preventRecursion'] == true ||
+                ext['preventRecursion'] == true,
+            delayUntilRecursion: item['delayUntilRecursion'] == true ||
+                (item['delayUntilRecursion'] is num &&
+                    (item['delayUntilRecursion'] as num).toInt() > 0) ||
+                ext['delayUntilRecursion'] == true,
+            selective: item['selective'] != false,
+            caseSensitive: item['caseSensitive'] is bool
+                ? item['caseSensitive'] as bool
+                : null,
+            matchWholeWords: item['matchWholeWords'] is bool
+                ? item['matchWholeWords'] as bool
+                : null,
+            entryScanDepth: (item['entryScanDepth'] as num?)?.toInt() ??
+                (item['scanDepth'] as num?)?.toInt(),
           ),
         );
         i++;
@@ -911,50 +918,443 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     }
   }
 
+  /// 编辑更新个人/可编辑世界书的书名、简介、标签与全部词条并同步状态
+  Future<WorldbookPackageModel> updateWorldbook({
+    required String userId,
+    required String bookId,
+    required String title,
+    required String summary,
+    required List<WorldbookEntryModel> entries,
+    List<String>? tags,
+  }) async {
+    WorldbookPackageModel? updatedBook;
+    if (TavernApiClient.instance.hasToken) {
+      final res = await TavernApiClient.instance.putJson(
+        '/api/worldbooks/${Uri.encodeComponent(bookId)}',
+        {
+          'title': title.trim(),
+          'summary': summary.trim(),
+          if (tags != null) 'tags': tags,
+          'entries': entries.map((e) => e.toApiJson()).toList(),
+        },
+      );
+      if (res['worldbook'] is Map<String, dynamic>) {
+        updatedBook = _fromServerJson(
+          res['worldbook'] as Map<String, dynamic>,
+        ).copyWith(entriesLoaded: true);
+      }
+    }
+
+    WorldbookPackageModel applyPatch(WorldbookPackageModel b) {
+      if (updatedBook != null) return updatedBook;
+      final constCnt = entries.where((e) => e.enabled && e.isConstant).length;
+      final selCnt = entries.where((e) => e.enabled && !e.isConstant).length;
+      return b.copyWith(
+        title: title.trim(),
+        summary: summary.trim(),
+        tags: tags ?? b.tags,
+        entries: List.unmodifiable(entries),
+        entriesLoaded: true,
+        entriesCountOverride: entries.length,
+        constantCountOverride: constCnt,
+        selectiveCountOverride: selCnt,
+      );
+    }
+
+    WorldbookPackageModel? found;
+    final nextCatalog = state.catalog.map((b) {
+      if (b.id == bookId) {
+        final patched = applyPatch(b);
+        found = patched;
+        return patched;
+      }
+      return b;
+    }).toList();
+
+    final nextPersonal = <String, List<WorldbookPackageModel>>{};
+    state.personalBooksByUser.forEach((uid, list) {
+      nextPersonal[uid] = list.map((b) {
+        if (b.id == bookId) {
+          final patched = applyPatch(b);
+          found = patched;
+          return patched;
+        }
+        return b;
+      }).toList();
+    });
+
+    state = state.copyWith(
+      catalog: nextCatalog,
+      personalBooksByUser: nextPersonal,
+    );
+    return found ??
+        updatedBook ??
+        WorldbookPackageModel(
+          id: bookId,
+          title: title.trim(),
+          author: ref.read(authControllerProvider).user?.nickname ?? '旅人',
+          summary: summary.trim(),
+          coverAsset: TavernPortraitImage.sakuraBannerAnimated,
+          accentColor: const Color(0xFF8B5CF6),
+          tags: tags ?? const ['个人编辑'],
+          entries: List.unmodifiable(entries),
+          downloadsCount: 1,
+          isOfficial: false,
+          isPrivate: true,
+          canEdit: true,
+        );
+  }
+
+  /// 将公共/官方世界书一键克隆为个人可编辑私有副本，可选自动替换当前会话绑定
+  Future<WorldbookPackageModel> forkWorldbookForEdit({
+    required String userId,
+    required WorldbookPackageModel source,
+    String? replaceInChatId,
+  }) async {
+    if (TavernApiClient.instance.hasToken) {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/worldbooks/${Uri.encodeComponent(source.id)}/fork',
+        {
+          if (replaceInChatId != null && replaceInChatId.trim().isNotEmpty)
+            'replaceInChatId': replaceInChatId.trim(),
+        },
+      );
+      if (res['worldbook'] is Map<String, dynamic>) {
+        final created = _fromServerJson(
+          res['worldbook'] as Map<String, dynamic>,
+        ).copyWith(entriesLoaded: true, canEdit: true);
+        final currentPersonal = [
+          created,
+          ...(state.personalBooksByUser[userId] ??
+                  const <WorldbookPackageModel>[])
+              .where((b) => b.id != created.id),
+        ];
+        final currentOwned = {
+          ...(state.downloadedByUser[userId] ?? const <String>{}),
+          created.id,
+        };
+        state = state.copyWith(
+          downloadedByUser: {...state.downloadedByUser, userId: currentOwned},
+          personalBooksByUser: {
+            ...state.personalBooksByUser,
+            userId: currentPersonal,
+          },
+        );
+        return created;
+      }
+    }
+
+    // 离线/本地回退克隆
+    final cloned = WorldbookPackageModel(
+      id: 'wb_fork_${DateTime.now().millisecondsSinceEpoch}',
+      title: '${source.title}（个人编辑版）',
+      author: ref.read(authControllerProvider).user?.nickname ?? '旅人',
+      summary: source.summary,
+      coverAsset: source.coverAsset,
+      accentColor: source.accentColor,
+      tags: ['个人编辑', ...source.tags.where((t) => t != '个人编辑')],
+      entries: List.unmodifiable(source.entries),
+      downloadsCount: 1,
+      entriesLoaded: true,
+      isOfficial: false,
+      isPrivate: true,
+      canEdit: true,
+    );
+    final currentPersonal = [
+      cloned,
+      ...(state.personalBooksByUser[userId] ?? const <WorldbookPackageModel>[]),
+    ];
+    final currentOwned = {
+      ...(state.downloadedByUser[userId] ?? const <String>{}),
+      cloned.id,
+    };
+    state = state.copyWith(
+      downloadedByUser: {...state.downloadedByUser, userId: currentOwned},
+      personalBooksByUser: {
+        ...state.personalBooksByUser,
+        userId: currentPersonal,
+      },
+    );
+    return cloned;
+  }
+
+  /// 执行世界书全面体检检测（支持在线直连服务端或离线本地精准检测）
+  Future<WorldbookDiagnosticReport> diagnoseWorldbook(
+    WorldbookPackageModel book, {
+    String? chatId,
+    String scanText = '',
+    String? bookLoadMode,
+    int? tokenBudget,
+    int? scanDepth,
+    bool? recursive,
+    int maxRecursionDepth = 3,
+    List<WorldbookEntryModel>? entriesOverride,
+  }) async {
+    final targetEntries = entriesOverride ?? book.entries;
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final endpoint = book.id.trim().isNotEmpty
+            ? '/api/worldbooks/${Uri.encodeComponent(book.id)}/diagnose'
+            : '/api/worldbooks/diagnose';
+        final res = await TavernApiClient.instance.postJson(
+          endpoint,
+          {
+            if (chatId != null && chatId.trim().isNotEmpty)
+              'chatId': chatId.trim(),
+            'scanText': scanText,
+            if (bookLoadMode != null) 'bookLoadMode': bookLoadMode,
+            if (tokenBudget != null) 'tokenBudget': tokenBudget,
+            if (scanDepth != null) 'scanDepth': scanDepth,
+            if (recursive != null) 'recursive': recursive,
+            'maxRecursionDepth': maxRecursionDepth,
+            if (entriesOverride != null || book.id.trim().isEmpty)
+              'entries': targetEntries.map((e) => e.toApiJson()).toList(),
+          },
+        );
+        return WorldbookDiagnosticReport.fromJson(res);
+      } catch (_) {}
+    }
+
+    return buildLocalDiagnosticReport(
+      bookId: book.id,
+      title: book.title,
+      entries: targetEntries,
+      bookLoadMode: bookLoadMode ?? 'hybrid',
+      tokenBudget: tokenBudget ?? 16384,
+      scanDepth: scanDepth ?? 8,
+      recursive: recursive ?? true,
+      scanText: scanText,
+    );
+  }
+
+  static WorldbookDiagnosticReport buildLocalDiagnosticReport({
+    required String bookId,
+    required String title,
+    required List<WorldbookEntryModel> entries,
+    String bookLoadMode = 'hybrid',
+    int tokenBudget = 16384,
+    int scanDepth = 8,
+    bool recursive = true,
+    String scanText = '',
+  }) {
+    final issues = <WorldbookDiagnosticIssue>[];
+    final heavy = <WorldbookHeavyEntry>[];
+    var enabledCnt = 0;
+    var disabledCnt = 0;
+    var staticCnt = 0;
+    var staticTok = 0;
+    var dynCnt = 0;
+    var dynTok = 0;
+    var maxTok = 0;
+    var maxTitle = '';
+    var maxId = '';
+    final unlimited = tokenBudget <= 0;
+
+    if (entries.isEmpty) {
+      issues.add(
+        const WorldbookDiagnosticIssue(
+          severity: 'error',
+          code: 'empty_worldbook',
+          title: '世界书暂无任何词条',
+          detail: '当前词条列表为空，不会向模型注入任何设定。',
+          suggestion: '新增至少一条常驻或关键词触发词条。',
+        ),
+      );
+    }
+
+    for (final e in entries) {
+      if (!e.enabled) {
+        disabledCnt++;
+      } else {
+        enabledCnt++;
+      }
+      final trimmedContent = e.content.trim();
+      if (trimmedContent.isEmpty) {
+        issues.add(
+          WorldbookDiagnosticIssue(
+            severity: 'error',
+            code: 'empty_content',
+            title: '词条「${e.title}」正文为空',
+            detail: '空白正文会被引擎自动跳过。',
+            suggestion: '补充设定正文或删除该词条。',
+            entryId: e.id,
+            entryTitle: e.title,
+          ),
+        );
+        continue;
+      }
+      final tok = e.estimatedTokens;
+      if (tok > maxTok) {
+        maxTok = tok;
+        maxTitle = e.title;
+        maxId = e.id;
+      }
+      final isStatic = bookLoadMode == 'constant' ||
+          (bookLoadMode == 'hybrid' && e.isConstant);
+      final keys = e.keywords
+          .replaceAll('，', ',')
+          .split(',')
+          .map((k) => k.trim())
+          .where((k) =>
+              k.isNotEmpty &&
+              k != '常驻' &&
+              k != '常驻设定' &&
+              k != '常驻激活' &&
+              k != '常驻触发')
+          .toList();
+
+      if (e.enabled) {
+        if (isStatic) {
+          staticCnt++;
+          staticTok += tok;
+        } else {
+          dynCnt++;
+          dynTok += tok;
+          if (keys.isEmpty) {
+            issues.add(
+              WorldbookDiagnosticIssue(
+                severity: 'error',
+                code: 'missing_keywords',
+                title: '动态词条「${e.title}」缺少有效关键词',
+                detail: '未配置关键词且未开启常驻，对话中永远不会被触发。',
+                suggestion: '补充触发关键词或切换为常驻设定。',
+                entryId: e.id,
+                entryTitle: e.title,
+              ),
+            );
+          }
+        }
+        if (!e.ignoreBudget && !unlimited && tok > tokenBudget) {
+          issues.add(
+            WorldbookDiagnosticIssue(
+              severity: 'error',
+              code: 'oversized_entry',
+              title: '词条「${e.title}」单条超当前预算（~$tok > $tokenBudget tok）',
+              detail: '触发时会被预算直接跳过。',
+              suggestion: '调大预算至 16384 / 0（不限额），或勾选「无视回复限额」。',
+              entryId: e.id,
+              entryTitle: e.title,
+            ),
+          );
+        }
+        if (!isStatic &&
+            e.delayUntilRecursion &&
+            (!recursive || e.excludeRecursion)) {
+          issues.add(
+            WorldbookDiagnosticIssue(
+              severity: 'warning',
+              code: 'dead_delay_recursion',
+              title: '词条「${e.title}」无法被递归唤醒',
+              detail: '开启了延迟到递归，但当前无法通过递归触发。',
+              suggestion: '开启递归并取消该词条的「不可递归」。',
+              entryId: e.id,
+              entryTitle: e.title,
+            ),
+          );
+        }
+      }
+
+      heavy.add(
+        WorldbookHeavyEntry(
+          id: e.id,
+          title: e.title,
+          zone: isStatic ? 'static' : 'dynamic',
+          tokens: tok,
+          chars: trimmedContent.length,
+          enabled: e.enabled,
+          ignoreBudget: e.ignoreBudget,
+          keywords: keys.isNotEmpty
+              ? keys.take(5).join(', ')
+              : (isStatic ? '常驻设定' : ''),
+          exceedsBudget:
+              e.enabled && !e.ignoreBudget && !unlimited && tok > tokenBudget,
+        ),
+      );
+    }
+
+    if (!unlimited && staticTok > tokenBudget) {
+      issues.add(
+        WorldbookDiagnosticIssue(
+          severity: 'error',
+          code: 'static_exceeds_budget',
+          title: '常驻设定总计约 $staticTok tok，已超单书预算（$tokenBudget tok）',
+          detail: '将直接挤压动态词条导致漏读。',
+          suggestion: '提高本书 Token 预算至 16384 或设为 0（不限额）。',
+        ),
+      );
+    }
+
+    heavy.sort((a, b) => b.tokens.compareTo(a.tokens));
+    final errCnt = issues.where((i) => i.isError).length;
+    final warnCnt = issues.where((i) => i.isWarning).length;
+    final score = (100 - errCnt * 22 - warnCnt * 8).clamp(0, 100);
+    final status =
+        errCnt > 0 ? 'error' : (warnCnt > 0 ? 'warning' : 'healthy');
+
+    return WorldbookDiagnosticReport(
+      worldbookId: bookId,
+      title: title,
+      score: score,
+      status: status,
+      totalEntries: entries.length,
+      enabledEntries: enabledCnt,
+      disabledEntries: disabledCnt,
+      staticCount: staticCnt,
+      staticTokens: staticTok,
+      dynamicCount: dynCnt,
+      dynamicTokens: dynTok,
+      totalTokens: staticTok + dynTok,
+      tokenBudget: tokenBudget,
+      scanDepth: scanDepth,
+      bookLoadMode: bookLoadMode,
+      recursive: recursive,
+      maxSingleEntryTokens: maxTok,
+      maxSingleEntryTitle: maxTitle,
+      maxSingleEntryId: maxId,
+      errorCount: errCnt,
+      warningCount: warnCnt,
+      issues: issues,
+      topHeavyEntries: heavy.take(10).toList(),
+    );
+  }
+
   Future<WorldbookSimulationResult> simulateWorldbook(
     WorldbookPackageModel book, {
     required String scanText,
     String bookLoadMode = 'hybrid',
     int maxRecursionDepth = 2,
     int tokenBudget = 16384,
+    List<WorldbookEntryModel>? entriesOverride,
   }) async {
-    try {
-      final res = await TavernApiClient.instance.postJson(
-        '/api/worldbooks/${book.id}/simulate',
-        {
-          'scanText': scanText,
-          'bookLoadMode': bookLoadMode,
-          'maxRecursionDepth': maxRecursionDepth,
-          'tokenBudget': tokenBudget,
-          if (book.entries.isNotEmpty)
-            'entries': book.entries
-                .map((e) => {
-                      'id': e.id,
-                      'title': e.title,
-                      'keywords': e.keywords,
-                      'secondaryKeywords': e.secondaryKeywords,
-                      'selectiveLogic': e.selectiveLogic,
-                      'content': e.content,
-                      'isConstant': e.isConstant,
-                      'order': e.order,
-                      'enabled': e.enabled,
-                    })
-                .toList(),
-        },
-      );
-      return WorldbookSimulationResult.fromJson(res);
-    } catch (_) {
+    final sourceEntries = entriesOverride ?? book.entries;
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance.postJson(
+          '/api/worldbooks/${book.id}/simulate',
+          {
+            'scanText': scanText,
+            'bookLoadMode': bookLoadMode,
+            'maxRecursionDepth': maxRecursionDepth,
+            'tokenBudget': tokenBudget,
+            if (sourceEntries.isNotEmpty)
+              'entries': sourceEntries.map((e) => e.toApiJson()).toList(),
+          },
+        );
+        return WorldbookSimulationResult.fromJson(res);
+      } catch (_) {}
+    }
+    {
       // 本地或离线演示世界书时执行轻量本地干跑回退
       final lowerScan = scanText.toLowerCase();
       final matched = <WorldbookSimulatedEntry>[];
       var staticCnt = 0;
       var dynamicCnt = 0;
       var tokens = 0;
-      for (final e in book.entries) {
+      for (final e in sourceEntries) {
         if (!e.enabled) continue;
         final isStatic = bookLoadMode == 'constant' ||
             (bookLoadMode == 'hybrid' && e.isConstant);
-        final approxTok = (e.content.length / 2.2).ceil().clamp(1, 9999);
+        final approxTok = e.estimatedTokens;
         if (isStatic) {
           staticCnt++;
           tokens += approxTok;
@@ -1004,7 +1404,7 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
         skippedEntries: const [],
         staticCount: staticCnt,
         dynamicCount: dynamicCnt,
-        totalEntries: book.entries.length,
+        totalEntries: sourceEntries.length,
         estimatedTokens: tokens,
         tokenBudget: tokenBudget,
       );

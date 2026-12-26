@@ -146,6 +146,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
   late String _promptWriterChannel;
   late bool _autoGenerate;
   late bool _confirmBeforeGenerate;
+  late bool _usePortraitReference;
   late int _sdSteps;
   late double _sdCfgScale;
 
@@ -191,6 +192,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
     _promptWriterChannel = cfg.promptWriterChannel;
     _autoGenerate = cfg.autoGenerate;
     _confirmBeforeGenerate = cfg.confirmBeforeGenerate;
+    _usePortraitReference = cfg.usePortraitReference;
     _sdSteps = cfg.sdSteps.clamp(8, 60);
     _sdCfgScale = cfg.sdCfgScale;
 
@@ -233,6 +235,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
       _promptWriterChannel = cfg.promptWriterChannel;
       _autoGenerate = cfg.autoGenerate;
       _confirmBeforeGenerate = cfg.confirmBeforeGenerate;
+      _usePortraitReference = cfg.usePortraitReference;
       _sdSteps = cfg.sdSteps.clamp(8, 60);
       _sdCfgScale = cfg.sdCfgScale;
       _customUrlCtrl.text = cfg.customBaseUrl;
@@ -403,6 +406,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
         'writerModel': _writerModelCtrl.text.trim(),
         'autoGenerate': _autoGenerate,
         'confirmBeforeGenerate': _confirmBeforeGenerate,
+        'usePortraitReference': _usePortraitReference,
         'sdSteps': _sdSteps.clamp(8, 60),
         'sdCfgScale': _sdCfgScale,
       });
@@ -878,6 +882,28 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                   ),
                 ),
               ),
+              SwitchListTile.adaptive(
+                key: const Key('img_use_portrait_ref_switch'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                value: _usePortraitReference,
+                onChanged: (v) => setState(() {
+                  _userDirty = true;
+                  _usePortraitReference = v;
+                }),
+                title: Text(
+                  '🖼️ 参考当前角色立绘生图（更换立绘后自动同步）',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                subtitle: Text(
+                  '写词与多模态生图均实时跟随当前展示的新立绘，不再停留在导入时的旧立绘',
+                  style: TextStyle(fontSize: 11.6, color: tokens.secondaryText),
+                ),
+              ),
               const SizedBox(height: 8),
               Text(
                 '画风预设（点击自动套用画风正面词与负面防崩词）',
@@ -1237,6 +1263,8 @@ Future<void> showStoryIllustrationComposerSheet(
   required String sceneText,
   String initialPrompt = '',
   String initialNegative = '',
+  String referencePortraitUrl = '',
+  String alternateBackgroundUrl = '',
   required ValueChanged<MessageIllustrationItem> onIllustrationGenerated,
   VoidCallback? onWalletBalanceChanged,
 }) async {
@@ -1253,6 +1281,8 @@ Future<void> showStoryIllustrationComposerSheet(
       sceneText: sceneText,
       initialPrompt: initialPrompt,
       initialNegative: initialNegative,
+      referencePortraitUrl: referencePortraitUrl,
+      alternateBackgroundUrl: alternateBackgroundUrl,
       onIllustrationGenerated: onIllustrationGenerated,
       onWalletBalanceChanged: onWalletBalanceChanged,
     ),
@@ -1269,6 +1299,8 @@ class _StoryIllustrationComposerSheet extends ConsumerStatefulWidget {
     required this.sceneText,
     required this.initialPrompt,
     required this.initialNegative,
+    this.referencePortraitUrl = '',
+    this.alternateBackgroundUrl = '',
     required this.onIllustrationGenerated,
     this.onWalletBalanceChanged,
   });
@@ -1281,6 +1313,8 @@ class _StoryIllustrationComposerSheet extends ConsumerStatefulWidget {
   final String sceneText;
   final String initialPrompt;
   final String initialNegative;
+  final String referencePortraitUrl;
+  final String alternateBackgroundUrl;
   final ValueChanged<MessageIllustrationItem> onIllustrationGenerated;
   final VoidCallback? onWalletBalanceChanged;
 
@@ -1297,15 +1331,27 @@ class _StoryIllustrationComposerSheetState
   late final TextEditingController _appearanceCtrl;
   String _size = '832x1216';
   String _promptSource = '';
+  bool _usePortraitReference = true;
+  bool _useAlternateBackground = false;
   bool _drafting = false;
   bool _rendering = false;
   String? _composerError;
+
+  String get _effectiveReferencePortraitUrl {
+    if (!_usePortraitReference) return '';
+    final primary = widget.referencePortraitUrl.trim();
+    final alt = widget.alternateBackgroundUrl.trim();
+    if (_useAlternateBackground && alt.isNotEmpty) return alt;
+    if (primary.isNotEmpty) return primary;
+    return alt;
+  }
 
   @override
   void initState() {
     super.initState();
     final cfg = ref.read(imageGenControllerProvider).config;
     _size = cfg.size;
+    _usePortraitReference = cfg.usePortraitReference;
     _promptCtrl = TextEditingController(text: widget.initialPrompt);
     _negativeCtrl = TextEditingController(
       text: widget.initialNegative.isNotEmpty
@@ -1331,8 +1377,9 @@ class _StoryIllustrationComposerSheetState
         _negativeCtrl.text = latestCfg.negativePrompt;
       }
       _size = latestCfg.size;
+      _usePortraitReference = latestCfg.usePortraitReference;
       if (_promptCtrl.text.trim().isEmpty) {
-        await _runPromptWriter();
+        await _runPromptWriter(forceRedraft: false);
       } else {
         setState(() {});
       }
@@ -1362,7 +1409,7 @@ class _StoryIllustrationComposerSheetState
     }
   }
 
-  Future<void> _runPromptWriter() async {
+  Future<void> _runPromptWriter({bool forceRedraft = true}) async {
     if (_drafting) return;
     setState(() {
       _drafting = true;
@@ -1378,6 +1425,9 @@ class _StoryIllustrationComposerSheetState
             characterId: widget.characterId,
             sceneText: widget.sceneText,
             extraInstruction: _extraCtrl.text.trim(),
+            referencePortraitUrl: _effectiveReferencePortraitUrl,
+            usePortraitReference: _usePortraitReference,
+            forceRedraft: forceRedraft,
           );
       if (!mounted) return;
       setState(() {
@@ -1417,6 +1467,8 @@ class _StoryIllustrationComposerSheetState
             sceneText: widget.sceneText,
             extraInstruction: _extraCtrl.text.trim(),
             size: _size,
+            referencePortraitUrl: _effectiveReferencePortraitUrl,
+            usePortraitReference: _usePortraitReference,
           );
       widget.onIllustrationGenerated(res.illustration);
       if (res.cost > 0) {
@@ -1543,7 +1595,123 @@ class _StoryIllustrationComposerSheetState
                           ),
                         ),
                       ),
-                      const SizedBox(height: 12),
+                      if (widget.referencePortraitUrl.trim().isNotEmpty ||
+                          widget.alternateBackgroundUrl.trim().isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          key: const Key('composer_reference_portrait_card'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tokens.primaryText
+                                .withValues(alpha: tokens.isDark ? 0.05 : 0.03),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: tokens.glassBorder),
+                          ),
+                          child: Row(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: SizedBox(
+                                  width: 44,
+                                  height: 56,
+                                  child: _effectiveReferencePortraitUrl.isNotEmpty
+                                      ? TavernPortraitImage(
+                                          source: _effectiveReferencePortraitUrl,
+                                          fit: BoxFit.cover,
+                                          fallbackColors: [
+                                            widget.accentColor
+                                                .withValues(alpha: 0.4),
+                                            tokens.scaffoldBg,
+                                          ],
+                                        )
+                                      : ColoredBox(
+                                          color: tokens.glassBorder,
+                                          child: Icon(
+                                            Icons.image_not_supported_outlined,
+                                            size: 18,
+                                            color: tokens.secondaryText,
+                                          ),
+                                        ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _usePortraitReference
+                                          ? (_useAlternateBackground
+                                              ? '当前参考图：自定义剧场背景'
+                                              : '当前生图参考立绘（已实时同步）')
+                                          : '已关闭立绘参考（仅按文本描述绘制）',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.2,
+                                        fontWeight: FontWeight.w700,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _usePortraitReference
+                                          ? 'AI 写词与生图将严格跟随左侧这张当前立绘形象'
+                                          : '开启后写词与生图将直接参考角色当前立绘',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.2,
+                                        color: tokens.secondaryText,
+                                      ),
+                                    ),
+                                    if (widget.referencePortraitUrl
+                                            .trim()
+                                            .isNotEmpty &&
+                                        widget.alternateBackgroundUrl
+                                            .trim()
+                                            .isNotEmpty &&
+                                        widget.referencePortraitUrl.trim() !=
+                                            widget.alternateBackgroundUrl
+                                                .trim()) ...[
+                                      const SizedBox(height: 4),
+                                      InkWell(
+                                        onTap: () => setState(() {
+                                          _usePortraitReference = true;
+                                          _useAlternateBackground =
+                                              !_useAlternateBackground;
+                                        }),
+                                        child: Text(
+                                          _useAlternateBackground
+                                              ? '切回角色立绘'
+                                              : '改用自定义背景图参考',
+                                          style: TextStyle(
+                                            fontSize: 11.2,
+                                            fontWeight: FontWeight.w700,
+                                            color: widget.accentColor,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              Switch.adaptive(
+                                key: const Key('composer_use_portrait_ref_switch'),
+                                value: _usePortraitReference,
+                                activeThumbColor: widget.accentColor,
+                                onChanged: (v) => setState(
+                                  () => _usePortraitReference = v,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 10),
                       TextField(
                         key: const Key('composer_appearance_input'),
                         controller: _appearanceCtrl,
@@ -1582,7 +1750,9 @@ class _StoryIllustrationComposerSheetState
                           const SizedBox(width: 8),
                           FilledButton.tonalIcon(
                             key: const Key('composer_redraft_prompt_btn'),
-                            onPressed: _drafting ? null : _runPromptWriter,
+                            onPressed: _drafting
+                                ? null
+                                : () => _runPromptWriter(forceRedraft: true),
                             icon: _drafting
                                 ? const SizedBox(
                                     width: 14,

@@ -322,6 +322,7 @@ class CompanionChatController
   static const String _localMsgPrefix = 'moyu_local_companion_msgs_v1_';
   bool _disposed = false;
   bool _initialized = false;
+  bool _loading = false;
 
   String get _msgStorageKey {
     final uid = ref.read(authControllerProvider).user?.id ?? 'guest';
@@ -380,93 +381,108 @@ class CompanionChatController
     }
   }
 
-  Future<void> load() async {
-    if (_disposed) return;
-    state = state.copyWith(isLoading: true, clearError: true);
+  Future<void> load({bool silent = false}) async {
+    if (_disposed || _loading) return;
+    if (silent && state.isSending) return;
+    _loading = true;
+    if (!silent) {
+      state = state.copyWith(isLoading: true, clearError: true);
+    }
     final char = _findCharacter();
     final api = TavernApiClient.instance;
 
-    if (api.hasToken) {
-      try {
-        final data = await api.getJson('/api/companions/$arg/chat');
-        if (_disposed) return;
-        final comp = data['companion'] is Map
-            ? CompanionFriendModel.fromJson(
-                Map<String, dynamic>.from(data['companion'] as Map),
-                fallbackChar: char,
+    try {
+      if (api.hasToken) {
+        try {
+          final data = await api.getJson('/api/companions/$arg/chat');
+          if (_disposed || (silent && state.isSending)) return;
+          final comp = data['companion'] is Map
+              ? CompanionFriendModel.fromJson(
+                  Map<String, dynamic>.from(data['companion'] as Map),
+                  fallbackChar: char,
+                )
+              : state.companion;
+          final msgs = (data['messages'] as List? ?? const [])
+              .whereType<Map>()
+              .map(
+                (m) => CompanionMessageModel.fromJson(
+                  Map<String, dynamic>.from(m),
+                ),
               )
-            : state.companion;
-        final msgs = (data['messages'] as List? ?? const [])
-            .whereType<Map>()
-            .map(
-              (m) => CompanionMessageModel.fromJson(
-                Map<String, dynamic>.from(m),
-              ),
-            )
-            .toList();
-        final sharedMem = data['sharedMemory'] is Map
-            ? CompanionSharedMemoryModel.fromJson(
-                Map<String, dynamic>.from(data['sharedMemory'] as Map),
-              )
-            : const CompanionSharedMemoryModel();
-        final phone = data['phone'] is Map
-            ? CompanionPhoneSnapshot.fromJson(
-                Map<String, dynamic>.from(data['phone'] as Map),
-              )
-            : const CompanionPhoneSnapshot();
-        state = state.copyWith(
-          companion: comp,
-          messages: msgs,
-          sharedMemory: sharedMem,
-          phone: phone,
-          isLoading: false,
-          newlyRevealedIds: const [],
-        );
-        if (comp != null) {
-          ref.read(companionDirectoryProvider.notifier).upsertLocalFriend(comp);
+              .toList();
+          final sharedMem = data['sharedMemory'] is Map
+              ? CompanionSharedMemoryModel.fromJson(
+                  Map<String, dynamic>.from(data['sharedMemory'] as Map),
+                )
+              : const CompanionSharedMemoryModel();
+          final phone = data['phone'] is Map
+              ? CompanionPhoneSnapshot.fromJson(
+                  Map<String, dynamic>.from(data['phone'] as Map),
+                )
+              : const CompanionPhoneSnapshot();
+          state = state.copyWith(
+            companion: comp,
+            messages: msgs,
+            sharedMemory: sharedMem,
+            phone: phone,
+            isLoading: false,
+            newlyRevealedIds: const [],
+          );
+          if (comp != null) {
+            ref
+                .read(companionDirectoryProvider.notifier)
+                .upsertLocalFriend(comp);
+          }
+          unawaited(_saveLocalMessages(msgs));
+          return;
+        } catch (e) {
+          if (_disposed) return;
+          if (silent && state.messages.isNotEmpty) return;
+          final localMsgs = await _loadLocalMessages();
+          if (_disposed) return;
+          state = state.copyWith(
+            messages: localMsgs,
+            isLoading: false,
+            error: '$e',
+          );
+          return;
         }
-        unawaited(_saveLocalMessages(msgs));
-        return;
-      } catch (e) {
-        if (_disposed) return;
-        final localMsgs = await _loadLocalMessages();
-        if (_disposed) return;
-        state = state.copyWith(
-          messages: localMsgs,
-          isLoading: false,
-          error: '$e',
-        );
-        return;
       }
-    }
 
-    // 访客/本地离线预览模式
-    var localMsgs = await _loadLocalMessages();
-    if (_disposed) return;
-    if (localMsgs.isEmpty && char != null) {
-      localMsgs = [
-        CompanionMessageModel(
-          id: 'local_welcome_${char.id}',
-          seq: 1,
-          role: 'assistant',
-          msgType: 'text',
-          content: '嘿，刚加上好友呢～平时不想走长剧情的时候，随时来这儿找我聊天呀！',
-          payload: const {'voiceSec': 4},
-          createdAt: DateTime.now(),
-        ),
-      ];
-      unawaited(_saveLocalMessages(localMsgs));
+      if (silent && state.messages.isNotEmpty) return;
+
+      // 访客/本地离线预览模式
+      var localMsgs = await _loadLocalMessages();
+      if (_disposed) return;
+      if (localMsgs.isEmpty && char != null) {
+        localMsgs = [
+          CompanionMessageModel(
+            id: 'local_welcome_${char.id}',
+            seq: 1,
+            role: 'assistant',
+            msgType: 'text',
+            content: '嘿，刚加上好友呢～平时不想走长剧情的时候，随时来这儿找我聊天呀！',
+            payload: const {'voiceSec': 4},
+            createdAt: DateTime.now(),
+          ),
+        ];
+        unawaited(_saveLocalMessages(localMsgs));
+      }
+      final friend = state.companion ??
+          (char != null ? CompanionFriendModel.fromCharacter(char) : null);
+      if (friend != null) {
+        ref
+            .read(companionDirectoryProvider.notifier)
+            .upsertLocalFriend(friend);
+      }
+      state = state.copyWith(
+        companion: friend,
+        messages: localMsgs,
+        isLoading: false,
+      );
+    } finally {
+      _loading = false;
     }
-    final friend = state.companion ??
-        (char != null ? CompanionFriendModel.fromCharacter(char) : null);
-    if (friend != null) {
-      ref.read(companionDirectoryProvider.notifier).upsertLocalFriend(friend);
-    }
-    state = state.copyWith(
-      companion: friend,
-      messages: localMsgs,
-      isLoading: false,
-    );
   }
 
   /// 发送一条日常私聊消息（支持文本 / 位置卡 / 贴纸 / 礼物卡 / 查岗 / 一起玩）

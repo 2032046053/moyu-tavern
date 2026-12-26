@@ -56,7 +56,8 @@ class ChatScreen extends ConsumerStatefulWidget {
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends ConsumerState<ChatScreen> {
+class _ChatScreenState extends ConsumerState<ChatScreen>
+    with WidgetsBindingObserver {
   final TavernLive2dController _live2dController = TavernLive2dController();
   final ScrollController _chatScrollController = ScrollController();
   late final ChatScrollAnchorCoordinator _scrollAnchor =
@@ -75,18 +76,73 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   int _revealNonce = 0;
   final ValueNotifier<String?> _externalInputSeed = ValueNotifier<String?>(null);
   bool _autoNewChatTriggered = false;
+  Timer? _crossDeviceSyncTimer;
+
+  bool get _isWidgetTest =>
+      WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _voiceCtrl = ref.read(characterVoiceProvider.notifier);
     _chatScrollController.addListener(_onChatScroll);
     unawaited(_loadBookmarks());
-    Future.microtask(
-      () => ref
-          .read(imageGenControllerProvider.notifier)
-          .refreshConfig(characterId: widget.characterId),
-    );
+    Future.microtask(() {
+      if (!mounted) return;
+      unawaited(
+        ref
+            .read(chatSessionProvider(widget.characterId).notifier)
+            .refreshRemoteSession(silent: true),
+      );
+      unawaited(
+        ref
+            .read(imageGenControllerProvider.notifier)
+            .refreshConfig(characterId: widget.characterId),
+      );
+    });
+    if (!_isWidgetTest) {
+      _crossDeviceSyncTimer = Timer.periodic(
+        const Duration(seconds: 15),
+        (_) {
+          if (!mounted) return;
+          unawaited(
+            ref
+                .read(chatSessionProvider(widget.characterId).notifier)
+                .checkForRemoteUpdates(),
+          );
+        },
+      );
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.characterId != widget.characterId) {
+      unawaited(_loadBookmarks());
+      Future.microtask(() {
+        if (!mounted) return;
+        unawaited(
+          ref
+              .read(chatSessionProvider(widget.characterId).notifier)
+              .refreshRemoteSession(silent: true, bypassThrottle: true),
+        );
+        unawaited(
+          ref
+              .read(imageGenControllerProvider.notifier)
+              .refreshConfig(characterId: widget.characterId),
+        );
+      });
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    ref
+        .read(chatSessionProvider(widget.characterId).notifier)
+        .onAppLifecycleChanged(state);
   }
 
   Future<void> _loadBookmarks() async {
@@ -139,6 +195,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _crossDeviceSyncTimer?.cancel();
     _chatScrollController.removeListener(_onChatScroll);
     _chatScrollController.dispose();
     _searchCtrl.dispose();
@@ -264,14 +322,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 return;
               }
               try {
+                final liveChar = ref
+                        .read(characterListProvider.notifier)
+                        .getById(activeChar.id) ??
+                    activeChar;
+                final livePrefs = ref.read(uiPreferencesProvider);
+                final refPortraitUrl = resolveActivePortraitReferenceUrl(
+                  liveChar,
+                  perCharacterBackgroundUrl:
+                      livePrefs.chatBackgroundByCharacter[liveChar.id],
+                  perCharacterBackgroundMeta:
+                      livePrefs.backgroundMetaByKey['char:${liveChar.id}'],
+                );
                 final res = await ref
                     .read(imageGenControllerProvider.notifier)
                     .generateIllustration(
                       chatId: remoteChatId,
                       messageId: msgToDraw.id,
-                      characterId: activeChar.id,
+                      characterId: liveChar.id,
                       prompt: msgToDraw.inlineImagePrompt,
                       sceneText: msgToDraw.content,
+                      referencePortraitUrl: refPortraitUrl,
                     );
                 controller.appendMessageIllustration(
                   msgToDraw.id,
@@ -545,10 +616,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       String initialNegative = '',
     }) async {
       final imgState = ref.read(imageGenControllerProvider);
+      final liveChar = ref
+              .read(characterListProvider.notifier)
+              .getById(activeChar.id) ??
+          activeChar;
+      final livePrefs = ref.read(uiPreferencesProvider);
+      final refPortraitUrl = resolveActivePortraitReferenceUrl(
+        liveChar,
+        perCharacterBackgroundUrl:
+            livePrefs.chatBackgroundByCharacter[liveChar.id],
+        perCharacterBackgroundMeta:
+            livePrefs.backgroundMetaByKey['char:${liveChar.id}'],
+      );
+      final altBgUrl = resolvePerCharacterBackgroundImageUrl(
+        livePrefs.chatBackgroundByCharacter[liveChar.id],
+        livePrefs.backgroundMetaByKey['char:${liveChar.id}'],
+      );
       final chatId = session.remoteChatId ?? '';
       final speakerName = msg.speakerName?.trim().isNotEmpty == true
           ? msg.speakerName!
-          : activeChar.name;
+          : liveChar.name;
       final prevFailure = imgState.failureForMessage(msg.id);
       final seedPrompt = initialPrompt.isNotEmpty
           ? initialPrompt
@@ -566,12 +653,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           context,
           chatId: chatId,
           messageId: msg.id,
-          characterId: activeChar.id,
+          characterId: liveChar.id,
           characterName: speakerName,
-          accentColor: activeChar.accentColor,
+          accentColor: liveChar.accentColor,
           sceneText: msg.content,
           initialPrompt: seedPrompt,
           initialNegative: seedNegative,
+          referencePortraitUrl: refPortraitUrl,
+          alternateBackgroundUrl: altBgUrl,
           onIllustrationGenerated: (item) =>
               controller.appendMessageIllustration(msg.id, item),
           onWalletBalanceChanged: () => unawaited(
@@ -587,10 +676,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             .generateIllustration(
               chatId: chatId,
               messageId: msg.id,
-              characterId: activeChar.id,
+              characterId: liveChar.id,
               prompt: seedPrompt,
               negativePrompt: seedNegative,
               sceneText: msg.content,
+              referencePortraitUrl: refPortraitUrl,
             );
         controller.appendMessageIllustration(msg.id, res.illustration);
         if (res.cost > 0) {

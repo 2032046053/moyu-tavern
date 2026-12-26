@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -28,6 +29,8 @@ import '../../../settings/presentation/rp_typography_studio.dart';
 import '../../../settings/presentation/widgets/bubble_style_studio_sheet.dart';
 import '../../../worldbook/domain/worldbook_package.dart';
 import '../../../worldbook/presentation/worldbook_controller.dart';
+import '../../../worldbook/presentation/widgets/worldbook_diagnostics_dialog.dart';
+import '../../../worldbook/presentation/widgets/worldbook_editor_dialog.dart';
 import '../../domain/chat_message.dart';
 import '../chat_controller.dart';
 import 'character_voice_sheet.dart';
@@ -54,6 +57,102 @@ class SessionControlDrawer extends ConsumerWidget {
   final bool crystalTranslucent;
   final VoidCallback? onStartNewChat;
   final VoidCallback? onOpenWorldlines;
+
+  Future<WorldbookPackageModel> _resolveBoundBookForTools(
+    WidgetRef ref,
+    String userId,
+    BoundWorldbookItem wb,
+  ) async {
+    final notifier = ref.read(worldbookLibraryProvider.notifier);
+    final loaded = await notifier.loadBookDetail(wb.worldbookId);
+    if (loaded != null) return loaded;
+    final lib = ref.read(worldbookLibraryProvider);
+    final allBooks = [
+      ...(lib.personalBooksByUser[userId] ?? const <WorldbookPackageModel>[]),
+      ...lib.catalog,
+    ];
+    for (final b in allBooks) {
+      if (b.id == wb.worldbookId) return b;
+    }
+    return WorldbookPackageModel(
+      id: wb.worldbookId,
+      title: wb.title,
+      author: '旅人',
+      summary: '',
+      coverAsset: '',
+      accentColor: character.accentColor,
+      tags: const [],
+      entries: const [],
+      downloadsCount: 1,
+      entriesLoaded: false,
+      isOfficial: false,
+      isPrivate: true,
+      canEdit: true,
+    );
+  }
+
+  Future<void> _openBoundWorldbookEditor(
+    BuildContext context,
+    WidgetRef ref,
+    ChatSessionState session,
+    BoundWorldbookItem wb, {
+    String? focusEntryId,
+  }) async {
+    final userId = ref.read(authControllerProvider).user?.id ?? 'u_guest';
+    final book = await _resolveBoundBookForTools(ref, userId, wb);
+    if (!context.mounted) return;
+    final updated = await showWorldbookEditorDialog(
+      context,
+      book: book,
+      userId: userId,
+      chatId: session.remoteChatId,
+      focusEntryId: focusEntryId,
+    );
+    if (updated != null && context.mounted) {
+      await ref
+          .read(chatSessionProvider(character.id).notifier)
+          .refreshRemoteSession();
+    }
+  }
+
+  Future<void> _openBoundWorldbookDiagnostics(
+    BuildContext context,
+    WidgetRef ref,
+    ChatSessionState session,
+    BoundWorldbookItem wb,
+  ) async {
+    final userId = ref.read(authControllerProvider).user?.id ?? 'u_guest';
+    final book = await _resolveBoundBookForTools(ref, userId, wb);
+    if (!context.mounted) return;
+    final depth = wb.scanDepth.clamp(1, 10);
+    final recentSlice = session.messages.length > depth
+        ? session.messages.sublist(session.messages.length - depth)
+        : session.messages;
+    final recentText = recentSlice
+        .map((m) => m.content.trim())
+        .where((t) => t.isNotEmpty)
+        .join('\n');
+    await showWorldbookDiagnosticsDialog(
+      context,
+      book: book,
+      chatId: session.remoteChatId,
+      initialScanText: recentText,
+      initialLoadMode: wb.loadMode.apiValue,
+      initialTokenBudget: wb.tokenBudget,
+      initialScanDepth: wb.scanDepth,
+      initialRecursive: wb.recursive,
+      onEditEntry: (entryId) {
+        if (!context.mounted) return;
+        _openBoundWorldbookEditor(
+          context,
+          ref,
+          session,
+          wb,
+          focusEntryId: entryId,
+        );
+      },
+    );
+  }
 
   Future<void> _choosePersona(BuildContext context, String chatId) async {
     final api = TavernApiClient.instance;
@@ -1211,6 +1310,11 @@ class SessionControlDrawer extends ConsumerWidget {
                             portraitType: imported.portraitType,
                             portraitMeta: imported.portraitMeta,
                           );
+                      unawaited(
+                        ref
+                            .read(imageGenControllerProvider.notifier)
+                            .refreshConfig(characterId: character.id),
+                      );
                       if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(content: Text('已更新角色动态立绘')),
@@ -2034,7 +2138,8 @@ class SessionControlDrawer extends ConsumerWidget {
               else
                 ...session.boundWorldbooks.map(
                   (wb) => _BoundWorldbookCard(
-                    item: wb, onConfigure: sessionNotifier.configureWorldbook,
+                    item: wb,
+                    onConfigure: sessionNotifier.configureWorldbook,
                     accentColor: character.accentColor,
                     onToggle: () =>
                         sessionNotifier.toggleBoundWorldbook(wb.worldbookId),
@@ -2042,6 +2147,14 @@ class SessionControlDrawer extends ConsumerWidget {
                         sessionNotifier.unbindWorldbook(wb.worldbookId),
                     onChangeMode: (mode) => sessionNotifier
                         .setBoundWorldbookMode(wb.worldbookId, mode),
+                    onEdit: () =>
+                        _openBoundWorldbookEditor(context, ref, session, wb),
+                    onDiagnose: () => _openBoundWorldbookDiagnostics(
+                      context,
+                      ref,
+                      session,
+                      wb,
+                    ),
                   ),
                 ),
             ],
@@ -2066,6 +2179,8 @@ class _BoundWorldbookCard extends StatelessWidget {
     required this.onUnbind,
     required this.onChangeMode,
     required this.onConfigure,
+    required this.onEdit,
+    required this.onDiagnose,
   });
 
   final BoundWorldbookItem item;
@@ -2074,6 +2189,8 @@ class _BoundWorldbookCard extends StatelessWidget {
   final VoidCallback onUnbind;
   final ValueChanged<WorldbookLoadMode> onChangeMode;
   final ValueChanged<BoundWorldbookItem> onConfigure;
+  final VoidCallback onEdit;
+  final VoidCallback onDiagnose;
 
   Future<void> _configure(BuildContext context) async {
     final values = [item.priority, item.scanDepth, item.tokenBudget];
@@ -2128,7 +2245,6 @@ class _BoundWorldbookCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          TextButton(onPressed: () => _configure(context), child: const Text('检索与优先级设置')),
           Row(
             children: [
               Expanded(
@@ -2201,6 +2317,69 @@ class _BoundWorldbookCard extends StatelessWidget {
                 onSelected: item.enabled ? (_) => onChangeMode(mode) : null,
               );
             }).toList(),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                key: Key('drawer_wb_edit_${item.worldbookId}'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 4,
+                  ),
+                  foregroundColor: tokens.primaryText,
+                  side: BorderSide(color: tokens.glassBorder),
+                ),
+                onPressed: onEdit,
+                icon: const Icon(Icons.edit_note_rounded, size: 15),
+                label: const Text(
+                  '编辑词条',
+                  style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w600),
+                ),
+              ),
+              OutlinedButton.icon(
+                key: Key('drawer_wb_diagnose_${item.worldbookId}'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 4,
+                  ),
+                  foregroundColor: accentColor,
+                  side: BorderSide(color: accentColor.withOpacityCompat(0.45)),
+                ),
+                onPressed: onDiagnose,
+                icon: const Icon(Icons.health_and_safety_outlined, size: 15),
+                label: const Text(
+                  '检测加载',
+                  style: TextStyle(fontSize: 11.8, fontWeight: FontWeight.w600),
+                ),
+              ),
+              TextButton.icon(
+                key: Key('drawer_wb_config_${item.worldbookId}'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  foregroundColor: tokens.secondaryText,
+                ),
+                onPressed: () => _configure(context),
+                icon: const Icon(Icons.tune_rounded, size: 14),
+                label: const Text(
+                  '检索与优先级设置',
+                  style: TextStyle(fontSize: 11.6),
+                ),
+              ),
+            ],
           ),
         ],
       ),

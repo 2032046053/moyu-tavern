@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/network/tavern_api_client.dart';
@@ -575,7 +576,15 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   }
 
   static const _reconnectHint = '请在模型设置中重新授权本机 ChatGPT 订阅，未切换到付费云端。';
-  static const _syncError = '本机回复已生成但云端同步失败，请先复制保存。';
+  static const _syncError = '本机回复已生成，但暂未同步到云端（联网后将自动重试）。';
+  static const List<Duration> _remoteReconnectDelays = <Duration>[
+    Duration(milliseconds: 500),
+    Duration(milliseconds: 1000),
+    Duration(milliseconds: 2000),
+    Duration(milliseconds: 3000),
+    Duration(milliseconds: 4500),
+    Duration(milliseconds: 6000),
+  ];
 
   StreamSubscription<dynamic>? _streamSub;
   Timer? _streamFlushTimer;
@@ -583,6 +592,81 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   String? _pendingStreamMessageId;
   int _pendingStreamBranchIndex = 0;
   int _variantCounter = 0;
+
+  // 跨端同步与移动端切后台断流自愈状态
+  bool _isAppBackgrounded = false;
+  AppLifecycleState? _lastLifecycleState;
+  String? _lastSyncFingerprint;
+  DateTime? _lastSilentRefreshAt;
+  bool _pollingSyncState = false;
+  String? _remoteStreamTaskId;
+  String? _remoteStreamMessageId;
+  int _remoteStreamBranchIndex = 0;
+  VoidCallback? _remoteStreamOnCompleted;
+  int _remoteReconnectAttempt = 0;
+  Timer? _remoteReconnectTimer;
+  bool _recoveringRemoteStream = false;
+  ({
+    String chatId,
+    String messageId,
+    int branchIndex,
+    String rawContent,
+    String status,
+    Map<String, dynamic>? usageMap,
+  })? _pendingLocalCommit;
+  bool _flushingPendingLocalCommit = false;
+
+  void _clearRemoteStreamTracking() {
+    _remoteReconnectTimer?.cancel();
+    _remoteReconnectTimer = null;
+    _remoteStreamTaskId = null;
+    _remoteStreamMessageId = null;
+    _remoteStreamBranchIndex = 0;
+    _remoteStreamOnCompleted = null;
+    _remoteReconnectAttempt = 0;
+    _recoveringRemoteStream = false;
+  }
+
+  /// 响应系统前后台生命周期变化：
+  /// - 切后台：保留后端异步生成任务，暂停前景重连退避计时器
+  /// - 回前台：若存在活跃生成任务立即向后端查询终态或无损重连 SSE；若空闲则静默拉取跨端最新对话进度
+  void onAppLifecycleChanged(AppLifecycleState lifecycleState) {
+    if (!mounted) return;
+    if (_lastLifecycleState == lifecycleState) return;
+    _lastLifecycleState = lifecycleState;
+
+    if (lifecycleState == AppLifecycleState.paused ||
+        lifecycleState == AppLifecycleState.hidden ||
+        lifecycleState == AppLifecycleState.detached) {
+      _isAppBackgrounded = true;
+      _remoteReconnectTimer?.cancel();
+      _remoteReconnectTimer = null;
+      return;
+    }
+
+    if (lifecycleState == AppLifecycleState.resumed) {
+      final wasBackgrounded = _isAppBackgrounded;
+      _isAppBackgrounded = false;
+      if (_pendingLocalCommit != null) {
+        unawaited(_flushPendingLocalCommit());
+      }
+      if (state.isGenerating && !_isLocalStreaming) {
+        final activeTaskId = _remoteStreamTaskId ?? state.activeTaskId;
+        if (activeTaskId != null && activeTaskId.isNotEmpty) {
+          _remoteReconnectAttempt = 0;
+          if (_streamSub == null || wasBackgrounded) {
+            unawaited(_recoverRemoteTask(token: _generationEpoch));
+          }
+          return;
+        }
+      }
+      if (!state.isGenerating &&
+          _requiresRemote &&
+          TavernApiClient.instance.hasToken) {
+        unawaited(refreshRemoteSession(silent: true, bypassThrottle: true));
+      }
+    }
+  }
 
   // P0-4：每条消息独立的串行变更队列与递增版本号，防止快速切分支/编辑导致并发 PATCH 乱序或静默丢数据
   final Map<String, Future<void>> _messageMutationQueues =
@@ -741,16 +825,108 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     }).toList();
   }
 
-  Future<void> refreshRemoteSession() => _loadRemoteSession();
+  Future<void> refreshRemoteSession({
+    bool silent = false,
+    bool bypassThrottle = false,
+  }) =>
+      _loadRemoteSession(silent: silent, bypassThrottle: bypassThrottle);
 
-  Future<void> _loadRemoteSession() async {
-    if (!mounted || _loadingSession || state.isGenerating) return;
+  /// 超轻量跨端同步探针：定期检查另一端（如手机/电脑）是否有新进度、存档读档、切世界线或正在生成的任务。
+  Future<void> checkForRemoteUpdates() async {
+    if (!mounted ||
+        _loadingSession ||
+        _pollingSyncState ||
+        state.isGenerating ||
+        _isAppBackgrounded ||
+        !_requiresRemote ||
+        !TavernApiClient.instance.hasToken) {
+      return;
+    }
+    if (_pendingLocalCommit != null) {
+      await _flushPendingLocalCommit();
+    }
+    final chatId = state.remoteChatId;
+    if (chatId == null || chatId.isEmpty) {
+      await _loadRemoteSession(silent: true, bypassThrottle: true);
+      return;
+    }
+    _pollingSyncState = true;
+    try {
+      final probe = await TavernApiClient.instance.getChatSyncState(chatId);
+      if (!mounted || state.isGenerating || _isAppBackgrounded) return;
+      final remoteFp = (probe['syncFingerprint'] ?? '').toString();
+      final remoteActiveTask = probe['activeTask'];
+      final hasActiveTask = remoteActiveTask is Map &&
+          (remoteActiveTask['taskId']?.toString().isNotEmpty ?? false);
+      final changed = remoteFp.isNotEmpty && remoteFp != _lastSyncFingerprint;
+      if (changed || hasActiveTask) {
+        await _loadRemoteSession(silent: true, bypassThrottle: true);
+      }
+    } catch (_) {
+      // 定时轻量探针失败静默跳过，避免打扰当前阅读
+    } finally {
+      _pollingSyncState = false;
+    }
+  }
+
+  Future<String?> _ensureRemoteChatId() async {
+    if (state.remoteChatId != null && state.remoteChatId!.isNotEmpty) {
+      return state.remoteChatId;
+    }
+    if (_requiresRemote && TavernApiClient.instance.hasToken) {
+      await _loadRemoteSession(bypassThrottle: true);
+      if (!mounted) return null;
+      return state.remoteChatId;
+    }
+    return null;
+  }
+
+  static bool _messagesEquivalent(List<ChatMessage> a, List<ChatMessage> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final ma = a[i];
+      final mb = b[i];
+      if (ma.id != mb.id ||
+          ma.role != mb.role ||
+          ma.activeBranchIndex != mb.activeBranchIndex ||
+          ma.isStreaming != mb.isStreaming ||
+          ma.branches.length != mb.branches.length ||
+          ma.illustrations.length != mb.illustrations.length ||
+          ma.inlineImagePrompt != mb.inlineImagePrompt) {
+        return false;
+      }
+      for (var j = 0; j < ma.branches.length; j++) {
+        if (ma.branches[j] != mb.branches[j]) return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> _loadRemoteSession({
+    bool silent = false,
+    bool bypassThrottle = false,
+    bool force = false,
+  }) async {
+    if (!mounted || _loadingSession || (!force && state.isGenerating)) return;
+    if (!_requiresRemote || !TavernApiClient.instance.hasToken) return;
+    if (silent &&
+        !bypassThrottle &&
+        state.remoteChatId != null &&
+        _lastSilentRefreshAt != null &&
+        DateTime.now().difference(_lastSilentRefreshAt!) <
+            const Duration(seconds: 2)) {
+      return;
+    }
+    if (silent) {
+      _lastSilentRefreshAt = DateTime.now();
+    }
     _loadingSession = true;
     try {
       final res = await TavernApiClient.instance.getJson(
         '/api/chats/by-character/$characterId?limit=$_initialHistoryPageSize',
       );
-      if (!mounted) return;
+      if (!mounted || (!force && state.isGenerating)) return;
       final chatObj = res['chat'] as Map<String, dynamic>?;
       if ((chatObj?['id']?.toString() ?? '').isEmpty) {
         throw const FormatException('缺少会话标识');
@@ -769,6 +945,38 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
               .map(_parseServerMessage)
               .toList()
           : state.messages;
+
+      // 若用户之前向上翻页加载过更早楼层且仍处于同一世界线，静默同步时保留已加载前缀避免跳动
+      List<ChatMessage> mergedMsgs = parsedMsgs;
+      var effectiveOldestSeq = oldestSeq;
+      var effectiveHasMore = hasMore;
+      if (silent &&
+          rawMsgs is List &&
+          parsedMsgs.isNotEmpty &&
+          state.messages.length > parsedMsgs.length &&
+          state.oldestSeq > 0 &&
+          oldestSeq > state.oldestSeq) {
+        final anchorId = parsedMsgs.first.id;
+        final anchorIdx = state.messages.indexWhere((m) => m.id == anchorId);
+        if (anchorIdx > 0) {
+          final prefix = state.messages.sublist(0, anchorIdx);
+          mergedMsgs = <ChatMessage>[...prefix, ...parsedMsgs];
+          effectiveOldestSeq = state.oldestSeq;
+          effectiveHasMore = state.hasMoreHistory;
+        }
+      }
+
+      final activeTaskObj = res['activeTask'] is Map
+          ? Map<String, dynamic>.from(res['activeTask'] as Map)
+          : null;
+      final activeTaskId = (activeTaskObj?['taskId'] ?? '').toString().trim();
+      final activeTaskMsgId =
+          (activeTaskObj?['messageId'] ?? '').toString().trim();
+      final activeTaskBranch =
+          (activeTaskObj?['branchIndex'] as num?)?.toInt() ?? 0;
+      final hasAttachableActiveTask = activeTaskId.isNotEmpty &&
+          activeTaskMsgId.isNotEmpty &&
+          mergedMsgs.any((m) => m.id == activeTaskMsgId);
 
       final parsedLbs = rawLbs is List
           ? [
@@ -791,13 +999,30 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
 
       _cloudModel = chatObj?['activeModel']?.toString() ?? _cloudModel;
       _cloudWindow = (chatObj?['modelContextLimit'] as num?)?.toInt() ?? _cloudWindow;
+      final remoteSyncFp = (chatObj?['syncFingerprint'] ?? '').toString();
+      if (remoteSyncFp.isNotEmpty) {
+        _lastSyncFingerprint = remoteSyncFp;
+      }
+      final remoteWorldlineName =
+          (chatObj?['activeWorldlineName'] ?? '').toString().trim();
       _loadFailed = false;
       final pending = state.retry;
+      final finalMessages = rawMsgs is List
+          ? (_messagesEquivalent(state.messages, mergedMsgs)
+              ? state.messages
+              : mergedMsgs)
+          : state.messages;
+
       state = _withModel(state.copyWith(
-        clearStreamError: pending?.label == '重新加载',
+        clearStreamError: pending?.label == '重新加载' ||
+            pending?.label == '继续同步' ||
+            hasAttachableActiveTask,
         streamError: pending?.label == '重新发送' ? '会话已就绪，请重新发送。' : null,
         retry: pending,
         remoteChatId: chatObj?['id']?.toString(),
+        activeTaskId: hasAttachableActiveTask ? activeTaskId : null,
+        clearActiveTask: !hasAttachableActiveTask,
+        isGenerating: hasAttachableActiveTask,
         temperature:
             (chatObj?['temperature'] as num?)?.toDouble() ?? state.temperature,
         presetId: (chatObj?['presetId'] ?? state.presetId).toString(),
@@ -812,7 +1037,10 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
                 state.contextTokensUsed,
         enableAffinity:
             chatObj?['enableAffinity'] as bool? ?? state.enableAffinity,
-        messages: rawMsgs is List ? parsedMsgs : state.messages,
+        activeWorldlineName: remoteWorldlineName.isNotEmpty
+            ? remoteWorldlineName
+            : state.activeWorldlineName,
+        messages: finalMessages,
         lorebooks: parsedLbs,
         boundWorldbooks: rawBound is List
             ? _parseBoundWorldbooks(rawBound)
@@ -824,16 +1052,29 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         embeddedSelectiveCount:
             (rawEmb?['selectiveCount'] as num?)?.toInt() ??
                 state.embeddedSelectiveCount,
-        hasMoreHistory: hasMore,
+        hasMoreHistory: effectiveHasMore,
         isLoadingMore: false,
-        oldestSeq: oldestSeq,
+        oldestSeq: effectiveOldestSeq,
         totalMessages:
-            totalMessages > 0 ? totalMessages : parsedMsgs.length,
+            totalMessages > 0 ? totalMessages : finalMessages.length,
       ));
-      scheduleCostEstimate('');
-      unawaited(refreshGroupConfig());
+      if (hasAttachableActiveTask) {
+        _subscribeRemoteSse(
+          taskId: activeTaskId,
+          messageId: activeTaskMsgId,
+          branchIndex: activeTaskBranch,
+        );
+      }
+      if (!silent) {
+        scheduleCostEstimate('');
+        unawaited(refreshGroupConfig());
+      }
     } catch (_) {
       if (!mounted) return;
+      if (silent && state.remoteChatId != null && state.remoteChatId!.isNotEmpty) {
+        // 已成功加载过会话时，后台静默同步偶发失败不覆写当前正常界面
+        return;
+      }
       _loadFailed = true;
       state = state.copyWith(
         streamError: '会话加载失败，请检查连接后重试。',
@@ -1206,18 +1447,19 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       var committedInlinePrompt = '';
       PluginCleanReport? committedCleanReport;
       if (chatId != null) {
-        try {
-          if (!TavernApiClient.instance.hasToken) throw StateError('登录已失效');
-          final committed = await TavernApiClient.instance.postJson(
-            '/api/chats/$chatId/messages/$messageId/commit-local',
-            {
-              'branchIndex': branchIndex,
-              'rawContent': raw.isNotEmpty ? raw : finalContent,
-              'status': status,
-              if (usageMap != null) 'usage': usageMap,
-            },
-          );
-          if (!_current(token)) return;
+        final rawPayload = raw.isNotEmpty ? raw : finalContent;
+        final committed = await _commitLocalReplyWithRetry(
+          chatId: chatId,
+          messageId: messageId,
+          branchIndex: branchIndex,
+          rawContent: rawPayload,
+          status: status,
+          usageMap: usageMap,
+        );
+        if (!_current(token)) return;
+        if (committed != null) {
+          _pendingLocalCommit = null;
+          _lastSyncFingerprint = null;
           final committedText = (committed['content'] ?? '').toString();
           if (committedText.isNotEmpty) {
             finalContent = committedText;
@@ -1227,8 +1469,15 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
               (committed['inlineImagePrompt'] ?? '').toString();
           committedCleanReport =
               _parsePluginCleanReport(committed['pluginCleanReport']);
-        } catch (_) {
-          if (!_current(token)) return;
+        } else {
+          _pendingLocalCommit = (
+            chatId: chatId,
+            messageId: messageId,
+            branchIndex: branchIndex,
+            rawContent: rawPayload,
+            status: status,
+            usageMap: usageMap,
+          );
           syncError = _syncError;
         }
       }
@@ -1257,7 +1506,14 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           (finalContent.length * 0.6).round().clamp(16, 4000);
 
       ({String label, Future<void> Function() run})? retryAction;
-      if (syncError == null && status == 'error') {
+      if (syncError != null) {
+        retryAction = (
+          label: '立即同步云端',
+          run: () async {
+            await _flushPendingLocalCommit();
+          },
+        );
+      } else if (status == 'error') {
         final fallback =
             atCapacity ? _subscriptions.state.suggestFallbackModel() : null;
         if (fallback != null) {
@@ -1484,6 +1740,85 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     return changed ? updated : state.messages;
   }
 
+  Future<Map<String, dynamic>?> _commitLocalReplyWithRetry({
+    required String chatId,
+    required String messageId,
+    required int branchIndex,
+    required String rawContent,
+    required String status,
+    Map<String, dynamic>? usageMap,
+  }) async {
+    const retryDelays = <Duration>[
+      Duration.zero,
+      Duration(milliseconds: 1200),
+      Duration(milliseconds: 2500),
+    ];
+    for (final delay in retryDelays) {
+      if (delay > Duration.zero) {
+        await Future<void>.delayed(delay);
+      }
+      if (!mounted || !TavernApiClient.instance.hasToken) return null;
+      try {
+        return await TavernApiClient.instance.postJson(
+          '/api/chats/$chatId/messages/$messageId/commit-local',
+          {
+            'branchIndex': branchIndex,
+            'rawContent': rawContent,
+            'status': status,
+            if (usageMap != null) 'usage': usageMap,
+          },
+        );
+      } catch (_) {
+        // 移动端唤醒瞬间网络未稳时自动退避重试
+      }
+    }
+    return null;
+  }
+
+  Future<void> _flushPendingLocalCommit() async {
+    final pending = _pendingLocalCommit;
+    if (pending == null ||
+        _flushingPendingLocalCommit ||
+        !mounted ||
+        !TavernApiClient.instance.hasToken) {
+      return;
+    }
+    _flushingPendingLocalCommit = true;
+    try {
+      final committed = await _commitLocalReplyWithRetry(
+        chatId: pending.chatId,
+        messageId: pending.messageId,
+        branchIndex: pending.branchIndex,
+        rawContent: pending.rawContent,
+        status: pending.status,
+        usageMap: pending.usageMap,
+      );
+      if (!mounted || committed == null) return;
+      _pendingLocalCommit = null;
+      _lastSyncFingerprint = null;
+      final committedText = (committed['content'] ?? '').toString();
+      final statusObj = _parseStatus(committed['statusData']);
+      final inlinePrompt = (committed['inlineImagePrompt'] ?? '').toString();
+      final cleanReport =
+          _parsePluginCleanReport(committed['pluginCleanReport']);
+      final updated = _mergeBufferedStreamIntoMessages(
+        messageId: pending.messageId,
+        branchIndex: pending.branchIndex,
+        overrideContent: committedText.isNotEmpty ? committedText : null,
+        statusData: statusObj,
+        inlineImagePrompt: inlinePrompt,
+        pluginCleanReport: cleanReport,
+        markNotStreaming: true,
+      );
+      state = state.copyWith(
+        messages: updated,
+        clearStreamError: state.streamError == _syncError,
+      );
+    } finally {
+      _flushingPendingLocalCommit = false;
+    }
+  }
+
   void _subscribeRemoteSse({
     required String taskId,
     required String messageId,
@@ -1491,34 +1826,59 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     VoidCallback? onCompleted,
   }) {
     _streamSub?.cancel();
+    _streamSub = null;
+    _remoteReconnectTimer?.cancel();
+    _remoteReconnectTimer = null;
     _cancelPendingStreamFlush();
-    final token = _generationEpoch;
-    var receivedTerminalEvent = false;
     streamingPatchNotifier.value = null;
+
+    _remoteStreamTaskId = taskId;
+    _remoteStreamMessageId = messageId;
+    _remoteStreamBranchIndex = branchIndex;
+    _remoteStreamOnCompleted = onCompleted;
+    _remoteReconnectAttempt = 0;
+    _recoveringRemoteStream = false;
+
+    _openRemoteSseSubscription(
+      token: _generationEpoch,
+      taskId: taskId,
+      messageId: messageId,
+      branchIndex: branchIndex,
+      onCompleted: onCompleted,
+    );
+  }
+
+  void _openRemoteSseSubscription({
+    required int token,
+    required String taskId,
+    required String messageId,
+    required int branchIndex,
+    VoidCallback? onCompleted,
+  }) {
+    _streamSub?.cancel();
+    _streamSub = null;
+    var receivedTerminalEvent = false;
 
     void handleUnexpectedDisconnect() {
       if (!_current(token) || receivedTerminalEvent) return;
       if (!state.isGenerating) return;
       receivedTerminalEvent = true;
-      final updated = _mergeBufferedStreamIntoMessages(
-        messageId: messageId,
-        branchIndex: branchIndex,
-        markNotStreaming: true,
-      );
-      _cancelPendingStreamFlush();
-      streamingPatchNotifier.value = null;
-      state = state.copyWith(
-        messages: updated,
-        isGenerating: false,
-        clearActiveTask: true,
-        streamError: '流式连接中断，已保留当前内容。',
-        retry: _regenerateRetry,
-      );
+      _streamSub = null;
+      // 手机切后台导致的断流不要立刻判失败：后端仍在独立续写并持久化；
+      // 留在后台则静默等待回前台时一键恢复；前台抖动首探零延迟直查任务终态，失败再指数退避重连。
+      if (_isAppBackgrounded) return;
+      if (_remoteReconnectAttempt == 0) {
+        _remoteReconnectAttempt = 1;
+        unawaited(_recoverRemoteTask(token: token));
+      } else {
+        _scheduleRemoteReconnect(token);
+      }
     }
 
     _streamSub = TavernApiClient.instance.subscribeTaskSse(taskId).listen(
       (frame) {
         if (receivedTerminalEvent || !_current(token)) return;
+        _remoteReconnectAttempt = 0;
         final idx = state.messages.indexWhere((m) => m.id == messageId);
         if (idx == -1) return;
 
@@ -1530,98 +1890,342 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           _scheduleStreamPace(token);
         } else if (frame.event == 'done') {
           receivedTerminalEvent = true;
-          final msg = state.messages[idx];
-          final fallbackBranch =
-              branchIndex < msg.branches.length ? msg.branches[branchIndex] : '';
-          final finalContent = (frame.data['content'] ??
-                  _pendingStreamContent ??
-                  streamingPatchNotifier.value?.content ??
-                  fallbackBranch)
-              .toString();
-          final statusObj = _parseStatus(frame.data['statusData']);
-          final stateDiffs = _parseStoryStateDiff(frame.data['storyStateDiff']);
-          final inlineImgPrompt =
-              (frame.data['inlineImagePrompt'] ?? '').toString();
-          final cleanReport =
-              _parsePluginCleanReport(frame.data['pluginCleanReport']);
-          final updated = _mergeBufferedStreamIntoMessages(
+          _streamSub = null;
+          _applyRemoteTaskDone(
+            token: token,
             messageId: messageId,
             branchIndex: branchIndex,
-            overrideContent: finalContent,
-            statusData: statusObj,
-            storyStateDiff: stateDiffs,
-            inlineImagePrompt: inlineImgPrompt,
-            pluginCleanReport: cleanReport,
-            markNotStreaming: true,
+            data: frame.data,
+            onCompleted: onCompleted,
           );
-          _cancelPendingStreamFlush();
-          streamingPatchNotifier.value = null;
-
-          final bill = frame.data['billing'];
-          final receipt = bill is Map ? BillingReceipt.fromMap(bill) : null;
-          final realTokens = receipt?.resolvedTotalTokens;
-          final estimatedTokens = state.contextTokensUsed +
-              (finalContent.length * 0.6).round().clamp(16, 4000);
-          final nextContextTokens =
-              (realTokens != null && realTokens > 0) ? realTokens : estimatedTokens;
-          final completedCleanly = frame.data['aborted'] != true;
-
-          state = state.copyWith(
-            lastBilling: receipt?.formatSummary() ?? state.lastBilling,
-            lastBillingReceipt: receipt,
-            messages: updated,
-            isGenerating: false,
-            clearActiveTask: true,
-            clearStreamError: true,
-            contextTokensUsed: nextContextTokens,
-            completedAssistantNonce: completedCleanly
-                ? state.completedAssistantNonce + 1
-                : state.completedAssistantNonce,
-            lastCompletedAssistantMessageId: completedCleanly
-                ? messageId
-                : state.lastCompletedAssistantMessageId,
-          );
-          if (receipt?.balanceAfter != null) {
-            onBalanceChanged?.call();
-          }
-          // 只有本次订阅正常结束才允许接力，断流、报错或停止都会丢弃剩余发言。
-          if (onCompleted != null && frame.data['aborted'] != true) {
-            scheduleMicrotask(() {
-              if (_current(token) && !state.isGenerating) onCompleted();
-            });
-          }
         } else if (frame.event == 'error') {
           receivedTerminalEvent = true;
+          _streamSub = null;
           final errText = (frame.data['message'] ?? '生成异常').toString();
-          final existingBuffered = _pendingStreamContent ??
-              streamingPatchNotifier.value?.content ??
-              '';
-          final msg = state.messages[idx];
-          final existingStored =
-              branchIndex < msg.branches.length ? msg.branches[branchIndex] : '';
-          final resolvedText = existingBuffered.isNotEmpty
-              ? existingBuffered
-              : (existingStored.isNotEmpty ? existingStored : errText);
-          final updated = _mergeBufferedStreamIntoMessages(
+          _applyRemoteTaskError(
+            token: token,
             messageId: messageId,
             branchIndex: branchIndex,
-            overrideContent: resolvedText,
-            markNotStreaming: true,
-          );
-          _cancelPendingStreamFlush();
-          streamingPatchNotifier.value = null;
-          state = state.copyWith(
-            messages: updated,
-            isGenerating: false,
-            clearActiveTask: true,
-            streamError: errText,
-            retry: _regenerateRetry,
+            errorText: errText,
           );
         }
       },
       onError: (_) => handleUnexpectedDisconnect(),
       onDone: handleUnexpectedDisconnect,
     );
+  }
+
+  void _applyRemoteTaskDone({
+    required int token,
+    required String messageId,
+    required int branchIndex,
+    required Map<String, dynamic> data,
+    VoidCallback? onCompleted,
+  }) {
+    if (!_current(token)) return;
+    final idx = state.messages.indexWhere((m) => m.id == messageId);
+    final fallbackBranch = (idx != -1 && branchIndex < state.messages[idx].branches.length)
+        ? state.messages[idx].branches[branchIndex]
+        : '';
+    final finalContent = (data['content'] ??
+            _pendingStreamContent ??
+            streamingPatchNotifier.value?.content ??
+            fallbackBranch)
+        .toString();
+    final statusObj = _parseStatus(data['statusData']);
+    final stateDiffs = _parseStoryStateDiff(data['storyStateDiff']);
+    final inlineImgPrompt = (data['inlineImagePrompt'] ?? '').toString();
+    final cleanReport = _parsePluginCleanReport(data['pluginCleanReport']);
+    final updated = _mergeBufferedStreamIntoMessages(
+      messageId: messageId,
+      branchIndex: branchIndex,
+      overrideContent: finalContent,
+      statusData: statusObj,
+      storyStateDiff: stateDiffs,
+      inlineImagePrompt: inlineImgPrompt,
+      pluginCleanReport: cleanReport,
+      markNotStreaming: true,
+    );
+    _cancelPendingStreamFlush();
+    _clearRemoteStreamTracking();
+    _lastSyncFingerprint = null;
+    streamingPatchNotifier.value = null;
+
+    final bill = data['billing'];
+    final receipt = bill is Map ? BillingReceipt.fromMap(bill) : null;
+    final realTokens = receipt?.resolvedTotalTokens;
+    final estimatedTokens = state.contextTokensUsed +
+        (finalContent.length * 0.6).round().clamp(16, 4000);
+    final nextContextTokens =
+        (realTokens != null && realTokens > 0) ? realTokens : estimatedTokens;
+    final completedCleanly = data['aborted'] != true;
+
+    state = state.copyWith(
+      lastBilling: receipt?.formatSummary() ?? state.lastBilling,
+      lastBillingReceipt: receipt,
+      messages: updated,
+      isGenerating: false,
+      clearActiveTask: true,
+      clearStreamError: true,
+      contextTokensUsed: nextContextTokens,
+      completedAssistantNonce: completedCleanly
+          ? state.completedAssistantNonce + 1
+          : state.completedAssistantNonce,
+      lastCompletedAssistantMessageId: completedCleanly
+          ? messageId
+          : state.lastCompletedAssistantMessageId,
+    );
+    if (receipt?.balanceAfter != null) {
+      onBalanceChanged?.call();
+    }
+    if (onCompleted != null && data['aborted'] != true) {
+      scheduleMicrotask(() {
+        if (_current(token) && !state.isGenerating) onCompleted();
+      });
+    }
+  }
+
+  void _applyRemoteTaskError({
+    required int token,
+    required String messageId,
+    required int branchIndex,
+    required String errorText,
+  }) {
+    if (!_current(token)) return;
+    final idx = state.messages.indexWhere((m) => m.id == messageId);
+    final existingBuffered =
+        _pendingStreamContent ?? streamingPatchNotifier.value?.content ?? '';
+    final existingStored = (idx != -1 && branchIndex < state.messages[idx].branches.length)
+        ? state.messages[idx].branches[branchIndex]
+        : '';
+    final resolvedText = existingBuffered.isNotEmpty
+        ? existingBuffered
+        : (existingStored.isNotEmpty ? existingStored : errorText);
+    final updated = _mergeBufferedStreamIntoMessages(
+      messageId: messageId,
+      branchIndex: branchIndex,
+      overrideContent: resolvedText,
+      markNotStreaming: true,
+    );
+    _cancelPendingStreamFlush();
+    _clearRemoteStreamTracking();
+    _lastSyncFingerprint = null;
+    streamingPatchNotifier.value = null;
+    state = state.copyWith(
+      messages: updated,
+      isGenerating: false,
+      clearActiveTask: true,
+      streamError: errorText,
+      retry: _regenerateRetry,
+    );
+  }
+
+  void _failRemoteDisconnect({
+    required int token,
+    required String taskId,
+    required String messageId,
+    required int branchIndex,
+    VoidCallback? onCompleted,
+  }) {
+    if (!_current(token) || !state.isGenerating) return;
+    final updated = _mergeBufferedStreamIntoMessages(
+      messageId: messageId,
+      branchIndex: branchIndex,
+      markNotStreaming: true,
+    );
+    _cancelPendingStreamFlush();
+    _clearRemoteStreamTracking();
+    streamingPatchNotifier.value = null;
+    state = state.copyWith(
+      messages: updated,
+      isGenerating: false,
+      clearActiveTask: true,
+      streamError: '网络连接中断，后台仍在继续生成；恢复网络后可一键同步最新回复。',
+      retry: (
+        label: '继续同步',
+        run: () => _resumeInterruptedRemoteTask(
+          taskId: taskId,
+          messageId: messageId,
+          branchIndex: branchIndex,
+          onCompleted: onCompleted,
+        ),
+      ),
+    );
+  }
+
+  void _scheduleRemoteReconnect(int token) {
+    if (!_current(token) || !state.isGenerating || _isAppBackgrounded) return;
+    if (_remoteReconnectTimer != null || _recoveringRemoteStream) return;
+    final taskId = _remoteStreamTaskId ?? state.activeTaskId;
+    final messageId = _remoteStreamMessageId;
+    if (taskId == null || taskId.isEmpty || messageId == null) return;
+
+    final retryIndex = _remoteReconnectAttempt > 0
+        ? _remoteReconnectAttempt - 1
+        : 0;
+    if (retryIndex >= _remoteReconnectDelays.length) {
+      _failRemoteDisconnect(
+        token: token,
+        taskId: taskId,
+        messageId: messageId,
+        branchIndex: _remoteStreamBranchIndex,
+        onCompleted: _remoteStreamOnCompleted,
+      );
+      return;
+    }
+
+    final delay = _remoteReconnectDelays[retryIndex];
+    _remoteReconnectAttempt = retryIndex + 2;
+    _remoteReconnectTimer = Timer(delay, () {
+      _remoteReconnectTimer = null;
+      if (!_current(token) || !state.isGenerating || _isAppBackgrounded) return;
+      unawaited(_recoverRemoteTask(token: token));
+    });
+  }
+
+  Future<void> _resumeInterruptedRemoteTask({
+    required String taskId,
+    required String messageId,
+    required int branchIndex,
+    VoidCallback? onCompleted,
+  }) async {
+    if (!mounted || state.isGenerating) return;
+    final token = ++_generationEpoch;
+    _remoteStreamTaskId = taskId;
+    _remoteStreamMessageId = messageId;
+    _remoteStreamBranchIndex = branchIndex;
+    _remoteStreamOnCompleted = onCompleted;
+    _remoteReconnectAttempt = 0;
+    final updated = state.messages.map((m) {
+      if (m.id == messageId) return m.copyWith(isStreaming: true);
+      return m;
+    }).toList();
+    state = state.copyWith(
+      messages: updated,
+      isGenerating: true,
+      activeTaskId: taskId,
+      clearStreamError: true,
+    );
+    await _recoverRemoteTask(token: token);
+  }
+
+  Future<void> _recoverRemoteTask({required int token}) async {
+    if (!_current(token) || !state.isGenerating || _recoveringRemoteStream) {
+      return;
+    }
+    final taskId = _remoteStreamTaskId ?? state.activeTaskId;
+    final messageId = _remoteStreamMessageId;
+    final branchIndex = _remoteStreamBranchIndex;
+    final onCompleted = _remoteStreamOnCompleted;
+    if (taskId == null ||
+        taskId.isEmpty ||
+        messageId == null ||
+        !TavernApiClient.instance.hasToken) {
+      return;
+    }
+
+    _recoveringRemoteStream = true;
+    _remoteReconnectTimer?.cancel();
+    _remoteReconnectTimer = null;
+    await _streamSub?.cancel();
+    _streamSub = null;
+
+    try {
+      final status = await TavernApiClient.instance.getTaskStatus(taskId);
+      if (!_current(token) || !state.isGenerating) return;
+
+      final finished = status['finished'] == true;
+      final errText = status['error']?.toString();
+      if (finished) {
+        if (errText != null && errText.isNotEmpty) {
+          _applyRemoteTaskError(
+            token: token,
+            messageId: messageId,
+            branchIndex: branchIndex,
+            errorText: errText,
+          );
+        } else {
+          _applyRemoteTaskDone(
+            token: token,
+            messageId: messageId,
+            branchIndex: branchIndex,
+            data: status,
+            onCompleted: onCompleted,
+          );
+        }
+        return;
+      }
+
+      // 仍在后台流式生成：先应用最新快照内容，再无缝接回 SSE 实时流
+      final snapshotContent = (status['content'] ?? '').toString();
+      if (snapshotContent.isNotEmpty) {
+        _pendingStreamContent = snapshotContent;
+        _pendingStreamMessageId = messageId;
+        _pendingStreamBranchIndex = branchIndex;
+        _scheduleStreamPace(token);
+      }
+      _openRemoteSseSubscription(
+        token: token,
+        taskId: taskId,
+        messageId: messageId,
+        branchIndex: branchIndex,
+        onCompleted: onCompleted,
+      );
+    } on ApiException catch (e) {
+      if (!_current(token) || !state.isGenerating) return;
+      if (e.statusCode == 404) {
+        // 后台任务已完成并超过内存缓存期，直接从数据库拉取已持久化的完整对话
+        _cancelPendingStreamFlush();
+        _clearRemoteStreamTracking();
+        streamingPatchNotifier.value = null;
+        state = state.copyWith(
+          isGenerating: false,
+          clearActiveTask: true,
+          clearStreamError: true,
+        );
+        await _loadRemoteSession(silent: true, bypassThrottle: true, force: true);
+        return;
+      }
+      final nonRetryableClientErr = e.statusCode != null &&
+          e.statusCode! >= 400 &&
+          e.statusCode! < 500 &&
+          e.statusCode != 408 &&
+          e.statusCode != 429;
+      if (nonRetryableClientErr) {
+        _failRemoteDisconnect(
+          token: token,
+          taskId: taskId,
+          messageId: messageId,
+          branchIndex: branchIndex,
+          onCompleted: onCompleted,
+        );
+        return;
+      }
+      if (!_isAppBackgrounded) {
+        _recoveringRemoteStream = false;
+        _scheduleRemoteReconnect(token);
+        return;
+      }
+    } on FormatException {
+      if (!_current(token) || !state.isGenerating) return;
+      _failRemoteDisconnect(
+        token: token,
+        taskId: taskId,
+        messageId: messageId,
+        branchIndex: branchIndex,
+        onCompleted: onCompleted,
+      );
+      return;
+    } catch (_) {
+      if (!_current(token) || !state.isGenerating) return;
+      if (!_isAppBackgrounded) {
+        _recoveringRemoteStream = false;
+        _scheduleRemoteReconnect(token);
+        return;
+      }
+    } finally {
+      _recoveringRemoteStream = false;
+    }
   }
 
   void _regenerateOffline(ChatMessage last) {
@@ -1729,6 +2333,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   void stopGeneration() {
     if (!mounted) return;
     final epoch = ++_generationEpoch;
+    final activeTaskToAbort = _remoteStreamTaskId ?? state.activeTaskId;
+    _clearRemoteStreamTracking();
     if (!state.isGenerating) return;
     _streamSub?.cancel();
     _streamSub = null;
@@ -1764,7 +2370,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
             return const <String, dynamic>{};
           });
     }
-    _abortTask(state.activeTaskId);
+    _abortTask(activeTaskToAbort);
 
     state = state.copyWith(
       messages: updatedList,
@@ -2499,7 +3105,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   final List<_LocalCheckpointEntry> _localCheckpoints = <_LocalCheckpointEntry>[];
 
   Future<List<ChatCheckpointSummary>> listCheckpoints() async {
-    final chatId = state.remoteChatId;
+    final chatId = await _ensureRemoteChatId();
     if (TavernApiClient.instance.hasToken && chatId != null && chatId.isNotEmpty) {
       final res =
           await TavernApiClient.instance.getJson('/api/chats/$chatId/checkpoints');
@@ -2512,6 +3118,9 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       }
       return const <ChatCheckpointSummary>[];
     }
+    if (_requiresRemote && TavernApiClient.instance.hasToken) {
+      throw const ApiException('云端会话同步未就绪，请检查网络后重试');
+    }
     return _localCheckpoints.map((e) => e.summary).toList();
   }
 
@@ -2521,7 +3130,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     String? upToMessageId,
   }) async {
     final cleanTitle = title.trim().isEmpty ? '剧情存档' : title.trim();
-    final chatId = state.remoteChatId;
+    final chatId = await _ensureRemoteChatId();
     if (TavernApiClient.instance.hasToken && chatId != null && chatId.isNotEmpty) {
       final res = await TavernApiClient.instance.postJson(
         '/api/chats/$chatId/checkpoints',
@@ -2537,6 +3146,9 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         return ChatCheckpointSummary.fromJson(raw);
       }
       throw const ApiException('服务器未返回有效的存档信息');
+    }
+    if (_requiresRemote && TavernApiClient.instance.hasToken) {
+      throw const ApiException('云端会话同步未就绪，存档暂未上传，请检查网络后重试');
     }
 
     var snap = List<ChatMessage>.from(state.messages);
@@ -2567,12 +3179,13 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     if (state.isGenerating) {
       stopGeneration();
     }
-    final chatId = state.remoteChatId;
+    final chatId = await _ensureRemoteChatId();
     if (TavernApiClient.instance.hasToken && chatId != null && chatId.isNotEmpty) {
       final res = await TavernApiClient.instance.postJson(
         '/api/chats/$chatId/checkpoints/$checkpointId/restore',
         {'autoBackup': autoBackup},
       );
+      _lastSyncFingerprint = null;
       final rawMsgs = res['messages'];
       if (rawMsgs is List) {
         final parsed = rawMsgs
@@ -2586,6 +3199,9 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         );
       }
       return;
+    }
+    if (_requiresRemote && TavernApiClient.instance.hasToken) {
+      throw const ApiException('云端会话同步未就绪，请检查网络后重试');
     }
 
     final idx = _localCheckpoints.indexWhere((e) => e.summary.id == checkpointId);
@@ -2613,7 +3229,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   }
 
   Future<void> deleteCheckpoint(String checkpointId) async {
-    final chatId = state.remoteChatId;
+    final chatId = await _ensureRemoteChatId();
     if (TavernApiClient.instance.hasToken && chatId != null && chatId.isNotEmpty) {
       await TavernApiClient.instance
           .deleteJson('/api/chats/$chatId/checkpoints/$checkpointId');
@@ -2787,7 +3403,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   }
 
   Future<List<WorldlineNodeModel>> fetchWorldlineTree() async {
-    final chatId = state.remoteChatId;
+    final chatId = await _ensureRemoteChatId();
     if (TavernApiClient.instance.hasToken &&
         chatId != null &&
         chatId.isNotEmpty) {
@@ -2826,7 +3442,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     String? forkFromMessageId,
     bool switchImmediately = true,
   }) async {
-    final chatId = state.remoteChatId;
+    final chatId = await _ensureRemoteChatId();
     if (TavernApiClient.instance.hasToken &&
         chatId != null &&
         chatId.isNotEmpty) {
@@ -2842,6 +3458,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           'switchImmediately': switchImmediately,
         },
       );
+      _lastSyncFingerprint = null;
       final rawMsgs = res['messages'];
       if (rawMsgs is List && mounted) {
         final parsed = rawMsgs
@@ -2868,7 +3485,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
 
   Future<void> switchWorldline(String worldlineId) async {
     stopGeneration();
-    final chatId = state.remoteChatId;
+    final chatId = await _ensureRemoteChatId();
     if (!TavernApiClient.instance.hasToken ||
         chatId == null ||
         chatId.isEmpty) {
@@ -2878,6 +3495,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       '/api/chats/$chatId/worldlines/$worldlineId/switch',
       const <String, dynamic>{},
     );
+    _lastSyncFingerprint = null;
     final rawMsgs = res['messages'];
     final rawWls = res['worldlines'];
     String? nextName;
@@ -3153,7 +3771,9 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   void dispose() {
     _subscriptions.stateNotifier.removeListener(_onChannelChanged);
     _generationEpoch++;
-    _abortTask(state.activeTaskId);
+    // 注意：dispose 时绝不中止后端 GenerationHub 任务！
+    // 只有用户显式点击「停止生成」才调用 _abortTask，确保移动端退后台或路由重建后服务端照常完成回复并落库。
+    _clearRemoteStreamTracking();
     _streamSub?.cancel();
     if (_isLocalStreaming) {
       _isLocalStreaming = false;

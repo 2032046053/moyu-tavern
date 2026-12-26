@@ -50,7 +50,12 @@ from ..engine.session_worldbooks import (
     maybe_promote_legacy_embedded_worldbook,
 )
 from ..engine.prompt_builder import build_tavern_messages
-from ..engine.story_studio import build_group_director_prompt, normalize_group_config, normalize_compiler_config
+from ..engine.story_studio import (
+    build_group_director_prompt,
+    normalize_compiler_config,
+    normalize_group_config,
+    normalize_worldlines_store,
+)
 from ..models.entities import (
     ArchivedMemoryBlock,
     ChatCheckpoint,
@@ -1000,6 +1005,64 @@ def _get_or_create_session(db: Session, current_user: User, character: Character
     return session
 
 
+def _active_worldline_meta(session: ChatSession) -> tuple[str, str]:
+    store = normalize_worldlines_store(getattr(session, "worldlines_json", "{}"))
+    active_id = str(store.get("activeWorldlineId") or "main")
+    active_name = "当前主线"
+    for wl in store.get("worldlines") or []:
+        if isinstance(wl, dict) and str(wl.get("id") or "") == active_id:
+            name = str(wl.get("name") or "").strip()
+            if name:
+                active_name = name
+            break
+    return active_id, active_name
+
+
+def _active_task_summary(chat_id: str, owner_id: str) -> Optional[Dict[str, Any]]:
+    task = generation_hub.get_active_task_for_chat(chat_id, owner_id=owner_id)
+    if task is None:
+        return None
+    return {
+        "taskId": task.task_id,
+        "messageId": task.message_id,
+        "branchIndex": task.branch_index,
+        "content": task.display_text,
+    }
+
+
+def _compute_sync_fingerprint(
+    *,
+    session: ChatSession,
+    total_messages: int,
+    last_msg: Optional[ChatMessageEntity],
+    active_worldline_id: str,
+    active_task: Optional[Dict[str, Any]],
+) -> str:
+    parts = [
+        session.updated_at.isoformat() if session.updated_at else "",
+        str(int(session.memory_version or 0)),
+        str(int(total_messages or 0)),
+        active_worldline_id,
+        str(getattr(session, "preset_id", "") or ""),
+        str(bool(getattr(session, "enable_affinity", True))),
+        str(active_task.get("taskId") or "") if active_task else "",
+        str(len(str(active_task.get("content") or ""))) if active_task else "",
+    ]
+    if last_msg is not None:
+        parts.extend(
+            [
+                last_msg.id,
+                str(last_msg.seq),
+                last_msg.status or "",
+                str(last_msg.active_branch_index),
+                last_msg.branches_json or "",
+                getattr(last_msg, "meta_json", "") or "",
+            ]
+        )
+    raw = "\x1f".join(parts).encode("utf-8", errors="ignore")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
 @router.get("/chats/by-character/{character_id}")
 def get_or_create_chat_session(
     character_id: str,
@@ -1141,6 +1204,33 @@ def get_or_create_chat_session(
     has_more = total_messages > len(returned_msgs)
     oldest_seq = int(returned_msgs[0]["seq"]) if returned_msgs else 0
 
+    active_wl_id, active_wl_name = _active_worldline_meta(session)
+    active_task = _active_task_summary(session.id, current_user.id)
+    for item in returned_msgs:
+        if active_task and item["id"] == active_task["messageId"]:
+            item["isStreaming"] = True
+            live_text = str(active_task.get("content") or "")
+            if live_text:
+                b_idx = int(active_task.get("branchIndex") or 0)
+                branches = list(item.get("branches") or [""])
+                while len(branches) <= b_idx:
+                    branches.append("")
+                branches[b_idx] = live_text
+                item["branches"] = branches
+                item["activeBranchIndex"] = b_idx
+        elif item.get("isStreaming"):
+            # 后端已无对应活跃生成任务（如服务重启或旧本地任务残留），取消前端永转圈态
+            item["isStreaming"] = False
+
+    last_entity = msgs[-1] if msgs else None
+    sync_fp = _compute_sync_fingerprint(
+        session=session,
+        total_messages=total_messages,
+        last_msg=last_entity,
+        active_worldline_id=active_wl_id,
+        active_task=active_task,
+    )
+
     return {
         "chat": {
             "id": session.id,
@@ -1154,13 +1244,65 @@ def get_or_create_chat_session(
             "autoContextLimit": budget["autoContextLimit"],
             "contextTokensUsed": used_tokens,
             "enableAffinity": bool(getattr(session, "enable_affinity", True)),
+            "activeWorldlineId": active_wl_id,
+            "activeWorldlineName": active_wl_name,
+            "updatedAt": session.updated_at.isoformat() if session.updated_at else "",
+            "memoryVersion": int(session.memory_version or 0),
+            "syncFingerprint": sync_fp,
             **preview_budget,
         },
         "messages": returned_msgs,
         "hasMore": has_more,
         "totalMessages": total_messages,
         "oldestSeq": oldest_seq,
+        "activeTask": active_task,
         **wb_payload,
+    }
+
+
+@router.get("/chats/{chat_id}/sync-state")
+def get_chat_sync_state(
+    chat_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """超轻量跨端同步探针（零上下文编译开销），供桌面端/移动端快速感知另一端的新进度或正在进行的后台生成。"""
+    session = db.get(ChatSession, chat_id)
+    if not session or session.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    total_messages = int(
+        db.scalar(
+            select(func.count(ChatMessageEntity.id)).where(
+                ChatMessageEntity.chat_id == session.id
+            )
+        )
+        or 0
+    )
+    last_msg = db.scalar(
+        select(ChatMessageEntity)
+        .where(ChatMessageEntity.chat_id == session.id)
+        .order_by(ChatMessageEntity.seq.desc())
+        .limit(1)
+    )
+    active_wl_id, active_wl_name = _active_worldline_meta(session)
+    active_task = _active_task_summary(session.id, current_user.id)
+    sync_fp = _compute_sync_fingerprint(
+        session=session,
+        total_messages=total_messages,
+        last_msg=last_msg,
+        active_worldline_id=active_wl_id,
+        active_task=active_task,
+    )
+    return {
+        "chatId": session.id,
+        "updatedAt": session.updated_at.isoformat() if session.updated_at else "",
+        "memoryVersion": int(session.memory_version or 0),
+        "totalMessages": total_messages,
+        "activeWorldlineId": active_wl_id,
+        "activeWorldlineName": active_wl_name,
+        "syncFingerprint": sync_fp,
+        "activeTask": active_task,
     }
 
 
@@ -1356,6 +1498,7 @@ def _send_chat_message_sync(
     }
     if receipt is not None:
         receipt.response_json = json.dumps(response, ensure_ascii=False)
+    session.updated_at = datetime.now(timezone.utc)
     db.commit()
     gen_kwargs = dict(
         task_id=task_id, chat_id=chat_id,
@@ -1460,6 +1603,7 @@ def _regenerate_last_reply_sync(
     }
     if receipt is not None:
         receipt.response_json = json.dumps(response, ensure_ascii=False)
+    session.updated_at = datetime.now(timezone.utc)
     db.commit()
     gen_kwargs = dict(
         task_id=task_id, chat_id=chat_id,
@@ -1978,6 +2122,7 @@ def update_message(
     generation_hub.forget_payload(msg.chat_id)
     session.merged_count, session.merged_digest, session.merged_summary = 0, "", ""
     session.memory_version += 1
+    session.updated_at = datetime.now(timezone.utc)
     db.execute(update(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == msg.chat_id).values(response_json=""))
     db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
     db.commit()
@@ -2001,6 +2146,7 @@ def delete_message(
     generation_hub.forget_payload(msg.chat_id)
     session.merged_count, session.merged_digest, session.merged_summary = 0, "", ""
     session.memory_version += 1
+    session.updated_at = datetime.now(timezone.utc)
     db.execute(update(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == msg.chat_id).values(response_json=""))
     db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
     db.delete(msg)
@@ -2177,6 +2323,18 @@ async def stream_generation_task(
             "X-Accel-Buffering": "no",  # 自动通知 Nginx 关闭代理缓冲
         },
     )
+
+
+@router.get("/tasks/{task_id}/status")
+def get_generation_task_status(
+    task_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """查询后台异步生成任务实时快照或完整终态结果，支持移动端切后台唤醒后无损续接。"""
+    payload = generation_hub.get_task_status_payload(task_id, owner_id=current_user.id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="任务不存在或已过期")
+    return payload
 
 
 @router.post("/tasks/{task_id}/abort")

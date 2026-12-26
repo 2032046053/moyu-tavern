@@ -9,7 +9,8 @@ import '../../characters/domain/portrait_media.dart';
 import '../domain/worldbook_package.dart';
 import 'import_worldbook_screen.dart';
 import 'worldbook_controller.dart';
-import 'widgets/worldbook_simulator_dialog.dart';
+import 'widgets/worldbook_diagnostics_dialog.dart';
+import 'widgets/worldbook_editor_dialog.dart';
 
 enum _WorldbookSortMode { recommended, popular, mostEntries }
 
@@ -123,6 +124,61 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
     }
   }
 
+  Future<WorldbookPackageModel> _ensureBookEntriesLoaded(
+    WorldbookPackageModel book,
+  ) async {
+    if (book.entriesLoaded ||
+        book.entries.isNotEmpty ||
+        book.effectiveEntriesCount == 0) {
+      return book;
+    }
+    final loaded =
+        await ref.read(worldbookLibraryProvider.notifier).loadBookDetail(book.id);
+    return loaded ?? book;
+  }
+
+  Future<WorldbookPackageModel?> _openBookEditor(
+    BuildContext hostCtx,
+    WorldbookPackageModel book,
+    String userId, {
+    String? focusEntryId,
+  }) async {
+    final loaded = await _ensureBookEntriesLoaded(book);
+    if (!hostCtx.mounted) return null;
+    return showWorldbookEditorDialog(
+      hostCtx,
+      book: loaded,
+      userId: userId,
+      focusEntryId: focusEntryId,
+    );
+  }
+
+  Future<void> _openBookDiagnostics(
+    BuildContext hostCtx,
+    WorldbookPackageModel book,
+    String userId, {
+    ValueChanged<WorldbookPackageModel>? onBookUpdated,
+  }) async {
+    final loaded = await _ensureBookEntriesLoaded(book);
+    if (!hostCtx.mounted) return;
+    await showWorldbookDiagnosticsDialog(
+      hostCtx,
+      book: loaded,
+      onEditEntry: (entryId) async {
+        if (!hostCtx.mounted) return;
+        final updated = await _openBookEditor(
+          hostCtx,
+          loaded,
+          userId,
+          focusEntryId: entryId,
+        );
+        if (updated != null) {
+          onBookUpdated?.call(updated);
+        }
+      },
+    );
+  }
+
   void _showBookDetailSheet(
     BuildContext context,
     WorldbookPackageModel book,
@@ -144,12 +200,15 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
     Widget buildDetailBody(
       BuildContext sheetCtx,
       WorldbookPackageModel activeBook,
+      bool activeOwned,
       bool loadingEntries,
       bool loadFailed,
       bool busyAction,
       VoidCallback? onRetryLoad,
       VoidCallback? onDownloadTap,
       VoidCallback? onDeleteTap,
+      VoidCallback? onOpenDiagnoseTap,
+      VoidCallback? onOpenEditTap,
       ScrollController? scrollCtrl,
     ) {
       final titleSize = isDesktop ? 19.0 : 17.0;
@@ -463,133 +522,163 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
             ),
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              SizedBox(
-                height: 46,
-                child: OutlinedButton.icon(
-                  key: const Key('worldbook_open_simulator_btn'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: activeBook.accentColor,
-                    side: BorderSide(
-                      color: activeBook.accentColor.withOpacityCompat(0.5),
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
+          LayoutBuilder(
+            builder: (btnCtx, box) {
+              final compactBar = box.maxWidth < 460;
+              final diagnoseBtn = OutlinedButton.icon(
+                key: const Key('worldbook_open_diagnostics_btn'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: activeBook.accentColor,
+                  side: BorderSide(
+                    color: activeBook.accentColor.withOpacityCompat(0.5),
                   ),
-                  onPressed: loadingEntries
-                      ? null
-                      : () => showWorldbookSimulatorDialog(
-                            sheetCtx,
-                            book: activeBook,
-                            onSimulate: ({
-                              required scanText,
-                              required bookLoadMode,
-                              required maxRecursionDepth,
-                              required tokenBudget,
-                            }) =>
-                                ref
-                                    .read(worldbookLibraryProvider.notifier)
-                                    .simulateWorldbook(
-                                      activeBook,
-                                      scanText: scanText,
-                                      bookLoadMode: bookLoadMode,
-                                      maxRecursionDepth: maxRecursionDepth,
-                                      tokenBudget: tokenBudget,
-                                    ),
-                          ),
-                  icon: const Icon(Icons.science_rounded, size: 17),
-                  label: const Text(
-                    '触发模拟',
-                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                onPressed: loadingEntries ? null : onOpenDiagnoseTap,
+                icon: const Icon(Icons.health_and_safety_outlined, size: 17),
+                label: Text(
+                  compactBar ? '检测与模拟' : '体检检测',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.0,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: SizedBox(
-                  height: 46,
-                  child: isOwned
-                      ? OutlinedButton.icon(
-                          key: const Key('worldbook_detail_delete_btn'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.redAccent,
-                            backgroundColor:
-                                Colors.redAccent.withOpacityCompat(0.10),
-                            side: BorderSide(
-                              color: Colors.redAccent.withOpacityCompat(0.45),
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          onPressed: busyAction ? null : onDeleteTap,
-                          icon: busyAction
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.redAccent,
-                                  ),
-                                )
-                              : const Icon(
-                                  Icons.delete_outline_rounded,
-                                  size: 18,
-                                ),
-                          label: Text(
-                            busyAction
-                                ? (activeBook.isPrivate
-                                    ? '正在删除…'
-                                    : '正在移出…')
-                                : (activeBook.isPrivate
-                                    ? '删除世界书'
-                                    : '从书库移出'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        )
-                      : FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: activeBook.accentColor,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          onPressed: busyAction ? null : onDownloadTap,
-                          icon: busyAction
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(
-                                  Icons.download_rounded,
-                                  size: 18,
-                                ),
-                          label: Text(
-                            busyAction ? '正在下载到账号…' : '免费下载到我的账号',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
+              );
+              final editBtn = OutlinedButton.icon(
+                key: const Key('worldbook_open_editor_btn'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: tokens.primaryText,
+                  side: BorderSide(
+                    color: tokens.glassBorder.withOpacityCompat(0.85),
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                onPressed: loadingEntries ? null : onOpenEditTap,
+                icon: const Icon(Icons.edit_note_rounded, size: 18),
+                label: Text(
+                  activeBook.effectiveCanEdit ? '编辑词条' : '克隆编辑',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.0,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              );
+              final primaryActionBtn = activeOwned
+                  ? OutlinedButton.icon(
+                      key: const Key('worldbook_detail_delete_btn'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.redAccent,
+                        backgroundColor:
+                            Colors.redAccent.withOpacityCompat(0.10),
+                        side: BorderSide(
+                          color: Colors.redAccent.withOpacityCompat(0.45),
                         ),
-                ),
-              ),
-            ],
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: busyAction ? null : onDeleteTap,
+                      icon: busyAction
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.redAccent,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                            ),
+                      label: Text(
+                        busyAction
+                            ? (activeBook.isPrivate ? '正在删除…' : '正在移出…')
+                            : (activeBook.isPrivate ? '删除世界书' : '从书库移出'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.8,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    )
+                  : FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: activeBook.accentColor,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      onPressed: busyAction ? null : onDownloadTap,
+                      icon: busyAction
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.download_rounded,
+                              size: 18,
+                            ),
+                      label: Text(
+                        busyAction ? '正在下载到账号…' : '免费下载到我的账号',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.8,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    );
+
+              if (compactBar) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SizedBox(height: 40, child: diagnoseBtn),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: SizedBox(height: 40, child: editBtn),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(height: 44, child: primaryActionBtn),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  SizedBox(height: 44, child: diagnoseBtn),
+                  const SizedBox(width: 8),
+                  SizedBox(height: 44, child: editBtn),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: SizedBox(height: 44, child: primaryActionBtn),
+                  ),
+                ],
+              );
+            },
           ),
         ],
       );
@@ -666,6 +755,8 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
 
     if (isDesktop) {
       var downloading = false;
+      WorldbookPackageModel? editedBook;
+      var activeOwned = isOwned;
       showDialog<void>(
         context: context,
         builder: (dialogCtx) {
@@ -683,10 +774,12 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                   child: FutureBuilder<WorldbookPackageModel?>(
                     future: detailFuture,
                     builder: (_, snap) {
-                      final activeBook = snap.data ?? book;
-                      final loadingEntries = needsLazyLoad &&
+                      final activeBook = editedBook ?? snap.data ?? book;
+                      final loadingEntries = editedBook == null &&
+                          needsLazyLoad &&
                           snap.connectionState == ConnectionState.waiting;
-                      final loadFailed = needsLazyLoad &&
+                      final loadFailed = editedBook == null &&
+                          needsLazyLoad &&
                           snap.connectionState == ConnectionState.done &&
                           (snap.hasError ||
                               (snap.data == null &&
@@ -716,6 +809,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                         child: buildDetailBody(
                           dialogCtx,
                           activeBook,
+                          activeOwned,
                           loadingEntries,
                           loadFailed,
                           downloading,
@@ -750,6 +844,31 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                               Navigator.pop(dialogCtx);
                             }
                           },
+                          () => _openBookDiagnostics(
+                            dialogCtx,
+                            activeBook,
+                            userId,
+                            onBookUpdated: (updated) {
+                              if (!dialogCtx.mounted) return;
+                              setDialogState(() {
+                                editedBook = updated;
+                                activeOwned = true;
+                              });
+                            },
+                          ),
+                          () async {
+                            final updated = await _openBookEditor(
+                              dialogCtx,
+                              activeBook,
+                              userId,
+                            );
+                            if (updated != null && dialogCtx.mounted) {
+                              setDialogState(() {
+                                editedBook = updated;
+                                activeOwned = true;
+                              });
+                            }
+                          },
                           null,
                         ),
                       );
@@ -765,6 +884,8 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
     }
 
     var downloading = false;
+    WorldbookPackageModel? editedBook;
+    var activeOwned = isOwned;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -775,10 +896,12 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
             return FutureBuilder<WorldbookPackageModel?>(
               future: detailFuture,
               builder: (_, snap) {
-                final activeBook = snap.data ?? book;
-                final loadingEntries = needsLazyLoad &&
+                final activeBook = editedBook ?? snap.data ?? book;
+                final loadingEntries = editedBook == null &&
+                    needsLazyLoad &&
                     snap.connectionState == ConnectionState.waiting;
-                final loadFailed = needsLazyLoad &&
+                final loadFailed = editedBook == null &&
+                    needsLazyLoad &&
                     snap.connectionState == ConnectionState.done &&
                     (snap.hasError ||
                         (snap.data == null && activeBook.entries.isEmpty));
@@ -798,6 +921,7 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                         child: buildDetailBody(
                           sheetCtx,
                           activeBook,
+                          activeOwned,
                           loadingEntries,
                           loadFailed,
                           downloading,
@@ -830,6 +954,31 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                             );
                             if (removed && sheetCtx.mounted) {
                               Navigator.pop(sheetCtx);
+                            }
+                          },
+                          () => _openBookDiagnostics(
+                            sheetCtx,
+                            activeBook,
+                            userId,
+                            onBookUpdated: (updated) {
+                              if (!sheetCtx.mounted) return;
+                              setSheetState(() {
+                                editedBook = updated;
+                                activeOwned = true;
+                              });
+                            },
+                          ),
+                          () async {
+                            final updated = await _openBookEditor(
+                              sheetCtx,
+                              activeBook,
+                              userId,
+                            );
+                            if (updated != null && sheetCtx.mounted) {
+                              setSheetState(() {
+                                editedBook = updated;
+                                activeOwned = true;
+                              });
                             }
                           },
                           scrollCtrl,
@@ -1232,6 +1381,16 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                                 isOwned,
                               ),
                               onDownload: () => handleDownload(book),
+                              onDiagnose: () => _openBookDiagnostics(
+                                context,
+                                book,
+                                userId,
+                              ),
+                              onEdit: () => _openBookEditor(
+                                context,
+                                book,
+                                userId,
+                              ),
                               onDelete: isOwned
                                   ? () => _confirmAndRemoveBook(
                                         context,
@@ -1261,6 +1420,16 @@ class _WorldbookLibraryViewState extends ConsumerState<WorldbookLibraryView> {
                         onTapDetail: () =>
                             _showBookDetailSheet(context, book, userId, isOwned),
                         onDownload: () => handleDownload(book),
+                        onDiagnose: () => _openBookDiagnostics(
+                          context,
+                          book,
+                          userId,
+                        ),
+                        onEdit: () => _openBookEditor(
+                          context,
+                          book,
+                          userId,
+                        ),
                         onDelete: isOwned
                             ? () => _confirmAndRemoveBook(
                                   context,
@@ -1793,6 +1962,8 @@ class _WorldbookCardItem extends StatefulWidget {
     required this.blur,
     required this.onTapDetail,
     required this.onDownload,
+    this.onDiagnose,
+    this.onEdit,
     this.onDelete,
   });
 
@@ -1802,6 +1973,8 @@ class _WorldbookCardItem extends StatefulWidget {
   final double blur;
   final VoidCallback onTapDetail;
   final VoidCallback onDownload;
+  final VoidCallback? onDiagnose;
+  final VoidCallback? onEdit;
   final VoidCallback? onDelete;
 
   @override
@@ -2093,6 +2266,74 @@ class _WorldbookCardItemState extends State<_WorldbookCardItem> {
                                 ),
                               ),
                             ),
+                            if (isDesktop && widget.onDiagnose != null) ...[
+                              const SizedBox(width: 6),
+                              Tooltip(
+                                message: '检测世界书词条与触发规则',
+                                child: Material(
+                                  color: book.accentColor.withOpacityCompat(
+                                    tokens.isDark ? 0.14 : 0.09,
+                                  ),
+                                  shape: CircleBorder(
+                                    side: BorderSide(
+                                      color: book.accentColor
+                                          .withOpacityCompat(0.34),
+                                      width: 0.85,
+                                    ),
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    key: Key('worldbook_card_diagnose_${book.id}'),
+                                    onTap: widget.onDiagnose,
+                                    child: SizedBox(
+                                      width: 33,
+                                      height: 33,
+                                      child: Icon(
+                                        Icons.health_and_safety_outlined,
+                                        size: 16.5,
+                                        color: book.accentColor,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (isDesktop &&
+                                widget.onEdit != null &&
+                                (isOwned || book.effectiveCanEdit)) ...[
+                              const SizedBox(width: 6),
+                              Tooltip(
+                                message: book.effectiveCanEdit
+                                    ? '编辑此世界书词条'
+                                    : '克隆并编辑此世界书',
+                                child: Material(
+                                  color: tokens.primaryText.withOpacityCompat(
+                                    tokens.isDark ? 0.10 : 0.06,
+                                  ),
+                                  shape: CircleBorder(
+                                    side: BorderSide(
+                                      color: tokens.glassBorder
+                                          .withOpacityCompat(0.75),
+                                      width: 0.85,
+                                    ),
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    key: Key('worldbook_card_edit_${book.id}'),
+                                    onTap: widget.onEdit,
+                                    child: SizedBox(
+                                      width: 33,
+                                      height: 33,
+                                      child: Icon(
+                                        Icons.edit_outlined,
+                                        size: 16.0,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
                             if (isOwned && widget.onDelete != null) ...[
                               const SizedBox(width: 6),
                               Tooltip(

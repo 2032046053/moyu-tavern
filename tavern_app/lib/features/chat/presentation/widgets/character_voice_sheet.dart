@@ -5,6 +5,7 @@ import '../../../../core/layout/tavern_responsive.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import '../../../characters/data/mock_character_repository.dart';
 import '../../../characters/domain/character.dart';
+import 'tts_voice_library_picker.dart';
 
 bool _isInWidgetTestEnv() =>
     WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -322,6 +323,26 @@ class _CharacterVoiceStudioSheetState
     }
   }
 
+  Future<void> _openVoiceLibraryPicker(
+    CharacterVoicePlaybackState voiceState,
+  ) async {
+    final activeSaved = voiceState.activeSavedTtsModel;
+    final picked = await showTtsVoiceLibrarySheet(
+      context,
+      ref,
+      provider: voiceState.activeEngineProvider,
+      model: voiceState.activeEngineModel,
+      baseUrl: activeSaved?.baseUrl ?? voiceState.userTtsConfig.baseUrl,
+      savedModelId: activeSaved?.id,
+      initialVoiceId: _customVoiceIdCtrl.text.trim(),
+      title: '为「${widget.character.name}」从音源库选音色',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _customVoiceIdCtrl.text = picked;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
@@ -442,6 +463,95 @@ class _CharacterVoiceStudioSheetState
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
                   children: [
+                    // 0. 已配置的 TTS 发声引擎快捷切换条（有保存模型或官方兜底时显示，无需跳出聊天室）
+                    if (voiceState.savedTtsModels.isNotEmpty ||
+                        voiceState.builtinTtsModels.length > 1) ...[
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+                        decoration: BoxDecoration(
+                          color: tokens.surfaceGlass.withOpacityCompat(
+                            tokens.isDark ? 0.50 : 0.72,
+                          ),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: tokens.glassBorder),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.swap_horiz_rounded,
+                                  size: 15,
+                                  color: tokens.accent,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '快捷切换发声模型引擎',
+                                  style: TextStyle(
+                                    fontSize: 12.2,
+                                    fontWeight: FontWeight.w700,
+                                    color: tokens.primaryText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  for (final b in voiceState.builtinTtsModels) ...[
+                                    ChoiceChip(
+                                      key: Key('voice_studio_engine_builtin_${b.target}'),
+                                      label: Text(
+                                        b.target == 'edge' ? '微软免费兜底' : '官方全局引擎',
+                                        style: const TextStyle(fontSize: 11.6),
+                                      ),
+                                      selected: b.isActive,
+                                      visualDensity: VisualDensity.compact,
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      selectedColor:
+                                          tokens.accent.withOpacityCompat(0.22),
+                                      onSelected: (_) => voiceCtrl
+                                          .useBuiltinTtsModel(target: b.target),
+                                    ),
+                                    const SizedBox(width: 6),
+                                  ],
+                                  for (final m in voiceState.enabledSavedTtsModels) ...[
+                                    ChoiceChip(
+                                      key: Key('voice_studio_engine_${m.id}'),
+                                      label: Text(
+                                        m.label.length > 22
+                                            ? '${m.label.substring(0, 22)}…'
+                                            : m.label,
+                                        style: const TextStyle(fontSize: 11.6),
+                                      ),
+                                      selected: m.isActive ||
+                                          voiceState.activeTtsModelId == m.id,
+                                      visualDensity: VisualDensity.compact,
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      selectedColor:
+                                          tokens.accent.withOpacityCompat(0.22),
+                                      onSelected: (_) => voiceCtrl
+                                          .updateSavedTtsModel(
+                                        m.id,
+                                        activate: true,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+
                     // 1. 自动朗读开关 + 朗读范围（用 Material 承载背景，避免遮盖 SwitchListTile 水波纹）
                     Material(
                       color: tokens.surfaceGlass.withOpacityCompat(
@@ -795,17 +905,60 @@ class _CharacterVoiceStudioSheetState
                     ),
                     const SizedBox(height: 10),
                     TextField(
+                      key: const Key('char_custom_voice_id_field'),
                       controller: _customVoiceIdCtrl,
+                      onChanged: (_) => setState(() {}),
                       style: TextStyle(fontSize: 13, color: tokens.primaryText),
                       decoration: InputDecoration(
                         isDense: true,
-                        labelText: '外部自定义音色 / Reference ID（选填）',
+                        labelText: '外部自定义音色 / Reference ID（选填，可从下方音源库快捷选取）',
                         hintText:
-                            '留空自动映射；可填 Fish Audio reference_id、CosyVoice 音色或 Gemini voice_...',
+                            '留空自动映射；可填 Fish Audio reference_id、CosyVoice 音色或 Gemini 音色名',
+                        suffixIcon: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (_customVoiceIdCtrl.text.trim().isNotEmpty)
+                              IconButton(
+                                tooltip: '清空自定义音色',
+                                icon: const Icon(Icons.clear_rounded, size: 17),
+                                onPressed: () =>
+                                    setState(() => _customVoiceIdCtrl.clear()),
+                              ),
+                            Tooltip(
+                              message: '打开音源库快捷选取',
+                              child: IconButton(
+                                icon: Icon(
+                                  Icons.library_music_rounded,
+                                  size: 19,
+                                  color: tokens.accent,
+                                ),
+                                onPressed: () =>
+                                    _openVoiceLibraryPicker(voiceState),
+                              ),
+                            ),
+                          ],
+                        ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
                       ),
+                    ),
+                    const SizedBox(height: 8),
+                    TtsQuickVoiceStrip(
+                      provider: voiceState.activeEngineProvider,
+                      model: voiceState.activeEngineModel,
+                      baseUrl: voiceState.activeSavedTtsModel?.baseUrl ??
+                          voiceState.userTtsConfig.baseUrl,
+                      selectedVoiceId: _customVoiceIdCtrl.text.trim(),
+                      openLibraryButtonKey:
+                          const Key('char_voice_open_library_btn'),
+                      onSelected: (voiceId) {
+                        setState(() {
+                          _customVoiceIdCtrl.text = voiceId;
+                        });
+                      },
+                      onOpenFullLibrary: () =>
+                          _openVoiceLibraryPicker(voiceState),
                     ),
                   ],
                 ),

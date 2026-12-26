@@ -13,6 +13,7 @@ class MessageIllustrationItem {
     this.size = '832x1216',
     this.cost = 0.0,
     this.promptSource = 'manual',
+    this.referencePortraitUrl = '',
     this.createdAt = '',
   });
 
@@ -25,6 +26,7 @@ class MessageIllustrationItem {
   final String size;
   final double cost;
   final String promptSource;
+  final String referencePortraitUrl;
   final String createdAt;
 
   factory MessageIllustrationItem.fromJson(Map<String, dynamic> json) {
@@ -38,6 +40,7 @@ class MessageIllustrationItem {
       size: (json['size'] ?? '832x1216').toString(),
       cost: (json['cost'] as num?)?.toDouble() ?? 0.0,
       promptSource: (json['promptSource'] ?? 'manual').toString(),
+      referencePortraitUrl: (json['referencePortraitUrl'] ?? '').toString(),
       createdAt: (json['createdAt'] ?? '').toString(),
     );
   }
@@ -139,6 +142,7 @@ class ImagePromptDraftResult {
     required this.appearanceTag,
     required this.stylePreset,
     required this.source,
+    this.referencePortraitUrl = '',
   });
 
   final String prompt;
@@ -146,6 +150,7 @@ class ImagePromptDraftResult {
   final String appearanceTag;
   final String stylePreset;
   final String source;
+  final String referencePortraitUrl;
 
   factory ImagePromptDraftResult.fromJson(Map<String, dynamic> json) {
     return ImagePromptDraftResult(
@@ -154,6 +159,7 @@ class ImagePromptDraftResult {
       appearanceTag: (json['appearanceTag'] ?? '').toString(),
       stylePreset: (json['stylePreset'] ?? 'anime').toString(),
       source: (json['source'] ?? 'fallback').toString(),
+      referencePortraitUrl: (json['referencePortraitUrl'] ?? '').toString(),
     );
   }
 }
@@ -183,6 +189,7 @@ class ImageGenConfigModel {
     this.writerModel = '',
     this.autoGenerate = false,
     this.confirmBeforeGenerate = true,
+    this.usePortraitReference = true,
     this.sdSteps = 24,
     this.sdCfgScale = 7.0,
     this.characterAppearances = const <String, String>{},
@@ -209,6 +216,7 @@ class ImageGenConfigModel {
   final String writerModel;
   final bool autoGenerate;
   final bool confirmBeforeGenerate;
+  final bool usePortraitReference;
   final int sdSteps;
   final double sdCfgScale;
   final Map<String, String> characterAppearances;
@@ -249,6 +257,7 @@ class ImageGenConfigModel {
       writerModel: (json['writerModel'] ?? '').toString(),
       autoGenerate: json['autoGenerate'] == true,
       confirmBeforeGenerate: json['confirmBeforeGenerate'] != false,
+      usePortraitReference: json['usePortraitReference'] != false,
       sdSteps: (json['sdSteps'] as num?)?.toInt() ?? 24,
       sdCfgScale: (json['sdCfgScale'] as num?)?.toDouble() ?? 7.0,
       characterAppearances: apps,
@@ -277,6 +286,7 @@ class ImageGenConfigModel {
     String? writerModel,
     bool? autoGenerate,
     bool? confirmBeforeGenerate,
+    bool? usePortraitReference,
     int? sdSteps,
     double? sdCfgScale,
     Map<String, String>? characterAppearances,
@@ -305,6 +315,7 @@ class ImageGenConfigModel {
       autoGenerate: autoGenerate ?? this.autoGenerate,
       confirmBeforeGenerate:
           confirmBeforeGenerate ?? this.confirmBeforeGenerate,
+      usePortraitReference: usePortraitReference ?? this.usePortraitReference,
       sdSteps: sdSteps ?? this.sdSteps,
       sdCfgScale: sdCfgScale ?? this.sdCfgScale,
       characterAppearances: characterAppearances ?? this.characterAppearances,

@@ -530,16 +530,26 @@ class PortraitMediaMeta {
     return resolveTavernMediaUrl(raw);
   }
 
-  /// 解析用于静态封面与圆形头像的图片地址（避免把 MP4/.model3.json 传给 Image）
+  /// 解析用于静态封面与圆形头像的图片地址（避免把 MP4/.model3.json 传给 Image，同时确保更换静态图片立绘后优先使用新立绘）
   String? resolvePosterOrImageUrl(
     String? fallbackPortraitUrl,
     PortraitMediaType type,
   ) {
+    if (type == PortraitMediaType.image) {
+      final candidate = (fallbackPortraitUrl ?? '').trim().isNotEmpty
+          ? fallbackPortraitUrl!.trim()
+          : mediaUrl;
+      if (isRenderableImageUrl(candidate)) {
+        return resolveTavernMediaUrl(candidate);
+      }
+      if (mediaUrl.isNotEmpty && isRenderableImageUrl(mediaUrl)) {
+        return resolveTavernMediaUrl(mediaUrl);
+      }
+    }
     if (posterUrl.isNotEmpty && isRenderableImageUrl(posterUrl)) {
       return resolveTavernMediaUrl(posterUrl);
     }
-    if (type == PortraitMediaType.image ||
-        type == PortraitMediaType.animatedImage) {
+    if (type == PortraitMediaType.animatedImage) {
       final candidate = (fallbackPortraitUrl ?? '').trim().isNotEmpty
           ? fallbackPortraitUrl!.trim()
           : mediaUrl;

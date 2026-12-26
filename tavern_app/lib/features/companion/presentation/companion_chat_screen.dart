@@ -34,7 +34,8 @@ class CompanionChatScreen extends ConsumerStatefulWidget {
       _CompanionChatScreenState();
 }
 
-class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
+class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen>
+    with WidgetsBindingObserver {
   final TextEditingController _inputCtrl = TextEditingController();
   late final FocusNode _inputFocus = FocusNode(onKeyEvent: _handleKeyEvent);
   final ScrollController _scrollCtrl = ScrollController();
@@ -42,15 +43,66 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen> {
   bool _peekDuringGeneration = false;
   CompanionMessageModel? _replyingTo;
   CharacterVoiceController? _voiceCtrl;
+  Timer? _syncTimer;
+
+  bool get _isWidgetTest =>
+      WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _voiceCtrl = ref.read(characterVoiceProvider.notifier);
+    Future.microtask(() {
+      if (!mounted) return;
+      unawaited(
+        ref
+            .read(companionChatProvider(widget.characterId).notifier)
+            .load(silent: true),
+      );
+    });
+    if (!_isWidgetTest) {
+      _syncTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+        if (!mounted) return;
+        unawaited(
+          ref
+              .read(companionChatProvider(widget.characterId).notifier)
+              .load(silent: true),
+        );
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant CompanionChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.characterId != widget.characterId) {
+      Future.microtask(() {
+        if (!mounted) return;
+        unawaited(
+          ref
+              .read(companionChatProvider(widget.characterId).notifier)
+              .load(silent: true),
+        );
+      });
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      unawaited(
+        ref
+            .read(companionChatProvider(widget.characterId).notifier)
+            .load(silent: true),
+      );
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _syncTimer?.cancel();
     _voiceCtrl?.stopOnLeaveRoom();
     stopCompanionVoicePlayback();
     _inputCtrl.dispose();

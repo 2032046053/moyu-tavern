@@ -250,8 +250,10 @@ def normalize_portrait_fields(
         if not clean_url:
             clean_url = anim_url
     else:
-        if clean_url and not media_url:
-            meta.setdefault("mediaUrl", clean_url)
+        if clean_url:
+            meta["mediaUrl"] = clean_url
+            if meta.get("posterUrl") and meta.get("posterUrl") != clean_url:
+                meta.pop("posterUrl", None)
 
     return clean_url, resolved_type, meta
 

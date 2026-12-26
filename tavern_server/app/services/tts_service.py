@@ -510,18 +510,335 @@ def _resolve_voice_id_for_provider(
     custom = str(voice_cfg.get("customVoiceId") or "").strip()
     if custom:
         return custom
+    default_v = str(provider_cfg.get("defaultVoice") or "").strip()
     if provider == "gemini":
-        return preset.gemini_voice or provider_cfg.get("defaultVoice") or "Kore"
+        return default_v or preset.gemini_voice or "Kore"
     if provider == "openai":
-        # 如果中转站配置了全局默认音色（例如硅基流动 CosyVoice 的特定参考音色名），
-        # 在未指定角色自定义音色时：如果全局默认音色含 ":"（如 FunAudioLLM/CosyVoice2-0.5B:anna）优先按中转格式组装
-        default_v = str(provider_cfg.get("defaultVoice") or "").strip()
-        if default_v and ":" in default_v:
-            return default_v
-        return preset.openai_voice or default_v or "nova"
+        return default_v or preset.openai_voice or "nova"
     if provider == "fish":
-        return str(provider_cfg.get("defaultVoice") or "").strip()
+        return default_v
+    if default_v and default_v.endswith("Neural"):
+        return LEGACY_EDGE_VOICE_REMAP.get(default_v, default_v)
     return preset.edge_voice
+
+
+# ───────────────────────── 多引擎音源库目录与上游拉取 ─────────────────────────
+
+_OPENAI_VOICE_LIBRARY: List[Dict[str, Any]] = [
+    {"voiceId": "nova", "name": "Nova · 清甜少女", "gender": "female", "badge": "甜美活泼", "description": "明亮清甜、自然有活力的女声，适合元气少女与日常剧情", "tags": ["少女", "甜美", "OpenAI"]},
+    {"voiceId": "shimmer", "name": "Shimmer · 丝绒御姐", "gender": "female", "badge": "温柔优雅", "description": "柔和温润带丝绒质感的成熟女声，适合御姐与柔情独白", "tags": ["御姐", "温柔", "OpenAI"]},
+    {"voiceId": "coral", "name": "Coral · 灵动娇俏", "gender": "female", "badge": "灵动反差", "description": "清晰明朗、情感起伏丰富的青年女声，适合傲娇与活泼角色", "tags": ["少女", "灵动", "OpenAI"]},
+    {"voiceId": "sage", "name": "Sage · 清冷知性", "gender": "female", "badge": "冷艳克制", "description": "克制冷静、咬字清晰的知性女声，适合高冷学姐与冰山美人", "tags": ["清冷", "知性", "OpenAI"]},
+    {"voiceId": "alloy", "name": "Alloy · 柔和治愈", "gender": "female", "badge": "柔声安抚", "description": "中性均衡、亲和安抚的轻柔声线，适合大姐姐与陪伴角色", "tags": ["治愈", "均衡", "OpenAI"]},
+    {"voiceId": "ballad", "name": "Ballad · 抒情叙事", "gender": "female", "badge": "有声剧感", "description": "温柔抒情且极具讲故事氛围的细腻声线，适合长篇情感剧", "tags": ["抒情", "旁白", "OpenAI"]},
+    {"voiceId": "echo", "name": "Echo · 清润公子", "gender": "male", "badge": "温雅青年", "description": "清润舒缓、文雅温和的青年男声，适合古风公子与温柔学长", "tags": ["青年", "温雅", "OpenAI"]},
+    {"voiceId": "onyx", "name": "Onyx · 低沉公爵", "gender": "male", "badge": "磁性低音", "description": "低沉醇厚、自带贵族压迫与宠溺磁性的成熟男声", "tags": ["低沉", "公爵", "OpenAI"]},
+    {"voiceId": "ash", "name": "Ash · 阳光少年", "gender": "male", "badge": "清爽澄澈", "description": "爽朗真诚、干净明快的少年青年男声，适合校园与热血旅伴", "tags": ["少年", "阳光", "OpenAI"]},
+    {"voiceId": "fable", "name": "Fable · 戏谑反派", "gender": "male", "badge": "戏剧张力", "description": "带戏谑表现力与舞台剧张力的特色声线，适合腹黑与反派角色", "tags": ["腹黑", "戏剧", "OpenAI"]},
+    {"voiceId": "verse", "name": "Verse · 沉稳朗诵", "gender": "male", "badge": "磁性旁白", "description": "自然平稳、吐字饱满的男声，适合沉浸式旁白与剧情解说", "tags": ["旁白", "沉稳", "OpenAI"]},
+]
+
+_COSYVOICE_PRESET_VOICES: List[Dict[str, Any]] = [
+    {"shortId": "anna", "name": "Anna · 沉稳御姐", "gender": "female", "badge": "CosyVoice", "description": "硅基流动 CosyVoice2 官方沉稳知性中文女声，自然流畅", "tags": ["中文", "御姐", "CosyVoice"]},
+    {"shortId": "bella", "name": "Bella · 元气少女", "gender": "female", "badge": "CosyVoice", "description": "硅基流动 CosyVoice2 官方灵动激情中文少女声线", "tags": ["中文", "少女", "CosyVoice"]},
+    {"shortId": "claire", "name": "Claire · 温柔治愈", "gender": "female", "badge": "CosyVoice", "description": "硅基流动 CosyVoice2 官方温柔绵软中文大姐姐声线", "tags": ["中文", "温柔", "CosyVoice"]},
+    {"shortId": "diana", "name": "Diana · 欢快甜妹", "gender": "female", "badge": "CosyVoice", "description": "硅基流动 CosyVoice2 官方欢快甜美中文女声，元气十足", "tags": ["中文", "甜美", "CosyVoice"]},
+    {"shortId": "alex", "name": "Alex · 沉稳青年", "gender": "male", "badge": "CosyVoice", "description": "硅基流动 CosyVoice2 官方沉稳干净中文男声", "tags": ["中文", "青年", "CosyVoice"]},
+    {"shortId": "benjamin", "name": "Benjamin · 低沉磁性", "gender": "male", "badge": "CosyVoice", "description": "硅基流动 CosyVoice2 官方低沉深邃中文公爵男声", "tags": ["中文", "低沉", "CosyVoice"]},
+    {"shortId": "charles", "name": "Charles · 磁雅公子", "gender": "male", "badge": "CosyVoice", "description": "硅基流动 CosyVoice2 官方磁性清雅中文青年男声", "tags": ["中文", "温雅", "CosyVoice"]},
+    {"shortId": "david", "name": "David · 阳光少年", "gender": "male", "badge": "CosyVoice", "description": "硅基流动 CosyVoice2 官方欢快爽朗中文少年男声", "tags": ["中文", "少年", "CosyVoice"]},
+]
+
+_GEMINI_VOICE_LIBRARY: List[Dict[str, Any]] = [
+    {"voiceId": "Aoede", "name": "Aoede · 清亮乐音少女", "gender": "female", "badge": "明澈动听", "description": "Gemini 热门首选女声，音色明快自然且情感细腻", "tags": ["少女", "推荐", "Gemini"]},
+    {"voiceId": "Zephyr", "name": "Zephyr · 元气微风少女", "gender": "female", "badge": "元气甜美", "description": "轻快充满活力的少女声线，笑意与尾音极有感染力", "tags": ["元气", "少女", "Gemini"]},
+    {"voiceId": "Kore", "name": "Kore · 魅惑坚定御姐", "gender": "female", "badge": "御姐质感", "description": "从容有气场的成熟女声，适合女王、老板娘与神秘角色", "tags": ["御姐", "魅惑", "Gemini"]},
+    {"voiceId": "Leda", "name": "Leda · 娇俏傲娇学妹", "gender": "female", "badge": "青春灵动", "description": "青春清脆、带娇嗔反差感的动漫少女声线", "tags": ["傲娇", "青春", "Gemini"]},
+    {"voiceId": "Vindemiatrix", "name": "Vindemiatrix · 清冷白月光", "gender": "female", "badge": "清冽优雅", "description": "温柔而克制的清冷女声，高贵优雅富有距离美", "tags": ["清冷", "优雅", "Gemini"]},
+    {"voiceId": "Achernar", "name": "Achernar · 温柔治愈姐姐", "gender": "female", "badge": "柔声安抚", "description": "软糯柔和的大姐姐声线，安抚力与陪伴感极强", "tags": ["治愈", "温柔", "Gemini"]},
+    {"voiceId": "Despina", "name": "Despina · 幽夜空灵魔女", "gender": "female", "badge": "神秘气声", "description": "顺滑带气声张力的神秘空灵声线，适合奇幻与秘境角色", "tags": ["神秘", "气声", "Gemini"]},
+    {"voiceId": "Callirrhoe", "name": "Callirrhoe · 随和温婉女声", "gender": "female", "badge": "自然亲切", "description": "轻松随和、仿佛邻家伙伴般自然舒适的青年女声", "tags": ["自然", "温婉", "Gemini"]},
+    {"voiceId": "Autonoe", "name": "Autonoe · 明媚阳光女声", "gender": "female", "badge": "明亮开朗", "description": "清亮阳光、正能量满满的活力女声", "tags": ["阳光", "活力", "Gemini"]},
+    {"voiceId": "Laomedeia", "name": "Laomedeia · 俏皮活泼女声", "gender": "female", "badge": "俏皮轻快", "description": "语调上扬俏皮，适合古灵精怪与轻喜剧角色", "tags": ["俏皮", "轻快", "Gemini"]},
+    {"voiceId": "Erinome", "name": "Erinome · 清澈叙事女声", "gender": "female", "badge": "吐字清晰", "description": "字正腔圆、清澈稳定的女声，适合长文朗读与旁白", "tags": ["清晰", "旁白", "Gemini"]},
+    {"voiceId": "Sulafat", "name": "Sulafat · 暖心温柔大姐", "gender": "female", "badge": "温暖厚实", "description": "温暖松弛、极具包容感的成熟温柔女声", "tags": ["温暖", "治愈", "Gemini"]},
+    {"voiceId": "Puck", "name": "Puck · 阳光爽朗少年", "gender": "male", "badge": "明快少年", "description": "充满少年气与笑意的活力男声，适合校园学长与冒险旅伴", "tags": ["少年", "阳光", "Gemini"]},
+    {"voiceId": "Charon", "name": "Charon · 低沉禁欲公爵", "gender": "male", "badge": "磁性低沉", "description": "低沉稳重、极具贵族磁性的成熟男声", "tags": ["低沉", "公爵", "Gemini"]},
+    {"voiceId": "Algieba", "name": "Algieba · 清润古风公子", "gender": "male", "badge": "温润清雅", "description": "顺滑温雅、带书卷清润感与温柔气韵的青年男声", "tags": ["公子", "温雅", "Gemini"]},
+    {"voiceId": "Fenrir", "name": "Fenrir · 腹黑戏谑男声", "gender": "male", "badge": "张力十足", "description": "富有激情与戏谑锋芒的男声，适合反派与危险迷人角色", "tags": ["腹黑", "张力", "Gemini"]},
+    {"voiceId": "Orus", "name": "Orus · 沉稳果断青年", "gender": "male", "badge": "冷静可靠", "description": "坚定干练、充满安全感的骑士/教官风男声", "tags": ["沉稳", "可靠", "Gemini"]},
+    {"voiceId": "Enceladus", "name": "Enceladus · 气声低语男声", "gender": "male", "badge": "轻柔气声", "description": "贴耳气声感强的温柔低语男声，沉浸陪伴体验极佳", "tags": ["气声", "耳语", "Gemini"]},
+    {"voiceId": "Iapetus", "name": "Iapetus · 清朗播音男声", "gender": "male", "badge": "清朗标准", "description": "干净通透、吐字清晰的青年男声，适合旁白与正剧", "tags": ["清朗", "旁白", "Gemini"]},
+    {"voiceId": "Umbriel", "name": "Umbriel · 慵懒随性男声", "gender": "male", "badge": "慵懒松弛", "description": "漫不经心又柔和松弛的慵懒青年男声", "tags": ["慵懒", "随性", "Gemini"]},
+]
+
+_EDGE_VOICE_LIBRARY: List[Dict[str, Any]] = [
+    {"voiceId": "zh-CN-XiaoyiNeural", "name": "晓伊 · 元气樱音少女", "gender": "female", "badge": "免费神经语音", "description": "清甜活泼的普通话少女声线，演绎二次元萌系角色自然讨喜", "tags": ["中文", "少女", "免费"]},
+    {"voiceId": "zh-CN-XiaoxiaoNeural", "name": "晓晓 · 温润自然女声", "gender": "female", "badge": "免费神经语音", "description": "微软经典高表现力中文女声，适配御姐、温柔与长文朗读", "tags": ["中文", "通用", "免费"]},
+    {"voiceId": "zh-TW-HsiaoChenNeural", "name": "晓臻 · 娇俏软萌女声", "gender": "female", "badge": "湾湾甜声", "description": "软糯灵动带点娇嗔尾音的台湾腔少女声线，傲娇反差感强", "tags": ["台湾腔", "娇俏", "免费"]},
+    {"voiceId": "zh-TW-HsiaoYuNeural", "name": "晓雨 · 清冷雅致女声", "gender": "female", "badge": "清冽优雅", "description": "语调克制淡雅、吐字轻柔的清冷白月光女声", "tags": ["台湾腔", "清冷", "免费"]},
+    {"voiceId": "zh-HK-HiuGaaiNeural", "name": "晓佳 · 清脆粤语女声", "gender": "female", "badge": "粤语声线", "description": "清脆明快的港风粤语女声", "tags": ["粤语", "清脆", "免费"]},
+    {"voiceId": "zh-HK-HiuMaanNeural", "name": "晓曼 · 温婉粤语女声", "gender": "female", "badge": "粤语声线", "description": "温柔知性的港风粤语女声", "tags": ["粤语", "温柔", "免费"]},
+    {"voiceId": "zh-CN-liaoning-XiaobeiNeural", "name": "晓北 · 东北爽朗女声", "gender": "female", "badge": "特色方言", "description": "接地气、幽默爽朗的东北口音中文女声", "tags": ["东北话", "趣味", "免费"]},
+    {"voiceId": "zh-CN-shaanxi-XiaoniNeural", "name": "晓妮 · 陕北清脆女声", "gender": "female", "badge": "特色方言", "description": "清亮独特的陕西特色风味中文女声", "tags": ["陕西话", "趣味", "免费"]},
+    {"voiceId": "en-US-AvaMultilingualNeural", "name": "Ava · 温柔多语大姐姐", "gender": "female", "badge": "中英多语", "description": "流利自然的跨语种温柔大姐姐声线，中英文混读极顺滑", "tags": ["多语", "温柔", "免费"]},
+    {"voiceId": "en-US-EmmaMultilingualNeural", "name": "Emma · 空灵轻柔女声", "gender": "female", "badge": "中英多语", "description": "轻柔空灵的多语女声，适合奇幻秘境与轻声低语", "tags": ["多语", "空灵", "免费"]},
+    {"voiceId": "zh-CN-YunxiNeural", "name": "云希 · 清润古风公子", "gender": "male", "badge": "免费神经语音", "description": "人气超高的温润清朗青年男声，古风公子与温柔男主首选", "tags": ["中文", "公子", "免费"]},
+    {"voiceId": "zh-CN-YunjianNeural", "name": "云健 · 低沉磁性公爵", "gender": "male", "badge": "免费神经语音", "description": "低沉浑厚、磁性十足的成熟男声，霸总/公爵/旁白极佳", "tags": ["中文", "低沉", "免费"]},
+    {"voiceId": "zh-CN-YunyangNeural", "name": "云扬 · 阳光清朗青年", "gender": "male", "badge": "免费神经语音", "description": "干净大气、吐字标准的阳光播音男声", "tags": ["中文", "阳光", "免费"]},
+    {"voiceId": "zh-CN-YunxiaNeural", "name": "云夏 · 俏皮灵动少年", "gender": "male", "badge": "免费神经语音", "description": "清脆灵动、带点顽皮少年感的轻快男声", "tags": ["中文", "少年", "免费"]},
+    {"voiceId": "zh-TW-YunJheNeural", "name": "云哲 · 温柔湾湾男声", "gender": "male", "badge": "湾湾暖男", "description": "语气温柔体贴的台湾腔青年男声", "tags": ["台湾腔", "温柔", "免费"]},
+    {"voiceId": "zh-HK-WanLungNeural", "name": "云龙 · 磁性粤语男声", "gender": "male", "badge": "粤语声线", "description": "沉稳磁性的港风粤语男声", "tags": ["粤语", "磁性", "免费"]},
+]
+
+
+def _is_siliconflow_or_cosyvoice(base_url: str, model: str) -> bool:
+    b = (base_url or "").lower()
+    m = (model or "").lower()
+    return (
+        "siliconflow" in b
+        or "cosyvoice" in m
+        or "indextts" in m
+        or "moss-ttsd" in m
+        or "fish-speech" in m
+    )
+
+
+def list_builtin_voice_library(
+    provider: str,
+    *,
+    model: str = "",
+    base_url: str = "",
+) -> List[Dict[str, Any]]:
+    """返回指定 TTS 渠道与模型族对应的官方/预置音源库清单（零延迟开箱可用）。"""
+    p = (provider or "edge").strip().lower()
+    m = (model or "").strip()
+    out: List[Dict[str, Any]] = []
+
+    if p == "gemini":
+        for item in _GEMINI_VOICE_LIBRARY:
+            out.append({**item, "provider": "gemini", "source": "builtin", "modelHint": m or "gemini-3.8-flash-tts"})
+        return out
+
+    if p == "edge":
+        for item in _EDGE_VOICE_LIBRARY:
+            out.append({**item, "provider": "edge", "source": "builtin", "modelHint": "edge-neural"})
+        return out
+
+    if p == "openai":
+        if _is_siliconflow_or_cosyvoice(base_url, m):
+            prefix_model = m if ("cosyvoice" in m.lower() or "indextts" in m.lower() or "moss" in m.lower()) else "FunAudioLLM/CosyVoice2-0.5B"
+            for item in _COSYVOICE_PRESET_VOICES:
+                out.append(
+                    {
+                        "voiceId": f"{prefix_model}:{item['shortId']}",
+                        "name": item["name"],
+                        "gender": item["gender"],
+                        "badge": item["badge"],
+                        "description": item["description"],
+                        "tags": list(item["tags"]),
+                        "provider": "openai",
+                        "source": "builtin",
+                        "modelHint": prefix_model,
+                    }
+                )
+        for item in _OPENAI_VOICE_LIBRARY:
+            out.append({**item, "provider": "openai", "source": "builtin", "modelHint": m or "gpt-4o-mini-tts"})
+        return out
+
+    # Fish Audio 的音色来自上游社区与个人声音模型库（实时查询 + 个人收藏）
+    return out
+
+
+def _infer_voice_gender(name: str, desc: str = "", tags: Optional[List[str]] = None) -> str:
+    blob = " ".join([name or "", desc or "", " ".join(tags or [])]).lower()
+    if any(k in blob for k in ("男", "公子", "少年", "大叔", "公爵", "male", "boy", "man", "baritone", "bass")):
+        if not any(k in blob for k in ("女", "少女", "御姐", "萝莉", "female", "girl", "woman")):
+            return "male"
+    if any(k in blob for k in ("女", "少女", "御姐", "萝莉", "甜妹", "姐姐", "萌妹", "female", "girl", "woman")):
+        return "female"
+    return "all"
+
+
+async def fetch_upstream_voice_library(
+    provider: str,
+    *,
+    base_url: str = "",
+    api_key: str = "",
+    model: str = "",
+    search: str = "",
+    only_mine: bool = False,
+) -> Tuple[List[Dict[str, Any]], str]:
+    """实时拉取上游 TTS 音源库（支持 Fish Audio 社区/个人模型、硅基流动复刻音色与标准 /audio/voices 接口）。"""
+    p = (provider or "edge").strip().lower()
+    clean_base = (base_url or "").strip().rstrip("/")
+    clean_key = (api_key or "").strip()
+    clean_search = (search or "").strip()
+
+    if p in ("edge", "gemini"):
+        return [], ""
+
+    client = get_shared_http_client()
+    timeout = httpx.Timeout(connect=5.0, read=10.0, write=8.0, pool=5.0)
+    headers: Dict[str, str] = {"Accept": "application/json"}
+    if clean_key:
+        headers["Authorization"] = f"Bearer {clean_key}"
+
+    # 1. Fish Audio 实时拉取个人声音模型 & 热门社区音源库
+    if p == "fish":
+        fish_base = clean_base or "https://api.fish.audio"
+        if fish_base.endswith("/v1/tts"):
+            fish_base = fish_base[:-7]
+        elif fish_base.endswith("/tts"):
+            fish_base = fish_base[:-4]
+        if not clean_key:
+            return [], "填写 Fish Audio API Key 后，可直接在此搜索并一键选取官方社区及个人声优音源库。"
+
+        voices: List[Dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        async def _query_fish(params: Dict[str, Any], source_tag: str, default_badge: str) -> None:
+            resp = await client.get(
+                f"{fish_base}/model",
+                headers=headers,
+                params=params,
+                timeout=timeout,
+            )
+            if resp.status_code >= 400:
+                raise RuntimeError(f"Fish Audio 音源库返回 {resp.status_code}")
+            payload = resp.json()
+            items = payload.get("items") if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+            for raw in items:
+                if not isinstance(raw, dict):
+                    continue
+                vid = str(raw.get("_id") or raw.get("id") or "").strip()
+                if not vid or vid in seen_ids:
+                    continue
+                seen_ids.add(vid)
+                title = str(raw.get("title") or raw.get("name") or vid).strip()[:80]
+                desc = str(raw.get("description") or "").strip()[:160]
+                raw_tags = raw.get("tags") if isinstance(raw.get("tags"), list) else []
+                tag_list = [str(t).strip()[:20] for t in raw_tags if str(t or "").strip()][:4]
+                author_obj = raw.get("author")
+                author_name = str(author_obj.get("nickname") or author_obj.get("name") or "").strip() if isinstance(author_obj, dict) else ""
+                if not desc and author_name:
+                    desc = f"作者：{author_name}"
+                voices.append(
+                    {
+                        "voiceId": vid,
+                        "name": title,
+                        "gender": _infer_voice_gender(title, desc, tag_list),
+                        "badge": default_badge,
+                        "description": desc or "Fish Audio 社区声优音色",
+                        "tags": tag_list or ["Fish Audio"],
+                        "provider": "fish",
+                        "source": source_tag,
+                        "modelHint": model or "speech-1.6",
+                    }
+                )
+
+        try:
+            mine_params: Dict[str, Any] = {"self": "true", "page_size": 20, "type": "tts"}
+            if clean_search:
+                mine_params["title"] = clean_search
+            await _query_fish(mine_params, "upstream_mine", "我的 Fish 音色")
+        except Exception:
+            pass
+
+        if not only_mine:
+            try:
+                pub_params: Dict[str, Any] = {
+                    "page_size": 24,
+                    "sort_by": "task_count",
+                    "type": "tts",
+                }
+                if clean_search:
+                    pub_params["title"] = clean_search
+                else:
+                    pub_params["language"] = "zh"
+                await _query_fish(pub_params, "upstream_community", "Fish 热门声优")
+            except Exception as exc:
+                if not voices:
+                    return [], f"暂时无法连上 Fish Audio 音源库（{exc}），您可直接粘贴 Reference ID 或从「我的收藏」选取。"
+        if voices:
+            return voices, f"已从 Fish Audio 拉取 {len(voices)} 条可用音色，点击即可一键选用或试听。"
+        return [], "未搜到匹配的 Fish Audio 音色，可换个关键词重试，或在底部手动收藏 Reference ID。"
+
+    # 2. OpenAI 兼容网关（硅基流动复刻音色 / 自建 TTS 网关 /audio/voices）
+    if p == "openai" and clean_base:
+        voices_out: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        probe_urls: List[Tuple[str, str, str]] = []
+        if "siliconflow" in clean_base.lower():
+            base_v1 = clean_base[:-13] if clean_base.endswith("/audio/speech") else clean_base
+            probe_urls.append((f"{base_v1}/audio/voice/list", "upstream_mine", "我的复刻音色"))
+        else:
+            base_v1 = clean_base[:-13] if clean_base.endswith("/audio/speech") else clean_base
+            probe_urls.append((f"{base_v1}/audio/voices", "upstream", "网关音源"))
+            probe_urls.append((f"{base_v1}/voices", "upstream", "网关音源"))
+
+        for url, src_tag, badge in probe_urls:
+            if not clean_key and "siliconflow" in clean_base.lower():
+                continue
+            try:
+                resp = await client.get(url, headers=headers, timeout=timeout)
+                if resp.status_code >= 400:
+                    continue
+                data = resp.json()
+                raw_list: List[Any] = []
+                if isinstance(data, list):
+                    raw_list = data
+                elif isinstance(data, dict):
+                    for key in ("results", "voices", "data", "items"):
+                        if isinstance(data.get(key), list):
+                            raw_list = data[key]
+                            break
+                for item in raw_list:
+                    if isinstance(item, str) and item.strip():
+                        vid = item.strip()
+                        if vid in seen:
+                            continue
+                        seen.add(vid)
+                        voices_out.append(
+                            {
+                                "voiceId": vid,
+                                "name": vid,
+                                "gender": _infer_voice_gender(vid),
+                                "badge": badge,
+                                "description": "上游接口实时返回的可用音色",
+                                "tags": ["上游音色"],
+                                "provider": "openai",
+                                "source": src_tag,
+                                "modelHint": model or "",
+                            }
+                        )
+                    elif isinstance(item, dict):
+                        vid = str(item.get("uri") or item.get("voice_id") or item.get("id") or item.get("name") or "").strip()
+                        if not vid or vid in seen:
+                            continue
+                        seen.add(vid)
+                        vname = str(item.get("customName") or item.get("displayName") or item.get("name") or vid).strip()[:80]
+                        vdesc = str(item.get("description") or item.get("text") or "").strip()[:140]
+                        vmodel = str(item.get("model") or model or "").strip()
+                        voices_out.append(
+                            {
+                                "voiceId": vid,
+                                "name": vname,
+                                "gender": str(item.get("gender") or "").strip().lower() or _infer_voice_gender(vname, vdesc),
+                                "badge": badge,
+                                "description": vdesc or (f"模型：{vmodel}" if vmodel else "上游接口实时返回的可用音色"),
+                                "tags": [t for t in [vmodel.split("/")[-1][:18] if vmodel else "", badge] if t],
+                                "provider": "openai",
+                                "source": src_tag,
+                                "modelHint": vmodel,
+                            }
+                        )
+                if voices_out:
+                    return voices_out[:80], f"已实时同步 {len(voices_out)} 条上游音源库音色，并合并官方预置音色供快捷选取。"
+            except Exception:
+                continue
+
+    return [], ""
 
 
 async def _synthesize_gemini_tts(
@@ -903,13 +1220,17 @@ async def synthesize_character_speech(
 
     provider_cfg, cfg_source = resolve_effective_tts_config(official_tts_cfg, user_tts_cfg)
     requested_provider = provider_cfg["provider"]
+    resolved_voice_id = _resolve_voice_id_for_provider(
+        requested_provider, preset, norm_voice, provider_cfg
+    )
 
     cache_key = _build_cache_key(
         {
-            "v": 3,
+            "v": 4,
             "provider": requested_provider,
             "model": provider_cfg.get("model", ""),
             "voicePresetId": preset.id,
+            "resolvedVoiceId": resolved_voice_id,
             "edgeVoice": _resolve_edge_voice_name(preset, norm_voice) if requested_provider == "edge" else "",
             "travelerVoicePresetId": traveler_preset.id if has_traveler_lines else "",
             "customVoiceId": norm_voice["customVoiceId"],

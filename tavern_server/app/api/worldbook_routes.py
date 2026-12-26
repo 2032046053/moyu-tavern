@@ -16,7 +16,9 @@ from ..engine.card_parser import (
 )
 from ..models.entities import (
     Character,
+    ChatMessageEntity,
     ChatSession,
+    PromptPreset,
     User,
     UserWorldbookDownload,
     WorldbookPackage,
@@ -26,7 +28,10 @@ from ..services.storage_manager import (
     extract_worldbook_upload_urls,
 )
 from .character_routes import serialize_character
-from ..engine.lorebook_engine import simulate_lorebook_entries
+from ..engine.lorebook_engine import diagnose_lorebook_entries, simulate_lorebook_entries
+from ..engine.macro_and_status import clean_prompt_history
+from ..engine.preset_engine import get_default_preset_dict, normalize_prompts
+from ..engine.session_worldbooks import _parse_bound_worldbooks
 
 router = APIRouter(prefix="/api/worldbooks", tags=["worldbooks"])
 
@@ -77,7 +82,7 @@ class ImportWorldbookRequest(BaseModel):
     title: str = ""
     summary: str = ""
     rawJson: Optional[str] = None
-    entries: Optional[List[WorldbookEntryInput]] = None
+    entries: Optional[List[Dict[str, Any]]] = None
     defaultLoadMode: str = "hybrid"  # hybrid | constant | selective
     bindToCharacterId: Optional[str] = None
     shareToLibrary: bool = False
@@ -89,7 +94,44 @@ class SimulateWorldbookRequest(BaseModel):
     bookLoadMode: str = "hybrid"  # hybrid | constant | selective
     maxRecursionDepth: int = Field(default=2, ge=0, le=5)
     tokenBudget: int = Field(default=DEFAULT_WORLDBOOK_TOKEN_BUDGET, ge=0, le=MAX_WORLDBOOK_TOKEN_BUDGET)
-    entries: Optional[List[WorldbookEntryInput]] = None
+    entries: Optional[List[Dict[str, Any]]] = None
+
+
+class UpdateWorldbookRequest(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    summary: Optional[str] = Field(default=None, max_length=1000)
+    tags: Optional[List[str]] = None
+    accentHex: Optional[str] = Field(default=None, max_length=16)
+    entries: Optional[List[Dict[str, Any]]] = None
+
+
+class ForkWorldbookRequest(BaseModel):
+    title: str = Field(default="", max_length=160)
+    replaceInChatId: Optional[str] = None
+
+
+class DiagnoseWorldbookRequest(BaseModel):
+    chatId: Optional[str] = None
+    scanText: str = ""
+    sampleMessages: List[str] = Field(default_factory=list)
+    bookLoadMode: Optional[str] = None
+    tokenBudget: Optional[int] = Field(default=None, ge=0, le=MAX_WORLDBOOK_TOKEN_BUDGET)
+    scanDepth: Optional[int] = Field(default=None, ge=1, le=100)
+    recursive: Optional[bool] = None
+    maxRecursionDepth: int = Field(default=3, ge=0, le=5)
+    entries: Optional[List[Dict[str, Any]]] = None
+
+
+def _coerce_entry_dicts(raw_entries: Optional[List[Any]]) -> List[Dict[str, Any]]:
+    if not raw_entries:
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in raw_entries:
+        if isinstance(item, dict):
+            out.append(dict(item))
+        elif hasattr(item, "model_dump"):
+            out.append(item.model_dump())
+    return out
 
 
 def parse_sillytavern_worldbook_json(raw_json: str) -> tuple[str, str, List[Dict[str, Any]]]:
@@ -160,6 +202,8 @@ def _serialize_worldbook(
     owned_ids: set[str],
     *,
     include_entries: bool = True,
+    current_user_id: Optional[str] = None,
+    is_admin: bool = False,
 ) -> Dict[str, Any]:
     try:
         tags = json.loads(wb.tags_json)
@@ -184,6 +228,9 @@ def _serialize_worldbook(
         if isinstance(e, dict) and (e.get("isConstant") or e.get("constant"))
     )
     selective_count = len(entries) - constant_count
+    can_edit = bool(
+        is_admin or (current_user_id and wb.creator_id and wb.creator_id == current_user_id)
+    )
 
     return {
         "id": wb.id,
@@ -203,6 +250,8 @@ def _serialize_worldbook(
         "isDownloaded": wb.id in owned_ids,
         "isPublished": wb.is_published,
         "isPrivate": wb.is_private,
+        "isOfficial": wb.is_official,
+        "canEdit": can_edit,
         "targetGender": (wb.target_gender or "male"),
     }
 
@@ -240,7 +289,13 @@ def list_worldbooks(
     books = db.scalars(stmt.order_by(WorldbookPackage.created_at.desc())).all()
     return {
         "worldbooks": [
-            _serialize_worldbook(b, owned_ids, include_entries=not lite)
+            _serialize_worldbook(
+                b,
+                owned_ids,
+                include_entries=not lite,
+                current_user_id=current_user.id,
+                is_admin=bool(current_user.is_admin),
+            )
             for b in books
         ]
     }
@@ -265,7 +320,13 @@ def list_my_worldbooks(
     owned_ids = {b.id for b in rows}
     return {
         "worldbooks": [
-            _serialize_worldbook(b, owned_ids, include_entries=not lite)
+            _serialize_worldbook(
+                b,
+                owned_ids,
+                include_entries=not lite,
+                current_user_id=current_user.id,
+                is_admin=bool(current_user.is_admin),
+            )
             for b in rows
         ]
     }
@@ -301,7 +362,167 @@ def get_worldbook_detail(
         )
     )
     owned_ids = {book_id} if is_owned else set()
-    return {"worldbook": _serialize_worldbook(wb, owned_ids, include_entries=True)}
+    return {
+        "worldbook": _serialize_worldbook(
+            wb,
+            owned_ids,
+            include_entries=True,
+            current_user_id=current_user.id,
+            is_admin=bool(current_user.is_admin),
+        )
+    }
+
+
+@router.put("/{book_id}")
+def update_worldbook(
+    book_id: str,
+    req: UpdateWorldbookRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """编辑用户自己创建/导入的世界书（或管理员编辑任意世界书）：支持修改书名、简介、标签与全部词条及高级标志。"""
+    wb = db.get(WorldbookPackage, book_id)
+    if not wb:
+        raise HTTPException(status_code=404, detail="世界书不存在")
+    if not current_user.is_admin and wb.creator_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="公共/官方世界书不可直接修改，请先点击「克隆为个人可编辑副本」后再编辑",
+        )
+
+    if req.title is not None:
+        clean_title = req.title.strip()
+        if not clean_title:
+            raise HTTPException(status_code=400, detail="世界书标题不能为空")
+        wb.title = clean_title[:160]
+    if req.summary is not None:
+        wb.summary = req.summary.strip()[:1000]
+    if req.accentHex is not None and req.accentHex.strip():
+        wb.accent_hex = req.accentHex.strip()[:16]
+    if req.tags is not None:
+        cleaned_tags = [str(t).strip()[:32] for t in req.tags if str(t or "").strip()][:12]
+        wb.tags_json = json.dumps(cleaned_tags or ["个人编辑"], ensure_ascii=False)
+    if req.entries is not None:
+        if not req.entries:
+            raise HTTPException(status_code=400, detail="世界书至少需要保留 1 条设定词条")
+        normalized_entries = normalize_lorebook_entries_list(
+            _coerce_entry_dicts(req.entries),
+            id_prefix="entry",
+            title_prefix="词条",
+        )
+        if not normalized_entries:
+            raise HTTPException(status_code=400, detail="词条正文不可全部为空")
+        wb.entries_json = json.dumps(normalized_entries, ensure_ascii=False)
+
+    db.commit()
+    db.refresh(wb)
+    is_owned = bool(
+        db.scalar(
+            select(UserWorldbookDownload.id).where(
+                UserWorldbookDownload.user_id == current_user.id,
+                UserWorldbookDownload.worldbook_id == book_id,
+            )
+        )
+    )
+    return {
+        "worldbook": _serialize_worldbook(
+            wb,
+            {book_id} if is_owned else set(),
+            include_entries=True,
+            current_user_id=current_user.id,
+            is_admin=bool(current_user.is_admin),
+        )
+    }
+
+
+@router.post("/{book_id}/fork")
+def fork_worldbook_for_edit(
+    book_id: str,
+    req: ForkWorldbookRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """将任意可读世界书克隆为当前账号的私有可编辑副本，并可选直接替换指定会话中的原书绑定。"""
+    src = db.get(WorldbookPackage, book_id)
+    if not src:
+        raise HTTPException(status_code=404, detail="世界书不存在")
+    if src.is_private and src.creator_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=404, detail="世界书不存在")
+    if not src.is_published and not src.is_private and not current_user.is_admin:
+        downloaded = db.scalar(
+            select(UserWorldbookDownload.id).where(
+                UserWorldbookDownload.user_id == current_user.id,
+                UserWorldbookDownload.worldbook_id == book_id,
+            )
+        )
+        if not downloaded:
+            raise HTTPException(status_code=404, detail="世界书不存在")
+
+    new_title = req.title.strip()[:160] or f"{src.title[:140]}（个人编辑版）"
+    try:
+        src_tags = json.loads(src.tags_json or "[]")
+        if not isinstance(src_tags, list):
+            src_tags = []
+    except Exception:
+        src_tags = []
+    merged_tags = [str(t).strip() for t in src_tags if str(t or "").strip()][:8]
+    if "个人编辑" not in merged_tags:
+        merged_tags.insert(0, "个人编辑")
+
+    cloned = WorldbookPackage(
+        creator_id=current_user.id,
+        title=new_title,
+        author_name=current_user.nickname or "旅人",
+        summary=src.summary,
+        cover_url=src.cover_url,
+        accent_hex=src.accent_hex or "#8B5CF6",
+        tags_json=json.dumps(merged_tags[:10], ensure_ascii=False),
+        entries_json=src.entries_json,
+        bundled_character_json="",
+        downloads_count=1,
+        is_official=False,
+        is_published=False,
+        is_private=True,
+    )
+    db.add(cloned)
+    db.flush()
+    db.add(UserWorldbookDownload(user_id=current_user.id, worldbook_id=cloned.id))
+
+    if req.replaceInChatId and req.replaceInChatId.strip():
+        sess = db.get(ChatSession, req.replaceInChatId.strip())
+        if sess and sess.user_id == current_user.id:
+            bindings = _parse_bound_worldbooks(sess.bound_worldbooks_json)
+            replaced = False
+            for b in bindings:
+                if b["worldbookId"] == book_id:
+                    b["worldbookId"] = cloned.id
+                    replaced = True
+                    break
+            if not replaced:
+                bindings.append(
+                    {
+                        "worldbookId": cloned.id,
+                        "enabled": True,
+                        "priority": 100,
+                        "scanDepth": 8,
+                        "tokenBudget": DEFAULT_WORLDBOOK_TOKEN_BUDGET,
+                        "recursive": True,
+                        "loadMode": "hybrid",
+                    }
+                )
+            sess.bound_worldbooks_json = json.dumps(bindings, ensure_ascii=False)
+
+    db.commit()
+    db.refresh(cloned)
+    return {
+        "worldbook": _serialize_worldbook(
+            cloned,
+            {cloned.id},
+            include_entries=True,
+            current_user_id=current_user.id,
+            is_admin=bool(current_user.is_admin),
+        )
+    }
 
 
 @router.post("/import")
@@ -321,7 +542,7 @@ def import_personal_worldbook(
         )
     elif req.entries:
         normalized_entries = normalize_lorebook_entries_list(
-            [e.model_dump() for e in req.entries],
+            _coerce_entry_dicts(req.entries),
             id_prefix="entry",
             title_prefix="词条",
         )
@@ -400,7 +621,14 @@ def import_personal_worldbook(
 
     db.commit()
     db.refresh(wb)
-    return {"worldbook": _serialize_worldbook(wb, {wb.id})}
+    return {
+        "worldbook": _serialize_worldbook(
+            wb,
+            {wb.id},
+            current_user_id=current_user.id,
+            is_admin=bool(current_user.is_admin),
+        )
+    }
 
 
 @router.delete("/mine/{book_id}")
@@ -550,7 +778,14 @@ def publish_worldbook(
     )
     db.commit()
     db.refresh(new_wb)
-    return {"worldbook": _serialize_worldbook(new_wb, {new_wb.id})}
+    return {
+        "worldbook": _serialize_worldbook(
+            new_wb,
+            {new_wb.id},
+            current_user_id=current_user.id,
+            is_admin=bool(current_user.is_admin),
+        )
+    }
 
 
 @router.post("/{book_id}/download")
@@ -661,7 +896,7 @@ def simulate_adhoc_worldbook(
         scan_parts.append(req.scanText.strip())
     scan_text = "\n".join(scan_parts)
     entries = _build_simulation_entries(
-        [e.model_dump() for e in req.entries],
+        _coerce_entry_dicts(req.entries),
         req.bookLoadMode,
     )
     sim = simulate_lorebook_entries(
@@ -697,7 +932,7 @@ def simulate_worldbook_by_id(
             raise HTTPException(status_code=404, detail="世界书不存在")
 
     if req.entries:
-        raw_entries = [e.model_dump() for e in req.entries]
+        raw_entries = _coerce_entry_dicts(req.entries)
     else:
         try:
             raw_entries = json.loads(wb.entries_json or "[]")
@@ -719,3 +954,169 @@ def simulate_worldbook_by_id(
         token_budget=req.tokenBudget,
     )
     return {"worldbookId": wb.id, "title": wb.title, **sim}
+
+
+def _resolve_session_diagnostic_context(
+    db: Session,
+    current_user: User,
+    chat_id: Optional[str],
+    book_id: str,
+) -> tuple[Optional[Dict[str, Any]], Optional[List[Dict[str, str]]], Optional[Dict[str, Any]]]:
+    """若检测请求附带了 chatId，提取该会话真实绑定的世界书参数、最近清洗后历史消息以及预设槽位状态。"""
+    if not chat_id or not chat_id.strip():
+        return None, None, None
+    sess = db.get(ChatSession, chat_id.strip())
+    if not sess or sess.user_id != current_user.id:
+        return None, None, None
+
+    binding_info: Optional[Dict[str, Any]] = None
+    for b in _parse_bound_worldbooks(sess.bound_worldbooks_json):
+        if b["worldbookId"] == book_id:
+            binding_info = dict(b)
+            break
+
+    msg_rows = db.scalars(
+        select(ChatMessageEntity)
+        .where(ChatMessageEntity.chat_id == sess.id)
+        .order_by(ChatMessageEntity.seq.desc())
+        .limit(40)
+    ).all()
+    raw_history: List[Dict[str, str]] = []
+    for m in reversed(msg_rows):
+        try:
+            branches = json.loads(m.branches_json or '[""]')
+            idx = max(0, min(len(branches) - 1, int(m.active_branch_index or 0)))
+            txt = str(branches[idx] or "")
+        except Exception:
+            txt = ""
+        raw_history.append({"role": m.role, "content": txt})
+    cleaned_hist = clean_prompt_history(raw_history, keep_recent=4)
+
+    # 检查当前生效预设的世界书槽位状态
+    user_default_pid = (getattr(current_user, "default_preset_id", "") or "").strip()
+    pid = (sess.preset_id or "").strip() or user_default_pid or "preset_default"
+    preset_ent = db.get(PromptPreset, pid)
+    if preset_ent and (preset_ent.is_official or preset_ent.owner_id == current_user.id):
+        preset_name = preset_ent.name
+        try:
+            prompts = normalize_prompts(json.loads(preset_ent.prompts_json or "[]"))
+        except Exception:
+            prompts = normalize_prompts([])
+    else:
+        dp = get_default_preset_dict()
+        preset_name = dp["name"]
+        prompts = normalize_prompts(dp.get("prompts"))
+
+    wi_before = any(
+        p.get("identifier") == "world_info_before" and p.get("enabled", True)
+        for p in prompts
+    )
+    wi_after = any(
+        p.get("identifier") == "world_info_after" and p.get("enabled", True)
+        for p in prompts
+    )
+    preset_slots = {
+        "presetName": preset_name,
+        "worldInfoBeforeEnabled": wi_before,
+        "worldInfoAfterEnabled": wi_after,
+    }
+    return binding_info, cleaned_hist, preset_slots
+
+
+@router.post("/diagnose")
+def diagnose_adhoc_worldbook(
+    req: DiagnoseWorldbookRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """对编辑器中未保存的词条列表执行全面静态与预算健康检测。"""
+    if req.entries is None:
+        raise HTTPException(status_code=400, detail="请提供待检测的词条列表")
+    raw_entries = [dict(e) for e in req.entries if isinstance(e, dict)]
+    scan_parts = [m.strip() for m in req.sampleMessages if m and m.strip()]
+    if req.scanText.strip():
+        scan_parts.append(req.scanText.strip())
+    report = diagnose_lorebook_entries(
+        raw_entries,
+        book_load_mode=req.bookLoadMode or "hybrid",
+        token_budget=req.tokenBudget if req.tokenBudget is not None else DEFAULT_WORLDBOOK_TOKEN_BUDGET,
+        scan_depth=req.scanDepth or 8,
+        recursive=req.recursive if req.recursive is not None else True,
+        max_recursion_depth=req.maxRecursionDepth,
+        recent_messages_text="\n".join(scan_parts),
+    )
+    return {"worldbookId": "", "title": "当前编辑草稿", "sessionBindingInfo": None, **report}
+
+
+@router.post("/{book_id}/diagnose")
+def diagnose_worldbook_by_id(
+    book_id: str,
+    req: DiagnoseWorldbookRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """对指定世界书执行全面健康体检与可选实时会话加载检测。"""
+    wb = db.get(WorldbookPackage, book_id)
+    if not wb:
+        raise HTTPException(status_code=404, detail="世界书不存在")
+    if wb.is_private and wb.creator_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=404, detail="世界书不存在")
+    if not wb.is_published and not wb.is_private and not current_user.is_admin:
+        downloaded = db.scalar(
+            select(UserWorldbookDownload.id).where(
+                UserWorldbookDownload.user_id == current_user.id,
+                UserWorldbookDownload.worldbook_id == book_id,
+            )
+        )
+        if not downloaded:
+            raise HTTPException(status_code=404, detail="世界书不存在")
+
+    if req.entries is not None:
+        raw_entries = [dict(e) for e in req.entries if isinstance(e, dict)]
+    else:
+        try:
+            raw_entries = json.loads(wb.entries_json or "[]")
+            if not isinstance(raw_entries, list):
+                raw_entries = []
+        except Exception:
+            raw_entries = []
+
+    binding_info, session_history, preset_slots = _resolve_session_diagnostic_context(
+        db, current_user, req.chatId, book_id
+    )
+
+    eff_mode = req.bookLoadMode or (binding_info["loadMode"] if binding_info else "hybrid")
+    eff_budget = (
+        req.tokenBudget
+        if req.tokenBudget is not None
+        else (int(binding_info["tokenBudget"]) if binding_info else DEFAULT_WORLDBOOK_TOKEN_BUDGET)
+    )
+    eff_depth = req.scanDepth or (int(binding_info["scanDepth"]) if binding_info else 8)
+    eff_rec = (
+        req.recursive
+        if req.recursive is not None
+        else (bool(binding_info["recursive"]) if binding_info else True)
+    )
+
+    scan_parts = [m.strip() for m in req.sampleMessages if m and m.strip()]
+    if req.scanText.strip():
+        scan_parts.append(req.scanText.strip())
+    scan_text = "\n".join(scan_parts)
+
+    report = diagnose_lorebook_entries(
+        raw_entries,
+        book_load_mode=eff_mode,
+        token_budget=eff_budget,
+        scan_depth=eff_depth,
+        recursive=eff_rec,
+        max_recursion_depth=req.maxRecursionDepth,
+        recent_messages_text=scan_text,
+        history=None if scan_text else session_history,
+        preset_slots=preset_slots,
+    )
+    return {
+        "worldbookId": wb.id,
+        "title": wb.title,
+        "sessionBindingInfo": binding_info,
+        "presetSlots": preset_slots,
+        **report,
+    }

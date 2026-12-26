@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
+import ipaddress
 import json
+from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import unquote, urlparse, urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -189,6 +192,7 @@ DEFAULT_IMAGE_GEN_CONFIG: Dict[str, Any] = {
     "writerModel": "",
     "autoGenerate": False,
     "confirmBeforeGenerate": True,
+    "usePortraitReference": True,
     "sdSteps": 24,
     "sdCfgScale": 7.0,
     "characterAppearances": {},
@@ -301,6 +305,7 @@ def normalize_image_gen_config(raw: Any) -> Dict[str, Any]:
 
     cfg["autoGenerate"] = bool(src.get("autoGenerate", False))
     cfg["confirmBeforeGenerate"] = bool(src.get("confirmBeforeGenerate", True))
+    cfg["usePortraitReference"] = bool(src.get("usePortraitReference", True))
 
     try:
         cfg["sdSteps"] = max(8, min(60, int(src.get("sdSteps", 24))))
@@ -429,6 +434,225 @@ def _resolve_writer_credentials(
     return None
 
 
+_NON_STATIC_PORTRAIT_EXTENSIONS = (".mp4", ".webm", ".m4v", ".model3.json", ".moc3")
+_OPENAI_EDIT_REFERENCE_MODEL_KEYWORDS = (
+    "gpt-image",
+    "seedream",
+    "kontext",
+    "nano-banana",
+    "banana",
+    "gemini",
+    "qwen-image",
+    "flux-2",
+    "edit",
+)
+_MAX_REFERENCE_PORTRAIT_FETCH_BYTES = 10 * 1024 * 1024
+_MAX_REFERENCE_PORTRAIT_INLINE_BYTES = 6 * 1024 * 1024
+
+
+def _is_image_reference_url(raw_url: str) -> bool:
+    clean = (raw_url or "").strip()
+    if not clean:
+        return False
+    low = clean.lower()
+    if low.startswith("data:image/"):
+        return True
+    if not (low.startswith("/uploads/") or low.startswith(("http://", "https://"))):
+        return False
+    path_part = low.split("?", 1)[0].split("#", 1)[0]
+    return not path_part.endswith(_NON_STATIC_PORTRAIT_EXTENSIONS)
+
+
+def resolve_character_reference_portrait_url(
+    character: Optional[Character],
+    override_url: str = "",
+) -> str:
+    """解析角色当前实际生效的生图参考立绘地址：
+    1. 优先使用前端传入的实时参考地址（如官方角色刚更换的专属立绘/自定义立绘图）；
+    2. 其次读取数据库最新的 character.portrait_url（更换动态/静态立绘后立即指向新图，绝不回退到导入时的旧图）；
+    3. 若当前立绘为视频或 Live2D，则自动回退至其最新静态封面 posterUrl。
+    """
+    override = (override_url or "").strip()
+    if _is_image_reference_url(override):
+        return override
+    if character is None:
+        return ""
+
+    raw_meta = getattr(character, "portrait_meta_json", "") or "{}"
+    meta: Dict[str, Any] = {}
+    try:
+        parsed = json.loads(raw_meta)
+        if isinstance(parsed, dict):
+            meta = parsed
+    except Exception:
+        meta = {}
+
+    p_type = str(getattr(character, "portrait_type", "image") or "image").strip().lower()
+    p_url = str(getattr(character, "portrait_url", "") or "").strip()
+    poster_url = str(meta.get("posterUrl") or "").strip()
+    wide_poster_url = str(meta.get("widePosterUrl") or "").strip()
+    media_url = str(meta.get("mediaUrl") or "").strip()
+
+    if p_type in ("video", "live2d"):
+        candidates = (poster_url, wide_poster_url, p_url)
+    else:
+        candidates = (p_url, media_url, poster_url)
+
+    for cand in candidates:
+        if _is_image_reference_url(cand):
+            return cand
+    return ""
+
+
+def _detect_image_mime_from_bytes(data: bytes) -> Optional[str]:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return None
+
+
+def _is_safe_remote_image_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower()
+    if host in ("localhost", "ip6-localhost") or host.endswith((".local", ".internal")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
+def _normalize_reference_image_bytes(data: bytes, mime: str) -> Optional[Tuple[bytes, str]]:
+    """按需抽取动图首帧或压缩超大立绘（若安装了 Pillow），确保所有多模态接口都能快速稳定接收。"""
+    if not data or len(data) < 32:
+        return None
+    try:
+        from PIL import Image  # type: ignore
+
+        needs_reencode = mime == "image/gif" or len(data) > 1_500_000
+        with Image.open(io.BytesIO(data)) as img:
+            is_animated = bool(getattr(img, "is_animated", False))
+            max_side = max(img.size) if img.size else 0
+            if is_animated or needs_reencode or max_side > 1280:
+                img.seek(0)
+                if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                    frame = img.convert("RGBA")
+                    out_fmt, out_mime = "PNG", "image/png"
+                else:
+                    frame = img.convert("RGB")
+                    out_fmt, out_mime = "JPEG", "image/jpeg"
+                if max_side > 1024:
+                    frame.thumbnail((1024, 1024))
+                buf = io.BytesIO()
+                save_kwargs: Dict[str, Any] = {"quality": 88} if out_fmt == "JPEG" else {"optimize": True}
+                frame.save(buf, format=out_fmt, **save_kwargs)
+                encoded = buf.getvalue()
+                if len(encoded) >= 32 and len(encoded) <= _MAX_REFERENCE_PORTRAIT_INLINE_BYTES:
+                    return encoded, out_mime
+    except Exception:
+        pass
+
+    if len(data) > _MAX_REFERENCE_PORTRAIT_INLINE_BYTES:
+        return None
+    return data, mime
+
+
+def _resolve_local_upload_file(raw_url: str, upload_dir: Path) -> Optional[Path]:
+    """将 /uploads/... 或 https://<host>/uploads/... 映射回本地托管上传目录（严格防路径穿越）。"""
+    clean = (raw_url or "").strip()
+    if not clean:
+        return None
+    rel_str = ""
+    if clean.startswith("/uploads/"):
+        rel_str = clean[len("/uploads/"):].split("?", 1)[0].split("#", 1)[0]
+    elif clean.startswith(("http://", "https://")):
+        path_part = urlsplit(clean).path or ""
+        if path_part.startswith("/uploads/"):
+            rel_str = path_part[len("/uploads/"):]
+    if not rel_str:
+        return None
+    rel_clean = unquote(rel_str).lstrip("/\\")
+    if not rel_clean or ".." in Path(rel_clean).parts:
+        return None
+    try:
+        base = upload_dir.resolve()
+        candidate = (base / rel_clean).resolve()
+        if not candidate.is_relative_to(base) or not candidate.is_file():
+            return None
+        return candidate
+    except Exception:
+        return None
+
+
+async def load_reference_portrait_image(
+    raw_url: str,
+    *,
+    upload_dir: Optional[Path] = None,
+) -> Optional[Tuple[bytes, str]]:
+    """安全加载角色当前立绘字节流与 MIME 类型（优先直读本地 uploads 目录，其次解码 data URI，最后 SSRF 防护拉取远端图片）。"""
+    clean = (raw_url or "").strip()
+    if not _is_image_reference_url(clean):
+        return None
+
+    raw_bytes: Optional[bytes] = None
+    if clean.lower().startswith("data:image/"):
+        raw_bytes = _decode_b64_image(clean)
+    else:
+        base_dir = upload_dir if upload_dir is not None else Path(get_settings().upload_dir)
+        local_file = _resolve_local_upload_file(clean, base_dir)
+        if local_file is not None:
+            try:
+                if local_file.stat().st_size <= _MAX_REFERENCE_PORTRAIT_FETCH_BYTES:
+                    raw_bytes = local_file.read_bytes()
+            except Exception:
+                raw_bytes = None
+        elif clean.startswith(("http://", "https://")) and _is_safe_remote_image_url(clean):
+            try:
+                timeout = httpx.Timeout(connect=6.0, read=10.0, write=6.0, pool=6.0)
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                    resp = await client.get(clean, headers=_DEFAULT_HTTP_HEADERS)
+                if resp.status_code < 400 and resp.content and len(resp.content) <= _MAX_REFERENCE_PORTRAIT_FETCH_BYTES:
+                    raw_bytes = resp.content
+            except Exception:
+                raw_bytes = None
+
+    if not raw_bytes:
+        return None
+    mime = _detect_image_mime_from_bytes(raw_bytes)
+    if not mime:
+        return None
+    return _normalize_reference_image_bytes(raw_bytes, mime)
+
+
+def _supports_openai_image_edits(model_name: str) -> bool:
+    low = (model_name or "").strip().lower()
+    return any(k in low for k in _OPENAI_EDIT_REFERENCE_MODEL_KEYWORDS)
+
+
+def _openai_images_edits_endpoint(base_url: str) -> str:
+    raw = _validate_upstream_http_url(base_url)
+    if raw.lower().endswith("/images/edits"):
+        return raw
+    clean = _strip_endpoint_tail(raw)
+    low = clean.lower()
+    if re.search(r"/v\d+(?:beta\d*|alpha\d*)?$", low) or low.endswith("/openai"):
+        return f"{clean}/images/edits"
+    return f"{clean}/v1/images/edits"
+
+
 async def compose_story_image_prompt(
     *,
     db: Session,
@@ -438,8 +662,10 @@ async def compose_story_image_prompt(
     status_data: Optional[Dict[str, Any]] = None,
     extra_instruction: str = "",
     cfg_override: Optional[Dict[str, Any]] = None,
+    reference_portrait_url: str = "",
+    reference_image: Optional[Tuple[bytes, str]] = None,
 ) -> Dict[str, str]:
-    """第 1 阶段：调用独立写词模块，根据当前剧情 + 角色外貌锚点生成可直接喂给生图模型的提示词。"""
+    """第 1 阶段：调用独立写词模块，结合角色当前生效立绘（视觉参考）+ 当前剧情 + 外貌锚点生成生图提示词。"""
     cfg = cfg_override if cfg_override is not None else normalize_image_gen_config(
         getattr(user, "image_gen_config_json", "{}")
     )
@@ -447,6 +673,16 @@ async def compose_story_image_prompt(
     style_prefix = str(cfg.get("stylePrefix") or "").strip()
     negative_prompt = str(cfg.get("negativePrompt") or "").strip()
     prompt_format = cfg.get("promptFormat") or "natural"
+    use_portrait_ref = bool(cfg.get("usePortraitReference", True))
+
+    resolved_ref_url = ""
+    loaded_ref: Optional[Tuple[bytes, str]] = reference_image
+    if use_portrait_ref:
+        resolved_ref_url = resolve_character_reference_portrait_url(
+            character, reference_portrait_url
+        )
+        if loaded_ref is None and resolved_ref_url:
+            loaded_ref = await load_reference_portrait_image(resolved_ref_url)
 
     custom_sys = str(cfg.get("promptWriterSystemPrompt") or "").strip()
     sys_prompt = custom_sys or (
@@ -476,10 +712,21 @@ async def compose_story_image_prompt(
     user_parts: List[str] = [
         f"Character: {char_name} ({char_title})",
     ]
+    if loaded_ref is not None:
+        user_parts.append(
+            "Current Active Character Portrait (AUTHORITATIVE VISUAL REFERENCE): "
+            "The attached image is the character's LATEST active portrait (possibly replaced by the user after importing the card). "
+            "Strictly extract and preserve this attached portrait's face, hairstyle, hair color, eye color, body build, and current outfit/style. "
+            "If any older card text conflicts with the attached portrait image, ALWAYS follow the attached current portrait image."
+        )
     if appearance:
-        user_parts.append(f"Fixed Character Appearance Anchor (MUST preserve): {appearance}")
-    elif char_persona:
+        user_parts.append(f"User Character Appearance Notes: {appearance}")
+    elif char_persona and loaded_ref is None:
         user_parts.append(f"Character Persona Reference: {char_persona}")
+    elif char_persona:
+        user_parts.append(
+            f"Character Background Context (secondary to attached portrait appearance): {char_persona}"
+        )
     if status_bits:
         user_parts.append("Scene Metadata: " + " | ".join(status_bits))
     if clean_excerpt:
@@ -487,56 +734,82 @@ async def compose_story_image_prompt(
     if extra_instruction.strip():
         user_parts.append("User Extra Visual Direction: " + extra_instruction.strip()[:300])
 
+    user_text_block = "\n\n".join(user_parts)
     creds = _resolve_writer_credentials(db, user, cfg)
     generated = ""
     source = "fallback"
 
     if creds is not None:
         base_url, api_key, model = creds
-        messages = [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": "\n\n".join(user_parts)},
-        ]
         # 释放可能持有的 SQLite 读事务，防止阻塞写操作
         try:
             db.rollback()
         except Exception:
             pass
-        try:
-            endpoint = _openai_chat_endpoint(base_url)
-            headers: Dict[str, str] = {**_DEFAULT_HTTP_HEADERS, "Content-Type": "application/json"}
-            if api_key.strip():
-                headers["Authorization"] = f"Bearer {api_key.strip()}"
-            payload: Dict[str, Any] = {
-                "model": model.strip(),
-                "messages": messages,
-                "temperature": 0.75,
-                "max_tokens": 360,
-                "stream": False,
-            }
-            timeout = httpx.Timeout(connect=10.0, read=28.0, write=15.0, pool=10.0)
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-                resp = await client.post(endpoint, json=payload, headers=headers)
-            if resp.status_code < 400:
-                body = resp.json()
-                choices = body.get("choices") if isinstance(body, dict) else None
-                raw_text = ""
-                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-                    msg = choices[0].get("message") or {}
-                    content = msg.get("content")
-                    if isinstance(content, str):
-                        raw_text = content
-                    elif isinstance(content, list):
-                        raw_text = " ".join(
-                            str(p.get("text") or "")
-                            for p in content
-                            if isinstance(p, dict) and p.get("text")
-                        )
-                generated = _clean_prompt_output(raw_text)
-                if generated:
-                    source = f"llm:{model}"
-        except Exception:
-            generated = ""
+        endpoint = _openai_chat_endpoint(base_url)
+        headers: Dict[str, str] = {**_DEFAULT_HTTP_HEADERS, "Content-Type": "application/json"}
+        if api_key.strip():
+            headers["Authorization"] = f"Bearer {api_key.strip()}"
+
+        message_variants: List[List[Dict[str, Any]]] = []
+        if loaded_ref is not None:
+            ref_b64 = base64.b64encode(loaded_ref[0]).decode("ascii")
+            message_variants.append(
+                [
+                    {"role": "system", "content": sys_prompt},
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:{loaded_ref[1]};base64,{ref_b64}"},
+                            },
+                            {"type": "text", "text": user_text_block},
+                        ],
+                    },
+                ]
+            )
+        message_variants.append(
+            [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_text_block},
+            ]
+        )
+
+        timeout = httpx.Timeout(connect=10.0, read=28.0, write=15.0, pool=10.0)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            for variant_idx, messages in enumerate(message_variants):
+                try:
+                    payload: Dict[str, Any] = {
+                        "model": model.strip(),
+                        "messages": messages,
+                        "temperature": 0.75,
+                        "max_tokens": 360,
+                        "stream": False,
+                    }
+                    resp = await client.post(endpoint, json=payload, headers=headers)
+                    if resp.status_code < 400:
+                        body = resp.json()
+                        choices = body.get("choices") if isinstance(body, dict) else None
+                        raw_text = ""
+                        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                            msg = choices[0].get("message") or {}
+                            content = msg.get("content")
+                            if isinstance(content, str):
+                                raw_text = content
+                            elif isinstance(content, list):
+                                raw_text = " ".join(
+                                    str(p.get("text") or "")
+                                    for p in content
+                                    if isinstance(p, dict) and p.get("text")
+                                )
+                        generated = _clean_prompt_output(raw_text)
+                        if generated:
+                            source = f"llm_vision:{model}" if (loaded_ref is not None and variant_idx == 0) else f"llm:{model}"
+                            break
+                except Exception:
+                    generated = ""
+                    continue
 
     if not generated:
         # 离线/未配写词模型时确定性构建高可用英文场景词
@@ -565,6 +838,7 @@ async def compose_story_image_prompt(
         "appearanceTag": appearance,
         "stylePreset": str(cfg.get("stylePreset") or "anime"),
         "source": source,
+        "referencePortraitUrl": resolved_ref_url if loaded_ref is not None else "",
     }
 
 
@@ -1110,10 +1384,47 @@ async def _call_openai_images(
     model_name: str,
     prompt: str,
     size: str,
+    reference_image: Optional[Tuple[bytes, str]] = None,
 ) -> Tuple[Optional[bytes], Optional[str], Optional[str], int]:
-    """调用 OpenAI /v1/images/generations，自动处理尺寸不兼容与临时网关抖动重试。返回 (bytes, url, err_msg, status_code)。"""
-    endpoint = _openai_images_endpoint(base_url)
+    """调用 OpenAI /v1/images/generations（支持图生图参考模型优先走 /v1/images/edits 携带当前角色立绘，失败平滑回退），返回 (bytes, url, err_msg, status_code)。"""
     mapped_size = _resolve_openai_size_for_model(model_name, size)
+
+    if reference_image is not None and _supports_openai_image_edits(model_name):
+        edit_endpoint = _openai_images_edits_endpoint(base_url)
+        ref_bytes, ref_mime = reference_image
+        ref_ext = _detect_image_suffix(ref_bytes)
+        multipart_headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
+        ref_prompt = (
+            "Strictly preserve the exact character identity, face, hairstyle, hair color, eye color, "
+            "and current visual design from the provided reference character portrait, and depict them in this new story scene: "
+            + prompt
+        )
+        try:
+            edit_resp = await client.post(
+                edit_endpoint,
+                headers=multipart_headers,
+                data={
+                    "model": model_name.strip(),
+                    "prompt": ref_prompt[:3800],
+                    "n": "1",
+                    "size": mapped_size,
+                },
+                files={"image": (f"reference_portrait{ref_ext}", ref_bytes, ref_mime)},
+            )
+            if edit_resp.status_code < 400:
+                try:
+                    edit_body = edit_resp.json()
+                    raw_b, remote_u = _extract_image_from_any_payload(edit_body)
+                except Exception:
+                    raw_b, remote_u = _extract_image_from_text_blob(edit_resp.text or "")
+                if raw_b is not None or remote_u:
+                    return raw_b, remote_u, None, edit_resp.status_code
+            elif edit_resp.status_code in (401, 402, 403):
+                return None, None, f"生图接口调用失败 ({_format_upstream_err(edit_resp)})", edit_resp.status_code
+        except httpx.RequestError:
+            pass
+
+    endpoint = _openai_images_endpoint(base_url)
     size_candidates: List[Optional[str]] = [mapped_size]
     if mapped_size != "1024x1024":
         size_candidates.append("1024x1024")
@@ -1175,11 +1486,22 @@ async def _call_chat_image(
     prompt: str,
     negative_prompt: str,
     size: str,
+    reference_image: Optional[Tuple[bytes, str]] = None,
 ) -> Tuple[Optional[bytes], Optional[str], Optional[str], int]:
-    """调用多模态聊天返图接口（支持原生 Gemini :generateContent 与 OpenAI 兼容 /chat/completions）。"""
+    """调用多模态聊天返图接口（支持原生 Gemini :generateContent 与 OpenAI 兼容 /chat/completions，携带当前角色立绘作为视觉参考并自动降级）。"""
     full_prompt = prompt
     if negative_prompt.strip():
         full_prompt = f"{prompt}\nAvoid: {negative_prompt.strip()}"
+
+    ref_b64 = base64.b64encode(reference_image[0]).decode("ascii") if reference_image is not None else ""
+    ref_mime = reference_image[1] if reference_image is not None else ""
+    ref_instruction = (
+        f"Use the attached image as the strict visual identity reference for the character's CURRENT appearance "
+        f"(preserve this exact character's face, hairstyle, hair color, eye color, and design from this current portrait, "
+        f"while rendering them in a new composition/pose for the story scene below). "
+        f"Generate a high-quality illustration (aspect {size}):\n{full_prompt}"
+    )
+    text_only_instruction = f"Generate a high-quality illustration (aspect {size}) matching this prompt:\n{full_prompt}"
 
     # 原生 Google Gemini REST 地址直连
     if _is_native_gemini_base(base_url):
@@ -1187,40 +1509,64 @@ async def _call_chat_image(
         gem_headers = {**_DEFAULT_HTTP_HEADERS, "Content-Type": "application/json"}
         if api_key.strip():
             gem_headers["x-goog-api-key"] = api_key.strip()
-        gem_payload = {
-            "contents": [
+        gem_attempts: List[Dict[str, Any]] = []
+        if reference_image is not None:
+            gem_attempts.append(
                 {
-                    "role": "user",
-                    "parts": [
+                    "contents": [
                         {
-                            "text": f"Generate a high-quality illustration (aspect {size}) matching this prompt:\n{full_prompt}"
+                            "role": "user",
+                            "parts": [
+                                {"inlineData": {"mimeType": ref_mime, "data": ref_b64}},
+                                {"text": ref_instruction},
+                            ],
                         }
                     ],
+                    "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
                 }
-            ],
-            "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
-        }
-        resp, net_err = await _post_with_retry(
-            client,
-            endpoint,
-            json_payload=gem_payload,
-            headers=gem_headers,
-            max_attempts=2,
+            )
+        gem_attempts.append(
+            {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [{"text": text_only_instruction}],
+                    }
+                ],
+                "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
+            }
         )
-        if resp is None:
-            return None, None, f"Gemini 原生生图接口失败 ({net_err or '网络异常'})", 0
-        if resp.status_code >= 400:
-            return None, None, f"Gemini 原生生图接口失败 ({_format_upstream_err(resp)})", resp.status_code
-        try:
-            raw_b, remote_u = _extract_image_from_any_payload(resp.json())
-        except Exception:
-            raw_b, remote_u = None, None
-        if raw_b is not None or remote_u:
-            return raw_b, remote_u, None, resp.status_code
-        return None, None, "Gemini 模型未返回图片数据，请确认所选模型支持图像输出", resp.status_code
+        last_gem_err = ""
+        last_gem_status = 0
+        for g_idx, gem_payload in enumerate(gem_attempts):
+            resp, net_err = await _post_with_retry(
+                client,
+                endpoint,
+                json_payload=gem_payload,
+                headers=gem_headers,
+                max_attempts=2,
+            )
+            if resp is None:
+                return None, None, f"Gemini 原生生图接口失败 ({net_err or '网络异常'})", 0
+            last_gem_status = resp.status_code
+            if resp.status_code >= 400:
+                last_gem_err = _format_upstream_err(resp)
+                if g_idx < len(gem_attempts) - 1 and resp.status_code in (400, 415, 422):
+                    continue
+                return None, None, f"Gemini 原生生图接口失败 ({last_gem_err})", resp.status_code
+            try:
+                raw_b, remote_u = _extract_image_from_any_payload(resp.json())
+            except Exception:
+                raw_b, remote_u = None, None
+            if raw_b is not None or remote_u:
+                return raw_b, remote_u, None, resp.status_code
+            if g_idx < len(gem_attempts) - 1:
+                continue
+            return None, None, "Gemini 模型未返回图片数据，请确认所选模型支持图像输出", resp.status_code
+        return None, None, f"Gemini 原生生图接口失败 ({last_gem_err})", last_gem_status
 
     endpoint = _openai_chat_endpoint(base_url)
-    base_payload: Dict[str, Any] = {
+    text_payload: Dict[str, Any] = {
         "model": model_name.strip(),
         "messages": [
             {
@@ -1230,13 +1576,33 @@ async def _call_chat_image(
         ],
         "stream": False,
     }
+    multimodal_payload: Optional[Dict[str, Any]] = None
+    if reference_image is not None:
+        multimodal_payload = {
+            "model": model_name.strip(),
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": f"data:{ref_mime};base64,{ref_b64}"}},
+                        {"type": "text", "text": ref_instruction},
+                    ],
+                }
+            ],
+            "stream": False,
+        }
+
     low_m = model_name.strip().lower()
-    # 对 Gemini / OpenRouter 风格模型先尝试带 modalities，若中转站拒绝该字段则自动无 modalities 重试
-    attempts: List[Dict[str, Any]] = (
-        [{**base_payload, "modalities": ["image", "text"]}, base_payload]
-        if ("gemini" in low_m or "openrouter" in base_url.lower())
-        else [base_payload]
-    )
+    use_modalities = "gemini" in low_m or "openrouter" in base_url.lower()
+    # 优先携带当前立绘多模态请求；若上游拒绝 modalities 或不支持多模态输入则逐级优雅回退
+    attempts: List[Dict[str, Any]] = []
+    if multimodal_payload is not None:
+        if use_modalities:
+            attempts.append({**multimodal_payload, "modalities": ["image", "text"]})
+        attempts.append(multimodal_payload)
+    if use_modalities:
+        attempts.append({**text_payload, "modalities": ["image", "text"]})
+    attempts.append(text_payload)
 
     last_err = ""
     last_status = 0
@@ -1253,7 +1619,7 @@ async def _call_chat_image(
         last_status = resp.status_code
         if resp.status_code >= 400:
             last_err = _format_upstream_err(resp)
-            if idx < len(attempts) - 1 and resp.status_code in (400, 422):
+            if idx < len(attempts) - 1 and resp.status_code in (400, 415, 422):
                 continue
             return None, None, f"多模态生图接口失败 ({last_err})", last_status
 
@@ -1291,8 +1657,9 @@ async def render_image_bytes(
     size: str = "832x1216",
     sd_steps: int = 24,
     sd_cfg_scale: float = 7.0,
+    reference_image: Optional[Tuple[bytes, str]] = None,
 ) -> Tuple[bytes, str]:
-    """第 2 阶段：调用指定协议的生图模型接口，内置尺寸自适应、临时错误重试与跨协议容错回退，返回 (图片 bytes, 文件后缀)。"""
+    """第 2 阶段：调用指定协议的生图模型接口，内置当前立绘视觉参考、尺寸自适应、临时错误重试与跨协议容错回退，返回 (图片 bytes, 文件后缀)。"""
     clean_prompt = (prompt or "").strip()
     if not clean_prompt:
         raise ValueError("生图提示词不能为空")
@@ -1347,6 +1714,7 @@ async def render_image_bytes(
                 prompt=clean_prompt,
                 negative_prompt=negative_prompt,
                 size=size,
+                reference_image=reference_image,
             )
             if raw_bytes is None and not remote_url:
                 # 若非原生 Gemini 地址且非鉴权/余额错误，自动尝试回退到 /v1/images/generations
@@ -1358,6 +1726,7 @@ async def render_image_bytes(
                         model_name=model_name,
                         prompt=clean_prompt,
                         size=size,
+                        reference_image=reference_image,
                     )
                     if fb_bytes is not None or fb_url:
                         raw_bytes, remote_url = fb_bytes, fb_url
@@ -1377,6 +1746,7 @@ async def render_image_bytes(
                     prompt=clean_prompt,
                     negative_prompt=negative_prompt,
                     size=size,
+                    reference_image=reference_image,
                 )
                 if raw_bytes is None and not remote_url and status_code not in (401, 402, 403):
                     raw_bytes, remote_url, err2, _ = await _call_openai_images(
@@ -1386,6 +1756,7 @@ async def render_image_bytes(
                         model_name=model_name,
                         prompt=clean_prompt,
                         size=size,
+                        reference_image=reference_image,
                     )
                     if raw_bytes is None and not remote_url:
                         raise RuntimeError(err_msg or err2 or "生图接口调用失败")
@@ -1399,6 +1770,7 @@ async def render_image_bytes(
                     model_name=model_name,
                     prompt=clean_prompt,
                     size=size,
+                    reference_image=reference_image,
                 )
                 if raw_bytes is None and not remote_url:
                     if status_code in _PROTOCOL_FALLBACK_STATUSES:
@@ -1411,6 +1783,7 @@ async def render_image_bytes(
                             prompt=clean_prompt,
                             negative_prompt=negative_prompt,
                             size=size,
+                            reference_image=reference_image,
                         )
                         if fb_bytes is not None or fb_url:
                             raw_bytes, remote_url = fb_bytes, fb_url

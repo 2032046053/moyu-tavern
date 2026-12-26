@@ -19,7 +19,9 @@ from ..services.upstream_models import query_upstream_models
 from ..services.tts_service import (
     VOICE_PRESET_MAP,
     VOICE_PRESETS,
+    fetch_upstream_voice_library,
     get_tts_cache_dir,
+    list_builtin_voice_library,
     list_voice_presets,
     mask_tts_config_for_client,
     normalize_tts_provider_config,
@@ -98,8 +100,42 @@ BUILTIN_EDGE_TTS_ID = "__edge_free__"
 BUILTIN_OFFICIAL_TTS_ID = "__official_default__"
 
 
+def _normalize_favorite_voice_item(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    voice_id = str(raw.get("voiceId") or raw.get("id") or "").strip()[:160]
+    if not voice_id:
+        return None
+    provider = str(raw.get("provider") or "openai").strip().lower()
+    if provider not in ("edge", "gemini", "openai", "fish"):
+        provider = "openai"
+    fav_id = str(raw.get("favoriteId") or raw.get("favId") or "").strip()
+    if not fav_id:
+        fav_id = f"fv_{uuid.uuid4().hex[:10]}"
+    name = str(raw.get("name") or voice_id).strip()[:80] or voice_id
+    gender = str(raw.get("gender") or "all").strip().lower()
+    if gender not in ("female", "male", "all"):
+        gender = "all"
+    badge = str(raw.get("badge") or "我的收藏").strip()[:24] or "我的收藏"
+    desc = str(raw.get("description") or "").strip()[:160]
+    model_hint = str(raw.get("modelHint") or "").strip()[:120]
+    raw_tags = raw.get("tags") if isinstance(raw.get("tags"), list) else []
+    tags = [str(t).strip()[:20] for t in raw_tags if str(t or "").strip()][:4]
+    return {
+        "favoriteId": fav_id,
+        "voiceId": voice_id,
+        "name": name,
+        "provider": provider,
+        "gender": gender,
+        "badge": badge,
+        "description": desc,
+        "modelHint": model_hint,
+        "tags": tags,
+        "source": "favorite",
+        "isFavorite": True,
+    }
+
+
 def _load_user_tts_store(user: User) -> Dict[str, Any]:
-    """加载用户配音配置与独立保存的多个个人配音模型（100% 向下兼容旧版单条配置，并支持显式切回免费微软/全局官方兜底）。"""
+    """加载用户配音配置、独立保存的多个个人配音模型与个人收藏音色库。"""
     raw_str = getattr(user, "custom_tts_config_json", "") or "{}"
     parsed: Dict[str, Any] = {}
     try:
@@ -117,6 +153,19 @@ def _load_user_tts_store(user: User) -> Dict[str, Any]:
                 norm_item = _normalize_saved_tts_item(entry)
                 if norm_item is not None:
                     saved_models.append(norm_item)
+
+    favorite_voices: List[Dict[str, Any]] = []
+    raw_favs = parsed.get("favoriteVoices")
+    if isinstance(raw_favs, list):
+        seen_fav: set[tuple[str, str]] = set()
+        for entry in raw_favs:
+            if isinstance(entry, dict):
+                norm_fav = _normalize_favorite_voice_item(entry)
+                if norm_fav is not None:
+                    key = (norm_fav["provider"], norm_fav["voiceId"])
+                    if key not in seen_fav:
+                        seen_fav.add(key)
+                        favorite_voices.append(norm_fav)
 
     active_id = str(parsed.get("activeModelId") or "").strip()
     legacy_norm = normalize_tts_provider_config(parsed)
@@ -156,6 +205,7 @@ def _load_user_tts_store(user: User) -> Dict[str, Any]:
 
     return {
         "savedModels": saved_models,
+        "favoriteVoices": favorite_voices,
         "activeModelId": active_id,
         "activeItem": active_item,
         "legacyEnabled": legacy_enabled,
@@ -168,9 +218,15 @@ def _persist_user_tts_store(
     saved_models: List[Dict[str, Any]],
     *,
     preferred_active_id: Optional[str] = None,
+    favorite_voices: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     trimmed = saved_models[:80]
     enabled_models = [x for x in trimmed if x.get("enabled", True)]
+    if favorite_voices is None:
+        current_favs = _load_user_tts_store(user).get("favoriteVoices", [])
+    else:
+        current_favs = favorite_voices
+    trimmed_favs = current_favs[:60]
 
     if preferred_active_id == BUILTIN_EDGE_TTS_ID:
         payload = {
@@ -183,6 +239,7 @@ def _persist_user_tts_store(
             "fallbackToEdge": True,
             "activeModelId": BUILTIN_EDGE_TTS_ID,
             "savedModels": trimmed,
+            "favoriteVoices": trimmed_favs,
         }
         user.custom_tts_config_json = json.dumps(payload, ensure_ascii=False)
         return _load_user_tts_store(user)
@@ -198,6 +255,7 @@ def _persist_user_tts_store(
             "fallbackToEdge": True,
             "activeModelId": BUILTIN_OFFICIAL_TTS_ID,
             "savedModels": trimmed,
+            "favoriteVoices": trimmed_favs,
         }
         user.custom_tts_config_json = json.dumps(payload, ensure_ascii=False)
         return _load_user_tts_store(user)
@@ -222,6 +280,7 @@ def _persist_user_tts_store(
             "fallbackToEdge": active_item["fallbackToEdge"],
             "activeModelId": active_id,
             "savedModels": trimmed,
+            "favoriteVoices": trimmed_favs,
         }
     else:
         payload = {
@@ -234,6 +293,7 @@ def _persist_user_tts_store(
             "fallbackToEdge": True,
             "activeModelId": "",
             "savedModels": trimmed,
+            "favoriteVoices": trimmed_favs,
         }
     user.custom_tts_config_json = json.dumps(payload, ensure_ascii=False)
     return _load_user_tts_store(user)
@@ -315,6 +375,7 @@ def _serialize_tts_status_payload(db: Session, user: User) -> Dict[str, Any]:
         "savedTtsModels": masked_saved,
         "builtinTtsModels": builtin_models,
         "activeTtsModelId": active_id,
+        "favoriteVoices": store.get("favoriteVoices", []),
     }
 
 
@@ -387,6 +448,33 @@ class AuditionVoiceRequest(BaseModel):
     actingStyle: str = ""
     speed: float = Field(default=1.0, ge=0.75, le=1.35)
     sampleText: Optional[str] = None
+    savedModelId: Optional[str] = None
+    provider: Optional[str] = None
+    baseUrl: Optional[str] = None
+    apiKey: Optional[str] = None
+    model: Optional[str] = None
+
+
+class VoiceCatalogRequest(BaseModel):
+    provider: Optional[str] = None
+    baseUrl: str = ""
+    apiKey: str = ""
+    model: str = ""
+    savedModelId: Optional[str] = None
+    search: str = ""
+    includeUpstream: bool = True
+    onlyMine: bool = False
+
+
+class SaveFavoriteVoiceRequest(BaseModel):
+    voiceId: str = Field(min_length=1, max_length=160)
+    name: str = Field(default="", max_length=80)
+    provider: str = "openai"
+    gender: str = "all"
+    badge: str = "我的收藏"
+    description: str = ""
+    modelHint: str = ""
+    tags: List[str] = Field(default_factory=list)
 
 
 class UpdateCharacterVoiceRequest(BaseModel):
@@ -854,17 +942,247 @@ async def synthesize_dialogue_audio(
     return result
 
 
+@router.post("/voices/catalog")
+async def get_tts_voice_catalog(
+    req: VoiceCatalogRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """获取当前或指定 TTS 引擎的完整音源库（自动融合：个人收藏 + 实时上游音源/复刻 + 渠道官方预置音源）。"""
+    official_cfg = get_official_tts_config(db)
+    store = _load_user_tts_store(current_user)
+    user_cfg = _get_user_tts_config(current_user)
+    effective_cfg, _ = resolve_effective_tts_config(official_cfg, user_cfg)
+
+    saved_match = None
+    if req.savedModelId:
+        saved_match = next(
+            (x for x in store["savedModels"] if x["id"] == req.savedModelId),
+            None,
+        )
+
+    target_provider = (
+        (req.provider or "").strip().lower()
+        or (saved_match["provider"] if saved_match else "")
+        or effective_cfg["provider"]
+    )
+    if target_provider not in ("edge", "gemini", "openai", "fish"):
+        target_provider = "openai"
+
+    target_model = (
+        req.model.strip()
+        or (saved_match["model"] if saved_match else "")
+        or (effective_cfg.get("model", "") if target_provider == effective_cfg["provider"] else "")
+    )
+    target_base_url = (
+        req.baseUrl.strip()
+        or (saved_match["baseUrl"] if saved_match else "")
+        or (effective_cfg.get("baseUrl", "") if target_provider == effective_cfg["provider"] else "")
+    )
+    target_api_key = (
+        req.apiKey.strip()
+        or (saved_match["apiKey"] if saved_match else "")
+        or (effective_cfg.get("apiKey", "") if target_provider == effective_cfg["provider"] else "")
+    )
+    if not target_api_key and target_provider != "edge":
+        same_p = next(
+            (x for x in store["savedModels"] if x["provider"] == target_provider and x.get("apiKey")),
+            None,
+        )
+        if same_p:
+            target_api_key = same_p["apiKey"]
+            if not target_base_url:
+                target_base_url = same_p.get("baseUrl", "")
+
+    favs_all = store.get("favoriteVoices", [])
+    fav_by_key = {(f["provider"], f["voiceId"]): f for f in favs_all}
+
+    upstream_voices: List[Dict[str, Any]] = []
+    notice = ""
+    if req.includeUpstream:
+        upstream_voices, notice = await fetch_upstream_voice_library(
+            target_provider,
+            base_url=target_base_url,
+            api_key=target_api_key,
+            model=target_model,
+            search=req.search,
+            only_mine=req.onlyMine,
+        )
+
+    builtin_voices = (
+        []
+        if req.onlyMine
+        else list_builtin_voice_library(
+            target_provider,
+            model=target_model,
+            base_url=target_base_url,
+        )
+    )
+
+    merged: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _push(v: Dict[str, Any]) -> None:
+        vid = str(v.get("voiceId") or "").strip()
+        if not vid or vid in seen_ids:
+            return
+        seen_ids.add(vid)
+        fav = fav_by_key.get((target_provider, vid))
+        merged.append(
+            {
+                **v,
+                "isFavorite": fav is not None or bool(v.get("isFavorite", False)),
+                "favoriteId": fav["favoriteId"] if fav else str(v.get("favoriteId") or ""),
+            }
+        )
+
+    # 1. 同渠道个人收藏置顶
+    for f in favs_all:
+        if f["provider"] == target_provider:
+            _push(f)
+    # 2. 实时拉取的上游/我的复刻/Fish 社区音色
+    for u in upstream_voices:
+        _push(u)
+    # 3. 渠道内置精选音源库
+    for b in builtin_voices:
+        _push(b)
+
+    clean_q = req.search.strip().lower()
+    if clean_q and target_provider != "fish":
+        merged = [
+            v
+            for v in merged
+            if clean_q in str(v.get("voiceId", "")).lower()
+            or clean_q in str(v.get("name", "")).lower()
+            or clean_q in str(v.get("description", "")).lower()
+            or any(clean_q in str(t).lower() for t in (v.get("tags") or []))
+        ]
+
+    return {
+        "provider": target_provider,
+        "model": target_model,
+        "baseUrl": target_base_url,
+        "notice": notice,
+        "voices": merged[:120],
+        "favoriteVoices": favs_all,
+    }
+
+
+@router.post("/favorite-voices")
+def save_favorite_voice(
+    req: SaveFavoriteVoiceRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """收藏常用 TTS 音色（如 Fish Audio reference_id / 硅基流动复刻音色 / Gemini 音色），方便在任意角色与模型间一键复用。"""
+    store = _load_user_tts_store(current_user)
+    favs = list(store.get("favoriteVoices", []))
+    norm = _normalize_favorite_voice_item(req.model_dump())
+    if norm is None:
+        raise HTTPException(status_code=400, detail="请提供有效的音色 ID")
+
+    existing = next(
+        (x for x in favs if x["provider"] == norm["provider"] and x["voiceId"] == norm["voiceId"]),
+        None,
+    )
+    if existing is not None:
+        existing.update(
+            {
+                "name": norm["name"],
+                "gender": norm["gender"],
+                "badge": norm["badge"],
+                "description": norm["description"],
+                "modelHint": norm["modelHint"],
+                "tags": norm["tags"],
+            }
+        )
+        saved_item = existing
+    else:
+        favs.insert(0, norm)
+        saved_item = norm
+
+    _persist_user_tts_store(
+        current_user,
+        list(store["savedModels"]),
+        preferred_active_id=store["activeModelId"],
+        favorite_voices=favs,
+    )
+    db.commit()
+    db.refresh(current_user)
+    payload = _serialize_tts_status_payload(db, current_user)
+    payload["savedFavoriteVoice"] = saved_item
+    return payload
+
+
+@router.delete("/favorite-voices/{fav_id}")
+def delete_favorite_voice(
+    fav_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """取消收藏一条个人常用 TTS 音色。"""
+    store = _load_user_tts_store(current_user)
+    favs = list(store.get("favoriteVoices", []))
+    remaining = [x for x in favs if x.get("favoriteId") != fav_id and x.get("voiceId") != fav_id]
+    if len(remaining) == len(favs):
+        raise HTTPException(status_code=404, detail="未找到该收藏音色")
+
+    _persist_user_tts_store(
+        current_user,
+        list(store["savedModels"]),
+        preferred_active_id=store["activeModelId"],
+        favorite_voices=remaining,
+    )
+    db.commit()
+    db.refresh(current_user)
+    return _serialize_tts_status_payload(db, current_user)
+
+
 @router.post("/audition")
 async def audition_voice_preset(
     req: AuditionVoiceRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """试听任意声线原型或角色当前演戏配置。"""
+    """试听任意声线原型、音源库音色或指定配音引擎模型。"""
     preset = VOICE_PRESET_MAP.get(req.voicePresetId, VOICE_PRESETS[0])
     sample_text = (req.sampleText or "").strip() or preset.sample_line
     official_cfg = get_official_tts_config(db)
+    store = _load_user_tts_store(current_user)
     user_cfg = _get_user_tts_config(current_user)
+
+    # 若指定了特定已保存模型或临时渠道参数（例如在模型中心试听音源库音色），优先以该引擎试听
+    if req.savedModelId:
+        matched = next((x for x in store["savedModels"] if x["id"] == req.savedModelId), None)
+        if matched is not None:
+            user_cfg = {**normalize_tts_provider_config(matched), "enabled": True}
+    elif req.provider and req.provider.strip():
+        p = req.provider.strip().lower()
+        key = (req.apiKey or "").strip()
+        base = (req.baseUrl or "").strip()
+        if not key and p != "edge":
+            same_p = next(
+                (x for x in store["savedModels"] if x["provider"] == p and x.get("apiKey")),
+                None,
+            )
+            if same_p:
+                key = same_p["apiKey"]
+                if not base:
+                    base = same_p.get("baseUrl", "")
+        if p == "edge" or key:
+            user_cfg = {
+                **normalize_tts_provider_config(
+                    {
+                        "provider": p,
+                        "baseUrl": base,
+                        "apiKey": key,
+                        "model": (req.model or "").strip(),
+                        "fallbackToEdge": True,
+                    }
+                ),
+                "enabled": True,
+            }
+
     try:
         result = await synthesize_character_speech(
             raw_text=sample_text,

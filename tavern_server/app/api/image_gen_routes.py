@@ -33,11 +33,13 @@ from ..services.image_gen_service import (
     DEFAULT_WRITER_SYSTEM_PROMPT_NATURAL,
     DEFAULT_WRITER_SYSTEM_PROMPT_TAGS,
     compose_story_image_prompt,
+    load_reference_portrait_image,
     normalize_image_gen_config,
     public_image_gen_config,
     query_image_gen_models,
     render_image_bytes,
     resolve_character_appearance,
+    resolve_character_reference_portrait_url,
     strip_non_story_for_image_prompt,
 )
 from ..services.storage_manager import save_deduplicated_upload
@@ -91,6 +93,7 @@ class UpdateImageGenConfigRequest(BaseModel):
     writerModel: Optional[str] = None
     autoGenerate: Optional[bool] = None
     confirmBeforeGenerate: Optional[bool] = None
+    usePortraitReference: Optional[bool] = None
     sdSteps: Optional[int] = None
     sdCfgScale: Optional[float] = None
 
@@ -106,6 +109,9 @@ class DraftImagePromptRequest(BaseModel):
     # 允许旧版客户端或长剧情携带较长原文，由服务端剥离预设思维链/选项/状态栏后安全裁剪
     sceneText: str = Field(default="", max_length=40000)
     extraInstruction: str = Field(default="", max_length=320)
+    referencePortraitUrl: str = Field(default="", max_length=1024)
+    usePortraitReference: Optional[bool] = None
+    forceRedraft: bool = False
 
 
 class GenerateStoryImageRequest(BaseModel):
@@ -119,6 +125,8 @@ class GenerateStoryImageRequest(BaseModel):
     size: str = Field(default="", max_length=32)
     channelMode: str = ""  # 可选临时覆盖 official | custom
     officialImageModelId: str = ""
+    referencePortraitUrl: str = Field(default="", max_length=1024)
+    usePortraitReference: Optional[bool] = None
 
 
 class QueryImageGenModelsRequest(BaseModel):
@@ -171,10 +179,12 @@ def get_image_gen_config(
         .order_by(OfficialImageModel.sort_order.asc(), OfficialImageModel.created_at.desc())
     ).all()
     appearance = ""
+    current_ref_portrait = ""
     if characterId.strip():
         ch = db.get(Character, characterId.strip())
         if ch and (ch.is_official or ch.owner_id == current_user.id):
             appearance = resolve_character_appearance(current_user, ch)
+            current_ref_portrait = resolve_character_reference_portrait_url(ch)
 
     return {
         "config": public_image_gen_config(getattr(current_user, "image_gen_config_json", "{}")),
@@ -185,6 +195,7 @@ def get_image_gen_config(
             "tags": DEFAULT_WRITER_SYSTEM_PROMPT_TAGS,
         },
         "characterAppearancePrompt": appearance,
+        "currentReferencePortraitUrl": current_ref_portrait,
         "walletBalance": round(float(current_user.wallet_balance or 0.0), 4),
     }
 
@@ -216,6 +227,7 @@ def update_image_gen_config(
         "writerModel",
         "autoGenerate",
         "confirmBeforeGenerate",
+        "usePortraitReference",
         "sdSteps",
         "sdCfgScale",
     ):
@@ -372,9 +384,16 @@ async def draft_story_image_prompt(
         scene_text=req.sceneText,
     )
     cfg = normalize_image_gen_config(getattr(current_user, "image_gen_config_json", "{}"))
+    if req.usePortraitReference is not None:
+        cfg["usePortraitReference"] = bool(req.usePortraitReference)
+    resolved_ref_url = (
+        resolve_character_reference_portrait_url(character, req.referencePortraitUrl)
+        if cfg.get("usePortraitReference", True)
+        else ""
+    )
 
-    # 若正文内嵌标签模式已为该消息提取了 <img_prompt> 且未要求额外重改，可直接作为高速初稿返回
-    if target_msg is not None and not req.extraInstruction.strip():
+    # 若正文内嵌标签模式已为该消息提取了 <img_prompt> 且未要求额外重改/强制重撰，可直接作为高速初稿返回
+    if target_msg is not None and not req.extraInstruction.strip() and not req.forceRedraft:
         meta = _load_message_meta(target_msg)
         inline_p = str(meta.get("inlineImagePrompt") or "").strip()
         if inline_p:
@@ -387,6 +406,7 @@ async def draft_story_image_prompt(
                 "appearanceTag": appearance,
                 "stylePreset": str(cfg.get("stylePreset") or "anime"),
                 "source": "inline_tag",
+                "referencePortraitUrl": resolved_ref_url,
             }
 
     draft = await compose_story_image_prompt(
@@ -397,6 +417,7 @@ async def draft_story_image_prompt(
         status_data=status_data,
         extra_instruction=req.extraInstruction,
         cfg_override=cfg,
+        reference_portrait_url=resolved_ref_url,
     )
     return draft
 
@@ -423,6 +444,8 @@ class _PreparedImageGenJob:
     effective_size: str
     official_model_id: Optional[str]
     price_per_image: float
+    use_portrait_reference: bool = True
+    reference_portrait_url: str = ""
 
 
 @dataclass
@@ -583,6 +606,16 @@ def _prepare_image_gen_job(
     if target_msg is not None and not req.extraInstruction.strip():
         inline_prompt_candidate = str(_load_message_meta(target_msg).get("inlineImagePrompt") or "").strip()
     appearance_prompt = resolve_character_appearance(current_user, character)
+    use_portrait_reference = (
+        bool(req.usePortraitReference)
+        if req.usePortraitReference is not None
+        else bool(cfg.get("usePortraitReference", True))
+    )
+    reference_portrait_url = (
+        resolve_character_reference_portrait_url(character, req.referencePortraitUrl)
+        if use_portrait_reference
+        else ""
+    )
 
     return _PreparedImageGenJob(
         user_id=current_user.id,
@@ -605,6 +638,8 @@ def _prepare_image_gen_job(
         effective_size=effective_size,
         official_model_id=official_model.id if official_model is not None else None,
         price_per_image=price_per_image,
+        use_portrait_reference=use_portrait_reference,
+        reference_portrait_url=reference_portrait_url,
     )
 
 
@@ -615,6 +650,15 @@ async def _execute_prepared_image_gen_job(
     on_stage: Optional[Callable[[str, str], None]] = None,
     on_prompt_ready: Optional[Callable[[str, str], None]] = None,
 ) -> Dict[str, Any]:
+    settings = get_settings()
+    upload_dir = Path(settings.upload_dir)
+    ref_image: Optional[tuple[bytes, str]] = None
+    if job.use_portrait_reference and job.reference_portrait_url:
+        ref_image = await load_reference_portrait_image(
+            job.reference_portrait_url,
+            upload_dir=upload_dir,
+        )
+
     final_prompt = job.explicit_prompt
     final_negative = job.explicit_negative or str(job.cfg.get("negativePrompt") or "")
     prompt_source = "manual"
@@ -628,12 +672,13 @@ async def _execute_prepared_image_gen_job(
             prompt_source = "inline_tag"
         else:
             if on_stage is not None:
-                on_stage("writing_prompt", "正在根据当前剧情构思生图提示词...")
+                on_stage("writing_prompt", "正在结合当前立绘与剧情构思生图提示词...")
             with session_factory() as stage1_db:
                 stage1_user = stage1_db.get(User, job.user_id)
                 if stage1_user is None:
                     raise HTTPException(status_code=401, detail="用户不存在")
                 stage1_char = stage1_db.get(Character, job.character_id) if job.character_id else None
+                stage1_cfg = {**job.cfg, "usePortraitReference": job.use_portrait_reference}
                 draft = await compose_story_image_prompt(
                     db=stage1_db,
                     user=stage1_user,
@@ -641,7 +686,9 @@ async def _execute_prepared_image_gen_job(
                     scene_excerpt=job.excerpt,
                     status_data=job.status_data,
                     extra_instruction=job.extra_instruction,
-                    cfg_override=job.cfg,
+                    cfg_override=stage1_cfg,
+                    reference_portrait_url=job.reference_portrait_url,
+                    reference_image=ref_image,
                 )
             final_prompt = draft["prompt"]
             if not job.explicit_negative:
@@ -665,6 +712,7 @@ async def _execute_prepared_image_gen_job(
             size=job.effective_size,
             sd_steps=int(job.cfg.get("sdSteps", 24)),
             sd_cfg_scale=float(job.cfg.get("sdCfgScale", 7.0)),
+            reference_image=ref_image,
         )
     except HTTPException:
         raise
@@ -674,8 +722,6 @@ async def _execute_prepared_image_gen_job(
     if on_stage is not None:
         on_stage("saving", "插画绘制完成，正在保存...")
 
-    settings = get_settings()
-    upload_dir = Path(settings.upload_dir)
     saved_url, _ = save_deduplicated_upload(
         upload_dir,
         prefix="cg",
@@ -694,6 +740,7 @@ async def _execute_prepared_image_gen_job(
         "size": job.effective_size,
         "cost": job.price_per_image if job.official_model_id is not None else 0.0,
         "promptSource": prompt_source,
+        "referencePortraitUrl": job.reference_portrait_url if ref_image is not None else "",
         "createdAt": _now_iso(),
     }
 

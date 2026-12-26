@@ -1250,6 +1250,7 @@ async def trigger_group_chat_turn(
     }
     if receipt is not None:
         receipt.response_json = json.dumps(response, ensure_ascii=False)
+    session.updated_at = datetime.now(timezone.utc)
     db.commit()
 
     generation_hub.start_generation(

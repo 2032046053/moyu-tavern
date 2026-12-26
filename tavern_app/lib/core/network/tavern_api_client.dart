@@ -521,6 +521,12 @@ class TavernApiClient {
     return _decodeResponse(resp, epoch);
   }
 
+  Future<Map<String, dynamic>> getTaskStatus(String taskId) =>
+      getJson('/api/tasks/$taskId/status');
+
+  Future<Map<String, dynamic>> getChatSyncState(String chatId) =>
+      getJson('/api/chats/$chatId/sync-state');
+
   /// 订阅后端异步生成任务 SSE 实时流
   Stream<({String event, Map<String, dynamic> data})> subscribeTaskSse(
     String taskId,
@@ -541,7 +547,10 @@ class TavernApiClient {
           await client.send(req).timeout(const Duration(seconds: 25));
       _checkResponse(streamed, epoch);
       if (streamed.statusCode >= 400) {
-        throw ApiException('流式连接失败 (${streamed.statusCode})');
+        throw ApiException(
+          '流式连接失败 (${streamed.statusCode})',
+          statusCode: streamed.statusCode,
+        );
       }
 
       var currentEvent = 'message';
@@ -550,7 +559,7 @@ class TavernApiClient {
           .transform(const LineSplitter())
           .timeout(const Duration(seconds: 90))) {
         _checkSession(epoch);
-        if (line.isEmpty) continue;
+        if (line.isEmpty || line.startsWith(':')) continue;
         if (line.startsWith('event:')) {
           currentEvent = line.substring(6).trim();
         } else if (line.startsWith('data:')) {

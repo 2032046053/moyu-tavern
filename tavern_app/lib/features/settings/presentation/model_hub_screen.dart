@@ -6,6 +6,7 @@ import '../../../core/network/tavern_api_client.dart';
 import '../../../core/platform/local_subscription_service.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../chat/presentation/widgets/tts_voice_library_picker.dart';
 import '../../image_gen/presentation/image_gen_controller.dart';
 import '../../image_gen/presentation/image_gen_studio_widgets.dart';
 import 'local_subscription_dialog.dart';
@@ -629,6 +630,65 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
       return;
     }
     _showToast('已删除配音模型：${item.model}');
+  }
+
+  String get _activeTtsConnectModelHint {
+    if (_ttsSelectedIds.isNotEmpty) {
+      return _ttsSelectedIds.first;
+    }
+    if (_ttsCandidateModels.isNotEmpty) {
+      return _ttsCandidateModels.first.id;
+    }
+    return '';
+  }
+
+  Future<void> _openConnectVoiceLibrary() async {
+    final picked = await showTtsVoiceLibrarySheet(
+      context,
+      ref,
+      provider: _ttsProvider,
+      model: _activeTtsConnectModelHint,
+      baseUrl: _ttsBaseUrlCtrl.text.trim(),
+      apiKey: _ttsApiKeyCtrl.text.trim(),
+      initialVoiceId: _ttsDefaultVoiceCtrl.text.trim(),
+      title: '从音源库快捷选取默认音色',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _ttsDefaultVoiceCtrl.text = picked;
+    });
+    _showToast(
+      picked.isEmpty
+          ? '已恢复按角色 10 套贴脸声线自动映射'
+          : '已选取默认音色：$picked',
+    );
+  }
+
+  Future<void> _pickVoiceForSavedTts(SavedTtsModelItem item) async {
+    final picked = await showTtsVoiceLibrarySheet(
+      context,
+      ref,
+      provider: item.provider,
+      model: item.model,
+      baseUrl: item.baseUrl,
+      savedModelId: item.id,
+      initialVoiceId: item.defaultVoice,
+      title: '为「${item.model}」快捷选取默认音色',
+    );
+    if (picked == null || !mounted) return;
+    final err = await ref
+        .read(characterVoiceProvider.notifier)
+        .updateSavedTtsModel(item.id, defaultVoice: picked);
+    if (!mounted) return;
+    if (err != null) {
+      _showToast(err);
+      return;
+    }
+    _showToast(
+      picked.isEmpty
+          ? '已清空「${item.model}」固定音色，恢复按角色自动映射'
+          : '已将「${item.model}」默认音色设为：$picked',
+    );
   }
 
   Future<void> _auditionSavedTts(SavedTtsModelItem item) async {
@@ -1865,18 +1925,58 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
           ),
           const SizedBox(height: 10),
           TextField(
+            key: const Key('tts_default_voice_field'),
             controller: _ttsDefaultVoiceCtrl,
+            onChanged: (_) => setState(() {}),
             style: TextStyle(fontSize: 13, color: tokens.primaryText),
             decoration: InputDecoration(
-              labelText: '默认音色 / Reference ID（选填）',
+              labelText: '默认音色 / Reference ID（选填，可下方一键从音源库选取）',
               hintText: _ttsProvider == 'fish'
                   ? '如 Fish Audio reference_id（留空按角色声线自动匹配）'
                   : '如 nova / Aoede / Kore（留空按角色贴脸声线自动映射）',
               isDense: true,
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_ttsDefaultVoiceCtrl.text.trim().isNotEmpty)
+                    IconButton(
+                      tooltip: '清空固定音色',
+                      icon: const Icon(Icons.clear_rounded, size: 17),
+                      onPressed: () =>
+                          setState(() => _ttsDefaultVoiceCtrl.clear()),
+                    ),
+                  Tooltip(
+                    message: '打开音源库快捷选取',
+                    child: IconButton(
+                      key: const Key('tts_connect_open_voice_lib_icon_btn'),
+                      icon: Icon(
+                        Icons.library_music_rounded,
+                        size: 19,
+                        color: tokens.accent,
+                      ),
+                      onPressed: _openConnectVoiceLibrary,
+                    ),
+                  ),
+                ],
+              ),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
+          ),
+          const SizedBox(height: 8),
+          TtsQuickVoiceStrip(
+            provider: _ttsProvider,
+            model: _activeTtsConnectModelHint,
+            baseUrl: _ttsBaseUrlCtrl.text.trim(),
+            selectedVoiceId: _ttsDefaultVoiceCtrl.text.trim(),
+            openLibraryButtonKey: const Key('tts_connect_open_voice_lib_btn'),
+            onSelected: (voiceId) {
+              setState(() {
+                _ttsDefaultVoiceCtrl.text = voiceId;
+              });
+            },
+            onOpenFullLibrary: _openConnectVoiceLibrary,
           ),
           const SizedBox(height: 8),
           Row(
@@ -2544,77 +2644,118 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
                 ],
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: !isCurrentActive
-                          ? OutlinedButton.icon(
-                              key: Key('tts_activate_${item.id}'),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 4,
-                                ),
-                              ),
-                              onPressed: () => _activateSavedTts(item),
-                              icon: const Icon(Icons.bolt_rounded, size: 15),
-                              label: const Text(
-                                '设为当前',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 12),
-                              ),
-                            )
-                          : Text(
-                              '当前配音生效中',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.6,
-                                fontWeight: FontWeight.w600,
-                                color: tokens.accent,
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (!isCurrentActive)
+                          OutlinedButton.icon(
+                            key: Key('tts_activate_${item.id}'),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
                               ),
                             ),
+                            onPressed: () => _activateSavedTts(item),
+                            icon: const Icon(Icons.bolt_rounded, size: 15),
+                            label: const Text(
+                              '设为当前',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          )
+                        else
+                          Text(
+                            '当前配音生效中',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.6,
+                              fontWeight: FontWeight.w600,
+                              color: tokens.accent,
+                            ),
+                          ),
+                        const SizedBox(width: 4),
+                        Tooltip(
+                          message: '从音源库快捷更换默认音色',
+                          child: TextButton.icon(
+                            key: Key('tts_pick_voice_${item.id}'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 4,
+                              ),
+                              foregroundColor: tokens.accent,
+                            ),
+                            onPressed: () => _pickVoiceForSavedTts(item),
+                            icon: const Icon(
+                              Icons.library_music_rounded,
+                              size: 15,
+                            ),
+                            label: const Text(
+                              '选音色',
+                              style: TextStyle(
+                                fontSize: 11.8,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  IconButton(
-                    tooltip: '试听该配音引擎',
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(
-                      Icons.play_circle_outline_rounded,
-                      size: 19,
-                      color: tokens.accent,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: '试听该配音引擎',
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                            Icons.play_circle_outline_rounded,
+                            size: 19,
+                            color: tokens.accent,
+                          ),
+                          onPressed: () => _auditionSavedTts(item),
+                        ),
+                        Text(
+                          item.enabled ? '启用' : '关闭',
+                          style: TextStyle(
+                            fontSize: 12.6,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Switch.adaptive(
+                          key: Key('tts_switch_${item.id}'),
+                          value: item.enabled,
+                          onChanged: (v) => _toggleSavedTtsEnabled(item, v),
+                        ),
+                        IconButton(
+                          key: Key('tts_delete_${item.id}'),
+                          tooltip: '删除此配音模型',
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                            Icons.delete_outline_rounded,
+                            size: 19,
+                            color: Colors.redAccent.withOpacityCompat(0.85),
+                          ),
+                          onPressed: () => _deleteSavedTts(item),
+                        ),
+                      ],
                     ),
-                    onPressed: () => _auditionSavedTts(item),
-                  ),
-                  Text(
-                    item.enabled ? '启用' : '关闭',
-                    style: TextStyle(
-                      fontSize: 12.6,
-                      color: tokens.secondaryText,
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  Switch.adaptive(
-                    key: Key('tts_switch_${item.id}'),
-                    value: item.enabled,
-                    onChanged: (v) => _toggleSavedTtsEnabled(item, v),
-                  ),
-                  IconButton(
-                    key: Key('tts_delete_${item.id}'),
-                    tooltip: '删除此配音模型',
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(
-                      Icons.delete_outline_rounded,
-                      size: 19,
-                      color: Colors.redAccent.withOpacityCompat(0.85),
-                    ),
-                    onPressed: () => _deleteSavedTts(item),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),

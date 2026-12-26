@@ -1,5 +1,6 @@
 import asyncio
 from collections import OrderedDict
+from datetime import datetime, timezone
 from time import monotonic
 import hashlib
 from types import SimpleNamespace
@@ -119,10 +120,14 @@ class GenerationTaskState:
     message_id: str
     branch_index: int
     owner_id: str = ""
+    chat_id: str = ""
     raw_buffer: str = ""
     display_text: str = ""
     status_data: Optional[Dict[str, Any]] = None
     billing: Optional[Dict[str, Any]] = None
+    story_state_diff: List[Dict[str, Any]] = field(default_factory=list)
+    inline_image_prompt: str = ""
+    plugin_clean_report: Optional[Dict[str, Any]] = None
     finished: bool = False
     aborted: bool = False
     started: bool = False
@@ -138,6 +143,7 @@ class GenerationHub:
     _replay_seconds = 1800
     _replay_limit = 256
     _subscriber_queue_size = 32
+    _sse_keepalive_seconds = 15.0
 
     def __init__(self) -> None:
         self._last_payloads = {}
@@ -174,6 +180,70 @@ class GenerationHub:
         self._prune_completed()
         return self._tasks.get(task_id)
 
+    def get_active_task_for_chat(
+        self,
+        chat_id: str,
+        owner_id: Optional[str] = None,
+    ) -> Optional[GenerationTaskState]:
+        """查找指定会话当前仍在后台运行中的流式任务（支持移动端切后台/重启及跨端实时续接）。"""
+        if not chat_id:
+            return None
+        self._prune_completed()
+        matched: Optional[GenerationTaskState] = None
+        for task in self._tasks.values():
+            if task.chat_id != chat_id or task.finished:
+                continue
+            if owner_id is not None and task.owner_id != owner_id:
+                continue
+            matched = task
+        return matched
+
+    @staticmethod
+    def build_done_payload(task_state: GenerationTaskState) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "content": task_state.display_text,
+            "statusData": task_state.status_data,
+        }
+        if task_state.aborted:
+            payload["aborted"] = True
+        if task_state.story_state_diff:
+            payload["storyStateDiff"] = list(task_state.story_state_diff)
+        if task_state.inline_image_prompt:
+            payload["inlineImagePrompt"] = task_state.inline_image_prompt
+        if task_state.plugin_clean_report:
+            payload["pluginCleanReport"] = task_state.plugin_clean_report
+        if task_state.billing is not None:
+            payload["billing"] = task_state.billing
+        return payload
+
+    def get_task_status_payload(
+        self,
+        task_id: str,
+        owner_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """返回任务实时进度与完整终态载荷，供移动端从后台唤醒后秒级恢复结果。"""
+        task_state = self.get_task(task_id)
+        if not task_state:
+            return None
+        if owner_id is not None and task_state.owner_id != owner_id:
+            return None
+        return {
+            "taskId": task_state.task_id,
+            "chatId": task_state.chat_id,
+            "messageId": task_state.message_id,
+            "branchIndex": task_state.branch_index,
+            "started": task_state.started,
+            "finished": task_state.finished,
+            "aborted": task_state.aborted,
+            "content": task_state.display_text,
+            "statusData": task_state.status_data,
+            "billing": task_state.billing,
+            "storyStateDiff": list(task_state.story_state_diff),
+            "inlineImagePrompt": task_state.inline_image_prompt,
+            "pluginCleanReport": task_state.plugin_clean_report,
+            "error": task_state.error,
+        }
+
     def start_generation(
         self,
         *,
@@ -204,7 +274,9 @@ class GenerationHub:
         task_state = GenerationTaskState(
             task_id=task_id,
             message_id=message_id,
-            branch_index=branch_index, owner_id=user_id,
+            branch_index=branch_index,
+            owner_id=user_id,
+            chat_id=chat_id or "",
         )
         self._tasks[task_id] = task_state
 
@@ -265,19 +337,25 @@ class GenerationHub:
                 if task_state.error is not None:
                     yield _sse_frame("error", {"message": task_state.error})
                     return
-                yield _sse_frame(
-                    "done",
-                    {
-                        "content": task_state.display_text,
-                        "statusData": task_state.status_data,
-                        "billing": task_state.billing,
-                        "aborted": task_state.aborted,
-                    },
-                )
+                yield _sse_frame("done", self.build_done_payload(task_state))
                 return
 
             while True:
-                event_name, payload = await queue.get()
+                try:
+                    event_name, payload = await asyncio.wait_for(
+                        queue.get(),
+                        timeout=self._sse_keepalive_seconds,
+                    )
+                except asyncio.TimeoutError:
+                    if task_state.finished:
+                        if task_state.error is not None:
+                            yield _sse_frame("error", {"message": task_state.error})
+                        else:
+                            yield _sse_frame("done", self.build_done_payload(task_state))
+                        break
+                    # 定期推送 SSE 注释心跳，防止长思考期间被手机运营商 NAT / Nginx 静默掐断
+                    yield ": keepalive\n\n"
+                    continue
                 yield _sse_frame(event_name, payload)
                 if event_name in ("done", "error"):
                     break
@@ -652,22 +730,15 @@ class GenerationHub:
 
             await asyncio.to_thread(_finish_worker_db)
             held = False
-            task_state.finished = True
+            task_state.story_state_diff = list(story_state_diff)
+            task_state.inline_image_prompt = inline_image_prompt or ""
+            task_state.plugin_clean_report = plugin_clean_report
             task_state.billing = billing_info
+            task_state.finished = True
 
-            done_payload: Dict[str, Any] = {
-                "content": clean_prose,
-                "statusData": parsed_status,
-            }
-            if story_state_diff:
-                done_payload["storyStateDiff"] = story_state_diff
-            if inline_image_prompt:
-                done_payload["inlineImagePrompt"] = inline_image_prompt
-            if plugin_clean_report:
-                done_payload["pluginCleanReport"] = plugin_clean_report
+            done_payload = self.build_done_payload(task_state)
             if billing_info is not None:
                 await self._broadcast(task_state, "billing_summary", billing_info)
-                done_payload["billing"] = billing_info
 
             await self._broadcast(task_state, "done", done_payload)
         except asyncio.CancelledError:
@@ -759,7 +830,15 @@ class GenerationHub:
             .values(**values)
             .execution_options(synchronize_session=False)
         )
-        return result.rowcount == 1
+        if result.rowcount == 1:
+            db.execute(
+                update(ChatSession)
+                .where(ChatSession.id == entity.chat_id)
+                .values(updated_at=datetime.now(timezone.utc))
+                .execution_options(synchronize_session=False)
+            )
+            return True
+        return False
 
     @staticmethod
     def charge_official_usage(

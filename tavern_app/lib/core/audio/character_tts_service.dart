@@ -509,6 +509,258 @@ class BuiltinTtsModelItem {
   }
 }
 
+/// TTS 音源库单条音色元数据（统一兼容 OpenAI / CosyVoice2 / Gemini / Fish Audio / Edge 与个人收藏）
+@immutable
+class TtsVoiceLibraryItem {
+  const TtsVoiceLibraryItem({
+    required this.voiceId,
+    required this.name,
+    required this.provider,
+    this.gender = 'all',
+    this.badge = '',
+    this.description = '',
+    this.tags = const [],
+    this.source = 'builtin',
+    this.modelHint = '',
+    this.isFavorite = false,
+    this.favoriteId = '',
+  });
+
+  final String voiceId;
+  final String name;
+  final String provider; // 'openai' | 'gemini' | 'fish' | 'edge'
+  final String gender; // 'female' | 'male' | 'all'
+  final String badge;
+  final String description;
+  final List<String> tags;
+  final String source; // 'favorite' | 'upstream_mine' | 'upstream_community' | 'upstream' | 'builtin'
+  final String modelHint;
+  final bool isFavorite;
+  final String favoriteId;
+
+  bool get isUpstream =>
+      source == 'upstream' ||
+      source == 'upstream_mine' ||
+      source == 'upstream_community';
+
+  String get shortLabel {
+    final idx = name.indexOf('·');
+    if (idx > 0) {
+      return name.substring(0, idx).trim();
+    }
+    return name.length > 12 ? '${name.substring(0, 12)}…' : name;
+  }
+
+  factory TtsVoiceLibraryItem.fromJson(Map<String, dynamic> j) {
+    final rawTags = j['tags'];
+    return TtsVoiceLibraryItem(
+      voiceId: (j['voiceId'] ?? j['id'] ?? '').toString().trim(),
+      name: (j['name'] ?? j['voiceId'] ?? '').toString().trim(),
+      provider: (j['provider'] ?? 'openai').toString().trim().toLowerCase(),
+      gender: (j['gender'] ?? 'all').toString().trim().toLowerCase(),
+      badge: (j['badge'] ?? '').toString().trim(),
+      description: (j['description'] ?? '').toString().trim(),
+      tags: rawTags is List
+          ? rawTags
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList()
+          : const [],
+      source: (j['source'] ?? 'builtin').toString().trim(),
+      modelHint: (j['modelHint'] ?? '').toString().trim(),
+      isFavorite: j['isFavorite'] == true || j['source'] == 'favorite',
+      favoriteId: (j['favoriteId'] ?? '').toString().trim(),
+    );
+  }
+
+  Map<String, dynamic> toSaveFavoriteJson() => {
+        'voiceId': voiceId,
+        'name': name,
+        'provider': provider,
+        'gender': gender,
+        'badge': badge.isEmpty ? '我的收藏' : badge,
+        'description': description,
+        'modelHint': modelHint,
+        'tags': tags,
+      };
+
+  TtsVoiceLibraryItem copyWith({
+    String? name,
+    String? gender,
+    String? badge,
+    String? description,
+    List<String>? tags,
+    String? source,
+    String? modelHint,
+    bool? isFavorite,
+    String? favoriteId,
+  }) {
+    return TtsVoiceLibraryItem(
+      voiceId: voiceId,
+      name: name ?? this.name,
+      provider: provider,
+      gender: gender ?? this.gender,
+      badge: badge ?? this.badge,
+      description: description ?? this.description,
+      tags: tags ?? this.tags,
+      source: source ?? this.source,
+      modelHint: modelHint ?? this.modelHint,
+      isFavorite: isFavorite ?? this.isFavorite,
+      favoriteId: favoriteId ?? this.favoriteId,
+    );
+  }
+
+  static const List<TtsVoiceLibraryItem> _openAiBuiltins = [
+    TtsVoiceLibraryItem(voiceId: 'nova', name: 'Nova · 清甜少女', provider: 'openai', gender: 'female', badge: '甜美活泼', description: '明亮清甜、自然有活力的女声，适合元气少女与日常剧情', tags: ['少女', '甜美']),
+    TtsVoiceLibraryItem(voiceId: 'shimmer', name: 'Shimmer · 丝绒御姐', provider: 'openai', gender: 'female', badge: '温柔优雅', description: '柔和温润带丝绒质感的成熟女声，适合御姐与柔情独白', tags: ['御姐', '温柔']),
+    TtsVoiceLibraryItem(voiceId: 'coral', name: 'Coral · 灵动娇俏', provider: 'openai', gender: 'female', badge: '灵动反差', description: '清晰明朗、情感起伏丰富的青年女声，适合傲娇与活泼角色', tags: ['少女', '灵动']),
+    TtsVoiceLibraryItem(voiceId: 'sage', name: 'Sage · 清冷知性', provider: 'openai', gender: 'female', badge: '冷艳克制', description: '克制冷静、咬字清晰的知性女声，适合高冷学姐与冰山美人', tags: ['清冷', '知性']),
+    TtsVoiceLibraryItem(voiceId: 'alloy', name: 'Alloy · 柔和治愈', provider: 'openai', gender: 'female', badge: '柔声安抚', description: '中性均衡、亲和安抚的轻柔声线，适合大姐姐与陪伴角色', tags: ['治愈', '均衡']),
+    TtsVoiceLibraryItem(voiceId: 'ballad', name: 'Ballad · 抒情叙事', provider: 'openai', gender: 'female', badge: '有声剧感', description: '温柔抒情且极具讲故事氛围的细腻声线，适合长篇情感剧', tags: ['抒情', '旁白']),
+    TtsVoiceLibraryItem(voiceId: 'echo', name: 'Echo · 清润公子', provider: 'openai', gender: 'male', badge: '温雅青年', description: '清润舒缓、文雅温和的青年男声，适合古风公子与温柔学长', tags: ['青年', '温雅']),
+    TtsVoiceLibraryItem(voiceId: 'onyx', name: 'Onyx · 低沉公爵', provider: 'openai', gender: 'male', badge: '磁性低音', description: '低沉醇厚、自带贵族压迫与宠溺磁性的成熟男声', tags: ['低沉', '公爵']),
+    TtsVoiceLibraryItem(voiceId: 'ash', name: 'Ash · 阳光少年', provider: 'openai', gender: 'male', badge: '清爽澄澈', description: '爽朗真诚、干净明快的少年青年男声，适合校园与热血旅伴', tags: ['少年', '阳光']),
+    TtsVoiceLibraryItem(voiceId: 'fable', name: 'Fable · 戏谑反派', provider: 'openai', gender: 'male', badge: '戏剧张力', description: '带戏谑表现力与舞台剧张力的特色声线，适合腹黑与反派', tags: ['腹黑', '戏剧']),
+    TtsVoiceLibraryItem(voiceId: 'verse', name: 'Verse · 沉稳朗诵', provider: 'openai', gender: 'male', badge: '磁性旁白', description: '自然平稳、吐字饱满的男声，适合沉浸式旁白与剧情解说', tags: ['旁白', '沉稳']),
+  ];
+
+  static const List<TtsVoiceLibraryItem> _geminiBuiltins = [
+    TtsVoiceLibraryItem(voiceId: 'Aoede', name: 'Aoede · 清亮乐音少女', provider: 'gemini', gender: 'female', badge: '明澈动听', description: 'Gemini 热门首选女声，音色明快自然且情感细腻', tags: ['少女', '推荐']),
+    TtsVoiceLibraryItem(voiceId: 'Zephyr', name: 'Zephyr · 元气微风少女', provider: 'gemini', gender: 'female', badge: '元气甜美', description: '轻快充满活力的少女声线，笑意与尾音极有感染力', tags: ['元气', '少女']),
+    TtsVoiceLibraryItem(voiceId: 'Kore', name: 'Kore · 魅惑坚定御姐', provider: 'gemini', gender: 'female', badge: '御姐质感', description: '从容有气场的成熟女声，适合女王、老板娘与神秘角色', tags: ['御姐', '魅惑']),
+    TtsVoiceLibraryItem(voiceId: 'Leda', name: 'Leda · 娇俏傲娇学妹', provider: 'gemini', gender: 'female', badge: '青春灵动', description: '青春清脆、带娇嗔反差感的动漫少女声线', tags: ['傲娇', '青春']),
+    TtsVoiceLibraryItem(voiceId: 'Vindemiatrix', name: 'Vindemiatrix · 清冷白月光', provider: 'gemini', gender: 'female', badge: '清冽优雅', description: '温柔而克制的清冷女声，高贵优雅富有距离美', tags: ['清冷', '优雅']),
+    TtsVoiceLibraryItem(voiceId: 'Achernar', name: 'Achernar · 温柔治愈姐姐', provider: 'gemini', gender: 'female', badge: '柔声安抚', description: '软糯柔和的大姐姐声线，安抚力与陪伴感极强', tags: ['治愈', '温柔']),
+    TtsVoiceLibraryItem(voiceId: 'Despina', name: 'Despina · 幽夜空灵魔女', provider: 'gemini', gender: 'female', badge: '神秘气声', description: '顺滑带气声张力的神秘空灵声线，适合奇幻与秘境角色', tags: ['神秘', '气声']),
+    TtsVoiceLibraryItem(voiceId: 'Callirrhoe', name: 'Callirrhoe · 随和温婉女声', provider: 'gemini', gender: 'female', badge: '自然亲切', description: '轻松随和、仿佛邻家伙伴般自然舒适的青年女声', tags: ['自然', '温婉']),
+    TtsVoiceLibraryItem(voiceId: 'Autonoe', name: 'Autonoe · 明媚阳光女声', provider: 'gemini', gender: 'female', badge: '明亮开朗', description: '清亮阳光、正能量满满的活力女声', tags: ['阳光', '活力']),
+    TtsVoiceLibraryItem(voiceId: 'Laomedeia', name: 'Laomedeia · 俏皮活泼女声', provider: 'gemini', gender: 'female', badge: '俏皮轻快', description: '语调上扬俏皮，适合古灵精怪与轻喜剧角色', tags: ['俏皮', '轻快']),
+    TtsVoiceLibraryItem(voiceId: 'Erinome', name: 'Erinome · 清澈叙事女声', provider: 'gemini', gender: 'female', badge: '吐字清晰', description: '字正腔圆、清澈稳定的女声，适合长文朗读与旁白', tags: ['清晰', '旁白']),
+    TtsVoiceLibraryItem(voiceId: 'Sulafat', name: 'Sulafat · 暖心温柔大姐', provider: 'gemini', gender: 'female', badge: '温暖厚实', description: '温暖松弛、极具包容感的成熟温柔女声', tags: ['温暖', '治愈']),
+    TtsVoiceLibraryItem(voiceId: 'Puck', name: 'Puck · 阳光爽朗少年', provider: 'gemini', gender: 'male', badge: '明快少年', description: '充满少年气与笑意的活力男声，适合校园学长与冒险旅伴', tags: ['少年', '阳光']),
+    TtsVoiceLibraryItem(voiceId: 'Charon', name: 'Charon · 低沉禁欲公爵', provider: 'gemini', gender: 'male', badge: '磁性低沉', description: '低沉稳重、极具贵族磁性的成熟男声', tags: ['低沉', '公爵']),
+    TtsVoiceLibraryItem(voiceId: 'Algieba', name: 'Algieba · 清润古风公子', provider: 'gemini', gender: 'male', badge: '温润清雅', description: '顺滑温雅、带书卷清润感与温柔气韵的青年男声', tags: ['公子', '温雅']),
+    TtsVoiceLibraryItem(voiceId: 'Fenrir', name: 'Fenrir · 腹黑戏谑男声', provider: 'gemini', gender: 'male', badge: '张力十足', description: '富有激情与戏谑锋芒的男声，适合反派与危险迷人角色', tags: ['腹黑', '张力']),
+    TtsVoiceLibraryItem(voiceId: 'Orus', name: 'Orus · 沉稳果断青年', provider: 'gemini', gender: 'male', badge: '冷静可靠', description: '坚定干练、充满安全感的骑士/教官风男声', tags: ['沉稳', '可靠']),
+    TtsVoiceLibraryItem(voiceId: 'Enceladus', name: 'Enceladus · 气声低语男声', provider: 'gemini', gender: 'male', badge: '轻柔气声', description: '贴耳气声感强的温柔低语男声，沉浸陪伴体验极佳', tags: ['气声', '耳语']),
+    TtsVoiceLibraryItem(voiceId: 'Iapetus', name: 'Iapetus · 清朗播音男声', provider: 'gemini', gender: 'male', badge: '清朗标准', description: '干净通透、吐字清晰的青年男声，适合旁白与正剧', tags: ['清朗', '旁白']),
+    TtsVoiceLibraryItem(voiceId: 'Umbriel', name: 'Umbriel · 慵懒随性男声', provider: 'gemini', gender: 'male', badge: '慵懒松弛', description: '漫不经心又柔和松弛的慵懒青年男声', tags: ['慵懒', '随性']),
+  ];
+
+  static const List<TtsVoiceLibraryItem> _edgeBuiltins = [
+    TtsVoiceLibraryItem(voiceId: 'zh-CN-XiaoyiNeural', name: '晓伊 · 元气樱音少女', provider: 'edge', gender: 'female', badge: '免费神经语音', description: '清甜活泼的普通话少女声线，演绎二次元萌系角色自然讨喜', tags: ['中文', '少女']),
+    TtsVoiceLibraryItem(voiceId: 'zh-CN-XiaoxiaoNeural', name: '晓晓 · 温润自然女声', provider: 'edge', gender: 'female', badge: '免费神经语音', description: '微软经典高表现力中文女声，适配御姐、温柔与长文朗读', tags: ['中文', '通用']),
+    TtsVoiceLibraryItem(voiceId: 'zh-TW-HsiaoChenNeural', name: '晓臻 · 娇俏软萌女声', provider: 'edge', gender: 'female', badge: '湾湾甜声', description: '软糯灵动带点娇嗔尾音的台湾腔少女声线，傲娇反差感强', tags: ['台湾腔', '娇俏']),
+    TtsVoiceLibraryItem(voiceId: 'zh-TW-HsiaoYuNeural', name: '晓雨 · 清冷雅致女声', provider: 'edge', gender: 'female', badge: '清冽优雅', description: '语调克制淡雅、吐字轻柔的清冷白月光女声', tags: ['台湾腔', '清冷']),
+    TtsVoiceLibraryItem(voiceId: 'zh-HK-HiuGaaiNeural', name: '晓佳 · 清脆粤语女声', provider: 'edge', gender: 'female', badge: '粤语声线', description: '清脆明快的港风粤语女声', tags: ['粤语', '清脆']),
+    TtsVoiceLibraryItem(voiceId: 'zh-HK-HiuMaanNeural', name: '晓曼 · 温婉粤语女声', provider: 'edge', gender: 'female', badge: '粤语声线', description: '温柔知性的港风粤语女声', tags: ['粤语', '温柔']),
+    TtsVoiceLibraryItem(voiceId: 'zh-CN-liaoning-XiaobeiNeural', name: '晓北 · 东北爽朗女声', provider: 'edge', gender: 'female', badge: '特色方言', description: '接地气、幽默爽朗的东北口音中文女声', tags: ['东北话', '趣味']),
+    TtsVoiceLibraryItem(voiceId: 'zh-CN-shaanxi-XiaoniNeural', name: '晓妮 · 陕北清脆女声', provider: 'edge', gender: 'female', badge: '特色方言', description: '清亮独特的陕西特色风味中文女声', tags: ['陕西话', '趣味']),
+    TtsVoiceLibraryItem(voiceId: 'en-US-AvaMultilingualNeural', name: 'Ava · 温柔多语大姐姐', provider: 'edge', gender: 'female', badge: '中英多语', description: '流利自然的跨语种温柔大姐姐声线，中英文混读极顺滑', tags: ['多语', '温柔']),
+    TtsVoiceLibraryItem(voiceId: 'en-US-EmmaMultilingualNeural', name: 'Emma · 空灵轻柔女声', provider: 'edge', gender: 'female', badge: '中英多语', description: '轻柔空灵的多语女声，适合奇幻秘境与轻声低语', tags: ['多语', '空灵']),
+    TtsVoiceLibraryItem(voiceId: 'zh-CN-YunxiNeural', name: '云希 · 清润古风公子', provider: 'edge', gender: 'male', badge: '免费神经语音', description: '人气超高的温润清朗青年男声，古风公子与温柔男主首选', tags: ['中文', '公子']),
+    TtsVoiceLibraryItem(voiceId: 'zh-CN-YunjianNeural', name: '云健 · 低沉磁性公爵', provider: 'edge', gender: 'male', badge: '免费神经语音', description: '低沉浑厚、磁性十足的成熟男声，霸总/公爵/旁白极佳', tags: ['中文', '低沉']),
+    TtsVoiceLibraryItem(voiceId: 'zh-CN-YunyangNeural', name: '云扬 · 阳光清朗青年', provider: 'edge', gender: 'male', badge: '免费神经语音', description: '干净大气、吐字标准的阳光播音男声', tags: ['中文', '阳光']),
+    TtsVoiceLibraryItem(voiceId: 'zh-CN-YunxiaNeural', name: '云夏 · 俏皮灵动少年', provider: 'edge', gender: 'male', badge: '免费神经语音', description: '清脆灵动、带点顽皮少年感的轻快男声', tags: ['中文', '少年']),
+    TtsVoiceLibraryItem(voiceId: 'zh-TW-YunJheNeural', name: '云哲 · 温柔湾湾男声', provider: 'edge', gender: 'male', badge: '湾湾暖男', description: '语气温柔体贴的台湾腔青年男声', tags: ['台湾腔', '温柔']),
+    TtsVoiceLibraryItem(voiceId: 'zh-HK-WanLungNeural', name: '云龙 · 磁性粤语男声', provider: 'edge', gender: 'male', badge: '粤语声线', description: '沉稳磁性的港风粤语男声', tags: ['粤语', '磁性']),
+  ];
+
+  static bool isCosyVoiceOrSiliconFlow({String baseUrl = '', String model = ''}) {
+    final b = baseUrl.toLowerCase();
+    final m = model.toLowerCase();
+    return b.contains('siliconflow') ||
+        m.contains('cosyvoice') ||
+        m.contains('indextts') ||
+        m.contains('moss-ttsd') ||
+        m.contains('fish-speech');
+  }
+
+  /// 本地零延迟预置音源库（支持自动识别硅基流动 CosyVoice2 并组装 model:voice 格式）
+  static List<TtsVoiceLibraryItem> localCatalogFor(
+    String provider, {
+    String model = '',
+    String baseUrl = '',
+    List<TtsVoiceLibraryItem> favorites = const [],
+  }) {
+    final p = provider.trim().toLowerCase();
+    final favById = <String, TtsVoiceLibraryItem>{
+      for (final f in favorites)
+        if (f.provider == p) f.voiceId: f,
+    };
+
+    final list = <TtsVoiceLibraryItem>[];
+    final seen = <String>{};
+
+    void push(TtsVoiceLibraryItem item) {
+      if (item.voiceId.isEmpty || seen.contains(item.voiceId)) return;
+      seen.add(item.voiceId);
+      final fav = favById[item.voiceId];
+      list.add(
+        fav != null
+            ? item.copyWith(isFavorite: true, favoriteId: fav.favoriteId)
+            : item,
+      );
+    }
+
+    for (final f in favorites) {
+      if (f.provider == p) push(f);
+    }
+
+    if (p == 'gemini') {
+      for (final item in _geminiBuiltins) {
+        push(item);
+      }
+      return list;
+    }
+    if (p == 'edge') {
+      for (final item in _edgeBuiltins) {
+        push(item);
+      }
+      return list;
+    }
+    if (p == 'openai') {
+      if (isCosyVoiceOrSiliconFlow(baseUrl: baseUrl, model: model)) {
+        final lowM = model.toLowerCase();
+        final prefix = (lowM.contains('cosyvoice') ||
+                lowM.contains('indextts') ||
+                lowM.contains('moss'))
+            ? model.trim()
+            : 'FunAudioLLM/CosyVoice2-0.5B';
+        const cosySeeds = [
+          ('anna', 'Anna · 沉稳御姐', 'female', '硅基流动 CosyVoice2 官方沉稳知性中文女声'),
+          ('bella', 'Bella · 元气少女', 'female', '硅基流动 CosyVoice2 官方灵动激情中文少女声线'),
+          ('claire', 'Claire · 温柔治愈', 'female', '硅基流动 CosyVoice2 官方温柔绵软中文大姐姐声线'),
+          ('diana', 'Diana · 欢快甜妹', 'female', '硅基流动 CosyVoice2 官方欢快甜美中文女声'),
+          ('alex', 'Alex · 沉稳青年', 'male', '硅基流动 CosyVoice2 官方沉稳干净中文男声'),
+          ('benjamin', 'Benjamin · 低沉磁性', 'male', '硅基流动 CosyVoice2 官方低沉深邃中文公爵男声'),
+          ('charles', 'Charles · 磁雅公子', 'male', '硅基流动 CosyVoice2 官方磁性清雅中文青年男声'),
+          ('david', 'David · 阳光少年', 'male', '硅基流动 CosyVoice2 官方欢快爽朗中文少年男声'),
+        ];
+        for (final s in cosySeeds) {
+          push(
+            TtsVoiceLibraryItem(
+              voiceId: '$prefix:${s.$1}',
+              name: s.$2,
+              provider: 'openai',
+              gender: s.$3,
+              badge: 'CosyVoice',
+              description: s.$4,
+              tags: const ['中文', 'CosyVoice'],
+              modelHint: prefix,
+            ),
+          );
+        }
+      }
+      for (final item in _openAiBuiltins) {
+        push(item);
+      }
+      return list;
+    }
+    return list;
+  }
+}
+
 /// 全局角色有声演绎播放与配置状态
 @immutable
 class CharacterVoicePlaybackState {
@@ -534,6 +786,7 @@ class CharacterVoicePlaybackState {
     this.savedTtsModels = const [],
     this.builtinTtsModels = const [BuiltinTtsModelItem.freeEdgeDefault],
     this.activeTtsModelId = '',
+    this.favoriteVoices = const [],
   });
 
   final String? activeMessageId;
@@ -557,6 +810,7 @@ class CharacterVoicePlaybackState {
   final List<SavedTtsModelItem> savedTtsModels;
   final List<BuiltinTtsModelItem> builtinTtsModels;
   final String activeTtsModelId;
+  final List<TtsVoiceLibraryItem> favoriteVoices;
 
   List<SavedTtsModelItem> get enabledSavedTtsModels =>
       savedTtsModels.where((m) => m.enabled).toList(growable: false);
@@ -619,6 +873,7 @@ class CharacterVoicePlaybackState {
     List<SavedTtsModelItem>? savedTtsModels,
     List<BuiltinTtsModelItem>? builtinTtsModels,
     String? activeTtsModelId,
+    List<TtsVoiceLibraryItem>? favoriteVoices,
   }) {
     return CharacterVoicePlaybackState(
       activeMessageId: clearActiveMessage
@@ -647,6 +902,7 @@ class CharacterVoicePlaybackState {
       savedTtsModels: savedTtsModels ?? this.savedTtsModels,
       builtinTtsModels: builtinTtsModels ?? this.builtinTtsModels,
       activeTtsModelId: activeTtsModelId ?? this.activeTtsModelId,
+      favoriteVoices: favoriteVoices ?? this.favoriteVoices,
     );
   }
 }
@@ -732,6 +988,14 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
               isActive: activeProvider == 'edge',
             ),
           ];
+    final rawFavs = res['favoriteVoices'];
+    final parsedFavs = rawFavs is List
+        ? rawFavs
+            .whereType<Map<String, dynamic>>()
+            .map(TtsVoiceLibraryItem.fromJson)
+            .where((e) => e.voiceId.isNotEmpty)
+            .toList()
+        : state.favoriteVoices;
     state = state.copyWith(
       presets: parsedPresets,
       activeEngineProvider: activeProvider,
@@ -747,6 +1011,7 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
       builtinTtsModels: parsedBuiltins,
       activeTtsModelId:
           (res['activeTtsModelId'] ?? state.activeTtsModelId).toString().trim(),
+      favoriteVoices: parsedFavs,
     );
   }
 
@@ -757,19 +1022,16 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
             id: 'gemini-3.8-flash-preview-tts',
             label: 'Gemini 3.8 Flash 情感演艺配音（推荐）',
             recommended: true,
-            defaultVoice: 'Aoede',
           ),
           TtsModelQueryOption(
             id: 'gemini-3.8-pro-preview-tts',
             label: 'Gemini 3.8 Pro 电影级配音',
             recommended: true,
-            defaultVoice: 'Kore',
           ),
           TtsModelQueryOption(
             id: 'gemini-2.5-flash-preview-tts',
             label: 'Gemini 2.5 Flash 情感配音',
             recommended: true,
-            defaultVoice: 'Aoede',
           ),
         ],
       'fish' => const [
@@ -794,19 +1056,16 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
             id: 'gpt-4o-mini-tts',
             label: 'GPT-4o Mini TTS（情感指令演艺）',
             recommended: true,
-            defaultVoice: 'nova',
           ),
           TtsModelQueryOption(
             id: 'tts-1-hd',
             label: 'OpenAI TTS-1 HD 高清人声',
             recommended: true,
-            defaultVoice: 'shimmer',
           ),
           TtsModelQueryOption(
             id: 'tts-1',
             label: 'OpenAI TTS-1 极速流式',
             recommended: true,
-            defaultVoice: 'alloy',
           ),
           TtsModelQueryOption(
             id: 'FunAudioLLM/CosyVoice2-0.5B',
@@ -1318,15 +1577,218 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
     );
   }
 
-  /// 试听指定声线原型或角色当前演戏风格
+  /// 查询指定或当前生效 TTS 引擎的音源库（融合个人收藏 + 实时上游音色 + 官方预置音色）
+  Future<
+      ({
+        List<TtsVoiceLibraryItem> voices,
+        String provider,
+        String model,
+        String notice,
+        String? error,
+      })> queryVoiceCatalog({
+    String? provider,
+    String baseUrl = '',
+    String apiKey = '',
+    String model = '',
+    String? savedModelId,
+    String search = '',
+    bool includeUpstream = true,
+    bool onlyMine = false,
+  }) async {
+    final effProvider = (provider != null && provider.trim().isNotEmpty)
+        ? provider.trim().toLowerCase()
+        : state.activeEngineProvider;
+    final effModel = model.trim().isNotEmpty
+        ? model.trim()
+        : (effProvider == state.activeEngineProvider
+            ? state.activeEngineModel
+            : '');
+    final effBaseUrl = baseUrl.trim().isNotEmpty
+        ? baseUrl.trim()
+        : (effProvider == state.activeEngineProvider
+            ? (state.activeSavedTtsModel?.baseUrl ?? state.userTtsConfig.baseUrl)
+            : '');
+
+    if (!TavernApiClient.instance.hasToken) {
+      final local = TtsVoiceLibraryItem.localCatalogFor(
+        effProvider,
+        model: effModel,
+        baseUrl: effBaseUrl,
+        favorites: state.favoriteVoices,
+      );
+      final q = search.trim().toLowerCase();
+      final filtered = q.isEmpty
+          ? local
+          : local
+              .where(
+                (v) =>
+                    v.voiceId.toLowerCase().contains(q) ||
+                    v.name.toLowerCase().contains(q) ||
+                    v.description.toLowerCase().contains(q) ||
+                    v.tags.any((t) => t.toLowerCase().contains(q)),
+              )
+              .toList();
+      return (
+        voices: filtered,
+        provider: effProvider,
+        model: effModel,
+        notice: effProvider == 'fish'
+            ? '登录后填入 Fish Audio Key 可实时搜索社区与个人音源库，当前也可直接在下方收藏 Reference ID。'
+            : '',
+        error: null,
+      );
+    }
+
+    try {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/tts/voices/catalog',
+        {
+          if (provider != null && provider.trim().isNotEmpty)
+            'provider': provider.trim().toLowerCase(),
+          'baseUrl': baseUrl.trim(),
+          'apiKey': apiKey.trim(),
+          'model': model.trim(),
+          if (savedModelId != null && savedModelId.trim().isNotEmpty)
+            'savedModelId': savedModelId.trim(),
+          'search': search.trim(),
+          'includeUpstream': includeUpstream,
+          'onlyMine': onlyMine,
+        },
+        timeout: const Duration(seconds: 18),
+      );
+      final rawVoices = res['voices'];
+      final voices = rawVoices is List
+          ? rawVoices
+              .whereType<Map<String, dynamic>>()
+              .map(TtsVoiceLibraryItem.fromJson)
+              .where((v) => v.voiceId.isNotEmpty)
+              .toList()
+          : const <TtsVoiceLibraryItem>[];
+      final rawFavs = res['favoriteVoices'];
+      if (rawFavs is List && !_disposed) {
+        final favs = rawFavs
+            .whereType<Map<String, dynamic>>()
+            .map(TtsVoiceLibraryItem.fromJson)
+            .where((v) => v.voiceId.isNotEmpty)
+            .toList();
+        state = state.copyWith(favoriteVoices: favs);
+      }
+      return (
+        voices: voices,
+        provider: (res['provider'] ?? effProvider).toString(),
+        model: (res['model'] ?? effModel).toString(),
+        notice: (res['notice'] ?? '').toString(),
+        error: null,
+      );
+    } on ApiException catch (e) {
+      return (
+        voices: TtsVoiceLibraryItem.localCatalogFor(
+          effProvider,
+          model: effModel,
+          baseUrl: effBaseUrl,
+          favorites: state.favoriteVoices,
+        ),
+        provider: effProvider,
+        model: effModel,
+        notice: '',
+        error: e.message,
+      );
+    } catch (e) {
+      return (
+        voices: TtsVoiceLibraryItem.localCatalogFor(
+          effProvider,
+          model: effModel,
+          baseUrl: effBaseUrl,
+          favorites: state.favoriteVoices,
+        ),
+        provider: effProvider,
+        model: effModel,
+        notice: '',
+        error: '拉取上游音源库失败，已显示内置音源库：$e',
+      );
+    }
+  }
+
+  /// 收藏常用音色至账号个人收藏夹（离线模式自动本地持久化至当前会话）
+  Future<String?> saveFavoriteVoice(TtsVoiceLibraryItem item) async {
+    if (item.voiceId.trim().isEmpty) return '音色 ID 不能为空';
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance.postJson(
+          '/api/tts/favorite-voices',
+          item.toSaveFavoriteJson(),
+        );
+        _applyServerStatusPayload(res);
+        return null;
+      } on ApiException catch (e) {
+        return e.message;
+      } catch (e) {
+        return '收藏音色失败：$e';
+      }
+    }
+
+    final existingIdx = state.favoriteVoices.indexWhere(
+      (x) => x.provider == item.provider && x.voiceId == item.voiceId,
+    );
+    final nextFavs = [...state.favoriteVoices];
+    final normalized = item.copyWith(
+      source: 'favorite',
+      isFavorite: true,
+      favoriteId: item.favoriteId.isNotEmpty
+          ? item.favoriteId
+          : 'fv_local_${DateTime.now().microsecondsSinceEpoch}',
+    );
+    if (existingIdx >= 0) {
+      nextFavs[existingIdx] = normalized;
+    } else {
+      nextFavs.insert(0, normalized);
+    }
+    state = state.copyWith(favoriteVoices: nextFavs);
+    return null;
+  }
+
+  /// 取消收藏某条个人常用音色
+  Future<String?> deleteFavoriteVoice(String favIdOrVoiceId) async {
+    final clean = favIdOrVoiceId.trim();
+    if (clean.isEmpty) return null;
+    if (TavernApiClient.instance.hasToken) {
+      try {
+        final res = await TavernApiClient.instance.deleteJson(
+          '/api/tts/favorite-voices/${Uri.encodeComponent(clean)}',
+        );
+        _applyServerStatusPayload(res);
+        return null;
+      } on ApiException catch (e) {
+        return e.message;
+      } catch (e) {
+        return '取消收藏失败：$e';
+      }
+    }
+
+    final nextFavs = state.favoriteVoices
+        .where((x) => x.favoriteId != clean && x.voiceId != clean)
+        .toList();
+    state = state.copyWith(favoriteVoices: nextFavs);
+    return null;
+  }
+
+  /// 试听指定声线原型、音源库音色或角色当前演戏风格
   Future<String?> auditionVoice({
     required CharacterVoiceConfig voiceConfig,
     String? sampleText,
+    String? savedModelId,
+    String? provider,
+    String? baseUrl,
+    String? apiKey,
+    String? model,
   }) async {
     final presetId = voiceConfig.voicePresetId.trim().isEmpty
         ? 'sakura_genki'
         : voiceConfig.voicePresetId.trim();
-    final msgId = '__audition_$presetId';
+    final voiceKey = voiceConfig.customVoiceId.trim().isNotEmpty
+        ? voiceConfig.customVoiceId.trim()
+        : presetId;
+    final msgId = '__audition_$voiceKey';
     if (state.isBusyFor(msgId)) {
       await stop();
       return null;
@@ -1339,7 +1801,9 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
       isSynthesizing: true,
       isPlaying: false,
       emotionLabel: '🎙️ 准备试听',
-      voiceLabel: VoicePresetOption.byId(presetId).label,
+      voiceLabel: voiceConfig.customVoiceId.trim().isNotEmpty
+          ? voiceConfig.customVoiceId.trim()
+          : VoicePresetOption.byId(presetId).label,
       lastError: '',
       lastNotice: '',
     );
@@ -1364,6 +1828,15 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
           'speed': voiceConfig.speed,
           if (sampleText != null && sampleText.trim().isNotEmpty)
             'sampleText': sampleText.trim(),
+          if (savedModelId != null && savedModelId.trim().isNotEmpty)
+            'savedModelId': savedModelId.trim(),
+          if (provider != null && provider.trim().isNotEmpty)
+            'provider': provider.trim().toLowerCase(),
+          if (baseUrl != null && baseUrl.trim().isNotEmpty)
+            'baseUrl': baseUrl.trim(),
+          if (apiKey != null && apiKey.trim().isNotEmpty)
+            'apiKey': apiKey.trim(),
+          if (model != null && model.trim().isNotEmpty) 'model': model.trim(),
         },
         timeout: const Duration(seconds: 65),
       );

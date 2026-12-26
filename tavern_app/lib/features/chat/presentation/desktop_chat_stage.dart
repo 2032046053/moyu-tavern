@@ -73,7 +73,8 @@ class DesktopChatStage extends ConsumerStatefulWidget {
   ConsumerState<DesktopChatStage> createState() => _DesktopChatStageState();
 }
 
-class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
+class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
+    with WidgetsBindingObserver {
   /// 旅伴速切条是否已由用户主动展开常驻（默认平时隐藏，点开后跨切换角色保持常驻直到再次点击收起）
   static bool _recentCompanionsStripPinned = false;
 
@@ -114,6 +115,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   Timer? _escapeStopResetTimer;
   final ValueNotifier<String?> _externalInputSeed = ValueNotifier<String?>(null);
   bool _autoNewChatTriggered = false;
+  Timer? _crossDeviceSyncTimer;
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -276,16 +278,38 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _voiceCtrl = ref.read(characterVoiceProvider.notifier);
     _chatScrollController.addListener(_onChatScroll);
     desktopLiveDragResizingNotifier.addListener(_handleLiveDragEnd);
     desktopEscapeInterceptor = _handleStageEscape;
     unawaited(_loadBookmarks());
-    Future.microtask(
-      () => ref
-          .read(imageGenControllerProvider.notifier)
-          .refreshConfig(characterId: widget.character.id),
-    );
+    Future.microtask(() {
+      if (!mounted) return;
+      unawaited(
+        ref
+            .read(chatSessionProvider(widget.character.id).notifier)
+            .refreshRemoteSession(silent: true),
+      );
+      unawaited(
+        ref
+            .read(imageGenControllerProvider.notifier)
+            .refreshConfig(characterId: widget.character.id),
+      );
+    });
+    if (!_isWidgetTest) {
+      _crossDeviceSyncTimer = Timer.periodic(
+        const Duration(seconds: 15),
+        (_) {
+          if (!mounted) return;
+          unawaited(
+            ref
+                .read(chatSessionProvider(widget.character.id).notifier)
+                .checkForRemoteUpdates(),
+          );
+        },
+      );
+    }
   }
 
   @override
@@ -296,16 +320,34 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       _selectedGroupMentionIds.clear();
       _closeSearchBar();
       unawaited(_loadBookmarks());
-      Future.microtask(
-        () => ref
-            .read(imageGenControllerProvider.notifier)
-            .refreshConfig(characterId: widget.character.id),
-      );
+      Future.microtask(() {
+        if (!mounted) return;
+        unawaited(
+          ref
+              .read(chatSessionProvider(widget.character.id).notifier)
+              .refreshRemoteSession(silent: true, bypassThrottle: true),
+        );
+        unawaited(
+          ref
+              .read(imageGenControllerProvider.notifier)
+              .refreshConfig(characterId: widget.character.id),
+        );
+      });
     }
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    ref
+        .read(chatSessionProvider(widget.character.id).notifier)
+        .onAppLifecycleChanged(state);
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _crossDeviceSyncTimer?.cancel();
     if (identical(desktopEscapeInterceptor, _handleStageEscape)) {
       desktopEscapeInterceptor = null;
     }
@@ -394,6 +436,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
               portraitType: imported.portraitType,
               portraitMeta: imported.portraitMeta,
             );
+        unawaited(
+          ref
+              .read(imageGenControllerProvider.notifier)
+              .refreshConfig(characterId: activeChar.id),
+        );
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('已更新「${activeChar.name}」的动态立绘')),
@@ -501,14 +548,27 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                 return;
               }
               try {
+                final liveChar = ref
+                        .read(characterListProvider.notifier)
+                        .getById(activeChar.id) ??
+                    activeChar;
+                final livePrefs = ref.read(uiPreferencesProvider);
+                final refPortraitUrl = resolveActivePortraitReferenceUrl(
+                  liveChar,
+                  perCharacterBackgroundUrl:
+                      livePrefs.chatBackgroundByCharacter[liveChar.id],
+                  perCharacterBackgroundMeta:
+                      livePrefs.backgroundMetaByKey['char:${liveChar.id}'],
+                );
                 final res = await ref
                     .read(imageGenControllerProvider.notifier)
                     .generateIllustration(
                       chatId: remoteChatId,
                       messageId: msgToDraw.id,
-                      characterId: activeChar.id,
+                      characterId: liveChar.id,
                       prompt: msgToDraw.inlineImagePrompt,
                       sceneText: msgToDraw.content,
+                      referencePortraitUrl: refPortraitUrl,
                     );
                 controller.appendMessageIllustration(
                   msgToDraw.id,
@@ -727,10 +787,26 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       String initialNegative = '',
     }) async {
       final imgState = ref.read(imageGenControllerProvider);
+      final liveChar = ref
+              .read(characterListProvider.notifier)
+              .getById(activeChar.id) ??
+          activeChar;
+      final livePrefs = ref.read(uiPreferencesProvider);
+      final refPortraitUrl = resolveActivePortraitReferenceUrl(
+        liveChar,
+        perCharacterBackgroundUrl:
+            livePrefs.chatBackgroundByCharacter[liveChar.id],
+        perCharacterBackgroundMeta:
+            livePrefs.backgroundMetaByKey['char:${liveChar.id}'],
+      );
+      final altBgUrl = resolvePerCharacterBackgroundImageUrl(
+        livePrefs.chatBackgroundByCharacter[liveChar.id],
+        livePrefs.backgroundMetaByKey['char:${liveChar.id}'],
+      );
       final chatId = session.remoteChatId ?? '';
       final speakerName = msg.speakerName?.trim().isNotEmpty == true
           ? msg.speakerName!
-          : activeChar.name;
+          : liveChar.name;
       final prevFailure = imgState.failureForMessage(msg.id);
       final seedPrompt = initialPrompt.isNotEmpty
           ? initialPrompt
@@ -748,12 +824,14 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
           context,
           chatId: chatId,
           messageId: msg.id,
-          characterId: activeChar.id,
+          characterId: liveChar.id,
           characterName: speakerName,
-          accentColor: activeChar.accentColor,
+          accentColor: liveChar.accentColor,
           sceneText: msg.content,
           initialPrompt: seedPrompt,
           initialNegative: seedNegative,
+          referencePortraitUrl: refPortraitUrl,
+          alternateBackgroundUrl: altBgUrl,
           onIllustrationGenerated: (item) =>
               controller.appendMessageIllustration(msg.id, item),
           onWalletBalanceChanged: () => unawaited(
@@ -769,10 +847,11 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
             .generateIllustration(
               chatId: chatId,
               messageId: msg.id,
-              characterId: activeChar.id,
+              characterId: liveChar.id,
               prompt: seedPrompt,
               negativePrompt: seedNegative,
               sceneText: msg.content,
+              referencePortraitUrl: refPortraitUrl,
             );
         controller.appendMessageIllustration(msg.id, res.illustration);
         if (res.cost > 0) {
