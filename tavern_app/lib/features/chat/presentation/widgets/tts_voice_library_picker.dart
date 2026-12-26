@@ -365,9 +365,21 @@ class _TtsVoiceLibrarySheetState extends ConsumerState<_TtsVoiceLibrarySheet> {
           apiKey: widget.apiKey,
           model: widget.model,
         );
-    if (err != null && mounted) {
+    if (!mounted) return;
+    if (err != null) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         SnackBar(content: Text(err)),
+      );
+      return;
+    }
+    final notice = ref.read(characterVoiceProvider).lastNotice;
+    if (notice.isNotEmpty) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 6),
+          behavior: SnackBarBehavior.floating,
+          content: Text(notice),
+        ),
       );
     }
   }

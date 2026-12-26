@@ -299,27 +299,52 @@ class _CharacterVoiceStudioSheetState
       return;
     }
     Navigator.of(context).pop();
+    final customId = cfg.customVoiceId.trim();
+    final charDesc = customId.isNotEmpty
+        ? '外部自定义音色「$customId」'
+        : '角色「${VoicePresetOption.byId(_selectedPresetId).label}」';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          '已保存声线：角色「${VoicePresetOption.byId(_selectedPresetId).label}」 · 旅人「${VoicePresetOption.byId(_selectedTravelerPresetId).label}」',
+          '已保存声线：$charDesc | 旅人「${VoicePresetOption.byId(_selectedTravelerPresetId).label}」',
         ),
       ),
     );
   }
 
-  Future<void> _auditionCurrent({String? overridePresetId}) async {
+  Future<void> _auditionCurrent({
+    String? overridePresetId,
+    bool forcePresetOnly = false,
+  }) async {
     final targetPreset = overridePresetId ?? _activeRolePresetId;
+    final useCustomId =
+        !forcePresetOnly && _editingRole != 'traveler'
+            ? _customVoiceIdCtrl.text.trim()
+            : '';
     final cfg = _buildCurrentConfig().copyWith(
       voicePresetId: targetPreset,
-      customVoiceId: _editingRole == 'traveler' ? '' : _customVoiceIdCtrl.text.trim(),
+      customVoiceId: useCustomId,
       actingStyle: _editingRole == 'traveler' ? '' : _actingStyleCtrl.text.trim(),
     );
     final err = await ref.read(characterVoiceProvider.notifier).auditionVoice(
           voiceConfig: cfg,
         );
-    if (err != null && mounted) {
+    if (!mounted) return;
+    if (err != null) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+      return;
+    }
+    final latest = ref.read(characterVoiceProvider);
+    if (latest.lastNotice.isNotEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 6),
+            behavior: SnackBarBehavior.floating,
+            content: Text(latest.lastNotice),
+          ),
+        );
     }
   }
 
@@ -463,6 +488,84 @@ class _CharacterVoiceStudioSheetState
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
                   children: [
+                    if (voiceState.lastNotice.isNotEmpty) ...[
+                      Container(
+                        key: const Key('voice_studio_fallback_notice_banner'),
+                        padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF59E0B).withOpacityCompat(
+                            tokens.isDark ? 0.16 : 0.12,
+                          ),
+                          borderRadius: BorderRadius.circular(13),
+                          border: Border.all(
+                            color: const Color(0xFFF59E0B).withOpacityCompat(0.55),
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Padding(
+                              padding: EdgeInsets.only(top: 1),
+                              child: Icon(
+                                Icons.warning_amber_rounded,
+                                size: 17,
+                                color: Color(0xFFF59E0B),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                voiceState.lastNotice,
+                                style: TextStyle(
+                                  fontSize: 12.1,
+                                  height: 1.4,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (_customVoiceIdCtrl.text.trim().isNotEmpty) ...[
+                      Container(
+                        key: const Key('voice_studio_custom_override_banner'),
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                        decoration: BoxDecoration(
+                          color: tokens.accent.withOpacityCompat(
+                            tokens.isDark ? 0.14 : 0.09,
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: tokens.accent.withOpacityCompat(0.42),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.graphic_eq_rounded,
+                              size: 16,
+                              color: tokens.accent,
+                            ),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                '已启用外部自定义音色「${_customVoiceIdCtrl.text.trim()}」，播放与试听将优先使用此音色（下方声线原型仅作语速与失败回退参考）',
+                                style: TextStyle(
+                                  fontSize: 11.9,
+                                  height: 1.35,
+                                  fontWeight: FontWeight.w600,
+                                  color: tokens.primaryText,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     // 0. 已配置的 TTS 发声引擎快捷切换条（有保存模型或官方兜底时显示，无需跳出聊天室）
                     if (voiceState.savedTtsModels.isNotEmpty ||
                         voiceState.builtinTtsModels.length > 1) ...[
@@ -821,6 +924,7 @@ class _CharacterVoiceStudioSheetState
                                           );
                                           _auditionCurrent(
                                             overridePresetId: p.id,
+                                            forcePresetOnly: true,
                                           );
                                         },
                                         icon: isTesting
@@ -917,13 +1021,23 @@ class _CharacterVoiceStudioSheetState
                         suffixIcon: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (_customVoiceIdCtrl.text.trim().isNotEmpty)
+                            if (_customVoiceIdCtrl.text.trim().isNotEmpty) ...[
+                              IconButton(
+                                tooltip: '试听该自定义音色',
+                                icon: Icon(
+                                  Icons.play_circle_outline_rounded,
+                                  size: 19,
+                                  color: tokens.accent,
+                                ),
+                                onPressed: () => _auditionCurrent(),
+                              ),
                               IconButton(
                                 tooltip: '清空自定义音色',
                                 icon: const Icon(Icons.clear_rounded, size: 17),
                                 onPressed: () =>
                                     setState(() => _customVoiceIdCtrl.clear()),
                               ),
+                            ],
                             Tooltip(
                               message: '打开音源库快捷选取',
                               child: IconButton(
@@ -971,7 +1085,12 @@ class _CharacterVoiceStudioSheetState
                     OutlinedButton.icon(
                       onPressed: () => _auditionCurrent(),
                       icon: const Icon(Icons.hearing_rounded, size: 17),
-                      label: const Text('试听演出'),
+                      label: Text(
+                        _customVoiceIdCtrl.text.trim().isNotEmpty &&
+                                _editingRole != 'traveler'
+                            ? '试听自定义音色'
+                            : '试听演出',
+                      ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(

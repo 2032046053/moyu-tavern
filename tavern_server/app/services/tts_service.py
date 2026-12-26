@@ -27,6 +27,7 @@ import httpx
 
 from ..core.config import get_settings
 from ..engine.dialogue_director import SpeechScript, direct_roleplay_speech
+from .admin_ops import record_system_error
 from .llm_client import get_shared_http_client
 
 TTS_CACHE_MAX_FILES = 240
@@ -34,6 +35,27 @@ TTS_CACHE_MAX_BYTES = 120 * 1024 * 1024  # 120MB 上限，自动按 LRU 淘汰�
 
 VALID_TTS_PROVIDERS = ("edge", "gemini", "openai", "fish")
 VALID_READ_MODES = ("dialogue_only", "full_story")
+
+_TTS_HTTP_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/132.0.0.0 Safari/537.36 MoyuTavern/1.0"
+)
+_OPENAI_BUILTIN_VOICE_IDS = frozenset(
+    {
+        "alloy",
+        "ash",
+        "ballad",
+        "coral",
+        "echo",
+        "fable",
+        "nova",
+        "onyx",
+        "sage",
+        "shimmer",
+        "verse",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -680,9 +702,14 @@ async def fetch_upstream_voice_library(
 
     client = get_shared_http_client()
     timeout = httpx.Timeout(connect=5.0, read=10.0, write=8.0, pool=5.0)
-    headers: Dict[str, str] = {"Accept": "application/json"}
+    headers: Dict[str, str] = {
+        "Accept": "application/json",
+        "User-Agent": _TTS_HTTP_UA,
+    }
     if clean_key:
         headers["Authorization"] = f"Bearer {clean_key}"
+        if "breeze" in clean_base.lower() or "breeze" in (model or "").lower() or "elevenlabs" in clean_base.lower():
+            headers["xi-api-key"] = clean_key
 
     # 1. Fish Audio 实时拉取个人声音模型 & 热门社区音源库
     if p == "fish":
@@ -938,59 +965,261 @@ async def _synthesize_gemini_tts(
     return base64.b64decode(audio_b64), mime_type
 
 
+def _is_breeze_like_tts(base_url: str, model: str, voice_id: str) -> bool:
+    b = (base_url or "").lower()
+    m = (model or "").lower()
+    v = (voice_id or "").lower()
+    return (
+        "breeze" in b
+        or "breeze" in m
+        or v.startswith("voc_")
+    )
+
+
+def _is_openai_instruction_model(model: str) -> bool:
+    m = (model or "").lower()
+    return (
+        "gpt-4o-mini-tts" in m
+        or "4o-mini-tts" in m
+        or "gpt-audio" in m
+    )
+
+
+def _extract_audio_from_json_response(payload: Any) -> Optional[Tuple[bytes, str]]:
+    """兼容部分第三方中转将音频以 JSON Base64 / Hex 包装返回的情况。"""
+    if not isinstance(payload, dict):
+        return None
+    candidates: List[str] = []
+    for k in ("audio", "audio_base64", "audioBase64", "audio_content", "audioContent", "data"):
+        val = payload.get(k)
+        if isinstance(val, str) and len(val.strip()) > 128:
+            candidates.append(val.strip())
+        elif isinstance(val, dict):
+            for nk in ("audio", "audio_base64", "audioBase64", "audio_content", "content"):
+                nv = val.get(nk)
+                if isinstance(nv, str) and len(nv.strip()) > 128:
+                    candidates.append(nv.strip())
+    for raw in candidates:
+        s = raw
+        if s.startswith("data:") and "," in s:
+            header, s = s.split(",", 1)
+            mime = header[5:].split(";")[0].strip() or "audio/mpeg"
+            try:
+                decoded = base64.b64decode(s)
+                if len(decoded) >= 128:
+                    return decoded, mime
+            except Exception:
+                pass
+            continue
+        if len(s) % 2 == 0 and all(c in "0123456789abcdefABCDEF" for c in s[:64]):
+            try:
+                decoded = bytes.fromhex(s)
+                if len(decoded) >= 128:
+                    mime = "audio/wav" if decoded[:4] == b"RIFF" else "audio/mpeg"
+                    return decoded, mime
+            except Exception:
+                pass
+        try:
+            decoded = base64.b64decode(s, validate=False)
+            if len(decoded) >= 128:
+                mime = "audio/wav" if decoded[:4] == b"RIFF" else "audio/mpeg"
+                return decoded, mime
+        except Exception:
+            continue
+    return None
+
+
+def _is_valid_audio_http_response(resp: httpx.Response) -> Optional[Tuple[bytes, str]]:
+    if resp.status_code >= 400:
+        return None
+    content_type = (resp.headers.get("content-type") or "audio/mpeg").split(";")[0].strip()
+    ct_lower = content_type.lower()
+    if "json" in ct_lower:
+        try:
+            extracted = _extract_audio_from_json_response(resp.json())
+            if extracted is not None:
+                return extracted
+        except Exception:
+            pass
+        return None
+    if "text/html" in ct_lower or "text/plain" in ct_lower:
+        return None
+    if len(resp.content) < 128:
+        return None
+    if not ct_lower.startswith("audio/") and ct_lower != "application/octet-stream":
+        head = resp.content[:12]
+        if head.startswith(b"RIFF"):
+            return resp.content, "audio/wav"
+        if head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+            return resp.content, "audio/mpeg"
+        return None
+    mime = "audio/wav" if ("wav" in ct_lower or resp.content[:4] == b"RIFF") else (content_type or "audio/mpeg")
+    return resp.content, mime
+
+
 async def _synthesize_openai_compatible_tts(
     script: SpeechScript,
     preset: VoicePreset,
     voice_cfg: Dict[str, Any],
     provider_cfg: Dict[str, Any],
 ) -> Tuple[bytes, str]:
-    """调用 OpenAI / 硅基流动 CosyVoice2 / MiniMax / 中转站 `/v1/audio/speech` 接口。"""
+    """调用 OpenAI / Breeze TTS / 硅基流动 CosyVoice2 / MiniMax / 中转站 `/v1/audio/speech` 接口。"""
     base = (provider_cfg.get("baseUrl") or "https://api.openai.com/v1").rstrip("/")
-    endpoint = base if base.endswith("/audio/speech") else f"{base}/audio/speech"
     model = (provider_cfg.get("model") or "gpt-4o-mini-tts").strip()
     api_key = (provider_cfg.get("apiKey") or "").strip()
     voice_id = _resolve_voice_id_for_provider("openai", preset, voice_cfg, provider_cfg)
     speed = float(voice_cfg.get("speed") or 1.0)
+    acting_style = str(voice_cfg.get("actingStyle") or "").strip()
+    breeze_like = _is_breeze_like_tts(base, model, voice_id)
 
-    payload: Dict[str, Any] = {
+    headers: Dict[str, str] = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": _TTS_HTTP_UA,
+    }
+    if breeze_like and api_key:
+        headers["xi-api-key"] = api_key
+
+    client = get_shared_http_client()
+    timeout = httpx.Timeout(connect=12.0, read=60.0, write=15.0, pool=10.0)
+
+    parsed_base = urlsplit(base)
+    base_path = (parsed_base.path or "").rstrip("/")
+    has_version_seg = any(
+        seg.lower().startswith("v") and len(seg) >= 2 and seg[1].isdigit()
+        for seg in base_path.split("/")
+        if seg
+    )
+    v1_base = base[:-13] if base.endswith("/audio/speech") else (base if has_version_seg else f"{base}/v1")
+
+    async def _try_breeze_native_endpoint() -> Tuple[Optional[Tuple[bytes, str]], str]:
+        if not voice_id:
+            return None, ""
+        clean_model = model
+        if clean_model.startswith("[") and "]" in clean_model:
+            clean_model = clean_model.split("]", 1)[1].strip() or model
+        native_url = f"{v1_base}/text-to-speech/{voice_id}?output_format=mp3"
+        native_body: Dict[str, Any] = {
+            "text": script.spoken_text,
+            "model_id": clean_model or "breeze-tts-2",
+        }
+        if acting_style:
+            native_body["instruction"] = acting_style
+        native_resp = await client.post(
+            native_url,
+            headers=headers,
+            json=native_body,
+            timeout=timeout,
+        )
+        ok_audio = _is_valid_audio_http_response(native_resp)
+        if ok_audio is not None:
+            return ok_audio, ""
+        return None, f"Breeze 原生端点返回 {native_resp.status_code}: {native_resp.text[:180]}"
+
+    # 直连 BreezeBlue 官方云端 (`api.breeze.blue`) 优先走原生 /v1/text-to-speech/{voice_id}
+    if "api.breeze.blue" in (parsed_base.hostname or "").lower() and not base.endswith("/audio/speech"):
+        ok_native, err_native = await _try_breeze_native_endpoint()
+        if ok_native is not None:
+            return ok_native
+        if err_native:
+            raise RuntimeError(err_native)
+
+    # 构造 /audio/speech 候选地址（兼容未填 /v1 后缀的第三方中转）
+    speech_endpoints: List[str] = []
+    if base.endswith("/audio/speech"):
+        speech_endpoints.append(base)
+    else:
+        speech_endpoints.append(f"{base}/audio/speech")
+        if not has_version_seg:
+            speech_endpoints.append(f"{base}/v1/audio/speech")
+
+    # 构造渐进兼容请求体：
+    # 1) Breeze 类模型/voc_ 音色同时携带 voice 与 voice_id，避免中转/适配器只认 voice_id 而回落到默认旁白声；
+    # 2) 仅对明确支持 instructions 的 OpenAI 情感模型（或用户手写了表演指令）发送 instructions，防止中转因未知字段报 400/500；
+    # 3) 若首选体返回 400/422/500，依次自动降级为标准精简 OpenAI 体与 Breeze 原生体。
+    primary_payload: Dict[str, Any] = {
         "model": model,
         "input": script.spoken_text,
         "voice": voice_id,
         "response_format": "mp3",
-        "speed": speed,
     }
-    if script.openai_instructions:
-        payload["instructions"] = script.openai_instructions
+    if abs(speed - 1.0) >= 0.01 or not breeze_like:
+        primary_payload["speed"] = speed
+    if breeze_like and voice_id:
+        primary_payload["voice_id"] = voice_id
+        if acting_style:
+            primary_payload["instruction"] = acting_style
+    elif _is_openai_instruction_model(model) or acting_style:
+        if script.openai_instructions:
+            primary_payload["instructions"] = script.openai_instructions
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
+    minimal_openai_payload: Dict[str, Any] = {
+        "model": model,
+        "input": script.spoken_text,
+        "voice": voice_id,
+        "response_format": "mp3",
     }
-    client = get_shared_http_client()
-    resp = await client.post(
-        endpoint,
-        headers=headers,
-        json=payload,
-        timeout=httpx.Timeout(connect=12.0, read=60.0, write=15.0, pool=10.0),
-    )
-    # 若部分第三方中转不支持 instructions 字段（报 400/422），自动去掉 instructions 立即重试一次
-    if resp.status_code in (400, 422) and "instructions" in payload:
-        retry_payload = {k: v for k, v in payload.items() if k != "instructions"}
-        resp = await client.post(
-            endpoint,
-            headers=headers,
-            json=retry_payload,
-            timeout=httpx.Timeout(connect=12.0, read=60.0, write=15.0, pool=10.0),
+    payload_candidates: List[Dict[str, Any]] = [primary_payload]
+    if minimal_openai_payload != primary_payload:
+        payload_candidates.append(minimal_openai_payload)
+    if breeze_like and voice_id:
+        payload_candidates.append(
+            {
+                "model": model,
+                "text": script.spoken_text,
+                "voice_id": voice_id,
+                "voice": voice_id,
+                "response_format": "mp3",
+            }
         )
-    if resp.status_code >= 400:
-        raise RuntimeError(f"OpenAI 兼容 TTS 返回 {resp.status_code}: {resp.text[:220]}")
 
-    content_type = (resp.headers.get("content-type") or "audio/mpeg").split(";")[0].strip()
-    if "json" in content_type.lower():
-        raise RuntimeError(f"TTS 上游返回了非音频内容: {resp.text[:200]}")
-    if len(resp.content) < 128:
-        raise RuntimeError("TTS 上游返回的音频数据过短")
-    return resp.content, content_type or "audio/mpeg"
+    last_err_detail = ""
+    saw_not_found = False
+
+    for endpoint in speech_endpoints:
+        endpoint_404 = False
+        for idx_p, body in enumerate(payload_candidates):
+            resp = await client.post(
+                endpoint,
+                headers=headers,
+                json=body,
+                timeout=timeout,
+            )
+            ok_audio = _is_valid_audio_http_response(resp)
+            if ok_audio is not None:
+                return ok_audio
+
+            ct_raw = (resp.headers.get("content-type") or "").lower()
+            if resp.status_code in (404, 405):
+                saw_not_found = True
+                endpoint_404 = True
+                last_err_detail = f"OpenAI 兼容 TTS 返回 {resp.status_code}: {resp.text[:180]}"
+                break
+
+            if resp.status_code < 400:
+                last_err_detail = (
+                    f"TTS 上游返回了非音频内容 ({ct_raw or 'unknown'}): {resp.text[:180]}"
+                    if ("json" in ct_raw or "text/" in ct_raw)
+                    else "TTS 上游返回的音频数据过短"
+                )
+                break
+
+            last_err_detail = f"OpenAI 兼容 TTS 返回 {resp.status_code}: {resp.text[:220]}"
+            if resp.status_code in (401, 402, 403, 429):
+                raise RuntimeError(last_err_detail)
+            if resp.status_code not in (400, 422, 500) or idx_p == len(payload_candidates) - 1:
+                break
+        if not endpoint_404:
+            break
+
+    if saw_not_found and breeze_like and voice_id:
+        ok_native, err_native = await _try_breeze_native_endpoint()
+        if ok_native is not None:
+            return ok_native
+        if err_native:
+            last_err_detail = f"{last_err_detail} | {err_native}"
+
+    raise RuntimeError(last_err_detail or "OpenAI 兼容 TTS 调用失败")
 
 
 async def _synthesize_fish_audio_tts(
@@ -1017,6 +1246,7 @@ async def _synthesize_fish_audio_tts(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "User-Agent": _TTS_HTTP_UA,
     }
     model_hdr = (provider_cfg.get("model") or "").strip()
     if model_hdr:
@@ -1226,8 +1456,9 @@ async def synthesize_character_speech(
 
     cache_key = _build_cache_key(
         {
-            "v": 4,
+            "v": 5,
             "provider": requested_provider,
+            "baseUrl": provider_cfg.get("baseUrl", ""),
             "model": provider_cfg.get("model", ""),
             "voicePresetId": preset.id,
             "resolvedVoiceId": resolved_voice_id,
@@ -1259,6 +1490,10 @@ async def synthesize_character_speech(
             "dialogueCount": script.dialogue_count,
             "fallbackToFull": script.fallback_to_full,
             "provider": requested_provider,
+            "requestedProvider": requested_provider,
+            "model": provider_cfg.get("model", ""),
+            "resolvedVoiceId": resolved_voice_id,
+            "usedFallback": False,
             "configSource": cfg_source,
             "voicePresetId": preset.id,
             "voiceLabel": preset.label,
@@ -1270,10 +1505,23 @@ async def synthesize_character_speech(
 
     actual_provider = requested_provider
     fallback_notice = ""
+    used_fallback = False
+    has_external_custom_voice = bool(
+        norm_voice["customVoiceId"]
+        and (
+            requested_provider == "fish"
+            or (
+                requested_provider == "openai"
+                and norm_voice["customVoiceId"].lower() not in _OPENAI_BUILTIN_VOICE_IDS
+            )
+        )
+    )
     traveler_voice_cfg = {
         **norm_voice,
         "voicePresetId": traveler_preset.id,
-        "customVoiceId": "",
+        # 若当前角色使用了外部专有音色（如 Breeze voc_... / 复刻 URI / Fish ID），
+        # 旅人段切勿硬传 OpenAI 内置名（如 ash）导致整个外部请求报错回退到 Edge-TTS。
+        "customVoiceId": norm_voice["customVoiceId"] if has_external_custom_voice else "",
         "actingStyle": "",
     }
 
@@ -1297,7 +1545,13 @@ async def synthesize_character_speech(
         chunks: List[Tuple[bytes, str]] = []
         for role, sub_script in _split_script_by_speaker(script):
             if role == "traveler":
-                chunks.append(await _run_single(p, sub_script, traveler_preset, traveler_voice_cfg))
+                try:
+                    chunks.append(await _run_single(p, sub_script, traveler_preset, traveler_voice_cfg))
+                except Exception:
+                    if p != "edge" and norm_voice["customVoiceId"]:
+                        chunks.append(await _run_single(p, sub_script, preset, norm_voice))
+                    else:
+                        raise
             else:
                 chunks.append(await _run_single(p, sub_script, preset, norm_voice))
         return _concat_audio_segments(chunks)
@@ -1305,20 +1559,41 @@ async def synthesize_character_speech(
     try:
         audio_bytes, mime_type = await _run_provider(requested_provider)
     except Exception as primary_err:
+        err_compact = " ".join(str(primary_err or "").split())[:140]
+        try:
+            record_system_error(
+                message=f"[TTS:{requested_provider}] model={provider_cfg.get('model', '')} voice={resolved_voice_id} err={err_compact}",
+                source="tts",
+                model_name=str(provider_cfg.get("model") or requested_provider),
+            )
+        except Exception:
+            pass
         if requested_provider != "edge" and provider_cfg.get("fallbackToEdge", True):
-            # 高级云端 TTS 异常时自动回退免费微软神经语音，保证玩家绝不“哑巴”
+            # 高级云端 TTS 异常时临时回退微软神经语音，但不污染主引擎缓存，并明确透传真实原因
             try:
                 audio_bytes, mime_type = await _run_provider("edge")
                 actual_provider = "edge"
-                fallback_notice = f"云端 {requested_provider} 语音暂时不可用，已自动切换为内置神经语音演播"
+                used_fallback = True
+                model_disp = (provider_cfg.get("model") or requested_provider).strip()
+                voice_disp = resolved_voice_id or preset.label
+                fallback_notice = (
+                    f"外部配音（{model_disp} / 音色 {voice_disp}）调用失败"
+                    f"（{err_compact or '上游未返回有效音频'}），已临时回退为系统默认微软语音"
+                )
             except Exception:
                 raise RuntimeError(f"语音合成失败：{primary_err}") from primary_err
         else:
             raise RuntimeError(f"语音合成失败：{primary_err}") from primary_err
 
-    saved_path = _save_cached_audio(cache_key, audio_bytes, mime_type)
+    # 关键防污染：降级回退生成的微软语音绝不写入主云端引擎 cache_key，防止永久锁死在系统默认音色
+    storage_key = (
+        hashlib.sha256(f"{cache_key}:edge_fallback".encode("utf-8")).hexdigest()[:32]
+        if used_fallback
+        else cache_key
+    )
+    saved_path = _save_cached_audio(storage_key, audio_bytes, mime_type)
     return {
-        "cacheKey": cache_key,
+        "cacheKey": storage_key,
         "audioUrl": f"/api/tts/audio/{saved_path.name}",
         "mimeType": mime_type,
         "durationEstimateSec": duration_est,
@@ -1328,6 +1603,10 @@ async def synthesize_character_speech(
         "dialogueCount": script.dialogue_count,
         "fallbackToFull": script.fallback_to_full,
         "provider": actual_provider,
+        "requestedProvider": requested_provider,
+        "model": provider_cfg.get("model", ""),
+        "resolvedVoiceId": resolved_voice_id,
+        "usedFallback": used_fallback,
         "configSource": cfg_source,
         "voicePresetId": preset.id,
         "voiceLabel": preset.label,

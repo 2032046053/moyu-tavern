@@ -378,6 +378,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(next.lastError)),
         );
+      } else if (next.lastNotice.isNotEmpty &&
+          next.lastNotice != prev?.lastNotice) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              duration: const Duration(seconds: 6),
+              behavior: SnackBarBehavior.floating,
+              content: Text(next.lastNotice),
+            ),
+          );
       }
     });
 

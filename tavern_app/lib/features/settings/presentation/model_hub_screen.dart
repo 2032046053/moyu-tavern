@@ -234,6 +234,11 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     if (!mounted) return;
     if (err != null && err.isNotEmpty) {
       _showToast(err);
+      return;
+    }
+    final notice = ref.read(characterVoiceProvider).lastNotice;
+    if (notice.isNotEmpty) {
+      _showToast(notice);
     }
   }
 
@@ -712,6 +717,11 @@ class _ModelHubScreenState extends ConsumerState<ModelHubScreen> {
     if (!mounted) return;
     if (err != null && err.isNotEmpty) {
       _showToast(err);
+      return;
+    }
+    final notice = ref.read(characterVoiceProvider).lastNotice;
+    if (notice.isNotEmpty) {
+      _showToast(notice);
     }
   }
 

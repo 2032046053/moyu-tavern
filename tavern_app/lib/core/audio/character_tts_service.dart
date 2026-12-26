@@ -775,6 +775,8 @@ class CharacterVoicePlaybackState {
     this.spokenPreview = '',
     this.lastError = '',
     this.lastNotice = '',
+    this.resolvedVoiceId = '',
+    this.usedFallback = false,
     this.autoSpeakReplies = false,
     this.preferredReadMode = VoiceReadMode.dialogueOnly,
     this.presets = VoicePresetOption.defaults,
@@ -799,6 +801,8 @@ class CharacterVoicePlaybackState {
   final String spokenPreview;
   final String lastError;
   final String lastNotice;
+  final String resolvedVoiceId;
+  final bool usedFallback;
   final bool autoSpeakReplies;
   final VoiceReadMode preferredReadMode;
   final List<VoicePresetOption> presets;
@@ -862,6 +866,8 @@ class CharacterVoicePlaybackState {
     String? spokenPreview,
     String? lastError,
     String? lastNotice,
+    String? resolvedVoiceId,
+    bool? usedFallback,
     bool? autoSpeakReplies,
     VoiceReadMode? preferredReadMode,
     List<VoicePresetOption>? presets,
@@ -890,6 +896,8 @@ class CharacterVoicePlaybackState {
       spokenPreview: spokenPreview ?? this.spokenPreview,
       lastError: lastError ?? this.lastError,
       lastNotice: lastNotice ?? this.lastNotice,
+      resolvedVoiceId: resolvedVoiceId ?? this.resolvedVoiceId,
+      usedFallback: usedFallback ?? this.usedFallback,
       autoSpeakReplies: autoSpeakReplies ?? this.autoSpeakReplies,
       preferredReadMode: preferredReadMode ?? this.preferredReadMode,
       presets: presets ?? this.presets,
@@ -1971,6 +1979,8 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
     final provider = (res['provider'] ?? 'edge').toString();
     final spoken = (res['spokenText'] ?? '').toString();
     final notice = (res['fallbackNotice'] ?? '').toString();
+    final resolvedVoiceId = (res['resolvedVoiceId'] ?? '').toString().trim();
+    final usedFallback = res['usedFallback'] == true || notice.isNotEmpty;
     final durationEst = (res['durationEstimateSec'] as num?)?.toInt() ?? 6;
 
     state = state.copyWith(
@@ -1983,6 +1993,8 @@ class CharacterVoiceController extends Notifier<CharacterVoicePlaybackState> {
       provider: provider,
       spokenPreview: spoken,
       lastNotice: notice,
+      resolvedVoiceId: resolvedVoiceId,
+      usedFallback: usedFallback,
       lastError: '',
     );
 

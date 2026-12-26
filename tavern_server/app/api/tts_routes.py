@@ -877,6 +877,15 @@ def update_character_voice_binding(
     )
     if not char.is_official and char.owner_id == current_user.id:
         char.voice_config_json = json.dumps(norm_voice, ensure_ascii=False)
+        # 同步清理旧会话级 voice_override_json，避免历史覆盖项反过来盖掉新保存的 customVoiceId
+        session = db.scalar(
+            select(ChatSession).where(
+                ChatSession.user_id == current_user.id,
+                ChatSession.character_id == char.id,
+            )
+        )
+        if session is not None and (session.voice_override_json or "{}") != "{}":
+            session.voice_override_json = "{}"
     else:
         session = db.scalar(
             select(ChatSession).where(

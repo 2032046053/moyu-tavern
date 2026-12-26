@@ -200,4 +200,55 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'CharacterVoiceStudioSheet highlights custom external voice ID override and surfaces fallback notice banner (mobile 360px)',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final baseChar = container.read(characterListProvider).first.copyWith(
+            voiceConfig: const CharacterVoiceConfig(
+              voicePresetId: 'sakura_genki',
+              customVoiceId: 'voc_rn489h83rcvs',
+            ),
+          );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.moonlitCathedral),
+            home: Scaffold(
+              body: Consumer(
+                builder: (context, ref, _) => ElevatedButton(
+                  onPressed: () => showCharacterVoiceStudioSheet(
+                    context,
+                    ref,
+                    character: baseChar,
+                  ),
+                  child: const Text('打开角色声线'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('打开角色声线'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('voice_studio_custom_override_banner')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('voc_rn489h83rcvs'), findsWidgets);
+      expect(find.text('试听自定义音色'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
