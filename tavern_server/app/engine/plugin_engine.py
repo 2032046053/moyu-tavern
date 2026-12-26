@@ -1330,6 +1330,13 @@ def _extract_plugin_banned_words(settings_obj: Any) -> List[str]:
                 for item in val:
                     if isinstance(item, dict) and item.get("enabled") is not False:
                         _walk(item, depth + 1)
+            elif low in ("regexrules", "regex_rules") and isinstance(val, list):
+                for item in val:
+                    if not isinstance(item, dict) or item.get("enabled") is False or item.get("disabled") is True:
+                        continue
+                    label = str(item.get("name") or item.get("label") or "").strip()
+                    if 2 <= len(label) <= 24 and not re.search(r"[\[\]\\^$*+?(){}|]", label):
+                        _add_word(label)
             elif isinstance(val, dict):
                 _walk(val, depth + 1)
 

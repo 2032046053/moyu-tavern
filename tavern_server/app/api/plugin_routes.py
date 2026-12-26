@@ -81,7 +81,7 @@ _ABS_ST_IMPORT_RE = re.compile(
     r"""((?:from|import)\s*\(?\s*['"])/(script\.js|scripts/[^'"]+)(['"])""",
 )
 _ES_MODULE_SYNTAX_RE = re.compile(
-    r"""(?:^|[\r\n;])\s*(?:import\s+(?:[\w*{}\s,]+\s+from\s+)?['"][^'"]+['"]|export\s+(?:default\b|const\b|let\b|var\b|function\b|async\s+function\b|class\b|\{|\*))""",
+    r"""(?:^|[\r\n;])\s*(?:import\s*(?:\{|\*|\s+[\w$]|['"])|export\s*(?:\{|\*|default\b|const\b|let\b|var\b|function\b|async\s+function\b|class\b))|\bimport\.meta\b""",
 )
 _PARENT_HOST_PROP_RE = re.compile(
     r"""(?<![.\w$])(?:window\.(?:parent|top)|globalThis\.(?:parent|top)|self\.(?:parent|top))(?=\s*[.\[])""",
@@ -2030,10 +2030,30 @@ def sync_sandbox_plugin_state(
             if isinstance(req.hooks.get("macros"), dict):
                 merged["macros"] = {**current.get("macros", {}), **req.hooks["macros"]}
             if isinstance(req.hooks.get("requestOverrides"), dict):
-                merged["requestOverrides"] = {
-                    **current.get("requestOverrides", {}),
-                    **req.hooks["requestOverrides"],
-                }
+                cur_ov = current.get("requestOverrides", {})
+                incoming_ov = dict(req.hooks["requestOverrides"])
+                merged_ov = {**cur_ov, **incoming_ov}
+                # 当插件初次从沙盒同步活跃运行指令且此前尚未配置过任何覆盖项时，自动放行覆盖开关，
+                # 避免双马尾等沙盒脚本配置完毕后仍因初始默认 respectTavernSettings=True 而无法生效
+                cur_had_active = (
+                    cur_ov.get("thinkingMode") in ("control", "disable")
+                    or cur_ov.get("stream") is not None
+                    or bool(cur_ov.get("antiTruncation"))
+                    or bool(str(cur_ov.get("assistantPrefill") or "").strip())
+                    or cur_ov.get("sessionIdMode") in ("fixed", "random")
+                    or cur_ov.get("temperature") is not None
+                )
+                inc_has_active = (
+                    incoming_ov.get("thinkingMode") in ("control", "disable")
+                    or incoming_ov.get("stream") is not None
+                    or bool(incoming_ov.get("antiTruncation"))
+                    or bool(str(incoming_ov.get("assistantPrefill") or "").strip())
+                    or incoming_ov.get("sessionIdMode") in ("fixed", "random")
+                    or incoming_ov.get("temperature") is not None
+                )
+                if "respectTavernSettings" not in incoming_ov and not cur_had_active and inc_has_active:
+                    merged_ov["respectTavernSettings"] = False
+                merged["requestOverrides"] = merged_ov
             normalized = normalize_plugin_hooks(merged)
         else:
             normalized = normalize_plugin_hooks(req.hooks)
@@ -2078,7 +2098,8 @@ def _render_sandbox_host_html(
             entry_file = (base_dir / entry_js_rel).resolve()
             if str(entry_file).startswith(str(base_dir.resolve())) and entry_file.is_file():
                 try:
-                    sample_js = entry_file.read_text(encoding="utf-8-sig", errors="ignore")[:65536]
+                    # 完整扫描入口 JS（上限 2MB），兼容 Rollup/esbuild 压缩的无空格 ESM `import{...}from"..."` 以及文件后段的 import/export
+                    sample_js = entry_file.read_text(encoding="utf-8-sig", errors="ignore")[: 2 * 1024 * 1024]
                     use_es_module = bool(_ES_MODULE_SYNTAX_RE.search(sample_js))
                 except Exception:
                     use_es_module = True
@@ -2384,18 +2405,44 @@ def _render_sandbox_host_html(
     const PLUGIN_SLUG = INITIAL.slug || 'plugin';
     const SANDBOX_BASE = './';
 
-    // 0. 拦截并重写插件使用根路径 (/scripts/... 或 /script.js) 发起的 fetch，确保在沙盒内 100% 命中
+    // 0. 拦截并重写插件使用根路径 (/scripts/...、/script.js) 或去掉前导斜杠的沙盒相对路径 (api/plugins/sandbox/...) 发起的 fetch，
+    //    同时温和应答 SillyTavern 扩展自检更新接口 (/api/extensions/version)，杜绝 404 与面板白屏
     const _origFetch = window.fetch.bind(window);
     window.fetch = function(input, init) {{
       try {{
         let urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-        if (urlStr && (urlStr.startsWith('/scripts/') || urlStr === '/script.js')) {{
-          urlStr = SANDBOX_BASE + urlStr.replace(/^\\/+/, '');
-          const nextInit = Object.assign({{}}, init || {{}});
-          const hdrs = new Headers(nextInit.headers || (typeof input !== 'string' ? input.headers : undefined) || {{}});
-          if (!hdrs.has('X-Plugin-Sandbox-Token')) hdrs.set('X-Plugin-Sandbox-Token', STOKEN);
-          nextInit.headers = hdrs;
-          return _origFetch(urlStr, nextInit);
+        if (urlStr) {{
+          const cleanPathOnly = urlStr.split('?')[0].split('#')[0];
+          if (cleanPathOnly === '/api/extensions/version' || cleanPathOnly === 'api/extensions/version') {{
+            return Promise.resolve(new Response(JSON.stringify({{
+              isUpToDate: true,
+              currentBranchName: 'main',
+              currentCommitHash: 'moyu-sandbox',
+            }}), {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }}));
+          }}
+          if (cleanPathOnly === '/api/extensions/update' || cleanPathOnly === 'api/extensions/update') {{
+            return Promise.resolve(new Response(JSON.stringify({{
+              isUpToDate: true,
+              message: '请在墨屿酒馆插件中心点击检查更新',
+            }}), {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }}));
+          }}
+          let rewrittenUrl = '';
+          if (urlStr.startsWith('api/plugins/sandbox/')) {{
+            rewrittenUrl = '/' + urlStr;
+          }} else if (urlStr.startsWith('/api/plugins/sandbox/')) {{
+            rewrittenUrl = urlStr;
+          }} else if (urlStr.startsWith('/scripts/') || urlStr === '/script.js') {{
+            rewrittenUrl = SANDBOX_BASE + urlStr.replace(/^\\/+/, '');
+          }} else if (urlStr.startsWith('scripts/extensions/')) {{
+            rewrittenUrl = SANDBOX_BASE + urlStr;
+          }}
+          if (rewrittenUrl) {{
+            const nextInit = Object.assign({{}}, init || {{}});
+            const hdrs = new Headers(nextInit.headers || (typeof input !== 'string' ? input.headers : undefined) || {{}});
+            if (!hdrs.has('X-Plugin-Sandbox-Token')) hdrs.set('X-Plugin-Sandbox-Token', STOKEN);
+            nextInit.headers = hdrs;
+            return _origFetch(rewrittenUrl, nextInit);
+          }}
         }}
       }} catch (_) {{}}
       return _origFetch(input, init);
@@ -3196,9 +3243,69 @@ def _render_sandbox_host_html(
       return Boolean(resp && resp.ok);
     }}
 
-    // 智能运行时指令桥接：提取双马尾/思考控制/抗截断/尾部预填充等脚本在 localStorage 或 extension_settings 中的控制开关，同步到后端执行管线
+    // 智能运行时指令与正则桥接：提取双马尾/思考控制/抗截断/尾部预填充、以及 Ny八股去除器等扩展的正则规则，同步到后端执行管线
     let _lastDerivedHash = '';
+    let _lastDerivedRxHash = '';
     let _deriveTimer = null;
+    try {{
+      const initOv = (INITIAL.hooks && INITIAL.hooks.requestOverrides) || {{}};
+      const seeded = {{}};
+      if (initOv.thinkingMode && initOv.thinkingMode !== 'follow') seeded.thinkingMode = initOv.thinkingMode;
+      if (initOv.reasoningEffort) seeded.reasoningEffort = initOv.reasoningEffort;
+      if (typeof initOv.stream === 'boolean') seeded.stream = initOv.stream;
+      if (initOv.sessionIdMode && initOv.sessionIdMode !== 'off') seeded.sessionIdMode = initOv.sessionIdMode;
+      if (initOv.antiTruncation) seeded.antiTruncation = true;
+      if (initOv.assistantPrefill) seeded.assistantPrefill = initOv.assistantPrefill;
+      if (Object.keys(seeded).length) _lastDerivedHash = JSON.stringify(seeded);
+      const initRx = Array.isArray(INITIAL.hooks && INITIAL.hooks.regexRules)
+        ? INITIAL.hooks.regexRules.filter(r => r && String(r.id || '').startsWith('st_ext_rx_'))
+        : [];
+      if (initRx.length) _lastDerivedRxHash = JSON.stringify(initRx);
+    }} catch (_) {{}}
+
+    function extractRegexRulesFromSandbox() {{
+      const bridged = [];
+      let foundRegexHost = false;
+      try {{
+        const candidates = [extension_settings];
+        if (extension_settings && typeof extension_settings === 'object') {{
+          for (const val of Object.values(extension_settings)) {{
+            if (val && typeof val === 'object' && !Array.isArray(val)) candidates.push(val);
+          }}
+        }}
+        for (const blob of candidates) {{
+          if (!blob || !Array.isArray(blob.regexRules)) continue;
+          foundRegexHost = true;
+          if (blob.enabled === false || blob.masterSwitch === false) continue;
+          for (let i = 0; i < blob.regexRules.length && bridged.length < 40; i++) {{
+            const rule = blob.regexRules[i];
+            if (!rule || rule.enabled === false || rule.disabled === true) continue;
+            const rawPat = String(rule.pattern || rule.findRegex || '').trim();
+            if (!rawPat || rawPat.length > 480) continue;
+            let findRegex = rawPat;
+            if (!findRegex.startsWith('/')) {{
+              const flags = String(rule.flags || 'g').replace(/[^gimsu]/g, '') || 'g';
+              findRegex = '/' + findRegex.replace(/\\//g, '\\\\/') + '/' + (flags.includes('g') ? flags : flags + 'g');
+            }}
+            let rep = String(rule.replacement ?? rule.replaceString ?? '');
+            // 兼容 Ny八股去除器用 `|` 分隔的多候选同义词池（如 "微微|轻轻|悄然"）：取首个自然候选词
+            if (rep.includes('|') && !rep.includes('{{{{')) {{
+              const parts = rep.split('|').map(x => x.trim()).filter(Boolean);
+              if (parts.length > 1) rep = parts[0];
+            }}
+            bridged.push({{
+              id: 'st_ext_rx_' + (bridged.length + 1),
+              scriptName: String(rule.name || rule.scriptName || ('扩展正则 ' + (bridged.length + 1))).slice(0, 80),
+              findRegex,
+              replaceString: rep.slice(0, 1000),
+              placement: [2],
+              disabled: false,
+            }});
+          }}
+        }}
+      }} catch (_) {{}}
+      return {{ foundRegexHost, bridged }};
+    }}
     function _normalizeEffortValue(raw) {{
       if (raw === null || raw === undefined || raw === '') return '';
       if (typeof raw === 'number') {{
@@ -3296,15 +3403,34 @@ def _render_sandbox_host_html(
       _deriveTimer = setTimeout(() => {{
         const patch = extractRuntimeDirectivesFromSandbox();
         const keys = Object.keys(patch);
-        if (!keys.length) return;
-        const hash = JSON.stringify(patch);
-        if (hash === _lastDerivedHash) return;
-        _lastDerivedHash = hash;
+        const hooksPayload = {{}};
+        const logParts = [];
+        if (keys.length) {{
+          const hash = JSON.stringify(patch);
+          if (hash !== _lastDerivedHash) {{
+            _lastDerivedHash = hash;
+            hooksPayload.requestOverrides = patch;
+            logParts.push('运行参数(' + keys.join(', ') + ')');
+          }}
+        }}
+        const rxInfo = extractRegexRulesFromSandbox();
+        if (rxInfo.foundRegexHost) {{
+          const rxHash = JSON.stringify(rxInfo.bridged);
+          if (rxHash !== _lastDerivedRxHash) {{
+            _lastDerivedRxHash = rxHash;
+            const manualRx = Array.isArray(INITIAL.hooks && INITIAL.hooks.regexRules)
+              ? INITIAL.hooks.regexRules.filter(r => r && !String(r.id || '').startsWith('st_ext_rx_'))
+              : [];
+            hooksPayload.regexRules = [...manualRx, ...rxInfo.bridged].slice(0, 50);
+            logParts.push('正则规则 ' + rxInfo.bridged.length + ' 条');
+          }}
+        }}
+        if (!Object.keys(hooksPayload).length) return;
         persistState({{
-          hooks: {{ requestOverrides: patch }},
+          hooks: hooksPayload,
           mergeHooks: true,
           logStage: 'directive_bridge',
-          logMessage: '已自动桥接脚本运行参数（' + keys.join(', ') + '）',
+          logMessage: '已自动桥接脚本：' + logParts.join('、'),
         }}).catch(() => {{}});
       }}, 700);
     }}
@@ -4040,8 +4166,42 @@ def _render_sandbox_host_html(
       }}
     }}
 
-    const _mo = new MutationObserver(() => {{ setTimeout(inspectFloatingWidgets, 80); }});
+    function autoOpenSettingsDrawers() {{
+      for (const cid of ['extensions_settings', 'extensions_settings2']) {{
+        const host = document.getElementById(cid);
+        if (!host) continue;
+        const drawers = host.querySelectorAll('.inline-drawer');
+        drawers.forEach((drawer) => {{
+          if (drawer.dataset.moyuAutoOpened) return;
+          drawer.dataset.moyuAutoOpened = '1';
+          const content = drawer.querySelector(':scope > .inline-drawer-content') || drawer.querySelector('.inline-drawer-content');
+          if (content && !content.classList.contains('open')) {{
+            content.classList.add('open');
+            content.style.display = 'block';
+            const icon = drawer.querySelector('.inline-drawer-icon');
+            if (icon) {{
+              icon.classList.remove('down', 'fa-circle-chevron-down');
+              icon.classList.add('up', 'fa-circle-chevron-up');
+            }}
+          }}
+        }});
+      }}
+    }}
+
+    let _moTimer = null;
+    function scheduleDomInspect() {{
+      clearTimeout(_moTimer);
+      _moTimer = setTimeout(() => {{
+        autoOpenSettingsDrawers();
+        inspectFloatingWidgets();
+      }}, 90);
+    }}
+    const _mo = new MutationObserver(scheduleDomInspect);
     _mo.observe(document.body, {{ childList: true, subtree: false }});
+    for (const cid of ['extensions_settings', 'extensions_settings2']) {{
+      const el = document.getElementById(cid);
+      if (el) _mo.observe(el, {{ childList: true, subtree: false }});
+    }}
 
     window.addEventListener('error', (ev) => {{
       const msg = '沙盒脚本异常：' + (ev.message || 'Unknown error');

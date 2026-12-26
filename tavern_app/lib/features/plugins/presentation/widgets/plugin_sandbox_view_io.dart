@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:tavern_portrait_host/tavern_portrait_host.dart';
 import 'package:webview_windows/webview_windows.dart';
 
+import 'plugin_sandbox_view.dart' show isSameSandboxTargetUrl;
+
 void _dispatchSandboxBridgeMessage(
   dynamic raw, {
   VoidCallback? onStateSynced,
@@ -103,6 +105,7 @@ class _WindowsPluginSandboxView extends StatefulWidget {
 class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
   final WebviewController _ctrl = WebviewController();
   StreamSubscription<dynamic>? _msgSub;
+  Timer? _syncDebounce;
   bool _ready = false;
   String? _error;
 
@@ -112,6 +115,13 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
     _init();
   }
 
+  void _scheduleStateSynced() {
+    _syncDebounce?.cancel();
+    _syncDebounce = Timer(const Duration(milliseconds: 650), () {
+      if (mounted) widget.onStateSynced?.call();
+    });
+  }
+
   Future<void> _init() async {
     try {
       await _ctrl.initialize();
@@ -119,7 +129,7 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
       _msgSub = _ctrl.webMessage.listen((raw) {
         _dispatchSandboxBridgeMessage(
           raw,
-          onStateSynced: widget.onStateSynced,
+          onStateSynced: _scheduleStateSynced,
           onSlashCommand: widget.onSlashCommand,
           onChatMutated: widget.onChatMutated,
           onPresetChanged: widget.onPresetChanged,
@@ -135,13 +145,15 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
   @override
   void didUpdateWidget(covariant _WindowsPluginSandboxView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.sandboxUrl != widget.sandboxUrl && _ready) {
+    if (!isSameSandboxTargetUrl(oldWidget.sandboxUrl, widget.sandboxUrl) &&
+        _ready) {
       unawaited(_ctrl.loadUrl(widget.sandboxUrl));
     }
   }
 
   @override
   void dispose() {
+    _syncDebounce?.cancel();
     _msgSub?.cancel();
     if (_ready) {
       unawaited(_ctrl.dispose().catchError((_) {}));
@@ -197,17 +209,26 @@ class _AndroidPluginSandboxView extends StatefulWidget {
 
 class _AndroidPluginSandboxViewState extends State<_AndroidPluginSandboxView> {
   MethodChannel? _channel;
+  Timer? _syncDebounce;
+
+  void _scheduleStateSynced() {
+    _syncDebounce?.cancel();
+    _syncDebounce = Timer(const Duration(milliseconds: 650), () {
+      if (mounted) widget.onStateSynced?.call();
+    });
+  }
 
   @override
   void didUpdateWidget(covariant _AndroidPluginSandboxView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.sandboxUrl != widget.sandboxUrl) {
+    if (!isSameSandboxTargetUrl(oldWidget.sandboxUrl, widget.sandboxUrl)) {
       _channel?.invokeMethod('loadUrl', {'url': widget.sandboxUrl});
     }
   }
 
   @override
   void dispose() {
+    _syncDebounce?.cancel();
     _channel?.setMethodCallHandler(null);
     super.dispose();
   }
@@ -229,7 +250,7 @@ class _AndroidPluginSandboxViewState extends State<_AndroidPluginSandboxView> {
           if (call.method == 'sandboxMessage' && call.arguments is String) {
             _dispatchSandboxBridgeMessage(
               call.arguments as String,
-              onStateSynced: widget.onStateSynced,
+              onStateSynced: _scheduleStateSynced,
               onSlashCommand: widget.onSlashCommand,
               onChatMutated: widget.onChatMutated,
               onPresetChanged: widget.onPresetChanged,

@@ -4,6 +4,35 @@ import 'plugin_sandbox_view_stub.dart'
     if (dart.library.io) 'plugin_sandbox_view_io.dart'
     if (dart.library.js_interop) 'plugin_sandbox_view_web.dart' as impl;
 
+/// 规范化比较两个插件沙盒 URL 是否指向同一个加载目标：
+/// - 忽略会随 `GET /api/plugins` 刷新而滚动签发的临时鉴权参数 `stoken`，
+///   彻底杜绝「插件同步设置 -> 前端拉取最新列表 -> 换发新 stoken -> WebView/iframe 误重载 -> 再次同步」的无限闪烁死循环；
+/// - 保留插件路径、`theme`、`floating`、`characterId` 与手动刷新计数器 `_r`，确保切插件/切角色/点刷新仍即时生效。
+bool isSameSandboxTargetUrl(String a, String b) {
+  final rawA = a.trim();
+  final rawB = b.trim();
+  if (rawA == rawB) return true;
+  if (rawA.isEmpty || rawB.isEmpty) return false;
+  final uriA = Uri.tryParse(rawA);
+  final uriB = Uri.tryParse(rawB);
+  if (uriA == null || uriB == null) return rawA == rawB;
+  if (uriA.scheme != uriB.scheme ||
+      uriA.host != uriB.host ||
+      uriA.port != uriB.port ||
+      uriA.path != uriB.path) {
+    return false;
+  }
+  final paramsA = Map<String, String>.from(uriA.queryParameters)
+    ..remove('stoken');
+  final paramsB = Map<String, String>.from(uriB.queryParameters)
+    ..remove('stoken');
+  if (paramsA.length != paramsB.length) return false;
+  for (final entry in paramsA.entries) {
+    if (paramsB[entry.key] != entry.value) return false;
+  }
+  return true;
+}
+
 /// 跨平台 SillyTavern 第三方扩展沙盒宿主视图：
 /// - Windows 桌面端：Edge WebView2（webview_windows）
 /// - Android 客户端：原生 Android WebView（icu.moyubooks.tavern/plugin_sandbox）

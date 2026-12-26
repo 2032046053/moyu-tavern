@@ -6,6 +6,8 @@ import 'dart:ui_web' as ui_web;
 import 'package:flutter/material.dart';
 import 'package:web/web.dart' as web;
 
+import 'plugin_sandbox_view.dart' show isSameSandboxTargetUrl;
+
 int _nextSandboxViewId = 0;
 
 Widget buildPluginSandboxView({
@@ -48,6 +50,14 @@ class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
   late final String _viewType;
   web.HTMLIFrameElement? _iframe;
   StreamSubscription<web.MessageEvent>? _msgSub;
+  Timer? _syncDebounce;
+
+  void _scheduleStateSynced() {
+    _syncDebounce?.cancel();
+    _syncDebounce = Timer(const Duration(milliseconds: 650), () {
+      if (mounted) widget.onStateSynced?.call();
+    });
+  }
 
   @override
   void initState() {
@@ -78,7 +88,7 @@ class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
         final payload = parsed['payload'];
         switch (type) {
           case 'state_synced':
-            widget.onStateSynced?.call();
+            _scheduleStateSynced();
             break;
           case 'slash_command':
             final cmd =
@@ -103,13 +113,15 @@ class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
   @override
   void didUpdateWidget(covariant _WebPluginSandboxIframe oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.sandboxUrl != widget.sandboxUrl && _iframe != null) {
+    if (!isSameSandboxTargetUrl(oldWidget.sandboxUrl, widget.sandboxUrl) &&
+        _iframe != null) {
       _iframe!.src = widget.sandboxUrl;
     }
   }
 
   @override
   void dispose() {
+    _syncDebounce?.cancel();
     _msgSub?.cancel();
     _iframe = null;
     super.dispose();
