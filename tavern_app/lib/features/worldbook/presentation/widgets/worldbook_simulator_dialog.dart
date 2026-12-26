@@ -76,7 +76,7 @@ class _WorldbookSimulatorDialogState extends State<_WorldbookSimulatorDialog> {
         scanText: _scanController.text.trim(),
         bookLoadMode: _loadMode,
         maxRecursionDepth: _recursionDepth,
-        tokenBudget: 2048,
+        tokenBudget: 16384,
       );
       if (!mounted) return;
       setState(() {
@@ -229,7 +229,9 @@ class _WorldbookSimulatorDialogState extends State<_WorldbookSimulatorDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '命中 ${res.matchedEntries.length} / ${res.totalEntries} 条（常驻 ${res.staticCount} · 动态 ${res.dynamicCount}）· 约 ${res.estimatedTokens} / ${res.tokenBudget} tok',
+                        res.tokenBudget > 0
+                            ? '命中 ${res.matchedEntries.length} / ${res.totalEntries} 条（常驻 ${res.staticCount} | 动态 ${res.dynamicCount}）| 约 ${res.estimatedTokens} / ${res.tokenBudget} tok'
+                            : '命中 ${res.matchedEntries.length} / ${res.totalEntries} 条（常驻 ${res.staticCount} | 动态 ${res.dynamicCount}）| 约 ${res.estimatedTokens} tok（不限额）',
                         style: TextStyle(
                           fontSize: 12.6,
                           fontWeight: FontWeight.w700,

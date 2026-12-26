@@ -121,7 +121,7 @@ class SessionWorldbookBindingInput(BaseModel):
     worldbookId: str
     enabled: bool = True
     scanDepth: int = Field(default=8, ge=1, le=100)
-    tokenBudget: int = Field(default=2048, ge=1, le=32768)
+    tokenBudget: int = Field(default=16384, ge=0, le=131072)
     recursive: bool = True
     priority: int = Field(default=100, ge=0, le=1000)
     loadMode: str = "hybrid"  # hybrid | constant | selective
@@ -533,14 +533,22 @@ def _build_opening_branches(
     opening_name: str,
     opening_persona: str,
 ) -> List[str]:
-    """展开主开场白与角色卡多开场白（alternate_greetings）为首楼可切换分支列表。"""
-    main_opening = expand_macros(
-        character.opening_message or f"欢迎光临，{opening_name}。",
-        character.name,
-        opening_name,
-        persona=opening_persona,
-    )
-    branches = [main_opening]
+    """展开主开场白与角色卡多开场白（alternate_greetings）为首楼可切换分支列表。
+    若角色卡/场景卡本身未配置开场白，返回空列表而不自动捏造人物迎宾语。
+    """
+    from ..engine.card_parser import is_legacy_auto_generated_opening
+
+    branches: List[str] = []
+    raw_main = (character.opening_message or "").strip()
+    if raw_main and not is_legacy_auto_generated_opening(raw_main):
+        main_opening = expand_macros(
+            raw_main,
+            character.name,
+            opening_name,
+            persona=opening_persona,
+        ).strip()
+        if main_opening:
+            branches.append(main_opening)
     try:
         raw_alts = json.loads(getattr(character, "alternate_greetings_json", "") or "[]")
     except Exception:
@@ -555,7 +563,7 @@ def _build_opening_branches(
                 character.name,
                 opening_name,
                 persona=opening_persona,
-            )
+            ).strip()
             if expanded and expanded not in branches:
                 branches.append(expanded)
     return branches
@@ -939,6 +947,7 @@ def _get_or_create_session(db: Session, current_user: User, character: Character
         db.add(session)
         try:
             db.flush()
+            setattr(session, "_just_created", True)
         except IntegrityError:
             db.rollback()
             existing = db.scalar(select(ChatSession).where(
@@ -963,30 +972,31 @@ def _get_or_create_session(db: Session, current_user: User, character: Character
     opening_branches = _build_opening_branches(
         character, opening_name, opening_persona
     )
-    init_status = (
-        json.dumps(
-            {
-                "timeText": "23:10 · 初遇",
-                "location": character.initial_location,
-                "mood": "平静 · 略带好奇",
-                "affinity": character.initial_affinity,
-                "innerThought": f"“今晚迎来了「{opening_name}」这样有意思的访客。”",
-            },
-            ensure_ascii=False,
+    if opening_branches:
+        init_status = (
+            json.dumps(
+                {
+                    "timeText": "23:10 · 初遇",
+                    "location": character.initial_location,
+                    "mood": "平静 · 略带好奇",
+                    "affinity": character.initial_affinity,
+                    "innerThought": f"“今晚迎来了「{opening_name}」这样有意思的访客。”",
+                },
+                ensure_ascii=False,
+            )
+            if character.enable_status_bar
+            else ""
         )
-        if character.enable_status_bar
-        else ""
-    )
-    opening_msg = ChatMessageEntity(
-        chat_id=session.id,
-        seq=1,
-        role="assistant",
-        branches_json=json.dumps(opening_branches, ensure_ascii=False),
-        active_branch_index=0,
-        status="done",
-        status_data_json=init_status,
-    )
-    db.add(opening_msg)
+        opening_msg = ChatMessageEntity(
+            chat_id=session.id,
+            seq=1,
+            role="assistant",
+            branches_json=json.dumps(opening_branches, ensure_ascii=False),
+            active_branch_index=0,
+            status="done",
+            status_data_json=init_status,
+        )
+        db.add(opening_msg)
     return session
 
 
@@ -1009,7 +1019,7 @@ def get_or_create_chat_session(
         character=character,
         user=current_user,
     )
-    if db.new or promoted_legacy:
+    if db.new or promoted_legacy or getattr(session, "_just_created", False):
         db.commit()
 
     opts = _options(session)

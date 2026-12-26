@@ -4,7 +4,12 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .card_parser import extract_embedded_worldbook, normalize_lorebook_entries_list
+from .card_parser import (
+    DEFAULT_WORLDBOOK_TOKEN_BUDGET,
+    MAX_WORLDBOOK_TOKEN_BUDGET,
+    extract_embedded_worldbook,
+    normalize_lorebook_entries_list,
+)
 from ..models.entities import (
     Character,
     ChatSession,
@@ -22,13 +27,20 @@ def build_companion_binding_entry(
 ) -> Dict[str, Any]:
     meta = book_meta if isinstance(book_meta, dict) else {}
     try:
-        scan_depth = max(1, min(50, int(meta.get("scanDepth") or 8)))
+        raw_depth = meta.get("scanDepth")
+        parsed_depth = int(raw_depth) if raw_depth is not None else 8
+        scan_depth = max(1, min(100, parsed_depth)) if parsed_depth > 0 else 8
     except (TypeError, ValueError):
         scan_depth = 8
-    try:
-        token_budget = max(128, min(32768, int(meta.get("tokenBudget") or 2048)))
-    except (TypeError, ValueError):
-        token_budget = 2048
+    raw_budget = meta.get("tokenBudget")
+    if raw_budget is None:
+        token_budget = DEFAULT_WORLDBOOK_TOKEN_BUDGET
+    else:
+        try:
+            parsed_budget = int(raw_budget)
+            token_budget = 0 if parsed_budget <= 0 else max(128, min(MAX_WORLDBOOK_TOKEN_BUDGET, parsed_budget))
+        except (TypeError, ValueError):
+            token_budget = DEFAULT_WORLDBOOK_TOKEN_BUDGET
     recursive = meta.get("recursive") is not False
     return {
         "worldbookId": worldbook_id,
@@ -47,7 +59,7 @@ def extract_character_book_meta(character: Character) -> Dict[str, Any]:
         "name": "",
         "description": "",
         "scanDepth": 8,
-        "tokenBudget": 2048,
+        "tokenBudget": DEFAULT_WORLDBOOK_TOKEN_BUDGET,
         "recursive": True,
     }
     raw_json = getattr(character, "raw_card_json", "") or ""
@@ -204,13 +216,15 @@ def _parse_bound_worldbooks(raw_json: str) -> List[Dict[str, Any]]:
         mode = str(item.get("loadMode") or "hybrid").strip().lower()
         if mode not in ("hybrid", "constant", "selective"):
             mode = "hybrid"
+        raw_tb = item.get("tokenBudget")
+        token_budget = DEFAULT_WORLDBOOK_TOKEN_BUDGET if raw_tb is None else raw_tb
         result.append(
             {
                 "worldbookId": wb_id,
                 "enabled": item.get("enabled") is not False,
                 "priority": item.get("priority", 100),
                 "scanDepth": item.get("scanDepth", 8),
-                "tokenBudget": item.get("tokenBudget", 2048),
+                "tokenBudget": token_budget,
                 "recursive": item.get("recursive", True),
                 "loadMode": mode,
             }

@@ -292,6 +292,129 @@ def run_lightweight_migrations() -> None:
             if table_name in tables:
                 conn.execute(text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {idx_def}"))
 
+        # 幂等清理历史版本为无开场白（first_mes 为空）的非官方角色卡自动生成的「推开酒馆木门/欢迎光临」默认导入语句，
+        # 同时清理仅含那一条未改动假开场白的会话首楼，避免场景卡/世界观卡残留不恰当的人物迎宾台词。
+        if "characters" in tables:
+            from ..engine.card_parser import is_legacy_auto_generated_opening
+            import json as _json
+
+            char_rows = conn.execute(
+                text(
+                    "SELECT id, opening_message, raw_card_json FROM characters "
+                    "WHERE is_official = 0 AND opening_message <> ''"
+                )
+            ).fetchall()
+            cleared_char_ids = []
+            for cid, c_open, raw_json in char_rows:
+                if not is_legacy_auto_generated_opening(str(c_open or "")):
+                    continue
+                # 若原卡 raw_card_json 中本身带有非空 first_mes，则不清理
+                has_real_first_mes = False
+                if raw_json and str(raw_json).strip() not in ("", "{}"):
+                    try:
+                        parsed_raw = _json.loads(str(raw_json))
+                        node = (
+                            parsed_raw.get("data")
+                            if isinstance(parsed_raw, dict) and isinstance(parsed_raw.get("data"), dict)
+                            else parsed_raw
+                        )
+                        if isinstance(node, dict):
+                            raw_fm = str(node.get("first_mes") or node.get("firstMessage") or "").strip()
+                            if raw_fm and not is_legacy_auto_generated_opening(raw_fm):
+                                has_real_first_mes = True
+                    except Exception:
+                        pass
+                if not has_real_first_mes:
+                    conn.execute(
+                        text("UPDATE characters SET opening_message = '' WHERE id = :cid"),
+                        {"cid": cid},
+                    )
+                    cleared_char_ids.append(cid)
+
+            if cleared_char_ids and "chat_sessions" in tables and "chat_messages" in tables:
+                for cid in cleared_char_ids:
+                    sess_rows = conn.execute(
+                        text("SELECT id FROM chat_sessions WHERE character_id = :cid"),
+                        {"cid": cid},
+                    ).fetchall()
+                    for (sid,) in sess_rows:
+                        msg_rows = conn.execute(
+                            text(
+                                "SELECT id, role, branches_json FROM chat_messages "
+                                "WHERE chat_id = :sid ORDER BY seq ASC LIMIT 2"
+                            ),
+                            {"sid": sid},
+                        ).fetchall()
+                        if len(msg_rows) == 1 and msg_rows[0][1] == "assistant":
+                            try:
+                                br = _json.loads(msg_rows[0][2] or "[]")
+                            except Exception:
+                                br = []
+                            if (
+                                isinstance(br, list)
+                                and len(br) == 1
+                                and is_legacy_auto_generated_opening(str(br[0] or ""))
+                            ):
+                                conn.execute(
+                                    text("DELETE FROM chat_messages WHERE id = :mid"),
+                                    {"mid": msg_rows[0][0]},
+                                )
+
+        # 幂等升级存量会话中因旧版默认 2048 Token 预算或旧版 token_budget=0→128 / scan_depth=0→1 误裁导致的大词条静默丢弃问题，
+        # 不触碰用户手动设置的自定义值（如 4096 / 8192 / 0）。
+        if "chat_sessions" in tables:
+            import json as _json
+
+            sess_wb_rows = conn.execute(
+                text(
+                    "SELECT s.id, s.bound_worldbooks_json, c.raw_card_json "
+                    "FROM chat_sessions s LEFT JOIN characters c ON s.character_id = c.id "
+                    "WHERE s.bound_worldbooks_json IS NOT NULL "
+                    "AND s.bound_worldbooks_json <> '' "
+                    "AND s.bound_worldbooks_json <> '[]'"
+                )
+            ).fetchall()
+            for sid, raw_bwb, raw_card in sess_wb_rows:
+                try:
+                    bindings = _json.loads(str(raw_bwb or "[]"))
+                except Exception:
+                    continue
+                if not isinstance(bindings, list) or not bindings:
+                    continue
+
+                card_zero_depth = False
+                if raw_card and str(raw_card).strip() not in ("", "{}"):
+                    try:
+                        parsed_card = _json.loads(str(raw_card))
+                        if isinstance(parsed_card, dict):
+                            node = parsed_card.get("data") if isinstance(parsed_card.get("data"), dict) else parsed_card
+                            cb = node.get("character_book") if isinstance(node, dict) else None
+                            if isinstance(cb, dict):
+                                rd = cb.get("scan_depth")
+                                if rd is None:
+                                    rd = cb.get("scanDepth")
+                                if rd in (None, 0, "0"):
+                                    card_zero_depth = True
+                    except Exception:
+                        pass
+
+                changed = False
+                for b in bindings:
+                    if not isinstance(b, dict):
+                        continue
+                    tb = b.get("tokenBudget")
+                    if tb in (None, 128, 2048):
+                        b["tokenBudget"] = 16384
+                        changed = True
+                    if b.get("scanDepth") == 1 and card_zero_depth:
+                        b["scanDepth"] = 8
+                        changed = True
+                if changed:
+                    conn.execute(
+                        text("UPDATE chat_sessions SET bound_worldbooks_json = :bwb WHERE id = :sid"),
+                        {"bwb": _json.dumps(bindings, ensure_ascii=False), "sid": sid},
+                    )
+
         if engine.dialect.name == "sqlite":
             conn.execute(text("PRAGMA optimize"))
 

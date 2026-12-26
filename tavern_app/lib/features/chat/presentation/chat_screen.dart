@@ -361,7 +361,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         return false;
       }
       final openings = <String>[
-        activeChar.openingMessage,
+        if (activeChar.openingMessage.trim().isNotEmpty)
+          activeChar.openingMessage,
         ...activeChar.alternateGreetings.where((e) => e.trim().isNotEmpty),
       ];
       final choice = await showStartNewChatDialog(
@@ -389,7 +390,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               content: Text(
                 choice.archiveCurrent
                     ? '✨ 已为「${activeChar.name}」开启新聊天，原对话已自动归档'
-                    : '✨ 已清空当前对话并从开场白重新开始',
+                    : (openings.isNotEmpty
+                        ? '✨ 已清空当前对话并从开场白重新开始'
+                        : '✨ 已清空当前对话，可直接输入开启新剧情'),
               ),
               action: choice.archiveCurrent
                   ? SnackBarAction(

@@ -833,7 +833,20 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
             .trim();
         if (content.isEmpty) continue;
 
-        final keysRaw = item['key'] ?? item['keys'] ?? item['keywords'];
+        dynamic pickFirstNonEmpty(Map<dynamic, dynamic> map, List<String> fields) {
+          for (final field in fields) {
+            final v = map[field];
+            if (v == null) continue;
+            if (v is List && v.every((e) => e.toString().trim().isEmpty)) {
+              continue;
+            }
+            if (v is String && v.trim().isEmpty) continue;
+            return v;
+          }
+          return null;
+        }
+
+        final keysRaw = pickFirstNonEmpty(item, const ['key', 'keys', 'keywords']);
         final keys = keysRaw is List
             ? keysRaw
                 .map((k) => k.toString().trim())
@@ -841,9 +854,10 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
                 .join(', ')
             : (keysRaw ?? '').toString().trim();
 
-        final secRaw = item['secondary_keys'] ??
-            item['keysecondary'] ??
-            item['secondaryKeywords'];
+        final secRaw = pickFirstNonEmpty(
+          item,
+          const ['secondary_keys', 'keysecondary', 'secondaryKeywords'],
+        );
         final secKeys = secRaw is List
             ? secRaw
                 .map((k) => k.toString().trim())
@@ -902,7 +916,7 @@ class WorldbookLibraryNotifier extends Notifier<WorldbookLibraryState> {
     required String scanText,
     String bookLoadMode = 'hybrid',
     int maxRecursionDepth = 2,
-    int tokenBudget = 2048,
+    int tokenBudget = 16384,
   }) async {
     try {
       final res = await TavernApiClient.instance.postJson(

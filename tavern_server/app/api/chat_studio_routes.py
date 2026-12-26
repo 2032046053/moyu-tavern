@@ -167,11 +167,17 @@ def _build_compiler_blocks(
     )
     opts, archived_count, summary = _archive(db, session, history_pairs, False, config=compiler_config)
     active_hist = history_pairs[archived_count:]
+    budget = _resolve_context_budget(db, current_user, session)
+    max_context_chars = int(budget.get("maxContextChars") or 24000)
+    lore_static_cap = max(24000, min(160000, int(max_context_chars * 0.25)))
+    lore_dynamic_cap = max(24000, min(160000, int(max_context_chars * 0.30)))
 
     recent_text = "\n".join(m.get("content", "") for m in active_hist[-8:])
     zones = resolve_lorebook_zones(
         all_entries=candidate_lore,
         recent_messages_text=recent_text,
+        max_static_chars=lore_static_cap,
+        max_dynamic_chars=lore_dynamic_cap,
         history=active_hist,
     )
     static_entries = zones["static"]
@@ -740,37 +746,41 @@ def start_new_chat_for_same_character(
     opening_branches = _build_opening_branches(
         character, opening_name, opening_persona
     )
-    if not opening_branches:
-        opening_branches = [character.opening_message or "「你好，欢迎光临墨屿酒馆。」"]
-    branch_idx = max(0, min(req.openingBranchIndex, len(opening_branches) - 1))
-
-    init_status = (
-        json.dumps(
-            {
-                "timeText": "23:10 · 新篇章",
-                "location": character.initial_location,
-                "mood": "平静 · 略带好奇",
-                "affinity": character.initial_affinity,
-                "innerThought": f"“今晚又迎来了「{opening_name}」，会展开怎样的新故事呢。”",
-            },
-            ensure_ascii=False,
-        )
-        if character.enable_status_bar
-        else ""
+    branch_idx = (
+        max(0, min(req.openingBranchIndex, len(opening_branches) - 1))
+        if opening_branches
+        else 0
     )
-    fresh_opening_snap = [
-        {
-            "id": f"open_{uuid.uuid4().hex[:10]}",
-            "seq": 1,
-            "role": "assistant",
-            "branches": opening_branches,
-            "activeBranchIndex": branch_idx,
-            "status": "done",
-            "statusDataJson": init_status,
-            "metaJson": "{}",
-            "voiceDurationSec": None,
-        }
-    ]
+
+    fresh_opening_snap: List[Dict[str, Any]] = []
+    if opening_branches:
+        init_status = (
+            json.dumps(
+                {
+                    "timeText": "23:10 · 新篇章",
+                    "location": character.initial_location,
+                    "mood": "平静 · 略带好奇",
+                    "affinity": character.initial_affinity,
+                    "innerThought": f"“今晚又迎来了「{opening_name}」，会展开怎样的新故事呢。”",
+                },
+                ensure_ascii=False,
+            )
+            if character.enable_status_bar
+            else ""
+        )
+        fresh_opening_snap = [
+            {
+                "id": f"open_{uuid.uuid4().hex[:10]}",
+                "seq": 1,
+                "role": "assistant",
+                "branches": opening_branches,
+                "activeBranchIndex": branch_idx,
+                "status": "done",
+                "statusDataJson": init_status,
+                "metaJson": "{}",
+                "voiceDurationSec": None,
+            }
+        ]
 
     if req.archiveCurrent:
         next_num = len(store["worldlines"]) + 1
@@ -783,10 +793,10 @@ def start_new_chat_for_same_character(
             "summary": "同一角色卡开启的全新对话（旧记录已保留，随时可切回）",
             "parentWorldlineId": None,
             "forkFromMessageId": None,
-            "forkFromSeq": 1,
+            "forkFromSeq": len(fresh_opening_snap),
             "colorHex": "#10B981",
             "createdAt": datetime.now(timezone.utc).isoformat(),
-            "messageCount": 1,
+            "messageCount": len(fresh_opening_snap),
             "snapshotMessages": fresh_opening_snap,
             "snapshotMemory": {},
         }
@@ -802,7 +812,7 @@ def start_new_chat_for_same_character(
             active_node["name"] = req.title.strip()
         active_node["snapshotMessages"] = fresh_opening_snap
         active_node["snapshotMemory"] = {}
-        active_node["messageCount"] = 1
+        active_node["messageCount"] = len(fresh_opening_snap)
         rebuilt_msgs = _replace_session_messages_from_snapshot(db, session, active_node)
         target_id = active_node["id"]
 
@@ -813,8 +823,12 @@ def start_new_chat_for_same_character(
     tree = build_worldline_tree(
         store["worldlines"], store["activeWorldlineId"], len(rebuilt_msgs)
     )
-    used_tokens = estimate_messages_tokens(
-        [{"role": "assistant", "content": opening_branches[branch_idx]}]
+    used_tokens = (
+        estimate_messages_tokens(
+            [{"role": "assistant", "content": opening_branches[branch_idx]}]
+        )
+        if opening_branches
+        else 0
     )
     return {
         "activeWorldlineId": store["activeWorldlineId"],

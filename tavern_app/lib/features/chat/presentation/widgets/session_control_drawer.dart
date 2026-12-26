@@ -2082,7 +2082,7 @@ class _BoundWorldbookCard extends StatelessWidget {
     final saved = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
       title: Text(item.title), content: SingleChildScrollView(child: Form(key: key, child: Column(
         mainAxisSize: MainAxisSize.min, children: [
-          for (final f in [(0,'跨书优先级',0,1000),(1,'扫描最近消息条数',1,100),(2,'本书 Token 预算',1,32768)])
+          for (final f in [(0,'跨书优先级',0,1000),(1,'扫描最近消息条数',1,100),(2,'本书 Token 预算（0 为不限）',0,131072)])
             TextFormField(initialValue: values[f.$1].toString(), decoration: InputDecoration(labelText: f.$2),
                 keyboardType: TextInputType.number, validator: (v) {
                   final n = int.tryParse(v ?? '');
@@ -2097,6 +2097,17 @@ class _BoundWorldbookCard extends StatelessWidget {
     ));
     if (saved == true) onConfigure(item.copyWith(priority: values[0], scanDepth: values[1],
         tokenBudget: values[2], recursive: recursive));
+  }
+
+  static String _formatBudgetLabel(int tokens) {
+    if (tokens <= 0) return '预算不限';
+    if (tokens >= 1024 && tokens % 1024 == 0) {
+      return '预算 ${tokens ~/ 1024}K';
+    }
+    if (tokens >= 1000) {
+      return '预算 ${(tokens / 1000).toStringAsFixed(tokens % 1000 == 0 ? 0 : 1)}K';
+    }
+    return '预算 $tokens';
   }
 
   @override
@@ -2138,7 +2149,7 @@ class _BoundWorldbookCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '静态常驻 ${item.effectiveStaticCount} 条 | 动态触发 ${item.effectiveDynamicCount} 条',
+                      '静态常驻 ${item.effectiveStaticCount} 条 | 动态触发 ${item.effectiveDynamicCount} 条 | ${_formatBudgetLabel(item.tokenBudget)}',
                       style: TextStyle(
                         fontSize: 12.2,
                         color: tokens.secondaryText,

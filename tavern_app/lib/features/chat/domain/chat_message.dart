@@ -408,7 +408,7 @@ class BoundWorldbookItem {
     this.enabled = true,
     this.priority = 100,
     this.scanDepth = 8,
-    this.tokenBudget = 2048,
+    this.tokenBudget = 16384,
     this.recursive = true,
     this.loadMode = WorldbookLoadMode.hybrid,
     this.totalEntries = 0,

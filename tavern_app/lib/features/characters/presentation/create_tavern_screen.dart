@@ -567,13 +567,12 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
     }
 
     final resolvedTitle = title.isEmpty ? '深夜秘境 · 专属酒馆主理人' : title;
-    final resolvedOpening = _openingCtrl.text.trim().isEmpty
-        ? '*木门上的风铃轻响，灯火映出温暖的轮廓。$name抬起头看向刚进门的你，微微一笑。*\n\n'
-            '「欢迎来到我的酒馆，{{user}}。今晚想喝点什么，还是直接聊聊你的故事？」'
-        : _openingCtrl.text.trim();
+    final resolvedOpening = _openingCtrl.text.trim();
 
     final resolvedTagline = _taglineCtrl.text.trim().isEmpty
-        ? resolvedOpening.replaceAll('\n', ' ')
+        ? (resolvedOpening.isNotEmpty
+            ? resolvedOpening.replaceAll('\n', ' ')
+            : '与$name的专属故事')
         : _taglineCtrl.text.trim();
 
     final targetId = _isEditing
@@ -1439,7 +1438,7 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
           const SizedBox(height: 7),
           _RawMultilineField(
             controller: _openingCtrl,
-            hint: '*风铃轻响，她抬眸望向你…*\n「欢迎光临，{{user}}。」（留空将自动生成默认开场白）',
+            hint: '选填：留空则不自动生成开场白（适合场景卡、世界观卡或自定义开场）',
             minLines: 4,
             maxLines: 8,
           ),

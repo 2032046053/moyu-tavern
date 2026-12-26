@@ -1204,7 +1204,7 @@ def import_user_personal_bundle(
                     tagline=str(item.get("tagline") or "")[:300],
                     tags_json=json.dumps(item.get("tags") if isinstance(item.get("tags"), list) else ["备份恢复"], ensure_ascii=False),
                     system_persona=str(item.get("systemPersona") or ""),
-                    opening_message=str(item.get("openingMessage") or f"欢迎回来，我是{cname}。"),
+                    opening_message=str(item.get("openingMessage") or "").strip(),
                     alternate_greetings_json=json.dumps(clean_alts, ensure_ascii=False),
                     initial_location=str(item.get("initialLocation") or "酒馆内室")[:120],
                     initial_affinity=max(0, min(100, int(item.get("initialAffinity") or 60))),

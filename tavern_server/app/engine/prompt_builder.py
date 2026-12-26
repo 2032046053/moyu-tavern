@@ -270,10 +270,25 @@ def build_tavern_messages(
             ) or item["content"]
 
     lore_scan_history = clean_history if clean_history else history
-    recent_text = "\n".join(m.get("content", "") for m in lore_scan_history[-8:])
+    max_scan_depth = 8
+    for _ce in candidate_lore_entries:
+        if isinstance(_ce, dict):
+            for _dk in ("entryScanDepth", "scanDepth"):
+                _dv = _ce.get(_dk)
+                if _dv is not None:
+                    try:
+                        max_scan_depth = max(max_scan_depth, min(100, int(_dv)))
+                    except (TypeError, ValueError):
+                        pass
+    recent_text = "\n".join(m.get("content", "") for m in lore_scan_history[-max_scan_depth:])
+    lore_static_cap = max(24000, min(160000, int(max_context_chars * 0.25)))
+    lore_dynamic_cap = max(24000, min(160000, int(max_context_chars * 0.30)))
     zones = resolve_lorebook_zones(
         all_entries=candidate_lore_entries,
-        recent_messages_text=recent_text, history=lore_scan_history,
+        recent_messages_text=recent_text,
+        max_static_chars=lore_static_cap,
+        max_dynamic_chars=lore_dynamic_cap,
+        history=lore_scan_history,
     )
     static_entries = [] if "worldbook_constant" in excluded else zones["static"]
     dynamic_entries = [] if "worldbook_dynamic" in excluded else zones["dynamic"]
@@ -301,6 +316,8 @@ def build_tavern_messages(
     )
 
     seen_history_slot = False
+    rendered_static_lore = False
+    rendered_dynamic_lore = False
     # ST 预设的 {{setvar}}/{{getvar}} 按条目编排顺序求值，同一次组装共享变量表
     variables: Dict[str, str] = {}
     for idx, entry in enumerate(prompts):
@@ -340,6 +357,11 @@ def build_tavern_messages(
                 static_entries=static_entries,
                 dynamic_entries=dynamic_entries,
             )
+            if text.strip():
+                if ident == "world_info_before":
+                    rendered_static_lore = True
+                elif ident == "world_info_after":
+                    rendered_dynamic_lore = True
         else:
             source = "" if "preset_system" in excluded else str(entry.get("content") or "").strip()
             if ident == "post_history_instructions" and card_post:
@@ -363,6 +385,47 @@ def build_tavern_messages(
             _append_or_merge_prefix(prefix_messages, role, text)
         else:
             suffix_messages.append({"role": role, "content": text.strip()})
+
+    # 兼容第三方 SillyTavern 预设（如 Izumi_0923）只启用 worldInfoBefore 而关闭/省略 worldInfoAfter 的情况：
+    # 在 ST 中 ↑Char 槽同时承载蓝灯常驻与绿灯按需触发条目，因此若某一区词条未被预设显式渲染且未被上下文编译器排除，
+    # 自动补齐注入（静态区进 prefix_messages，动态区进 depth=1 深度注入以保持 KV-Cache 静态前缀稳定）。
+    if static_entries and not rendered_static_lore:
+        fallback_static = _resolve_slot_text(
+            "world_info_before",
+            macro_context=macro_context,
+            char_name=char_name,
+            char_title=char_title,
+            system_persona=system_persona,
+            user_name=user_name,
+            user_persona=user_persona,
+            enable_status_bar=enable_status_bar,
+            enable_affinity=enable_affinity,
+            initial_location=initial_location,
+            current_affinity=current_affinity,
+            static_entries=static_entries,
+            dynamic_entries=dynamic_entries,
+        )
+        if fallback_static.strip():
+            _append_or_merge_prefix(prefix_messages, "system", fallback_static)
+
+    if dynamic_entries and not rendered_dynamic_lore:
+        fallback_dynamic = _resolve_slot_text(
+            "world_info_after",
+            macro_context=macro_context,
+            char_name=char_name,
+            char_title=char_title,
+            system_persona=system_persona,
+            user_name=user_name,
+            user_persona=user_persona,
+            enable_status_bar=enable_status_bar,
+            enable_affinity=enable_affinity,
+            initial_location=initial_location,
+            current_affinity=current_affinity,
+            static_entries=static_entries,
+            dynamic_entries=dynamic_entries,
+        )
+        if fallback_dynamic.strip():
+            depth_injections.append((1, len(prompts) + 1, "system", fallback_dynamic.strip()))
 
     if archived_summary:
         _append_or_merge_prefix(prefix_messages, "system", "【自动分块剧情摘要】\n" + archived_summary)

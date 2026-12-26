@@ -8,7 +8,12 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import get_current_user, require_admin_user
-from ..engine.card_parser import extract_embedded_worldbook
+from ..engine.card_parser import (
+    DEFAULT_WORLDBOOK_TOKEN_BUDGET,
+    MAX_WORLDBOOK_TOKEN_BUDGET,
+    extract_embedded_worldbook,
+    normalize_lorebook_entries_list,
+)
 from ..models.entities import (
     Character,
     ChatSession,
@@ -36,6 +41,16 @@ class WorldbookEntryInput(BaseModel):
     isConstant: bool = False
     order: int = 100
     enabled: bool = True
+    ignoreBudget: bool = False
+    excludeRecursion: bool = False
+    preventRecursion: bool = False
+    delayUntilRecursion: Any = False
+    selective: bool = True
+    caseSensitive: Optional[bool] = None
+    matchWholeWords: Optional[bool] = None
+    entryScanDepth: Optional[int] = None
+    useProbability: bool = False
+    probability: int = 100
 
 
 class BundledCharacterInput(BaseModel):
@@ -73,7 +88,7 @@ class SimulateWorldbookRequest(BaseModel):
     sampleMessages: List[str] = Field(default_factory=list)
     bookLoadMode: str = "hybrid"  # hybrid | constant | selective
     maxRecursionDepth: int = Field(default=2, ge=0, le=5)
-    tokenBudget: int = Field(default=2048, ge=128, le=32768)
+    tokenBudget: int = Field(default=DEFAULT_WORLDBOOK_TOKEN_BUDGET, ge=0, le=MAX_WORLDBOOK_TOKEN_BUDGET)
     entries: Optional[List[WorldbookEntryInput]] = None
 
 
@@ -128,72 +143,11 @@ def parse_sillytavern_worldbook_json(raw_json: str) -> tuple[str, str, List[Dict
     elif isinstance(decoded, list):
         raw_entries = decoded
 
-    normalized: List[Dict[str, Any]] = []
-    for idx, item in enumerate(raw_entries):
-        if not isinstance(item, dict):
-            continue
-        content = str(item.get("content") or item.get("entry") or "").strip()
-        if not content:
-            continue
-
-        raw_keys = item.get("key") if "key" in item else item.get("keys", item.get("keywords", ""))
-        if isinstance(raw_keys, list):
-            keys_str = ", ".join(str(k).strip() for k in raw_keys if str(k).strip())
-        else:
-            keys_str = str(raw_keys or "").strip()
-
-        raw_sec = (
-            item.get("secondary_keys")
-            if "secondary_keys" in item
-            else item.get("keysecondary", item.get("secondaryKeywords", ""))
-        )
-        if isinstance(raw_sec, list):
-            sec_str = ", ".join(str(k).strip() for k in raw_sec if str(k).strip())
-        else:
-            sec_str = str(raw_sec or "").strip()
-
-        is_const = bool(item.get("constant") or item.get("isConstant"))
-        if not keys_str and not is_const:
-            is_const = True
-
-        title = str(
-            item.get("comment")
-            or item.get("title")
-            or item.get("name")
-            or (keys_str.split(",")[0] if keys_str else f"词条 {idx + 1}")
-        ).strip()
-
-        enabled = not bool(item.get("disable", False))
-        if item.get("enabled") is False:
-            enabled = False
-
-        try:
-            order_val = int(item.get("order", item.get("insertion_order", 100)))
-        except Exception:
-            order_val = 100
-
-        try:
-            ext = item.get("extensions") if isinstance(item.get("extensions"), dict) else {}
-            raw_logic = item.get("selectiveLogic")
-            if raw_logic is None:
-                raw_logic = ext.get("selectiveLogic", 0)
-            logic_val = int(raw_logic)
-        except Exception:
-            logic_val = 0
-
-        normalized.append(
-            {
-                "id": str(item.get("uid") or item.get("id") or f"entry_{idx + 1}"),
-                "title": title or f"词条 {idx + 1}",
-                "keywords": keys_str or "常驻设定",
-                "secondaryKeywords": sec_str,
-                "selectiveLogic": logic_val,
-                "content": content,
-                "isConstant": is_const,
-                "order": order_val,
-                "enabled": enabled,
-            }
-        )
+    normalized = normalize_lorebook_entries_list(
+        raw_entries,
+        id_prefix="entry",
+        title_prefix="词条",
+    )
 
     if not normalized:
         raise HTTPException(status_code=400, detail="未在 JSON 中识别到任何有效世界书词条")
@@ -366,20 +320,11 @@ def import_personal_worldbook(
             parse_sillytavern_worldbook_json(req.rawJson)
         )
     elif req.entries:
-        normalized_entries = [
-            {
-                "id": e.id or f"entry_{idx + 1}",
-                "title": e.title.strip(),
-                "keywords": e.keywords.strip() or "常驻设定",
-                "secondaryKeywords": e.secondaryKeywords.strip(),
-                "selectiveLogic": e.selectiveLogic,
-                "content": e.content.strip(),
-                "isConstant": e.isConstant or not e.keywords.strip(),
-                "order": e.order,
-                "enabled": e.enabled,
-            }
-            for idx, e in enumerate(req.entries)
-        ]
+        normalized_entries = normalize_lorebook_entries_list(
+            [e.model_dump() for e in req.entries],
+            id_prefix="entry",
+            title_prefix="词条",
+        )
     else:
         raise HTTPException(status_code=400, detail="请提供有效的世界书 JSON 或词条列表")
 
@@ -444,6 +389,10 @@ def import_personal_worldbook(
                         {
                             "worldbookId": wb.id,
                             "enabled": True,
+                            "priority": 100,
+                            "scanDepth": 8,
+                            "tokenBudget": DEFAULT_WORLDBOOK_TOKEN_BUDGET,
+                            "recursive": True,
                             "loadMode": load_mode,
                         }
                     )

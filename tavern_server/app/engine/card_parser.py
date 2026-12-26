@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import re
 import struct
 from typing import Any, Dict, List, Optional, Tuple
 import zipfile
@@ -80,7 +81,25 @@ def _find_character_book_source(raw_card: Dict[str, Any]) -> Tuple[Optional[Dict
     return fallback_meta_dict, []
 
 
-def normalize_lorebook_entries_list(raw_entries: List[Any]) -> List[Dict[str, Any]]:
+DEFAULT_WORLDBOOK_TOKEN_BUDGET = 16384
+MAX_WORLDBOOK_TOKEN_BUDGET = 131072
+
+
+def _parse_optional_bool(item: Dict[str, Any], ext: Dict[str, Any], *names: str) -> Optional[bool]:
+    for n in names:
+        if n in item and item[n] is not None:
+            return bool(item[n])
+        if n in ext and ext[n] is not None:
+            return bool(ext[n])
+    return None
+
+
+def normalize_lorebook_entries_list(
+    raw_entries: List[Any],
+    *,
+    id_prefix: str = "emb",
+    title_prefix: str = "设定",
+) -> List[Dict[str, Any]]:
     """将 SillyTavern character_book / World Info 原始词条列表标准化为墨屿通用结构。"""
     normalized: List[Dict[str, Any]] = []
     used_ids: set[str] = set()
@@ -132,13 +151,13 @@ def normalize_lorebook_entries_list(raw_entries: List[Any]) -> List[Dict[str, An
 
         title = str(
             item.get("comment")
-            or item.get("name")
             or item.get("title")
-            or (keys_str.split(",")[0].strip() if keys_str else f"设定 {idx + 1}")
+            or item.get("name")
+            or (keys_str.split(",")[0].strip() if keys_str else f"{title_prefix} {idx + 1}")
         ).strip()
 
         raw_id = item.get("uid") if item.get("uid") is not None else item.get("id")
-        base_id = str(raw_id).strip() if raw_id not in (None, "") else f"emb_{idx + 1}"
+        base_id = str(raw_id).strip() if raw_id not in (None, "") else f"{id_prefix}_{idx + 1}"
         entry_id = base_id
         suffix = 2
         while entry_id in used_ids:
@@ -146,26 +165,80 @@ def normalize_lorebook_entries_list(raw_entries: List[Any]) -> List[Dict[str, An
             suffix += 1
         used_ids.add(entry_id)
 
-        normalized.append(
-            {
-                "id": entry_id,
-                "title": title or f"设定 {idx + 1}",
-                "keywords": keys_str or "常驻设定",
-                "secondaryKeywords": sec_str,
-                "selectiveLogic": logic_val,
-                "order": order_val,
-                "content": content,
-                "isConstant": is_const,
-                "enabled": enabled,
-            }
-        )
+        ignore_budget = bool(item.get("ignoreBudget") or ext.get("ignoreBudget") or False)
+        exclude_recursion = bool(item.get("excludeRecursion") or ext.get("excludeRecursion") or ext.get("exclude_recursion") or False)
+        prevent_recursion = bool(item.get("preventRecursion") or ext.get("preventRecursion") or ext.get("prevent_recursion") or False)
+        raw_delay = item.get("delayUntilRecursion")
+        if raw_delay is None:
+            raw_delay = ext.get("delayUntilRecursion", ext.get("delay_until_recursion", False))
+        if isinstance(raw_delay, bool):
+            delay_until_recursion: Any = raw_delay
+        elif raw_delay is not None:
+            delay_val = _safe_int(raw_delay, 0, min_val=0, max_val=10)
+            delay_until_recursion = delay_val if delay_val > 0 else False
+        else:
+            delay_until_recursion = False
+
+        selective_flag = _parse_optional_bool(item, ext, "selective")
+        case_sensitive = _parse_optional_bool(item, ext, "caseSensitive", "case_sensitive")
+        match_whole_words = _parse_optional_bool(item, ext, "matchWholeWords", "match_whole_words")
+
+        raw_entry_depth = item.get("entryScanDepth")
+        if raw_entry_depth is None:
+            raw_entry_depth = item.get("scanDepth")
+        if raw_entry_depth is None:
+            raw_entry_depth = ext.get("scan_depth")
+        entry_scan_depth: Optional[int] = None
+        if raw_entry_depth is not None and raw_entry_depth != "":
+            parsed_ed = _safe_int(raw_entry_depth, 0)
+            if parsed_ed > 0:
+                entry_scan_depth = min(100, parsed_ed)
+
+        use_prob = bool(item.get("useProbability") or ext.get("useProbability") or False)
+        raw_prob = item.get("probability")
+        if raw_prob is None:
+            raw_prob = ext.get("probability", 100)
+        prob_val = _safe_int(raw_prob, 100, min_val=0, max_val=100)
+
+        entry_obj: Dict[str, Any] = {
+            "id": entry_id,
+            "title": title or f"{title_prefix} {idx + 1}",
+            "keywords": keys_str or "常驻设定",
+            "secondaryKeywords": sec_str,
+            "selectiveLogic": logic_val,
+            "order": order_val,
+            "content": content,
+            "isConstant": is_const,
+            "enabled": enabled,
+        }
+        if ignore_budget:
+            entry_obj["ignoreBudget"] = True
+        if exclude_recursion:
+            entry_obj["excludeRecursion"] = True
+        if prevent_recursion:
+            entry_obj["preventRecursion"] = True
+        if delay_until_recursion:
+            entry_obj["delayUntilRecursion"] = delay_until_recursion
+        if selective_flag is False:
+            entry_obj["selective"] = False
+        if case_sensitive is not None:
+            entry_obj["caseSensitive"] = case_sensitive
+        if match_whole_words is not None:
+            entry_obj["matchWholeWords"] = match_whole_words
+        if entry_scan_depth is not None:
+            entry_obj["entryScanDepth"] = entry_scan_depth
+        if use_prob:
+            entry_obj["useProbability"] = True
+            entry_obj["probability"] = prob_val
+
+        normalized.append(entry_obj)
     return normalized
 
 
 def extract_embedded_worldbook(raw_card: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """从角色卡 JSON（V1/V2/V3 及社区扩展变体）提取标准化配套世界书词条与元数据。"""
     if not isinstance(raw_card, dict):
-        return [], {"name": "", "description": "", "scanDepth": 8, "tokenBudget": 2048, "recursive": True}
+        return [], {"name": "", "description": "", "scanDepth": 8, "tokenBudget": DEFAULT_WORLDBOOK_TOKEN_BUDGET, "recursive": True}
 
     book_dict, raw_entries = _find_character_book_source(raw_card)
     entries = normalize_lorebook_entries_list(raw_entries)
@@ -174,7 +247,7 @@ def extract_embedded_worldbook(raw_card: Dict[str, Any]) -> Tuple[List[Dict[str,
         "name": "",
         "description": "",
         "scanDepth": 8,
-        "tokenBudget": 2048,
+        "tokenBudget": DEFAULT_WORLDBOOK_TOKEN_BUDGET,
         "recursive": True,
     }
     if isinstance(book_dict, dict):
@@ -183,13 +256,21 @@ def extract_embedded_worldbook(raw_card: Dict[str, Any]) -> Tuple[List[Dict[str,
         raw_depth = book_dict.get("scan_depth")
         if raw_depth is None:
             raw_depth = book_dict.get("scanDepth")
-        if raw_depth is not None:
-            meta["scanDepth"] = _safe_int(raw_depth, 8, min_val=1, max_val=50)
+        if raw_depth is not None and raw_depth != "":
+            # SillyTavern 中 scan_depth == 0 表示跟随全局默认（8），切勿强压为 1
+            parsed_depth = _safe_int(raw_depth, 0)
+            if parsed_depth > 0:
+                meta["scanDepth"] = max(1, min(100, parsed_depth))
         raw_budget = book_dict.get("token_budget")
         if raw_budget is None:
             raw_budget = book_dict.get("tokenBudget")
-        if raw_budget is not None:
-            meta["tokenBudget"] = _safe_int(raw_budget, 2048, min_val=128, max_val=32768)
+        if raw_budget is not None and raw_budget != "":
+            # SillyTavern 中 token_budget == 0 表示不限制，切勿强压为 128
+            parsed_budget = _safe_int(raw_budget, -1)
+            if parsed_budget == 0:
+                meta["tokenBudget"] = 0
+            elif parsed_budget > 0:
+                meta["tokenBudget"] = max(128, min(MAX_WORLDBOOK_TOKEN_BUDGET, parsed_budget))
         raw_rec = book_dict.get("recursive_scanning")
         if raw_rec is None:
             raw_rec = book_dict.get("recursive")
@@ -400,6 +481,28 @@ def embed_chara_into_png(png_bytes: bytes, card_dict: Dict[str, Any]) -> bytes:
     raise ValueError("PNG 角色卡缺少完整的结束块")
 
 
+_LEGACY_AUTO_OPENING_PATTERNS = (
+    re.compile(
+        r"^\*推开酒馆木门，.{1,160}?抬头望向你。\*\s*「欢迎光临，.{1,80}?。」$",
+        re.DOTALL,
+    ),
+    re.compile(
+        r"^\*木门上的风铃轻响，(?:灯火映出温暖的轮廓。)?\s*.{1,160}?抬起头看向刚进门的你，微微一笑。\*\s*「欢迎来到我的酒馆，.{1,80}?。今晚想喝点什么，还是直接聊聊你的故事？」$",
+        re.DOTALL,
+    ),
+    re.compile(r"^「你好，欢迎光临墨屿酒馆。」$"),
+    re.compile(r"^欢迎光临，[^。\n]{1,60}。$"),
+)
+
+
+def is_legacy_auto_generated_opening(text: str) -> bool:
+    """识别历史版本在卡片缺少 first_mes 时自动拼接的默认酒馆迎宾词（便于无痛清理旧库数据）。"""
+    s = (text or "").strip()
+    if not s:
+        return False
+    return any(p.fullmatch(s) for p in _LEGACY_AUTO_OPENING_PATTERNS)
+
+
 def normalize_character_card_dict(raw_card: Dict[str, Any]) -> Dict[str, Any]:
     """统一解析 Character Card V1 / V2 / V3 JSON 结构为标准内部字段。"""
     data = raw_card.get("data") if isinstance(raw_card.get("data"), dict) else raw_card
@@ -455,7 +558,7 @@ def normalize_character_card_dict(raw_card: Dict[str, Any]) -> Dict[str, Any]:
         "tagline": tagline,
         "tags": tags or ["导入角色"],
         "system_persona": "\n\n".join(persona_sections),
-        "opening_message": first_mes or f"*推开酒馆木门，{name}抬头望向你。*\n\n「欢迎光临，{{{{user}}}}。」",
+        "opening_message": first_mes,
         "alternate_greetings": alt_greetings,
         "embedded_entries": embedded_entries,
         "embedded_book_meta": embedded_book_meta,

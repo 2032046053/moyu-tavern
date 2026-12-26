@@ -249,7 +249,7 @@ class WorldbookSimulationResult {
       dynamicCount: (json['dynamicCount'] as num?)?.toInt() ?? 0,
       totalEntries: (json['totalEntries'] as num?)?.toInt() ?? 0,
       estimatedTokens: (json['estimatedTokens'] as num?)?.toInt() ?? 0,
-      tokenBudget: (json['tokenBudget'] as num?)?.toInt() ?? 2048,
+      tokenBudget: (json['tokenBudget'] as num?)?.toInt() ?? 16384,
     );
   }
 }

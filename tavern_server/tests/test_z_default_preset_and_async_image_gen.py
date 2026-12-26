@@ -193,7 +193,7 @@ def test_async_image_gen_task_lifecycle_and_user_isolation(monkeypatch: pytest.M
                 "title": "画廊少女",
                 "tagline": "测试异步生图任务中心",
                 "systemPersona": "温柔的画师少女",
-                "greeting": "窗外的雨停了，画布上泛起柔和的暮色。",
+                "openingMessage": "窗外的雨停了，画布上泛起柔和的暮色。",
                 "isPublished": False,
                 "isPrivate": True,
             },

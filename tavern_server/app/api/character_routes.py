@@ -278,11 +278,11 @@ def create_custom_character(
     db: Session = Depends(get_db),
 ):
     clean_name = req.name.strip()
-    opening = req.openingMessage.strip() or (
-        f"*木门上的风铃轻响，{clean_name}抬起头看向刚进门的你，微微一笑。*\n\n"
-        "「欢迎来到我的酒馆，{{user}}。今晚想喝点什么，还是直接聊聊你的故事？」"
+    opening = req.openingMessage.strip()
+    tagline = (
+        req.tagline.strip()
+        or (opening.replace("\n", " ")[:90] if opening else f"与{clean_name}的专属故事")
     )
-    tagline = req.tagline.strip() or opening.replace("\n", " ")[:90]
 
     norm_url, norm_type, norm_meta = normalize_portrait_fields(
         req.portraitUrl, req.portraitType, req.portraitMeta
@@ -300,7 +300,7 @@ def create_custom_character(
         "name": (req.embeddedLorebookTitle or "").strip(),
         "description": (req.embeddedLorebookSummary or "").strip(),
         "scanDepth": 8,
-        "tokenBudget": 2048,
+        "tokenBudget": 16384,
         "recursive": True,
     }
     raw_card_str = "{}"
@@ -317,7 +317,7 @@ def create_custom_character(
                     if not book_meta["description"] and raw_meta.get("description"):
                         book_meta["description"] = raw_meta["description"]
                     book_meta["scanDepth"] = raw_meta.get("scanDepth", 8)
-                    book_meta["tokenBudget"] = raw_meta.get("tokenBudget", 2048)
+                    book_meta["tokenBudget"] = raw_meta.get("tokenBudget", 16384)
                     book_meta["recursive"] = raw_meta.get("recursive", True)
         except Exception:
             pass

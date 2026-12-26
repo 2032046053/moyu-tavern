@@ -522,6 +522,11 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
         const pillW = 152.0;
         const pillH = 38.0;
         const orbSize = 44.0;
+        final safePadding = MediaQuery.paddingOf(context);
+        final safeTopPad = math.max(edgePad, safePadding.top + 4.0);
+        final safeBottomPad = math.max(edgePad, safePadding.bottom + 4.0);
+        final safeWinTopPad = math.max(8.0, safePadding.top + 4.0);
+        final safeWinBottomPad = math.max(8.0, safePadding.bottom + 4.0);
 
         // 首次未拖拽出生点：严格避让顶栏、底部输入栏与右侧控制台，实现零遮挡首屏
         final effectiveRight = widget.rightClearance.clamp(
@@ -533,11 +538,11 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
         final defaultDockX = spawnMaxX;
         final defaultDockY = (bottomMax - pillH - 8).clamp(topMin, spawnMaxY);
 
-        // 用户主动拖拽边界：彻底解锁整个应用窗口全屏自由移动（左立绘、中枢正文、右控制台、四角均可随意停靠）
+        // 用户主动拖拽边界：桌面端全窗口自由停靠，移动端避开系统状态栏/底部导航栏防被吞没
         final fullMaxDockX = math.max(edgePad, maxW - pillW - edgePad);
-        final fullMaxDockY = math.max(edgePad, maxH - pillH - edgePad);
+        final fullMaxDockY = math.max(safeTopPad, maxH - pillH - safeBottomPad);
         final fullMaxOrbX = math.max(edgePad, maxW - orbSize - edgePad);
-        final fullMaxOrbY = math.max(edgePad, maxH - orbSize - edgePad);
+        final fullMaxOrbY = math.max(safeTopPad, maxH - orbSize - safeBottomPad);
 
         final winW = isDesktop
             ? (floatState.largeWindow ? 680.0 : 460.0).clamp(320.0, maxW - 24.0)
@@ -576,7 +581,7 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                                   .toDouble(),
                               (liveDockPos?.dy ??
                                       (_savedRelDockPos!.dy * maxH))
-                                  .clamp(edgePad, fullMaxDockY)
+                                  .clamp(safeTopPad, fullMaxDockY)
                                   .toDouble(),
                             )
                           : Offset(defaultDockX, defaultDockY);
@@ -601,7 +606,7 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                                         .clamp(edgePad, fullMaxDockX)
                                         .toDouble(),
                                     (cur.dy + details.delta.dy)
-                                        .clamp(edgePad, fullMaxDockY)
+                                        .clamp(safeTopPad, fullMaxDockY)
                                         .toDouble(),
                                   );
                                 },
@@ -723,7 +728,7 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                         .clamp(edgePad, fullMaxOrbX)
                         .toDouble();
                     final defaultOrbY = (defaultDockY - orbSize - 10.0)
-                        .clamp(edgePad, fullMaxOrbY)
+                        .clamp(safeTopPad, fullMaxOrbY)
                         .toDouble();
 
                     return Positioned.fill(
@@ -740,7 +745,7 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                                         .clamp(edgePad, fullMaxOrbX)
                                         .toDouble(),
                                     (liveOrbPos?.dy ?? (savedRel!.dy * maxH))
-                                        .clamp(edgePad, fullMaxOrbY)
+                                        .clamp(safeTopPad, fullMaxOrbY)
                                         .toDouble(),
                                   )
                                 : Offset(defaultOrbX, defaultOrbY);
@@ -761,7 +766,7 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                                             .clamp(edgePad, fullMaxOrbX)
                                             .toDouble(),
                                         (cur.dy + details.delta.dy)
-                                            .clamp(edgePad, fullMaxOrbY)
+                                            .clamp(safeTopPad, fullMaxOrbY)
                                             .toDouble(),
                                       );
                                     },
@@ -865,14 +870,16 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                           builder: (context, liveWinPos, child) {
                             final safeWinMaxX =
                                 math.max(8.0, maxW - winW - 8.0);
-                            final safeWinMaxY =
-                                math.max(8.0, maxH - winH - 8.0);
+                            final safeWinMaxY = math.max(
+                              safeWinTopPad,
+                              maxH - winH - safeWinBottomPad,
+                            );
                             final winPos = Offset(
                               (liveWinPos?.dx ?? defaultWinX)
                                   .clamp(8.0, safeWinMaxX)
                                   .toDouble(),
                               (liveWinPos?.dy ?? defaultWinY)
-                                  .clamp(8.0, safeWinMaxY)
+                                  .clamp(safeWinTopPad, safeWinMaxY)
                                   .toDouble(),
                             );
                             return Transform.translate(
@@ -909,8 +916,10 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                               onPanUpdate: (details) {
                                 final safeWinMaxX =
                                     math.max(8.0, maxW - winW - 8.0);
-                                final safeWinMaxY =
-                                    math.max(8.0, maxH - winH - 8.0);
+                                final safeWinMaxY = math.max(
+                                  safeWinTopPad,
+                                  maxH - winH - safeWinBottomPad,
+                                );
                                 final cur = _windowPosNotifier.value ??
                                     Offset(defaultWinX, defaultWinY);
                                 _windowPosNotifier.value = Offset(
@@ -918,7 +927,7 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                                       .clamp(8.0, safeWinMaxX)
                                       .toDouble(),
                                   (cur.dy + details.delta.dy)
-                                      .clamp(8.0, safeWinMaxY)
+                                      .clamp(safeWinTopPad, safeWinMaxY)
                                       .toDouble(),
                                 );
                               },

@@ -325,6 +325,55 @@ class _LocalCheckpointEntry {
 }
 
 class ChatSessionController extends StateNotifier<ChatSessionState> {
+  static List<ChatMessage> _buildInitialOpeningMessages({
+    required String openingMessage,
+    required List<String> alternateGreetings,
+    required String characterName,
+    required String userName,
+    required bool enableStatusBar,
+    required String initialLocation,
+    required int initialAffinity,
+    String id = 'msg_opening',
+    int activeBranchIndex = 0,
+  }) {
+    final branches = <String>[
+      if (openingMessage.trim().isNotEmpty)
+        expandTavernMacros(
+          openingMessage.trim(),
+          charName: characterName,
+          userName: userName,
+        ),
+      for (final alt in alternateGreetings)
+        if (alt.trim().isNotEmpty)
+          expandTavernMacros(
+            alt.trim(),
+            charName: characterName,
+            userName: userName,
+          ),
+    ];
+    if (branches.isEmpty) return const <ChatMessage>[];
+    final safeIdx =
+        activeBranchIndex.clamp(0, math.max(0, branches.length - 1)).toInt();
+    return <ChatMessage>[
+      ChatMessage(
+        id: id,
+        role: MessageRole.assistant,
+        branches: branches,
+        activeBranchIndex: safeIdx,
+        statusData: enableStatusBar
+            ? CharacterStatusData(
+                timeText: '23:10 · 初遇',
+                location: initialLocation,
+                mood: '平静 · 略带好奇',
+                affinity: initialAffinity,
+                innerThought: '“今晚总算迎来了「$userName」这样有意思的访客。”',
+              )
+            : null,
+        createdAt: DateTime.now(),
+      ),
+    ];
+  }
+
   ChatSessionController({
     required this.characterId,
     required this.characterName,
@@ -341,36 +390,15 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   }) : super(
           ChatSessionState(
             characterId: characterId,
-            messages: [
-              ChatMessage(
-                id: 'msg_opening',
-                role: MessageRole.assistant,
-                branches: [
-                  expandTavernMacros(
-                    openingMessage,
-                    charName: characterName,
-                    userName: userName,
-                  ),
-                  for (final alt in alternateGreetings)
-                    if (alt.trim().isNotEmpty)
-                      expandTavernMacros(
-                        alt.trim(),
-                        charName: characterName,
-                        userName: userName,
-                      ),
-                ],
-                statusData: enableStatusBar
-                    ? CharacterStatusData(
-                        timeText: '23:10 · 初遇',
-                        location: initialLocation,
-                        mood: '平静 · 略带好奇',
-                        affinity: initialAffinity,
-                        innerThought: '“今晚总算迎来了「$userName」这样有意思的访客。”',
-                      )
-                    : null,
-                createdAt: DateTime.now(),
-              ),
-            ],
+            messages: _buildInitialOpeningMessages(
+              openingMessage: openingMessage,
+              alternateGreetings: alternateGreetings,
+              characterName: characterName,
+              userName: userName,
+              enableStatusBar: enableStatusBar,
+              initialLocation: initialLocation,
+              initialAffinity: initialAffinity,
+            ),
             lorebooks: [
               const LorebookToggleItem(
                 id: 'lb_world',
@@ -701,7 +729,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         author: (item['author'] ?? '').toString(),
         enabled: item['enabled'] != false,
         scanDepth: (item['scanDepth'] as num?)?.toInt() ?? 8,
-        tokenBudget: (item['tokenBudget'] as num?)?.toInt() ?? 2048,
+        tokenBudget: (item['tokenBudget'] as num?)?.toInt() ?? 16384,
         recursive: item['recursive'] != false,
         priority: (item['priority'] as num?)?.toInt() ?? 100,
         loadMode: WorldbookLoadMode.fromApi(item['loadMode']?.toString()),
@@ -784,7 +812,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
                 state.contextTokensUsed,
         enableAffinity:
             chatObj?['enableAffinity'] as bool? ?? state.enableAffinity,
-        messages: parsedMsgs.isEmpty ? state.messages : parsedMsgs,
+        messages: rawMsgs is List ? parsedMsgs : state.messages,
         lorebooks: parsedLbs,
         boundWorldbooks: rawBound is List
             ? _parseBoundWorldbooks(rawBound)
@@ -2143,48 +2171,27 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       );
     }
 
-    final branches = <String>[
-      expandTavernMacros(
-        openingMessage,
-        charName: characterName,
-        userName: userName,
-      ),
-      for (final alt in alternateGreetings)
-        if (alt.trim().isNotEmpty)
-          expandTavernMacros(
-            alt.trim(),
-            charName: characterName,
-            userName: userName,
-          ),
-    ];
-    final safeIdx =
-        openingBranchIndex.clamp(0, math.max(0, branches.length - 1)).toInt();
-    final freshOpening = ChatMessage(
+    final freshMessages = _buildInitialOpeningMessages(
+      openingMessage: openingMessage,
+      alternateGreetings: alternateGreetings,
+      characterName: characterName,
+      userName: userName,
+      enableStatusBar: enableStatusBar,
+      initialLocation: initialLocation,
+      initialAffinity: initialAffinity,
       id: 'msg_opening_${DateTime.now().microsecondsSinceEpoch}',
-      role: MessageRole.assistant,
-      branches: branches,
-      activeBranchIndex: safeIdx,
-      statusData: enableStatusBar
-          ? CharacterStatusData(
-              timeText: '23:10 · 初遇',
-              location: initialLocation,
-              mood: '平静 · 略带好奇',
-              affinity: initialAffinity,
-              innerThought: '“今晚总算迎来了「$userName」这样有意思的访客。”',
-            )
-          : null,
-      createdAt: DateTime.now(),
+      activeBranchIndex: openingBranchIndex,
     );
 
     streamingPatchNotifier.value = null;
     state = state.copyWith(
-      messages: [freshOpening],
+      messages: freshMessages,
       activeWorldlineName: title.trim().isNotEmpty ? title.trim() : '新聊天',
-      contextTokensUsed: 420,
+      contextTokensUsed: freshMessages.isEmpty ? 0 : 420,
       hasMoreHistory: false,
       isLoadingMore: false,
       oldestSeq: 0,
-      totalMessages: 1,
+      totalMessages: freshMessages.length,
       isGenerating: false,
       clearActiveTask: true,
       clearStreamError: true,
@@ -3200,7 +3207,7 @@ final chatSessionProvider = StateNotifierProvider.family<
     userName: userName,
     enableStatusBar: character?.enableStatusBar ?? true,
     chatRepository: chatRepo,
-    openingMessage: character?.openingMessage ?? '你好，{{user}}，欢迎来到酒馆。',
+    openingMessage: character?.openingMessage ?? '',
     alternateGreetings: altGreetings,
     initialLocation: character?.initialLocation ?? '酒馆内室',
     initialAffinity: character?.initialAffinity ?? 60,
