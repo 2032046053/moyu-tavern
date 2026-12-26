@@ -71,6 +71,19 @@ String sanitizeSceneTextForImagePrompt(String raw, {int maxChars = 2000}) {
 }
 
 @immutable
+class ImageGenFailureInfo {
+  const ImageGenFailureInfo({
+    required this.message,
+    this.prompt = '',
+    this.negativePrompt = '',
+  });
+
+  final String message;
+  final String prompt;
+  final String negativePrompt;
+}
+
+@immutable
 class ImageGenState {
   const ImageGenState({
     this.loaded = false,
@@ -128,6 +141,7 @@ class ImageGenState {
     this.walletBalance = 0.0,
     this.generatingMessageIds = const <String>{},
     this.generatingStageByMessageId = const <String, String>{},
+    this.failedAttemptByMessageId = const <String, ImageGenFailureInfo>{},
   });
 
   final bool loaded;
@@ -141,12 +155,19 @@ class ImageGenState {
   final double walletBalance;
   final Set<String> generatingMessageIds;
   final Map<String, String> generatingStageByMessageId;
+  final Map<String, ImageGenFailureInfo> failedAttemptByMessageId;
 
   bool isGeneratingForMessage(String messageId) =>
       generatingMessageIds.contains(messageId);
 
   String stageTextForMessage(String messageId) =>
       generatingStageByMessageId[messageId] ?? '';
+
+  ImageGenFailureInfo? failureForMessage(String messageId) =>
+      failedAttemptByMessageId[messageId];
+
+  String? errorForMessage(String messageId) =>
+      failedAttemptByMessageId[messageId]?.message;
 
   OfficialImageModelItem? get activeOfficialModel {
     if (officialModels.isEmpty) return null;
@@ -170,6 +191,7 @@ class ImageGenState {
     double? walletBalance,
     Set<String>? generatingMessageIds,
     Map<String, String>? generatingStageByMessageId,
+    Map<String, ImageGenFailureInfo>? failedAttemptByMessageId,
   }) {
     return ImageGenState(
       loaded: loaded ?? this.loaded,
@@ -184,6 +206,8 @@ class ImageGenState {
       generatingMessageIds: generatingMessageIds ?? this.generatingMessageIds,
       generatingStageByMessageId:
           generatingStageByMessageId ?? this.generatingStageByMessageId,
+      failedAttemptByMessageId:
+          failedAttemptByMessageId ?? this.failedAttemptByMessageId,
     );
   }
 }
@@ -474,6 +498,47 @@ class ImageGenController extends StateNotifier<ImageGenState> {
     state = state.copyWith(generatingStageByMessageId: nextStages);
   }
 
+  void clearFailureForMessage(String messageId) {
+    if (messageId.isEmpty ||
+        !mounted ||
+        !state.failedAttemptByMessageId.containsKey(messageId)) {
+      return;
+    }
+    final nextFailures =
+        Map<String, ImageGenFailureInfo>.from(state.failedAttemptByMessageId)
+          ..remove(messageId);
+    state = state.copyWith(failedAttemptByMessageId: nextFailures);
+  }
+
+  @visibleForTesting
+  void recordFailureForMessage(
+    String messageId, {
+    required String message,
+    String prompt = '',
+    String negativePrompt = '',
+  }) {
+    if (messageId.isEmpty || !mounted) return;
+    final cleanMsg = message.trim().isNotEmpty ? message.trim() : '剧情生图失败，请稍后重试';
+    final nextFailures =
+        Map<String, ImageGenFailureInfo>.from(state.failedAttemptByMessageId)
+          ..[messageId] = ImageGenFailureInfo(
+            message: cleanMsg,
+            prompt: prompt.trim(),
+            negativePrompt: negativePrompt.trim(),
+          );
+    state = state.copyWith(failedAttemptByMessageId: nextFailures);
+  }
+
+  static String _formatFriendlyError(Object err) {
+    var msg = err.toString().trim();
+    for (final prefix in const ['ApiException: ', 'Exception: ']) {
+      if (msg.startsWith(prefix)) {
+        msg = msg.substring(prefix.length).trim();
+      }
+    }
+    return msg.isNotEmpty ? msg : '剧情生图失败，请稍后重试';
+  }
+
   static bool _isTransientPollFailure(Object err) {
     if (err is TimeoutException) return true;
     if (err is ApiException) {
@@ -497,14 +562,21 @@ class ImageGenController extends StateNotifier<ImageGenState> {
     String channelMode = '',
     String officialImageModelId = '',
   }) async {
+    var lastKnownPrompt = prompt.trim();
+    var lastKnownNegative = negativePrompt.trim();
+
     if (messageId.isNotEmpty) {
       final next = Set<String>.from(state.generatingMessageIds)..add(messageId);
       final nextStages =
           Map<String, String>.from(state.generatingStageByMessageId)
             ..[messageId] = '正在提交生图任务...';
+      final nextFailures =
+          Map<String, ImageGenFailureInfo>.from(state.failedAttemptByMessageId)
+            ..remove(messageId);
       state = state.copyWith(
         generatingMessageIds: next,
         generatingStageByMessageId: nextStages,
+        failedAttemptByMessageId: nextFailures,
       );
     }
     try {
@@ -565,6 +637,10 @@ class ImageGenController extends StateNotifier<ImageGenState> {
 
           final status = (taskRes['status'] ?? '').toString().trim().toLowerCase();
           final stageText = (taskRes['stageText'] ?? '').toString().trim();
+          final taskPrompt = (taskRes['prompt'] ?? '').toString().trim();
+          final taskNeg = (taskRes['negativePrompt'] ?? '').toString().trim();
+          if (taskPrompt.isNotEmpty) lastKnownPrompt = taskPrompt;
+          if (taskNeg.isNotEmpty) lastKnownNegative = taskNeg;
           if (stageText.isNotEmpty) {
             _setMessageStage(messageId, stageText);
           }
@@ -609,9 +685,25 @@ class ImageGenController extends StateNotifier<ImageGenState> {
       final balanceAfter =
           (finalResult['balanceAfter'] as num?)?.toDouble() ?? state.walletBalance;
       if (mounted) {
-        state = state.copyWith(walletBalance: balanceAfter);
+        final nextFailures =
+            Map<String, ImageGenFailureInfo>.from(state.failedAttemptByMessageId)
+              ..remove(messageId);
+        state = state.copyWith(
+          walletBalance: balanceAfter,
+          failedAttemptByMessageId: nextFailures,
+        );
       }
       return (illustration: item, cost: cost, balanceAfter: balanceAfter);
+    } catch (e) {
+      if (messageId.isNotEmpty && mounted) {
+        recordFailureForMessage(
+          messageId,
+          message: _formatFriendlyError(e),
+          prompt: lastKnownPrompt,
+          negativePrompt: lastKnownNegative,
+        );
+      }
+      rethrow;
     } finally {
       if (messageId.isNotEmpty && mounted) {
         final next = Set<String>.from(state.generatingMessageIds)

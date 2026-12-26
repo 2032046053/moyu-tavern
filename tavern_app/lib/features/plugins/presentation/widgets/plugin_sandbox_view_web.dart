@@ -6,7 +6,8 @@ import 'dart:ui_web' as ui_web;
 import 'package:flutter/material.dart';
 import 'package:web/web.dart' as web;
 
-import 'plugin_sandbox_view.dart' show isSameSandboxTargetUrl;
+import 'plugin_sandbox_view.dart'
+    show PluginFloatingBallMeta, isSameSandboxTargetUrl;
 
 int _nextSandboxViewId = 0;
 
@@ -16,6 +17,7 @@ Widget buildPluginSandboxView({
   ValueChanged<String>? onSlashCommand,
   VoidCallback? onChatMutated,
   VoidCallback? onPresetChanged,
+  ValueChanged<PluginFloatingBallMeta>? onFloatingBallMeta,
 }) {
   return _WebPluginSandboxIframe(
     sandboxUrl: sandboxUrl,
@@ -23,6 +25,7 @@ Widget buildPluginSandboxView({
     onSlashCommand: onSlashCommand,
     onChatMutated: onChatMutated,
     onPresetChanged: onPresetChanged,
+    onFloatingBallMeta: onFloatingBallMeta,
   );
 }
 
@@ -33,6 +36,7 @@ class _WebPluginSandboxIframe extends StatefulWidget {
     this.onSlashCommand,
     this.onChatMutated,
     this.onPresetChanged,
+    this.onFloatingBallMeta,
   });
 
   final String sandboxUrl;
@@ -40,6 +44,7 @@ class _WebPluginSandboxIframe extends StatefulWidget {
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onChatMutated;
   final VoidCallback? onPresetChanged;
+  final ValueChanged<PluginFloatingBallMeta>? onFloatingBallMeta;
 
   @override
   State<_WebPluginSandboxIframe> createState() =>
@@ -54,7 +59,7 @@ class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
 
   void _scheduleStateSynced() {
     _syncDebounce?.cancel();
-    _syncDebounce = Timer(const Duration(milliseconds: 650), () {
+    _syncDebounce = Timer(const Duration(milliseconds: 900), () {
       if (mounted) widget.onStateSynced?.call();
     });
   }
@@ -103,6 +108,18 @@ class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
           case 'preset_changed':
             widget.onPresetChanged?.call();
             break;
+          case 'floating_ball_meta':
+            if (payload is Map && widget.onFloatingBallMeta != null) {
+              final metaMap = Map<String, dynamic>.from(payload);
+              if ((metaMap['pluginId'] ?? '').toString().trim().isEmpty) {
+                metaMap['pluginId'] = (parsed['pluginId'] ?? '').toString();
+              }
+              final meta = PluginFloatingBallMeta.fromJson(metaMap);
+              if (meta.pluginId.isNotEmpty) {
+                widget.onFloatingBallMeta!(meta);
+              }
+            }
+            break;
           default:
             break;
         }
@@ -129,6 +146,6 @@ class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
 
   @override
   Widget build(BuildContext context) {
-    return HtmlElementView(viewType: _viewType);
+    return RepaintBoundary(child: HtmlElementView(viewType: _viewType));
   }
 }

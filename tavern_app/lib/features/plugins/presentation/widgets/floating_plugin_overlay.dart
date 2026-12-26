@@ -1,7 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/layout/tavern_responsive.dart';
 import '../../../../core/network/tavern_api_client.dart';
@@ -11,6 +15,32 @@ import '../plugin_controller.dart';
 import '../plugin_detail_sheet.dart';
 import 'plugin_sandbox_view.dart';
 
+const _kBallMetaPrefsKey = 'moyu_plugin_ball_meta_v1';
+const _kDockRelPosPrefsKey = 'moyu_plugin_dock_rel_pos_v1';
+
+final Map<String, Uint8List> _decodedDataUriCache = <String, Uint8List>{};
+
+Uint8List? _decodeBase64ImageUri(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  if (!trimmed.startsWith('data:image/')) return null;
+  final lower = trimmed.toLowerCase();
+  if (lower.startsWith('data:image/svg+xml')) return null;
+  final cached = _decodedDataUriCache[trimmed];
+  if (cached != null) return cached;
+  try {
+    final uriData = UriData.parse(trimmed);
+    final bytes = uriData.contentAsBytes();
+    if (bytes.isEmpty) return null;
+    if (_decodedDataUriCache.length >= 24) {
+      _decodedDataUriCache.clear();
+    }
+    _decodedDataUriCache[trimmed] = bytes;
+    return bytes;
+  } catch (_) {
+    return null;
+  }
+}
+
 @immutable
 class FloatingPluginState {
   const FloatingPluginState({
@@ -18,12 +48,17 @@ class FloatingPluginState {
     this.expanded = false,
     this.dockHidden = false,
     this.largeWindow = false,
+    this.ballMetaByPluginId = const <String, PluginFloatingBallMeta>{},
   });
 
   final String? activePluginId;
   final bool expanded;
   final bool dockHidden;
   final bool largeWindow;
+  final Map<String, PluginFloatingBallMeta> ballMetaByPluginId;
+
+  PluginFloatingBallMeta? ballMetaFor(String pluginId) =>
+      ballMetaByPluginId[pluginId];
 
   FloatingPluginState copyWith({
     String? activePluginId,
@@ -31,6 +66,7 @@ class FloatingPluginState {
     bool? expanded,
     bool? dockHidden,
     bool? largeWindow,
+    Map<String, PluginFloatingBallMeta>? ballMetaByPluginId,
   }) {
     return FloatingPluginState(
       activePluginId:
@@ -38,12 +74,72 @@ class FloatingPluginState {
       expanded: expanded ?? this.expanded,
       dockHidden: dockHidden ?? this.dockHidden,
       largeWindow: largeWindow ?? this.largeWindow,
+      ballMetaByPluginId: ballMetaByPluginId ?? this.ballMetaByPluginId,
     );
   }
 }
 
 class FloatingPluginNotifier extends StateNotifier<FloatingPluginState> {
-  FloatingPluginNotifier() : super(const FloatingPluginState());
+  FloatingPluginNotifier() : super(const FloatingPluginState()) {
+    unawaited(_hydrateBallMeta());
+  }
+
+  Future<void> _hydrateBallMeta() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kBallMetaPrefsKey);
+      if (raw == null || raw.trim().isEmpty || !mounted) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final hydrated = <String, PluginFloatingBallMeta>{};
+      for (final entry in decoded.entries) {
+        if (entry.value is Map) {
+          final meta = PluginFloatingBallMeta.fromJson(
+            Map<String, dynamic>.from(entry.value as Map),
+          );
+          if (meta.pluginId.isNotEmpty) {
+            hydrated[meta.pluginId] = meta;
+          }
+        }
+      }
+      if (hydrated.isNotEmpty && mounted) {
+        state = state.copyWith(
+          ballMetaByPluginId: {...hydrated, ...state.ballMetaByPluginId},
+        );
+      }
+    } catch (_) {}
+  }
+
+  void updateBallMeta(PluginFloatingBallMeta meta) {
+    if (meta.pluginId.isEmpty || !mounted) return;
+    final prev = state.ballMetaByPluginId[meta.pluginId];
+    if (prev != null &&
+        prev.iconUrl == meta.iconUrl &&
+        prev.label == meta.label &&
+        prev.bgColor == meta.bgColor &&
+        prev.hasTrigger == meta.hasTrigger) {
+      return;
+    }
+    final nextMap = Map<String, PluginFloatingBallMeta>.from(
+      state.ballMetaByPluginId,
+    )..[meta.pluginId] = meta;
+    state = state.copyWith(ballMetaByPluginId: nextMap);
+    unawaited(_persistBallMeta(nextMap));
+  }
+
+  Future<void> _persistBallMeta(
+    Map<String, PluginFloatingBallMeta> map,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encoded = jsonEncode(
+        map.map((k, v) => MapEntry(k, v.toJson())),
+      );
+      if (encoded.length <= 400000) {
+        await prefs.setString(_kBallMetaPrefsKey, encoded);
+      }
+    } catch (_) {}
+  }
 
   void openPlugin(String pluginId) {
     state = state.copyWith(
@@ -78,7 +174,10 @@ class FloatingPluginNotifier extends StateNotifier<FloatingPluginState> {
   }
 
   void setDockHidden(bool hidden) {
-    state = state.copyWith(dockHidden: hidden, expanded: hidden ? false : state.expanded);
+    state = state.copyWith(
+      dockHidden: hidden,
+      expanded: hidden ? false : state.expanded,
+    );
   }
 }
 
@@ -148,10 +247,10 @@ void dispatchPluginSandboxSlashCommand(
   }
 }
 
-/// 聊天室内原生可拖拽「插件悬浮球 + 非模态脚本浮窗」覆盖层
-/// - 只要启用了带 JS 沙盒 UI 的第三方脚本（如双马尾插件、泉此方设置、Ny八股去除器等），
-///   即可在聊天室边缘显示紧凑可拖拽悬浮胶囊，轻点即以非模态浮窗展开脚本完整界面，
-///   不遮挡聊天输入栏，也不打断正常对话阅读与发送！
+/// 聊天室内原生可拖拽「插件真实悬浮球 + 保活零销毁非模态浮窗」覆盖层
+/// - 自动将沙盒脚本自带的悬浮球视觉（如双马尾插件的图标悬浮球）抬升直接悬浮在聊天窗口；
+/// - 采用保活池（Offstage + IndexedStack + RepaintBoundary）：收起/重开/切插件均为 0ms 瞬开，绝不反复销毁重建 WebView2 / iframe；
+/// - 拖拽采用 ValueNotifier 局部刷新 + 拖拽期指针护盾：60~120fps 顺滑跟手，彻底告别卡顿与 iframe 抢事件。
 class FloatingPluginOverlay extends ConsumerStatefulWidget {
   const FloatingPluginOverlay({
     super.key,
@@ -178,9 +277,69 @@ class FloatingPluginOverlay extends ConsumerStatefulWidget {
 }
 
 class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
-  Offset? _dockPos;
-  Offset? _windowPos;
-  int _reloadNonce = 0;
+  final ValueNotifier<Offset?> _dockPosNotifier = ValueNotifier<Offset?>(null);
+  final ValueNotifier<Offset?> _windowPosNotifier =
+      ValueNotifier<Offset?>(null);
+  final ValueNotifier<bool> _draggingWindowNotifier = ValueNotifier<bool>(false);
+
+  // 保活池：打开过的插件沙盒保持存活（最多保活 4 个），最小化或切换插件时 0ms 瞬开不卡顿
+  final List<String> _warmedPluginIds = <String>[];
+  final Map<String, int> _reloadNonceByPlugin = <String, int>{};
+  Offset? _savedRelDockPos;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadSavedDockRelPos());
+    Future.microtask(() {
+      if (!mounted) return;
+      final st = ref.read(pluginCenterProvider);
+      if (st.plugins.isEmpty &&
+          !st.loading &&
+          TavernApiClient.instance.hasToken) {
+        unawaited(
+          ref.read(pluginCenterProvider.notifier).syncFromServerSilent(),
+        );
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _dockPosNotifier.dispose();
+    _windowPosNotifier.dispose();
+    _draggingWindowNotifier.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadSavedDockRelPos() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kDockRelPosPrefsKey);
+      if (raw == null || raw.isEmpty || !mounted) return;
+      final parts = raw.split(',');
+      if (parts.length != 2) return;
+      final rx = double.tryParse(parts[0]);
+      final ry = double.tryParse(parts[1]);
+      if (rx != null && ry != null && rx >= 0 && rx <= 1 && ry >= 0 && ry <= 1) {
+        if (mounted) setState(() => _savedRelDockPos = Offset(rx, ry));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveDockRelPos(Offset pos, double maxW, double maxH) async {
+    if (maxW <= 0 || maxH <= 0) return;
+    final rx = (pos.dx / maxW).clamp(0.0, 1.0);
+    final ry = (pos.dy / maxH).clamp(0.0, 1.0);
+    _savedRelDockPos = Offset(rx, ry);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _kDockRelPosPrefsKey,
+        '${rx.toStringAsFixed(4)},${ry.toStringAsFixed(4)}',
+      );
+    } catch (_) {}
+  }
 
   String _resolveFloatingSandboxUrl(TavernPluginModel plugin, bool isDark) {
     final raw = plugin.sandboxUrl.trim();
@@ -192,15 +351,29 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
     final charPart = widget.characterId.trim().isNotEmpty
         ? '&characterId=${Uri.encodeQueryComponent(widget.characterId.trim())}'
         : '';
-    return '$base${sep}theme=${isDark ? "dark" : "light"}&floating=1$charPart&_r=$_reloadNonce';
+    final nonce = _reloadNonceByPlugin[plugin.id] ?? 0;
+    return '$base${sep}theme=${isDark ? "dark" : "light"}&floating=1$charPart&_r=$nonce';
+  }
+
+  void _ensureWarmed(String pluginId) {
+    if (_warmedPluginIds.contains(pluginId)) return;
+    if (_warmedPluginIds.length >= 4) {
+      _warmedPluginIds.removeAt(0);
+    }
+    _warmedPluginIds.add(pluginId);
   }
 
   @override
   Widget build(BuildContext context) {
     final pluginState = ref.watch(pluginCenterProvider);
     final sandboxPlugins = pluginState.plugins
-        .where((p) => p.isEnabled && p.hasSandboxUi && p.sandboxUrl.trim().isNotEmpty)
+        .where(
+          (p) => p.isEnabled && p.hasSandboxUi && p.sandboxUrl.trim().isNotEmpty,
+        )
         .toList();
+    final enabledIds = sandboxPlugins.map((p) => p.id).toSet();
+    _warmedPluginIds.removeWhere((id) => !enabledIds.contains(id));
+
     if (sandboxPlugins.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -219,6 +392,15 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
       orElse: () => sandboxPlugins.first,
     );
 
+    if (floatState.expanded) {
+      _ensureWarmed(activePlugin.id);
+    }
+
+    final liftedOrbPlugins = sandboxPlugins.where((p) {
+      final meta = floatState.ballMetaFor(p.id);
+      return meta != null && meta.hasVisualIcon;
+    }).toList();
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final maxW = constraints.maxWidth;
@@ -226,101 +408,23 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
         if (maxW <= 0 || maxH <= 0) return const SizedBox.shrink();
 
         final topMin = widget.topClearance.clamp(12.0, maxH * 0.3);
-        final bottomMax = (maxH - widget.bottomClearance).clamp(topMin + 48.0, maxH - 12.0);
+        final bottomMax =
+            (maxH - widget.bottomClearance).clamp(topMin + 48.0, maxH - 12.0);
 
-        if (!floatState.expanded) {
-          const pillW = 152.0;
-          const pillH = 38.0;
-          final effectiveRight = widget.rightClearance.clamp(8.0, math.max(8.0, maxW - pillW - 16.0));
-          final safeMaxX = (maxW - pillW - 8.0).clamp(8.0, maxW);
-          final defaultX = (maxW - pillW - effectiveRight).clamp(8.0, safeMaxX);
-          final defaultY = (bottomMax - pillH - 8).clamp(topMin, (bottomMax - pillH).clamp(topMin, maxH));
-          final pos = Offset(
-            (_dockPos?.dx ?? defaultX).clamp(8.0, safeMaxX),
-            (_dockPos?.dy ?? defaultY).clamp(topMin, (bottomMax - pillH).clamp(topMin, maxH)),
-          );
+        const pillW = 152.0;
+        const pillH = 38.0;
+        final orbStripH = liftedOrbPlugins.isEmpty ? 0.0 : 54.0;
+        final dockTotalH = pillH + orbStripH;
+        final effectiveRight = widget.rightClearance.clamp(
+          8.0,
+          math.max(8.0, maxW - pillW - 16.0),
+        );
+        final safeMaxX = (maxW - pillW - effectiveRight).clamp(8.0, maxW);
+        final safeMaxY = (bottomMax - dockTotalH).clamp(topMin, maxH);
+        final defaultDockX = safeMaxX;
+        final defaultDockY =
+            (bottomMax - dockTotalH - 8).clamp(topMin, safeMaxY);
 
-          return Stack(
-            children: [
-              Positioned(
-                left: pos.dx,
-                top: pos.dy,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: pillW),
-                  child: GestureDetector(
-                  onPanUpdate: (details) {
-                    setState(() {
-                      _dockPos = Offset(
-                        (pos.dx + details.delta.dx).clamp(8.0, (maxW - pillW - 8.0).clamp(8.0, maxW)),
-                        (pos.dy + details.delta.dy).clamp(topMin, (bottomMax - pillH).clamp(topMin, maxH)),
-                      );
-                    });
-                  },
-                  child: Material(
-                    key: const Key('floating_plugin_dock_pill'),
-                    color: tokens.surfaceElevated.withOpacityCompat(tokens.isDark ? 0.92 : 0.96),
-                    elevation: 10,
-                    shadowColor: Colors.black.withOpacityCompat(0.32),
-                    shape: StadiumBorder(
-                      side: BorderSide(
-                        color: tokens.accent.withOpacityCompat(0.55),
-                        width: 1.1,
-                      ),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: () => floatCtrl.openPlugin(activePlugin.id),
-                      child: SizedBox(
-                        height: pillH,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 11),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: const BoxDecoration(
-                                  color: Color(0xFF10B981),
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Icon(
-                                Icons.widgets_rounded,
-                                size: 15,
-                                color: tokens.accent,
-                              ),
-                              const SizedBox(width: 5),
-                              ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 90),
-                                child: Text(
-                                  sandboxPlugins.length == 1
-                                      ? activePlugin.name
-                                      : '脚本浮窗 (${sandboxPlugins.length})',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: tokens.primaryText,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                ),
-              ),
-            ],
-          );
-        }
-
-        // 展开态：非模态可拖拽浮窗（不阻塞聊天区滚屏与输入）
         final winW = isDesktop
             ? (floatState.largeWindow ? 680.0 : 460.0).clamp(320.0, maxW - 24.0)
             : (maxW - 20.0).clamp(280.0, 460.0);
@@ -329,177 +433,635 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                 .clamp(320.0, maxH - topMin - 24.0)
             : ((maxH - topMin - 28.0) * (floatState.largeWindow ? 0.86 : 0.64))
                 .clamp(280.0, maxH - topMin - 24.0);
+        final defaultWinX = ((maxW - winW) / 2)
+            .clamp(10.0, math.max(10.0, maxW - winW - 10.0))
+            .toDouble();
+        final defaultWinY = (topMin + 8.0)
+            .clamp(8.0, math.max(8.0, maxH - winH - 12.0))
+            .toDouble();
 
-        final defaultWinX = ((maxW - winW) / 2).clamp(10.0, maxW - winW - 10.0);
-        final defaultWinY = (topMin + 8.0).clamp(8.0, (maxH - winH - 12.0).clamp(8.0, maxH));
-        final winPos = Offset(
-          (_windowPos?.dx ?? defaultWinX).clamp(8.0, (maxW - winW - 8.0).clamp(8.0, maxW)),
-          (_windowPos?.dy ?? defaultWinY).clamp(8.0, (maxH - winH - 8.0).clamp(8.0, maxH)),
-        );
-        final sandboxUrl = _resolveFloatingSandboxUrl(activePlugin, tokens.isDark);
+        final activeWarmedIndex = _warmedPluginIds.indexOf(activePlugin.id);
 
         return Stack(
           children: [
-            Positioned(
-              left: winPos.dx,
-              top: winPos.dy,
-              width: winW,
-              height: winH,
-              child: Material(
-                key: const Key('floating_plugin_window'),
-                color: tokens.surfaceElevated.withOpacityCompat(tokens.isDark ? 0.97 : 0.99),
-                elevation: 18,
-                shadowColor: Colors.black.withOpacityCompat(0.45),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18),
-                  side: BorderSide(
-                    color: tokens.accent.withOpacityCompat(0.50),
-                    width: 1.15,
-                  ),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  children: [
-                    // 可拖拽标题栏
-                    GestureDetector(
-                      onPanUpdate: (details) {
-                        setState(() {
-                          _windowPos = Offset(
-                            (winPos.dx + details.delta.dx)
-                                .clamp(8.0, (maxW - winW - 8.0).clamp(8.0, maxW)),
-                            (winPos.dy + details.delta.dy)
-                                .clamp(8.0, (maxH - winH - 8.0).clamp(8.0, maxH)),
-                          );
-                        });
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-                        decoration: BoxDecoration(
-                          color: tokens.scaffoldBg.withOpacityCompat(0.75),
-                          border: Border(
-                            bottom: BorderSide(color: tokens.glassBorder),
+            // 1. 聊天窗口原生悬浮球 + 抬升的脚本图标悬浮球（未展开浮窗时展示，Transform.translate 纯合成器零重建拖拽）
+            if (!floatState.expanded)
+              Positioned.fill(
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: ValueListenableBuilder<Offset?>(
+                    valueListenable: _dockPosNotifier,
+                    builder: (context, liveDockPos, _) {
+                      final seededX = liveDockPos?.dx ??
+                          (_savedRelDockPos != null
+                              ? _savedRelDockPos!.dx * maxW
+                              : defaultDockX);
+                      final seededY = liveDockPos?.dy ??
+                          (_savedRelDockPos != null
+                              ? _savedRelDockPos!.dy * maxH
+                              : defaultDockY);
+                      final pos = Offset(
+                        seededX.clamp(8.0, safeMaxX).toDouble(),
+                        seededY.clamp(topMin, safeMaxY).toDouble(),
+                      );
+                      final activeMeta =
+                          floatState.ballMetaFor(activePlugin.id);
+
+                      return Transform.translate(
+                        offset: pos,
+                        child: RepaintBoundary(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: pillW),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                // 抬升至聊天窗口的脚本真实图标悬浮球（如双马尾插件自带悬浮球）
+                                if (liftedOrbPlugins.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 8),
+                                    child: Wrap(
+                                      spacing: 8,
+                                      runSpacing: 6,
+                                      alignment: WrapAlignment.end,
+                                      children: liftedOrbPlugins.take(3).map((p) {
+                                        final meta =
+                                            floatState.ballMetaFor(p.id)!;
+                                        return GestureDetector(
+                                          onPanUpdate: (details) {
+                                            final cur =
+                                                _dockPosNotifier.value ?? pos;
+                                            _dockPosNotifier.value = Offset(
+                                              (cur.dx + details.delta.dx)
+                                                  .clamp(8.0, safeMaxX)
+                                                  .toDouble(),
+                                              (cur.dy + details.delta.dy)
+                                                  .clamp(topMin, safeMaxY)
+                                                  .toDouble(),
+                                            );
+                                          },
+                                          onPanEnd: (_) {
+                                            final endPos =
+                                                _dockPosNotifier.value ?? pos;
+                                            unawaited(
+                                              _saveDockRelPos(
+                                                endPos,
+                                                maxW,
+                                                maxH,
+                                              ),
+                                            );
+                                          },
+                                          child: Tooltip(
+                                            message: '${p.name}（点击直接打开浮窗）',
+                                            child: Material(
+                                              key: Key(
+                                                'floating_plugin_orb_${p.id}',
+                                              ),
+                                              color: tokens.surfaceElevated
+                                                  .withOpacityCompat(
+                                                tokens.isDark ? 0.94 : 0.98,
+                                              ),
+                                              elevation: 10,
+                                              shadowColor: Colors.black
+                                                  .withOpacityCompat(0.36),
+                                              shape: CircleBorder(
+                                                side: BorderSide(
+                                                  color: tokens.accent
+                                                      .withOpacityCompat(0.68),
+                                                  width: 1.5,
+                                                ),
+                                              ),
+                                              clipBehavior: Clip.antiAlias,
+                                              child: InkWell(
+                                                onTap: () =>
+                                                    floatCtrl.openPlugin(p.id),
+                                                child: SizedBox(
+                                                  width: 44,
+                                                  height: 44,
+                                                  child: Stack(
+                                                    fit: StackFit.expand,
+                                                    children: [
+                                                      _FloatingBallAvatar(
+                                                        iconUrl: meta.iconUrl,
+                                                        accent: tokens.accent,
+                                                        size: 44,
+                                                      ),
+                                                      Positioned(
+                                                        right: 3,
+                                                        bottom: 3,
+                                                        child: Container(
+                                                          width: 9,
+                                                          height: 9,
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            color: const Color(
+                                                              0xFF10B981,
+                                                            ),
+                                                            shape:
+                                                                BoxShape.circle,
+                                                            border: Border.all(
+                                                              color: tokens
+                                                                  .surfaceElevated,
+                                                              width: 1.4,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      }).toList(),
+                                    ),
+                                  ),
+                                // 主可拖拽悬浮胶囊（始终可点、零遮挡右栏）
+                                GestureDetector(
+                                  onPanUpdate: (details) {
+                                    final cur = _dockPosNotifier.value ?? pos;
+                                    _dockPosNotifier.value = Offset(
+                                      (cur.dx + details.delta.dx)
+                                          .clamp(8.0, safeMaxX)
+                                          .toDouble(),
+                                      (cur.dy + details.delta.dy)
+                                          .clamp(topMin, safeMaxY)
+                                          .toDouble(),
+                                    );
+                                  },
+                                  onPanEnd: (_) {
+                                    final endPos =
+                                        _dockPosNotifier.value ?? pos;
+                                    unawaited(
+                                      _saveDockRelPos(endPos, maxW, maxH),
+                                    );
+                                  },
+                                  child: Material(
+                                    key: const Key('floating_plugin_dock_pill'),
+                                    color:
+                                        tokens.surfaceElevated.withOpacityCompat(
+                                      tokens.isDark ? 0.92 : 0.96,
+                                    ),
+                                    elevation: 10,
+                                    shadowColor:
+                                        Colors.black.withOpacityCompat(0.32),
+                                    shape: StadiumBorder(
+                                      side: BorderSide(
+                                        color: tokens.accent
+                                            .withOpacityCompat(0.55),
+                                        width: 1.1,
+                                      ),
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: InkWell(
+                                      onTap: () =>
+                                          floatCtrl.openPlugin(activePlugin.id),
+                                      child: SizedBox(
+                                        height: pillH,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 11,
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Container(
+                                                width: 8,
+                                                height: 8,
+                                                decoration: const BoxDecoration(
+                                                  color: Color(0xFF10B981),
+                                                  shape: BoxShape.circle,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 6),
+                                              if (activeMeta != null &&
+                                                  activeMeta.hasVisualIcon)
+                                                ClipOval(
+                                                  child: SizedBox(
+                                                    width: 18,
+                                                    height: 18,
+                                                    child: _FloatingBallAvatar(
+                                                      iconUrl:
+                                                          activeMeta.iconUrl,
+                                                      accent: tokens.accent,
+                                                      size: 18,
+                                                    ),
+                                                  ),
+                                                )
+                                              else
+                                                Icon(
+                                                  Icons.widgets_rounded,
+                                                  size: 15,
+                                                  color: tokens.accent,
+                                                ),
+                                              const SizedBox(width: 5),
+                                              ConstrainedBox(
+                                                constraints:
+                                                    const BoxConstraints(
+                                                  maxWidth: 90,
+                                                ),
+                                                child: Text(
+                                                  sandboxPlugins.length == 1
+                                                      ? activePlugin.name
+                                                      : '脚本浮窗 (${sandboxPlugins.length})',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: tokens.primaryText,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                        child: Row(
+                      );
+                    },
+                  ),
+                ),
+              ),
+
+            // 2. 保活非模态脚本浮窗：收起时通过 Offstage 隐去但保留 WebView2/iframe 活实例，再点 0ms 瞬开不卡顿
+            if (_warmedPluginIds.isNotEmpty)
+              Positioned.fill(
+                child: IgnorePointer(
+                  ignoring: !floatState.expanded,
+                  child: Offstage(
+                    offstage: !floatState.expanded,
+                    child: TickerMode(
+                      enabled: floatState.expanded,
+                      child: Align(
+                        alignment: Alignment.topLeft,
+                        child: ValueListenableBuilder<Offset?>(
+                          valueListenable: _windowPosNotifier,
+                          builder: (context, liveWinPos, child) {
+                            final safeWinMaxX =
+                                math.max(8.0, maxW - winW - 8.0);
+                            final safeWinMaxY =
+                                math.max(8.0, maxH - winH - 8.0);
+                            final winPos = Offset(
+                              (liveWinPos?.dx ?? defaultWinX)
+                                  .clamp(8.0, safeWinMaxX)
+                                  .toDouble(),
+                              (liveWinPos?.dy ?? defaultWinY)
+                                  .clamp(8.0, safeWinMaxY)
+                                  .toDouble(),
+                            );
+                            return Transform.translate(
+                              offset: winPos,
+                              child: SizedBox(
+                                width: winW,
+                                height: winH,
+                                child: child!,
+                              ),
+                            );
+                          },
+                          child: RepaintBoundary(
+                            child: Material(
+                        key: const Key('floating_plugin_window'),
+                        color: tokens.surfaceElevated.withOpacityCompat(
+                          tokens.isDark ? 0.97 : 0.99,
+                        ),
+                        elevation: 18,
+                        shadowColor: Colors.black.withOpacityCompat(0.45),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                          side: BorderSide(
+                            color: tokens.accent.withOpacityCompat(0.50),
+                            width: 1.15,
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Column(
                           children: [
-                            Icon(
-                              Icons.drag_indicator_rounded,
-                              size: 16,
-                              color: tokens.secondaryText,
-                            ),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                '${activePlugin.name} v${activePlugin.version}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.2,
-                                  fontWeight: FontWeight.w700,
-                                  color: tokens.primaryText,
+                            // 丝滑拖拽标题栏（拖拽时仅更新 ValueNotifier，零沙盒重建 + 指针护盾防 iframe/WebView2 丢事件）
+                            GestureDetector(
+                              onPanStart: (_) =>
+                                  _draggingWindowNotifier.value = true,
+                              onPanUpdate: (details) {
+                                final safeWinMaxX =
+                                    math.max(8.0, maxW - winW - 8.0);
+                                final safeWinMaxY =
+                                    math.max(8.0, maxH - winH - 8.0);
+                                final cur = _windowPosNotifier.value ??
+                                    Offset(defaultWinX, defaultWinY);
+                                _windowPosNotifier.value = Offset(
+                                  (cur.dx + details.delta.dx)
+                                      .clamp(8.0, safeWinMaxX)
+                                      .toDouble(),
+                                  (cur.dy + details.delta.dy)
+                                      .clamp(8.0, safeWinMaxY)
+                                      .toDouble(),
+                                );
+                              },
+                              onPanEnd: (_) =>
+                                  _draggingWindowNotifier.value = false,
+                              onPanCancel: () =>
+                                  _draggingWindowNotifier.value = false,
+                              child: Container(
+                                padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                                decoration: BoxDecoration(
+                                  color: tokens.scaffoldBg.withOpacityCompat(
+                                    0.75,
+                                  ),
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: tokens.glassBorder,
+                                    ),
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.drag_indicator_rounded,
+                                      size: 16,
+                                      color: tokens.secondaryText,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
+                                        '${activePlugin.name} v${activePlugin.version}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13.2,
+                                          fontWeight: FontWeight.w700,
+                                          color: tokens.primaryText,
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: '刷新当前脚本浮窗',
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 30,
+                                        minHeight: 30,
+                                      ),
+                                      icon: const Icon(
+                                        Icons.refresh_rounded,
+                                        size: 16,
+                                      ),
+                                      onPressed: () {
+                                        setState(() {
+                                          _reloadNonceByPlugin[activePlugin.id] =
+                                              (_reloadNonceByPlugin[
+                                                      activePlugin.id] ??
+                                                  0) +
+                                              1;
+                                        });
+                                      },
+                                    ),
+                                    IconButton(
+                                      tooltip: '完整规则与日志',
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 30,
+                                        minHeight: 30,
+                                      ),
+                                      icon: const Icon(
+                                        Icons.tune_rounded,
+                                        size: 16,
+                                      ),
+                                      onPressed: () {
+                                        floatCtrl.minimize();
+                                        showPluginDetailDialog(
+                                          context,
+                                          plugin: activePlugin,
+                                          activeCharacterId: widget.characterId,
+                                        );
+                                      },
+                                    ),
+                                    IconButton(
+                                      tooltip: floatState.largeWindow
+                                          ? '还原尺寸'
+                                          : '放大浮窗',
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 30,
+                                        minHeight: 30,
+                                      ),
+                                      icon: Icon(
+                                        floatState.largeWindow
+                                            ? Icons.close_fullscreen_rounded
+                                            : Icons.open_in_full_rounded,
+                                        size: 15.5,
+                                      ),
+                                      onPressed: floatCtrl.toggleLargeWindow,
+                                    ),
+                                    IconButton(
+                                      key: const Key(
+                                        'floating_plugin_minimize_btn',
+                                      ),
+                                      tooltip: '收起为悬浮球（后台保活秒开）',
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 30,
+                                        minHeight: 30,
+                                      ),
+                                      icon: const Icon(
+                                        Icons.remove_rounded,
+                                        size: 17,
+                                      ),
+                                      onPressed: floatCtrl.minimize,
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
-                            IconButton(
-                              tooltip: '刷新脚本浮窗',
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                              icon: const Icon(Icons.refresh_rounded, size: 16),
-                              onPressed: () => setState(() => _reloadNonce++),
-                            ),
-                            IconButton(
-                              tooltip: '完整规则与日志',
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                              icon: const Icon(Icons.tune_rounded, size: 16),
-                              onPressed: () {
-                                floatCtrl.minimize();
-                                showPluginDetailDialog(
-                                  context,
-                                  plugin: activePlugin,
-                                  activeCharacterId: widget.characterId,
-                                );
-                              },
-                            ),
-                            IconButton(
-                              tooltip: floatState.largeWindow ? '还原尺寸' : '放大浮窗',
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                              icon: Icon(
-                                floatState.largeWindow
-                                    ? Icons.close_fullscreen_rounded
-                                    : Icons.open_in_full_rounded,
-                                size: 15.5,
+                            // 多脚本快速切换胶囊栏（IndexedStack 保活 0ms 秒切）
+                            if (sandboxPlugins.length > 1)
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: tokens.glassBorder
+                                          .withOpacityCompat(0.6),
+                                    ),
+                                  ),
+                                ),
+                                child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    children: sandboxPlugins.map((p) {
+                                      final selected = p.id == activePlugin.id;
+                                      final meta = floatState.ballMetaFor(p.id);
+                                      return Padding(
+                                        padding:
+                                            const EdgeInsets.only(right: 6),
+                                        child: ChoiceChip(
+                                          avatar: (meta != null &&
+                                                  meta.hasVisualIcon)
+                                              ? ClipOval(
+                                                  child: _FloatingBallAvatar(
+                                                    iconUrl: meta.iconUrl,
+                                                    accent: tokens.accent,
+                                                    size: 18,
+                                                  ),
+                                                )
+                                              : null,
+                                          label: Text(
+                                            p.name,
+                                            style:
+                                                const TextStyle(fontSize: 11.5),
+                                          ),
+                                          selected: selected,
+                                          visualDensity: VisualDensity.compact,
+                                          materialTapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                          onSelected: (_) =>
+                                              floatCtrl.openPlugin(p.id),
+                                        ),
+                                      );
+                                    }).toList(),
+                                  ),
+                                ),
                               ),
-                              onPressed: floatCtrl.toggleLargeWindow,
-                            ),
-                            IconButton(
-                              key: const Key('floating_plugin_minimize_btn'),
-                              tooltip: '收起为悬浮球',
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                              icon: const Icon(Icons.remove_rounded, size: 17),
-                              onPressed: floatCtrl.minimize,
+                            // 保活多插件沙盒池 + 拖拽期透明指针护盾
+                            Expanded(
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  IndexedStack(
+                                    index: activeWarmedIndex < 0
+                                        ? 0
+                                        : activeWarmedIndex,
+                                    children: _warmedPluginIds.map((pid) {
+                                      final p = sandboxPlugins.firstWhere(
+                                        (item) => item.id == pid,
+                                        orElse: () => activePlugin,
+                                      );
+                                      final nonce =
+                                          _reloadNonceByPlugin[p.id] ?? 0;
+                                      return PluginSandboxView(
+                                        key: ValueKey(
+                                          'float_sb_${p.id}_$nonce',
+                                        ),
+                                        sandboxUrl: _resolveFloatingSandboxUrl(
+                                          p,
+                                          tokens.isDark,
+                                        ),
+                                        onStateSynced: () => ref
+                                            .read(pluginCenterProvider.notifier)
+                                            .syncFromServerSilent(),
+                                        onSlashCommand: widget.onSlashCommand,
+                                        onChatMutated: widget.onChatMutated,
+                                        onPresetChanged: widget.onPresetChanged,
+                                        onFloatingBallMeta:
+                                            floatCtrl.updateBallMeta,
+                                      );
+                                    }).toList(),
+                                  ),
+                                  ValueListenableBuilder<bool>(
+                                    valueListenable: _draggingWindowNotifier,
+                                    builder: (_, isDragging, __) {
+                                      if (!isDragging) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return const MouseRegion(
+                                        cursor: SystemMouseCursors.grabbing,
+                                        child: ColoredBox(
+                                          color: Colors.transparent,
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
                             ),
                           ],
                         ),
                       ),
                     ),
-                    // 多脚本快速切换胶囊栏
-                    if (sandboxPlugins.length > 1)
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          border: Border(
-                            bottom: BorderSide(color: tokens.glassBorder.withOpacityCompat(0.6)),
-                          ),
-                        ),
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: sandboxPlugins.map((p) {
-                              final selected = p.id == activePlugin.id;
-                              return Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: ChoiceChip(
-                                  label: Text(
-                                    p.name,
-                                    style: const TextStyle(fontSize: 11.5),
-                                  ),
-                                  selected: selected,
-                                  visualDensity: VisualDensity.compact,
-                                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                  onSelected: (_) => floatCtrl.openPlugin(p.id),
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                        ),
-                      ),
-                    // 脚本原生沙盒 UI
-                    Expanded(
-                      child: PluginSandboxView(
-                        key: ValueKey('float_sb_${activePlugin.id}_$_reloadNonce'),
-                        sandboxUrl: sandboxUrl,
-                        onStateSynced: () =>
-                            ref.read(pluginCenterProvider.notifier).syncFromServer(),
-                        onSlashCommand: widget.onSlashCommand,
-                        onChatMutated: widget.onChatMutated,
-                        onPresetChanged: widget.onPresetChanged,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
-            ),
+                    ),
+                  ),
+                ),
           ],
         );
       },
+    );
+  }
+}
+
+class _FloatingBallAvatar extends StatelessWidget {
+  const _FloatingBallAvatar({
+    required this.iconUrl,
+    required this.accent,
+    required this.size,
+  });
+
+  final String iconUrl;
+  final Color accent;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final trimmed = iconUrl.trim();
+    final memBytes = _decodeBase64ImageUri(trimmed);
+    if (memBytes != null) {
+      return Image.memory(
+        memBytes,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => _fallbackIcon(),
+      );
+    }
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return Image.network(
+        trimmed,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => _fallbackIcon(),
+      );
+    }
+    return _fallbackIcon();
+  }
+
+  Widget _fallbackIcon() {
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [
+            accent.withOpacityCompat(0.28),
+            accent.withOpacityCompat(0.12),
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+      child: Icon(
+        Icons.auto_awesome_rounded,
+        size: (size * 0.48).clamp(12.0, 22.0),
+        color: accent,
+      ),
     );
   }
 }

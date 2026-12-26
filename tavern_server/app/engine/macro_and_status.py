@@ -6,6 +6,12 @@ import regex
 import re
 from typing import Any, Dict, Optional, Tuple
 
+from .ny_bagu_engine import (
+    SeededShuffleBagPicker,
+    apply_candidate_pool_script,
+    looks_like_candidate_pool_replacement,
+)
+
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _STATUS_TAG_RE = re.compile(r"<status\b[^>]*>\s*(?:```(?:json)?\s*)?(\{[\s\S]*?\})\s*(?:```\s*)?</status\s*>", re.IGNORECASE)
 _STATUS_FENCE_RE = re.compile(r"```status\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
@@ -1049,7 +1055,8 @@ def _expand_replacement(template: str, match, trim_strings=()) -> str:
 
 def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: bool = False,
                         streaming: bool = False, depth: Optional[int] = None,
-                        char_name: str = "", user_name: str = "") -> str:
+                        char_name: str = "", user_name: str = "",
+                        seed_key: str = "") -> str:
     """对文本应用预设或角色卡自带的 SillyTavern 正则脚本。
 
     - for_prompt=False：用于保存/展示回复，跳过 promptOnly 脚本；
@@ -1059,6 +1066,7 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
     if not text or not isinstance(scripts, list):
         return text
     protected_blocks: Dict[str, str] = {}
+    pool_picker: Optional[SeededShuffleBagPicker] = None
 
     def _protect_block(rendered: str) -> str:
         """将已渲染好的标准折叠块与原生选项卡隔离进占位符，防止后续正则脚本二次误匹配。"""
@@ -1095,11 +1103,15 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
         if not compiled:
             continue
         pattern, source, is_global = compiled
+        script_id = str(script.get("id") or "")
         script_name = str(script.get("scriptName") or "")
         replacement = str(script.get("replaceString") or "")
         trim_strings = script.get("trimStrings") if isinstance(script.get("trimStrings"), list) else ()
         sub_count = 0 if is_global else 1
         should_hide_unclosed = False
+        is_pool_rule = (
+            bool(script.get("candidatePool")) or script_id.startswith("st_ext_rx_")
+        ) and looks_like_candidate_pool_replacement(replacement)
 
         try:
             if for_prompt:
@@ -1115,8 +1127,27 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                     )
                 ):
                     continue
-                text = pattern.sub(lambda m: _expand_replacement(replacement, m, trim_strings), text,
-                                   count=sub_count, timeout=1.5)
+                if is_pool_rule:
+                    if pool_picker is None:
+                        pool_picker = SeededShuffleBagPicker(
+                            seed_key=seed_key or text[:48].strip()
+                        )
+                    text = apply_candidate_pool_script(
+                        text,
+                        pattern,
+                        replacement,
+                        script_id=script_id,
+                        script_name=script_name,
+                        is_global=is_global,
+                        trim_strings=trim_strings,
+                        apply_to_dialogue=bool(script.get("applyToDialogue", False)),
+                        keep_first=bool(script.get("keepFirst", False)),
+                        category=str(script.get("category") or ""),
+                        picker=pool_picker,
+                    )
+                else:
+                    text = pattern.sub(lambda m: _expand_replacement(replacement, m, trim_strings), text,
+                                       count=sub_count, timeout=1.5)
             elif not replacement.strip():
                 # 类型 1：纯删除规则
                 should_hide_unclosed = True
@@ -1187,8 +1218,27 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                         lambda m: _expand_replacement(clean_tpl, m, trim_strings),
                         text, count=sub_count, timeout=1.5,
                     )
+            elif is_pool_rule:
+                # 类型 5A：去八股 / 同义词池正则（按 Ny八股去除器语义：防误伤保护 + 洗牌袋随机抽 1 个自然词，绝不拼入整个候选列表）
+                if pool_picker is None:
+                    pool_picker = SeededShuffleBagPicker(
+                        seed_key=seed_key or text[:48].strip()
+                    )
+                text = apply_candidate_pool_script(
+                    text,
+                    pattern,
+                    replacement,
+                    script_id=script_id,
+                    script_name=script_name,
+                    is_global=is_global,
+                    trim_strings=trim_strings,
+                    apply_to_dialogue=bool(script.get("applyToDialogue", False)),
+                    keep_first=bool(script.get("keepFirst", False)),
+                    category=str(script.get("category") or ""),
+                    picker=pool_picker,
+                )
             else:
-                # 类型 5：普通纯文本 / Markdown 正则替换
+                # 类型 5B：普通纯文本 / Markdown 正则替换
                 text = pattern.sub(
                     lambda m: _expand_replacement(replacement, m, trim_strings),
                     text, count=sub_count, timeout=1.5,

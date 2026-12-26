@@ -292,6 +292,49 @@ def test_async_image_gen_task_lifecycle_and_user_isolation(monkeypatch: pytest.M
         assert fail_final["status"] == "failed"
         assert "模拟上游生图网关异常" in (fail_final.get("error") or "")
         assert fail_final["statusCode"] == 502
+        assert fail_final["prompt"] == "1girl, rainy alley"
+
+        # 5) 验证自动写词成功但第 2 阶段生图失败时，failed 任务依然保留第 1 阶段生成的 prompt/negativePrompt 以便前端一键「改词重试」
+        async def _fake_compose_prompt(**kwargs):
+            return {
+                "prompt": "masterpiece, 1girl, silver hair, neon rain tavern window",
+                "negativePrompt": "lowres, blurry",
+                "appearanceTag": "silver hair",
+                "stylePreset": "anime",
+                "source": "llm:writer-mock",
+            }
+
+        monkeypatch.setattr(
+            image_gen_routes, "compose_story_image_prompt", _fake_compose_prompt
+        )
+        auto_fail_submit = client.post(
+            "/api/image-gen/tasks",
+            headers=headers_a,
+            json={
+                "chatId": chat_id,
+                "messageId": msg_id,
+                "characterId": char_id,
+                "sceneText": "窗外细雨落下，她把温热的茶盏推到你面前。",
+            },
+        )
+        assert auto_fail_submit.status_code == 200
+        auto_fail_tid = auto_fail_submit.json()["taskId"]
+        auto_fail_final = None
+        for _ in range(40):
+            r = client.get(f"/api/image-gen/tasks/{auto_fail_tid}", headers=headers_a)
+            assert r.status_code == 200
+            b = r.json()
+            if b["status"] in ("done", "failed"):
+                auto_fail_final = b
+                break
+            time.sleep(0.05)
+        assert auto_fail_final is not None
+        assert auto_fail_final["status"] == "failed"
+        assert (
+            auto_fail_final["prompt"]
+            == "masterpiece, 1girl, silver hair, neon rain tavern window"
+        )
+        assert auto_fail_final["negativePrompt"] == "lowres, blurry"
 
 
 @pytest.mark.asyncio

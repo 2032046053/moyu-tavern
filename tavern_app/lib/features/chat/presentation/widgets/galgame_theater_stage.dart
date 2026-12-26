@@ -31,6 +31,12 @@ class GalgameTheaterStage extends StatefulWidget {
     this.onCreatePolaroid,
     this.onCreateQuotePoster,
     this.onGenerateIllustration,
+    this.isGeneratingIllustration = false,
+    this.illustrationStageText = '',
+    this.illustrationError,
+    this.onRetryIllustrationDirect,
+    this.onEditPromptRetryIllustration,
+    this.onDismissIllustrationError,
     this.onContinueLatest,
   });
 
@@ -45,6 +51,12 @@ class GalgameTheaterStage extends StatefulWidget {
   final ValueChanged<ChatMessage>? onCreatePolaroid;
   final ValueChanged<ChatMessage>? onCreateQuotePoster;
   final ValueChanged<ChatMessage>? onGenerateIllustration;
+  final bool isGeneratingIllustration;
+  final String illustrationStageText;
+  final String? illustrationError;
+  final ValueChanged<ChatMessage>? onRetryIllustrationDirect;
+  final ValueChanged<ChatMessage>? onEditPromptRetryIllustration;
+  final ValueChanged<ChatMessage>? onDismissIllustrationError;
   final ValueChanged<ChatMessage>? onContinueLatest;
 
   @override
@@ -507,6 +519,20 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
                               ),
                             ),
                           ),
+                          if (latest != null &&
+                              !latest.isStreaming &&
+                              (widget.isGeneratingIllustration ||
+                                  (widget.illustrationError != null &&
+                                      widget.illustrationError!
+                                          .trim()
+                                          .isNotEmpty))) ...[
+                            const SizedBox(height: 6),
+                            _buildIllustrationStatusStrip(
+                              tokens: tokens,
+                              accent: accent,
+                              latest: latest,
+                            ),
+                          ],
                           const SizedBox(height: 8),
                           // 底部单行横向滑动工具条（永不折行挤压台词阅读区，窄屏优雅渐隐提示右滑）
                           SizedBox(
@@ -575,12 +601,52 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
                                     ],
                                     if (latest != null &&
                                         widget.onGenerateIllustration != null) ...[
-                                      _GalgameMiniAction(
-                                        icon: Icons.brush_rounded,
-                                        label: '插画',
-                                        accent: accent,
-                                        onTap: () =>
-                                            widget.onGenerateIllustration!(latest),
+                                      Builder(
+                                        builder: (_) {
+                                          final hasErr =
+                                              widget.illustrationError != null &&
+                                                  widget.illustrationError!
+                                                      .trim()
+                                                      .isNotEmpty;
+                                          final warnTone = tokens.isDark
+                                              ? const Color(0xFFFBBF24)
+                                              : const Color(0xFFD97706);
+                                          return _GalgameMiniAction(
+                                            key: const Key(
+                                              'galgame_illustration_action_btn',
+                                            ),
+                                            icon: widget.isGeneratingIllustration
+                                                ? Icons.hourglass_top_rounded
+                                                : (hasErr
+                                                    ? Icons.refresh_rounded
+                                                    : Icons.brush_rounded),
+                                            label: widget.isGeneratingIllustration
+                                                ? '绘图中…'
+                                                : (hasErr
+                                                    ? '重试配图'
+                                                    : (latest.illustrations
+                                                            .isNotEmpty
+                                                        ? '再画一张'
+                                                        : '插画')),
+                                            accent: hasErr ? warnTone : accent,
+                                            onTap: widget
+                                                    .isGeneratingIllustration
+                                                ? () {}
+                                                : () {
+                                                    if (hasErr &&
+                                                        widget.onRetryIllustrationDirect !=
+                                                            null) {
+                                                      widget.onRetryIllustrationDirect!(
+                                                        latest,
+                                                      );
+                                                    } else {
+                                                      widget.onGenerateIllustration!(
+                                                        latest,
+                                                      );
+                                                    }
+                                                  },
+                                          );
+                                        },
                                       ),
                                       const SizedBox(width: 6),
                                     ],
@@ -694,6 +760,142 @@ class _GalgameTheaterStageState extends State<GalgameTheaterStage> {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildIllustrationStatusStrip({
+    required TavernThemeTokens tokens,
+    required Color accent,
+    required ChatMessage latest,
+  }) {
+    final warnTone =
+        tokens.isDark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
+    if (widget.isGeneratingIllustration) {
+      final stage = widget.illustrationStageText.trim();
+      return Container(
+        key: const Key('galgame_illustration_status_strip'),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: tokens.isDark ? 0.16 : 0.10),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: accent.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(strokeWidth: 1.8, color: accent),
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                stage.isNotEmpty ? '🎨 $stage' : '🎨 正在根据剧情写词并绘制插画 CG…',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.4,
+                  fontWeight: FontWeight.w700,
+                  color: tokens.primaryText,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final cleanErr = (widget.illustrationError ?? '').trim();
+    return Container(
+      key: const Key('galgame_illustration_status_strip'),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: warnTone.withValues(alpha: tokens.isDark ? 0.16 : 0.11),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: warnTone.withValues(alpha: 0.42)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline_rounded, size: 14, color: warnTone),
+          const SizedBox(width: 5),
+          Expanded(
+            child: Text(
+              '生图失败：$cleanErr',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.2,
+                fontWeight: FontWeight.w600,
+                color: tokens.primaryText,
+              ),
+            ),
+          ),
+          if (widget.onRetryIllustrationDirect != null ||
+              widget.onGenerateIllustration != null) ...[
+            const SizedBox(width: 6),
+            InkWell(
+              key: const Key('galgame_illustration_retry_btn'),
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => (widget.onRetryIllustrationDirect ??
+                  widget.onGenerateIllustration)!(latest),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.22),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '重试',
+                  style: TextStyle(
+                    fontSize: 10.8,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ),
+            ),
+          ],
+          if (widget.onEditPromptRetryIllustration != null) ...[
+            const SizedBox(width: 5),
+            InkWell(
+              key: const Key('galgame_illustration_edit_retry_btn'),
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => widget.onEditPromptRetryIllustration!(latest),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: tokens.surfaceElevated.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '改词',
+                  style: TextStyle(
+                    fontSize: 10.8,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ),
+            ),
+          ],
+          if (widget.onDismissIllustrationError != null) ...[
+            const SizedBox(width: 4),
+            InkWell(
+              key: const Key('galgame_illustration_dismiss_btn'),
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => widget.onDismissIllustrationError!(latest),
+              child: Padding(
+                padding: const EdgeInsets.all(2),
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 13.5,
+                  color: tokens.secondaryText,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -847,6 +1049,7 @@ class _GalgameChoicePill extends StatelessWidget {
 
 class _GalgameMiniAction extends StatelessWidget {
   const _GalgameMiniAction({
+    super.key,
     required this.icon,
     required this.label,
     required this.accent,

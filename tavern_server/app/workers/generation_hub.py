@@ -14,6 +14,7 @@ from ..engine.macro_and_status import (
     extract_clean_reply_and_status,
     strip_partial_blocks_for_display,
 )
+from ..engine.ny_bagu_engine import apply_ny_bagu_cleaner
 from ..engine.model_context import estimate_messages_tokens, estimate_text_tokens
 from ..models.entities import ChatMessageEntity, ChatSession, OfficialModel, User, WalletHold, WalletTransaction
 from ..services.admin_ops import check_user_daily_spend_limit, record_system_error
@@ -351,6 +352,7 @@ class GenerationHub:
                 *((sampling or {}).get("regex_scripts") or ()),
                 *(extra_regex_scripts or ()),
             ]
+            ny_bagu_configs = list((sampling or {}).get("ny_bagu_configs") or ())
             last_emit_ts = 0.0
             emitted_any = False
 
@@ -368,6 +370,14 @@ class GenerationHub:
                         streaming=True,
                         char_name=char_name,
                         user_name=user_name,
+                        seed_key=task_state.message_id,
+                    )
+                for ny_cfg in ny_bagu_configs:
+                    visible = apply_ny_bagu_cleaner(
+                        visible,
+                        ny_cfg,
+                        streaming=True,
+                        seed_key=task_state.message_id,
                     )
                 if visible != task_state.display_text:
                     delta_visible = (
@@ -525,10 +535,20 @@ class GenerationHub:
                     regex_scripts,
                     char_name=char_name,
                     user_name=user_name,
+                    seed_key=task_state.message_id,
                 )
                 clean_prose = cleaned or clean_prose
             else:
                 clean_prose = normalize_choice_blocks_for_display(clean_prose) or clean_prose
+            for ny_cfg in ny_bagu_configs:
+                cleaned_ny = apply_ny_bagu_cleaner(
+                    clean_prose,
+                    ny_cfg,
+                    streaming=False,
+                    seed_key=task_state.message_id,
+                )
+                if cleaned_ny:
+                    clean_prose = cleaned_ny
 
             # 若上游模型因长度上限或安全策略提前截断，附带明确提示便于排查
             finish_reason = str(usage_out.get("finish_reason") or "").strip().lower()

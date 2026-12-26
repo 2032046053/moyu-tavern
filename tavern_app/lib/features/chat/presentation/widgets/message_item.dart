@@ -46,6 +46,11 @@ class ChatMessageItem extends StatelessWidget {
     this.onGenerateIllustration,
     this.onContinueMessage,
     this.isGeneratingIllustration = false,
+    this.illustrationStageText = '',
+    this.illustrationError,
+    this.onRetryIllustrationDirect,
+    this.onEditPromptRetryIllustration,
+    this.onDismissIllustrationError,
     this.onRegenerateIllustration,
     this.onUseIllustrationAsBackground,
     this.onDeleteIllustration,
@@ -87,6 +92,11 @@ class ChatMessageItem extends StatelessWidget {
   final VoidCallback? onGenerateIllustration;
   final VoidCallback? onContinueMessage;
   final bool isGeneratingIllustration;
+  final String illustrationStageText;
+  final String? illustrationError;
+  final VoidCallback? onRetryIllustrationDirect;
+  final VoidCallback? onEditPromptRetryIllustration;
+  final VoidCallback? onDismissIllustrationError;
   final ValueChanged<MessageIllustrationItem>? onRegenerateIllustration;
   final ValueChanged<String>? onUseIllustrationAsBackground;
   final ValueChanged<MessageIllustrationItem>? onDeleteIllustration;
@@ -587,11 +597,20 @@ class ChatMessageItem extends StatelessWidget {
                     ),
                   if (!message.isStreaming &&
                       (message.illustrations.isNotEmpty ||
-                          isGeneratingIllustration))
+                          isGeneratingIllustration ||
+                          (illustrationError != null &&
+                              illustrationError!.trim().isNotEmpty)))
                     MessageIllustrationsGallery(
                       illustrations: message.illustrations,
                       accentColor: accentColor,
                       isGenerating: isGeneratingIllustration,
+                      stageText: illustrationStageText,
+                      failedError: illustrationError,
+                      onRetryDirect:
+                          onRetryIllustrationDirect ?? onGenerateIllustration,
+                      onEditPromptRetry: onEditPromptRetryIllustration ??
+                          onGenerateIllustration,
+                      onDismissError: onDismissIllustrationError,
                       onRegenerateWithPrompt: onRegenerateIllustration,
                       onUseAsBackground: onUseIllustrationAsBackground,
                       onDeleteIllustration: onDeleteIllustration,
@@ -600,6 +619,7 @@ class ChatMessageItem extends StatelessWidget {
                     ..._buildPresetChoiceCards(),
                   if (!message.isStreaming &&
                       (onPeekInnerThought != null ||
+                          onGenerateIllustration != null ||
                           message.worldbookHits.isNotEmpty ||
                           message.memoryHits.isNotEmpty ||
                           message.storyStateDiff.isNotEmpty))
@@ -617,6 +637,23 @@ class ChatMessageItem extends StatelessWidget {
                               key: Key('message_inner_thought_${message.id}'),
                               accentColor: accentColor,
                               onTap: onPeekInnerThought!,
+                              compact: true,
+                            ),
+                          if (!message.isVoice &&
+                              message.content.trim().isNotEmpty &&
+                              onGenerateIllustration != null)
+                            _IllustrationQuickPill(
+                              key: Key('message_illustration_pill_${message.id}'),
+                              accentColor: accentColor,
+                              isGenerating: isGeneratingIllustration,
+                              hasError: illustrationError != null &&
+                                  illustrationError!.trim().isNotEmpty,
+                              hasIllustrations: message.illustrations.isNotEmpty,
+                              onTap: (illustrationError != null &&
+                                      illustrationError!.trim().isNotEmpty)
+                                  ? (onRetryIllustrationDirect ??
+                                      onGenerateIllustration!)
+                                  : onGenerateIllustration!,
                               compact: true,
                             ),
                           if (message.worldbookHits.isNotEmpty)
@@ -838,11 +875,21 @@ class ChatMessageItem extends StatelessWidget {
                           ),
                           if (!message.isStreaming &&
                               (message.illustrations.isNotEmpty ||
-                                  isGeneratingIllustration))
+                                  isGeneratingIllustration ||
+                                  (illustrationError != null &&
+                                      illustrationError!.trim().isNotEmpty)))
                             MessageIllustrationsGallery(
                               illustrations: message.illustrations,
                               accentColor: accentColor,
                               isGenerating: isGeneratingIllustration,
+                              stageText: illustrationStageText,
+                              failedError: illustrationError,
+                              onRetryDirect: onRetryIllustrationDirect ??
+                                  onGenerateIllustration,
+                              onEditPromptRetry:
+                                  onEditPromptRetryIllustration ??
+                                      onGenerateIllustration,
+                              onDismissError: onDismissIllustrationError,
                               onRegenerateWithPrompt: onRegenerateIllustration,
                               onUseAsBackground: onUseIllustrationAsBackground,
                               onDeleteIllustration: onDeleteIllustration,
@@ -886,6 +933,26 @@ class ChatMessageItem extends StatelessWidget {
                                     key: Key('message_inner_thought_${message.id}'),
                                     accentColor: accentColor,
                                     onTap: onPeekInnerThought!,
+                                    compact: true,
+                                  ),
+                                if (!message.isVoice &&
+                                    message.content.trim().isNotEmpty &&
+                                    onGenerateIllustration != null)
+                                  _IllustrationQuickPill(
+                                    key: Key(
+                                      'message_illustration_pill_${message.id}',
+                                    ),
+                                    accentColor: accentColor,
+                                    isGenerating: isGeneratingIllustration,
+                                    hasError: illustrationError != null &&
+                                        illustrationError!.trim().isNotEmpty,
+                                    hasIllustrations:
+                                        message.illustrations.isNotEmpty,
+                                    onTap: (illustrationError != null &&
+                                            illustrationError!.trim().isNotEmpty)
+                                        ? (onRetryIllustrationDirect ??
+                                            onGenerateIllustration!)
+                                        : onGenerateIllustration!,
                                     compact: true,
                                   ),
                                 if (message.worldbookHits.isNotEmpty)
@@ -1065,8 +1132,16 @@ class ChatMessageItem extends StatelessWidget {
                       !message.isVoice &&
                       onGenerateIllustration != null)
                     _ActionTile(
-                      icon: Icons.brush_rounded,
-                      label: '🎨 为此幕画剧情插画（AI 写词 + 生图）',
+                      icon: (illustrationError != null &&
+                              illustrationError!.trim().isNotEmpty)
+                          ? Icons.refresh_rounded
+                          : Icons.brush_rounded,
+                      label: (illustrationError != null &&
+                              illustrationError!.trim().isNotEmpty)
+                          ? '🎨 重试为此幕生成剧情插画（AI 写词 + 生图）'
+                          : (message.illustrations.isNotEmpty
+                              ? '🎨 为此幕再画一张剧情插画（AI 写词 + 生图）'
+                              : '🎨 为此幕画剧情插画（AI 写词 + 生图）'),
                       onTap: () {
                         Navigator.pop(sheetCtx);
                         onGenerateIllustration!();
@@ -1656,6 +1731,106 @@ class _InnerThoughtQuickPill extends StatelessWidget {
                 const SizedBox(width: 4),
                 Text(
                   '心声',
+                  style: TextStyle(
+                    fontSize: compact ? 11 : 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.primaryText,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// AI 回复下方微型「🎨 配图 / 重试配图 / 再画一张」一键生图胶囊按钮
+class _IllustrationQuickPill extends StatelessWidget {
+  const _IllustrationQuickPill({
+    super.key,
+    required this.accentColor,
+    required this.isGenerating,
+    required this.hasError,
+    required this.hasIllustrations,
+    required this.onTap,
+    this.compact = false,
+  });
+
+  final Color accentColor;
+  final bool isGenerating;
+  final bool hasError;
+  final bool hasIllustrations;
+  final VoidCallback onTap;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final warnTone =
+        tokens.isDark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
+    final tone = hasError ? warnTone : accentColor;
+    final label = isGenerating
+        ? '绘图中…'
+        : (hasError ? '重试配图' : (hasIllustrations ? '再画一张' : '配图'));
+    final tooltip = isGenerating
+        ? '正在为这一幕绘制剧情插画，请稍候'
+        : (hasError
+            ? '上次生图未能完成，点击立即重新为本幕生图'
+            : (hasIllustrations
+                ? '为这一幕再绘制一张新的剧情插画'
+                : '为这一幕生成剧情插画（AI 写词 + 生图）'));
+
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: tone.withValues(
+          alpha: hasError
+              ? (tokens.isDark ? 0.22 : 0.14)
+              : (tokens.isDark ? 0.16 : 0.10),
+        ),
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: tone.withValues(
+              alpha: hasError ? 0.62 : (tokens.isDark ? 0.42 : 0.34),
+            ),
+            width: 0.9,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: isGenerating ? null : onTap,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 8 : 9,
+              vertical: compact ? 3.5 : 4.5,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isGenerating)
+                  SizedBox(
+                    width: compact ? 11 : 12,
+                    height: compact ? 11 : 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: tone,
+                    ),
+                  )
+                else
+                  Icon(
+                    hasError
+                        ? Icons.refresh_rounded
+                        : (hasIllustrations
+                            ? Icons.add_photo_alternate_outlined
+                            : Icons.brush_rounded),
+                    size: compact ? 13 : 14,
+                    color: tone,
+                  ),
+                const SizedBox(width: 4),
+                Text(
+                  label,
                   style: TextStyle(
                     fontSize: compact ? 11 : 11.5,
                     fontWeight: FontWeight.w700,

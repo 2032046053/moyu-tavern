@@ -613,6 +613,7 @@ async def _execute_prepared_image_gen_job(
     session_factory,
     *,
     on_stage: Optional[Callable[[str, str], None]] = None,
+    on_prompt_ready: Optional[Callable[[str, str], None]] = None,
 ) -> Dict[str, Any]:
     final_prompt = job.explicit_prompt
     final_negative = job.explicit_negative or str(job.cfg.get("negativePrompt") or "")
@@ -646,6 +647,9 @@ async def _execute_prepared_image_gen_job(
             if not job.explicit_negative:
                 final_negative = draft["negativePrompt"]
             prompt_source = draft["source"]
+
+    if on_prompt_ready is not None:
+        on_prompt_ready(final_prompt, final_negative)
 
     if on_stage is not None:
         on_stage("rendering", f"正在调用 {job.display_model_label} 绘制剧情插画...")
@@ -750,11 +754,16 @@ async def _run_image_gen_task(
         task.status = st
         task.stage_text = text
 
+    def _set_prompt(prompt: str, negative_prompt: str) -> None:
+        task.prompt = prompt
+        task.negative_prompt = negative_prompt
+
     try:
         result = await _execute_prepared_image_gen_job(
             job,
             session_factory,
             on_stage=_set_stage,
+            on_prompt_ready=_set_prompt,
         )
         task.illustration = result["illustration"]
         task.prompt = result["prompt"]

@@ -33,6 +33,44 @@ bool isSameSandboxTargetUrl(String a, String b) {
   return true;
 }
 
+/// 从插件沙盒自动提取的脚本自带悬浮球视觉元数据（用于把沙盒内悬浮球直接抬升渲染到聊天窗口）
+@immutable
+class PluginFloatingBallMeta {
+  const PluginFloatingBallMeta({
+    required this.pluginId,
+    this.iconUrl = '',
+    this.label = '',
+    this.bgColor = '',
+    this.hasTrigger = true,
+  });
+
+  final String pluginId;
+  final String iconUrl;
+  final String label;
+  final String bgColor;
+  final bool hasTrigger;
+
+  bool get hasVisualIcon => iconUrl.trim().isNotEmpty;
+
+  factory PluginFloatingBallMeta.fromJson(Map<String, dynamic> j) {
+    return PluginFloatingBallMeta(
+      pluginId: (j['pluginId'] ?? '').toString().trim(),
+      iconUrl: (j['iconUrl'] ?? '').toString().trim(),
+      label: (j['label'] ?? '').toString().trim(),
+      bgColor: (j['bgColor'] ?? '').toString().trim(),
+      hasTrigger: j['hasTrigger'] != false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'pluginId': pluginId,
+        'iconUrl': iconUrl,
+        'label': label,
+        'bgColor': bgColor,
+        'hasTrigger': hasTrigger,
+      };
+}
+
 /// 跨平台 SillyTavern 第三方扩展沙盒宿主视图：
 /// - Windows 桌面端：Edge WebView2（webview_windows）
 /// - Android 客户端：原生 Android WebView（icu.moyubooks.tavern/plugin_sandbox）
@@ -45,6 +83,7 @@ class PluginSandboxView extends StatelessWidget {
     this.onSlashCommand,
     this.onChatMutated,
     this.onPresetChanged,
+    this.onFloatingBallMeta,
   });
 
   final String sandboxUrl;
@@ -52,6 +91,7 @@ class PluginSandboxView extends StatelessWidget {
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onChatMutated;
   final VoidCallback? onPresetChanged;
+  final ValueChanged<PluginFloatingBallMeta>? onFloatingBallMeta;
 
   @override
   Widget build(BuildContext context) {
@@ -61,6 +101,7 @@ class PluginSandboxView extends StatelessWidget {
       onSlashCommand: onSlashCommand,
       onChatMutated: onChatMutated,
       onPresetChanged: onPresetChanged,
+      onFloatingBallMeta: onFloatingBallMeta,
     );
   }
 }

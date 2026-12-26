@@ -1861,42 +1861,80 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
               controller: _tabCtrl,
               children: [
                 _plugin.hasSandboxUi && sandboxUrl.isNotEmpty
-                    ? Column(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    'SillyTavern 扩展隔离沙盒（支持自带浮窗与 TavernHelper 预设接口）',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: tokens.secondaryText,
+                    ? _KeepAliveSandboxPane(
+                        child: Column(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'SillyTavern 扩展隔离沙盒（支持悬浮球直挂聊天窗与 TavernHelper 预设接口）',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: tokens.secondaryText,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                TextButton.icon(
-                                  onPressed: () => setState(() => _sandboxReloadNonce++),
-                                  icon: const Icon(Icons.refresh_rounded, size: 15),
-                                  label: const Text('刷新沙盒', style: TextStyle(fontSize: 12)),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Expanded(
-                            child: PluginSandboxView(
-                              key: ValueKey('sb_${_plugin.id}_$_sandboxReloadNonce'),
-                              sandboxUrl: sandboxUrl,
-                              onStateSynced: () => _refreshDetail(),
-                              onPresetChanged: () => unawaited(
-                                ref.read(presetLibraryProvider.notifier).refresh(),
+                                  TextButton.icon(
+                                    key: const Key('plugin_dock_to_chat_btn'),
+                                    onPressed: () {
+                                      ref
+                                          .read(floatingPluginProvider.notifier)
+                                          .openPlugin(_plugin.id);
+                                      Navigator.of(context).pop();
+                                    },
+                                    icon: Icon(
+                                      Icons.picture_in_picture_alt_rounded,
+                                      size: 14.5,
+                                      color: tokens.accent,
+                                    ),
+                                    label: Text(
+                                      '悬浮到聊天窗',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: tokens.accent,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: () =>
+                                        setState(() => _sandboxReloadNonce++),
+                                    icon: const Icon(
+                                      Icons.refresh_rounded,
+                                      size: 15,
+                                    ),
+                                    label: const Text(
+                                      '刷新沙盒',
+                                      style: TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                          ),
-                        ],
+                            Expanded(
+                              child: PluginSandboxView(
+                                key: ValueKey(
+                                  'sb_${_plugin.id}_$_sandboxReloadNonce',
+                                ),
+                                sandboxUrl: sandboxUrl,
+                                onStateSynced: () => _refreshDetail(),
+                                onPresetChanged: () => unawaited(
+                                  ref
+                                      .read(presetLibraryProvider.notifier)
+                                      .refresh(),
+                                ),
+                                onFloatingBallMeta: (meta) => ref
+                                    .read(floatingPluginProvider.notifier)
+                                    .updateBallMeta(meta),
+                              ),
+                            ),
+                          ],
+                        ),
                       )
                     : (_plugin.supportsRequestOverrides
                         ? _buildNativeControlPanel(tokens, activeModel)
@@ -1942,5 +1980,26 @@ class _PluginDetailBodyState extends ConsumerState<_PluginDetailBody>
         ],
       ),
     );
+  }
+}
+
+class _KeepAliveSandboxPane extends StatefulWidget {
+  const _KeepAliveSandboxPane({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_KeepAliveSandboxPane> createState() => _KeepAliveSandboxPaneState();
+}
+
+class _KeepAliveSandboxPaneState extends State<_KeepAliveSandboxPane>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }

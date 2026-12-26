@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from ..models.entities import UserPlugin
 from .macro_and_status import apply_regex_scripts, expand_macros
+from .ny_bagu_engine import apply_ny_bagu_cleaner, extract_ny_bagu_configs
 
 _MAX_ZIP_BYTES = 25 * 1024 * 1024
 _MAX_TOTAL_UNCOMPRESSED = 45 * 1024 * 1024
@@ -143,7 +144,7 @@ def normalize_plugin_hooks(raw: Any) -> Dict[str, Any]:
     regex_rules: List[Dict[str, Any]] = []
     raw_rx = src.get("regexRules")
     if isinstance(raw_rx, list):
-        for idx, item in enumerate(raw_rx[:50]):
+        for idx, item in enumerate(raw_rx[:160]):
             if not isinstance(item, dict):
                 continue
             find_rx = str(item.get("findRegex") or "").strip()
@@ -158,22 +159,29 @@ def normalize_plugin_hooks(raw: Any) -> Dict[str, Any]:
                 places = [2]
             min_d = _safe_int(item.get("minDepth"), 0, 500)
             max_d = _safe_int(item.get("maxDepth"), 0, 500)
-            regex_rules.append(
-                {
-                    "id": str(item.get("id") or f"rx_{idx + 1}")[:48],
-                    "scriptName": str(item.get("scriptName") or item.get("name") or f"正则 {idx + 1}").strip()[:80],
-                    "findRegex": find_rx,
-                    "replaceString": str(item.get("replaceString") or "")[:2000],
-                    "placement": places,
-                    "disabled": bool(item.get("disabled", False)),
-                    "promptOnly": bool(item.get("promptOnly", False)),
-                    "markdownOnly": bool(item.get("markdownOnly", False)),
-                    "runOnEdit": bool(item.get("runOnEdit", False)),
-                    "substituteRegex": int(item.get("substituteRegex") or 0) if str(item.get("substituteRegex") or "0").isdigit() else 0,
-                    "minDepth": min_d,
-                    "maxDepth": max_d,
-                }
-            )
+            entry: Dict[str, Any] = {
+                "id": str(item.get("id") or f"rx_{idx + 1}")[:48],
+                "scriptName": str(item.get("scriptName") or item.get("name") or f"正则 {idx + 1}").strip()[:80],
+                "findRegex": find_rx,
+                "replaceString": str(item.get("replaceString") or "")[:2000],
+                "placement": places,
+                "disabled": bool(item.get("disabled", False)),
+                "promptOnly": bool(item.get("promptOnly", False)),
+                "markdownOnly": bool(item.get("markdownOnly", False)),
+                "runOnEdit": bool(item.get("runOnEdit", False)),
+                "substituteRegex": int(item.get("substituteRegex") or 0) if str(item.get("substituteRegex") or "0").isdigit() else 0,
+                "minDepth": min_d,
+                "maxDepth": max_d,
+            }
+            if item.get("candidatePool"):
+                entry["candidatePool"] = True
+            if item.get("applyToDialogue"):
+                entry["applyToDialogue"] = True
+            if item.get("keepFirst"):
+                entry["keepFirst"] = True
+            if item.get("category"):
+                entry["category"] = str(item.get("category"))[:32]
+            regex_rules.append(entry)
 
     # 3. Safe request / sampling / thinking overrides
     raw_ov = src.get("requestOverrides") if isinstance(src.get("requestOverrides"), dict) else {}
@@ -1335,7 +1343,8 @@ def _extract_plugin_banned_words(settings_obj: Any) -> List[str]:
                     if not isinstance(item, dict) or item.get("enabled") is False or item.get("disabled") is True:
                         continue
                     label = str(item.get("name") or item.get("label") or "").strip()
-                    if 2 <= len(label) <= 24 and not re.search(r"[\[\]\\^$*+?(){}|]", label):
+                    # 排除带分类说明括号或斜杠的 UI 标题（如「男性器官代称（肉刃/龙根）」），仅提取纯短词标签
+                    if 2 <= len(label) <= 24 and not re.search(r"[\[\]\\^$*+?(){}|/（）]", label):
                         _add_word(label)
             elif isinstance(val, dict):
                 _walk(val, depth + 1)
@@ -1369,6 +1378,7 @@ def apply_user_plugins_to_turn(
     out_messages = [dict(m) for m in messages]
     out_sampling = dict(sampling or {})
     merged_regex: List[Dict[str, Any]] = list(out_sampling.get("regex_scripts") or [])
+    merged_ny_bagu: List[Dict[str, Any]] = list(out_sampling.get("ny_bagu_configs") or [])
     merged_macros: Dict[str, str] = {}
     applied_summary: List[Dict[str, Any]] = []
 
@@ -1439,8 +1449,20 @@ def apply_user_plugins_to_turn(
         if inj_count:
             changes.append(f"提示词注入 {inj_count} 条")
 
+        try:
+            plugin_settings_obj = json.loads(plugin.settings_json or "{}")
+        except Exception:
+            plugin_settings_obj = {}
+        ny_bagu_cfgs = extract_ny_bagu_configs(plugin_settings_obj)
+
         # 3. Regex rules (applied to prompt history AND forwarded to generation_hub for streaming/final display)
-        active_rx = [r for r in hooks["regexRules"] if not r.get("disabled")]
+        # 若该插件已识别出完整 Ny八股去除器原生设置，跳过其重复桥接的 st_ext_rx_* 副本，改由原生引擎完整执行（含保护区、对话隔离、句式优化与洗牌袋随机替换）
+        active_rx = [
+            r
+            for r in hooks["regexRules"]
+            if not r.get("disabled")
+            and not (ny_bagu_cfgs and str(r.get("id") or "").startswith("st_ext_rx_"))
+        ]
         if active_rx:
             merged_regex.extend(active_rx)
             total_m = len(out_messages)
@@ -1456,10 +1478,32 @@ def apply_user_plugins_to_turn(
                     depth=depth,
                     char_name=char_name,
                     user_name=user_name,
+                    seed_key=f"{chat_id or char_name}:msg_{idx}",
                 )
                 if transformed:
                     item["content"] = transformed
             changes.append(f"正则 {len(active_rx)} 条")
+
+        # 3B. 原生 Ny八股去除器后处理引擎（尊重 mode=silent/review、保护区、句式去味与洗牌袋随机选词）
+        active_ny_cfgs = [c for c in ny_bagu_cfgs if c.get("autoRewrite")]
+        if active_ny_cfgs:
+            merged_ny_bagu.extend(active_ny_cfgs)
+            total_ny_rules = sum(len(c.get("regexRules") or ()) for c in active_ny_cfgs)
+            for idx, item in enumerate(out_messages):
+                if item.get("role") != "assistant":
+                    continue
+                content_str = str(item.get("content") or "")
+                if not content_str:
+                    continue
+                for cfg in active_ny_cfgs:
+                    content_str = apply_ny_bagu_cleaner(
+                        content_str,
+                        cfg,
+                        streaming=False,
+                        seed_key=f"{chat_id or char_name}:hist_{idx}",
+                    )
+                item["content"] = content_str
+            changes.append(f"去八股净化 {total_ny_rules} 条")
 
         # 4. Request / thinking / stream / prefill / session-id / anti-truncation overrides
         ov = hooks["requestOverrides"]
@@ -1507,10 +1551,6 @@ def apply_user_plugins_to_turn(
             changes.append("参数(" + ", ".join(ov_applied) + ")")
 
         # 5. 去八股/禁用词类插件设置自动联动（仅在启用插件设置中存在词表且未重复注入时附加精炼约束）
-        try:
-            plugin_settings_obj = json.loads(plugin.settings_json or "{}")
-        except Exception:
-            plugin_settings_obj = {}
         plugin_banned = _extract_plugin_banned_words(plugin_settings_obj)
         if plugin_banned:
             ban_line = "、".join(f"「{w}」" for w in plugin_banned[:24])
@@ -1548,8 +1588,53 @@ def apply_user_plugins_to_turn(
 
     if merged_regex:
         out_sampling["regex_scripts"] = merged_regex
+    if merged_ny_bagu:
+        out_sampling["ny_bagu_configs"] = merged_ny_bagu
 
     return out_messages, out_sampling, applied_summary
+
+
+def collect_user_plugin_postprocessors(
+    db: Session,
+    user_id: str,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """收集当前用户全部启用插件的展示阶段正则与原生 Ny八股去除器配置（供本地订阅 commit-local 复用）。"""
+    plugins = db.scalars(
+        select(UserPlugin)
+        .where(UserPlugin.user_id == user_id, UserPlugin.is_enabled.is_(True))
+        .order_by(UserPlugin.load_order.asc(), UserPlugin.created_at.asc())
+    ).all()
+    regex_rules: List[Dict[str, Any]] = []
+    ny_bagu_cfgs: List[Dict[str, Any]] = []
+    for plugin in plugins:
+        try:
+            manifest_obj = json.loads(plugin.manifest_json or "{}")
+            if isinstance(manifest_obj, dict) and (
+                manifest_obj.get("_isSettingsBackup") is True
+                or manifest_obj.get("type") == "settings_backup"
+            ):
+                continue
+        except Exception:
+            pass
+        try:
+            settings_obj = json.loads(plugin.settings_json or "{}")
+        except Exception:
+            settings_obj = {}
+        cfgs = extract_ny_bagu_configs(settings_obj)
+        for cfg in cfgs:
+            if cfg.get("autoRewrite"):
+                ny_bagu_cfgs.append(cfg)
+        try:
+            hooks = normalize_plugin_hooks(json.loads(plugin.hooks_json or "{}"))
+        except Exception:
+            continue
+        for r in hooks["regexRules"]:
+            if r.get("disabled"):
+                continue
+            if cfgs and str(r.get("id") or "").startswith("st_ext_rx_"):
+                continue
+            regex_rules.append(r)
+    return regex_rules, ny_bagu_cfgs
 
 
 def collect_user_plugin_slash_commands(db: Session, user_id: str) -> List[Dict[str, Any]]:

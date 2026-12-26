@@ -1886,6 +1886,11 @@ class MessageIllustrationsGallery extends StatelessWidget {
     required this.illustrations,
     required this.accentColor,
     this.isGenerating = false,
+    this.stageText = '',
+    this.failedError,
+    this.onRetryDirect,
+    this.onEditPromptRetry,
+    this.onDismissError,
     this.onRegenerateWithPrompt,
     this.onUseAsBackground,
     this.onDeleteIllustration,
@@ -1894,6 +1899,11 @@ class MessageIllustrationsGallery extends StatelessWidget {
   final List<MessageIllustrationItem> illustrations;
   final Color accentColor;
   final bool isGenerating;
+  final String stageText;
+  final String? failedError;
+  final VoidCallback? onRetryDirect;
+  final VoidCallback? onEditPromptRetry;
+  final VoidCallback? onDismissError;
   final ValueChanged<MessageIllustrationItem>? onRegenerateWithPrompt;
   final ValueChanged<String>? onUseAsBackground;
   final ValueChanged<MessageIllustrationItem>? onDeleteIllustration;
@@ -1913,8 +1923,15 @@ class MessageIllustrationsGallery extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (illustrations.isEmpty && !isGenerating) return const SizedBox.shrink();
+    final cleanError = (failedError ?? '').trim();
+    final showFailureCard = !isGenerating && cleanError.isNotEmpty;
+    if (illustrations.isEmpty && !isGenerating && !showFailureCard) {
+      return const SizedBox.shrink();
+    }
     final tokens = context.tavernTokens;
+    final cleanStage = stageText.trim();
+    final warnAccent =
+        tokens.isDark ? const Color(0xFFFBBF24) : const Color(0xFFD97706);
 
     return Padding(
       padding: const EdgeInsets.only(top: 10),
@@ -2037,7 +2054,9 @@ class MessageIllustrationsGallery extends StatelessWidget {
                   const SizedBox(width: 9),
                   Flexible(
                     child: Text(
-                      '🎨 正在根据剧情写词并绘制插画 CG…',
+                      cleanStage.isNotEmpty
+                          ? '🎨 $cleanStage'
+                          : '🎨 正在根据剧情写词并绘制插画 CG…',
                       style: TextStyle(
                         fontSize: 12.4,
                         fontWeight: FontWeight.w700,
@@ -2045,6 +2064,165 @@ class MessageIllustrationsGallery extends StatelessWidget {
                       ),
                     ),
                   ),
+                ],
+              ),
+            ),
+          if (showFailureCard)
+            Container(
+              key: const Key('msg_illustration_failed_card'),
+              margin: EdgeInsets.only(top: illustrations.isNotEmpty ? 8 : 0),
+              padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+              decoration: BoxDecoration(
+                color: warnAccent.withValues(alpha: tokens.isDark ? 0.14 : 0.10),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: warnAccent.withValues(alpha: tokens.isDark ? 0.42 : 0.38),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.error_outline_rounded,
+                        size: 16,
+                        color: warnAccent,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '剧情插画未能生成',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: tokens.primaryText,
+                          ),
+                        ),
+                      ),
+                      if (onDismissError != null)
+                        InkWell(
+                          key: const Key('msg_illustration_dismiss_error_btn'),
+                          onTap: onDismissError,
+                          borderRadius: BorderRadius.circular(999),
+                          child: Padding(
+                            padding: const EdgeInsets.all(3),
+                            child: Icon(
+                              Icons.close_rounded,
+                              size: 15,
+                              color: tokens.secondaryText,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    cleanError,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.6,
+                      height: 1.4,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                  if (onRetryDirect != null || onEditPromptRetry != null) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (onRetryDirect != null)
+                          Material(
+                            color: accentColor.withValues(
+                              alpha: tokens.isDark ? 0.24 : 0.14,
+                            ),
+                            shape: StadiumBorder(
+                              side: BorderSide(
+                                color: accentColor.withValues(alpha: 0.55),
+                                width: 0.9,
+                              ),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              key: const Key('msg_illustration_retry_btn'),
+                              onTap: onRetryDirect,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.refresh_rounded,
+                                      size: 13.5,
+                                      color: accentColor,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '一键重试',
+                                      style: TextStyle(
+                                        fontSize: 11.6,
+                                        fontWeight: FontWeight.w700,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (onEditPromptRetry != null)
+                          Material(
+                            color: tokens.surfaceElevated.withValues(
+                              alpha: tokens.isDark ? 0.55 : 0.78,
+                            ),
+                            shape: StadiumBorder(
+                              side: BorderSide(
+                                color: tokens.glassBorder,
+                                width: 0.9,
+                              ),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              key: const Key('msg_illustration_edit_retry_btn'),
+                              onTap: onEditPromptRetry,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.tune_rounded,
+                                      size: 13.5,
+                                      color: tokens.secondaryText,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '改词 / 换模型',
+                                      style: TextStyle(
+                                        fontSize: 11.6,
+                                        fontWeight: FontWeight.w600,
+                                        color: tokens.primaryText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),

@@ -470,9 +470,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       }
       if (prev != null &&
           next.completedAssistantNonce != prev.completedAssistantNonce) {
-        final imgState = ref.read(imageGenControllerProvider);
         final remoteChatId = next.remoteChatId ?? '';
-        if (imgState.config.autoGenerate && remoteChatId.isNotEmpty) {
+        if (remoteChatId.isNotEmpty) {
           final targetId = next.lastCompletedAssistantMessageId;
           ChatMessage? targetMsg;
           if (targetId != null && targetId.isNotEmpty) {
@@ -486,10 +485,21 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
           targetMsg ??= next.messages.isNotEmpty ? next.messages.last : null;
           if (targetMsg != null &&
               targetMsg.role == MessageRole.assistant &&
-              targetMsg.content.trim().isNotEmpty &&
-              !imgState.isGeneratingForMessage(targetMsg.id)) {
+              targetMsg.content.trim().isNotEmpty) {
             final msgToDraw = targetMsg;
-            unawaited(() async {
+            Future<void> runAutoDraw({bool isRetry = false}) async {
+              var imgState = ref.read(imageGenControllerProvider);
+              if (!isRetry && !imgState.loaded && !imgState.loading) {
+                await ref
+                    .read(imageGenControllerProvider.notifier)
+                    .refreshConfig(characterId: activeChar.id);
+                if (!mounted) return;
+                imgState = ref.read(imageGenControllerProvider);
+              }
+              if ((!isRetry && !imgState.config.autoGenerate) ||
+                  imgState.isGeneratingForMessage(msgToDraw.id)) {
+                return;
+              }
               try {
                 final res = await ref
                     .read(imageGenControllerProvider.notifier)
@@ -511,12 +521,20 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                 }
               } catch (e) {
                 if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('自动剧情生图未完成：$e')),
+                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                    SnackBar(
+                      content: Text('自动剧情生图未完成：$e'),
+                      action: SnackBarAction(
+                        label: '立即重试',
+                        onPressed: () => unawaited(runAutoDraw(isRetry: true)),
+                      ),
+                    ),
                   );
                 }
               }
-            }());
+            }
+
+            unawaited(runAutoDraw());
           }
         }
       }
@@ -701,6 +719,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
     Future<void> triggerIllustrationForMessage(
       ChatMessage msg, {
       bool forceOpenComposer = false,
+      bool forceDirect = false,
       String initialPrompt = '',
       String initialNegative = '',
     }) async {
@@ -709,11 +728,18 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       final speakerName = msg.speakerName?.trim().isNotEmpty == true
           ? msg.speakerName!
           : activeChar.name;
-      final seedPrompt =
-          initialPrompt.isNotEmpty ? initialPrompt : msg.inlineImagePrompt;
+      final prevFailure = imgState.failureForMessage(msg.id);
+      final seedPrompt = initialPrompt.isNotEmpty
+          ? initialPrompt
+          : ((forceOpenComposer && (prevFailure?.prompt.isNotEmpty ?? false))
+              ? prevFailure!.prompt
+              : msg.inlineImagePrompt);
+      final seedNegative = initialNegative.isNotEmpty
+          ? initialNegative
+          : (forceOpenComposer ? (prevFailure?.negativePrompt ?? '') : '');
       final shouldOpenComposer = forceOpenComposer ||
-          imgState.config.confirmBeforeGenerate ||
-          chatId.isEmpty;
+          chatId.isEmpty ||
+          (!forceDirect && imgState.config.confirmBeforeGenerate);
       if (shouldOpenComposer) {
         await showStoryIllustrationComposerSheet(
           context,
@@ -724,7 +750,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
           accentColor: activeChar.accentColor,
           sceneText: msg.content,
           initialPrompt: seedPrompt,
-          initialNegative: initialNegative,
+          initialNegative: seedNegative,
           onIllustrationGenerated: (item) =>
               controller.appendMessageIllustration(msg.id, item),
           onWalletBalanceChanged: () => unawaited(
@@ -742,7 +768,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
               messageId: msg.id,
               characterId: activeChar.id,
               prompt: seedPrompt,
-              negativePrompt: initialNegative,
+              negativePrompt: seedNegative,
               sceneText: msg.content,
             );
         controller.appendMessageIllustration(msg.id, res.illustration);
@@ -765,7 +791,15 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
       } catch (e) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('生图失败：$e')),
+            SnackBar(
+              content: Text('生图失败：$e'),
+              action: SnackBarAction(
+                label: '立即重试',
+                onPressed: () => unawaited(
+                  triggerIllustrationForMessage(msg, forceDirect: true),
+                ),
+              ),
+            ),
           );
         }
       }
@@ -1736,128 +1770,184 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 FocusScope.of(context).unfocus(),
                                             child: prefs.readingMode ==
                                                     ReadingMode.galgame
-                                                ? GalgameTheaterStage(
-                                                    character: activeChar,
-                                                    messages: messages,
-                                                    isGenerating:
-                                                        session.isGenerating,
-                                                    streamingPatchListenable:
-                                                        controller
-                                                            .streamingPatchNotifier,
-                                                    onSelectChoice: (choiceText) {
-                                                      unawaited(
-                                                        controller
-                                                            .sendUserMessage(
-                                                          choiceText,
-                                                        ),
+                                                ? Consumer(
+                                                    builder: (context, imgRef, _) {
+                                                      final imgGenState = imgRef.watch(
+                                                        imageGenControllerProvider,
                                                       );
-                                                    },
-                                                    onSpeakLatest: (latestMsg) {
-                                                      voiceCtrl
-                                                          .toggleSpeakMessage(
-                                                        messageId: latestMsg.id,
-                                                        rawText:
-                                                            latestMsg.content,
-                                                        character:
-                                                            resolveVoiceCharacterFor(
-                                                          latestMsg,
-                                                        ),
-                                                      );
-                                                    },
-                                                    onSwitchBranch:
-                                                        (latestMsg, delta) =>
+                                                      final galLatestId =
+                                                          latestAssistantId ?? '';
+                                                      return GalgameTheaterStage(
+                                                        character: activeChar,
+                                                        messages: messages,
+                                                        isGenerating:
+                                                            session.isGenerating,
+                                                        streamingPatchListenable:
                                                             controller
-                                                                .swipeBranch(
-                                                      latestMsg.id,
-                                                      delta,
-                                                    ),
-                                                    onRegenerate: controller
-                                                        .regenerateLastAssistantMessage,
-                                                    onCreatePolaroid:
-                                                        (latestMsg) async {
-                                                      final saved =
-                                                          await showCreatePolaroidSheet(
-                                                        context,
-                                                        characterId:
-                                                            activeChar.id,
-                                                        characterName: latestMsg
-                                                                    .speakerName
-                                                                    ?.trim()
-                                                                    .isNotEmpty ==
-                                                                true
-                                                            ? latestMsg
-                                                                .speakerName!
-                                                            : activeChar.name,
-                                                        accentColor: activeChar
-                                                            .accentColor,
-                                                        portraitUrl: activeChar
-                                                                .portraitAssetOrUrl ??
-                                                            '',
-                                                        initialQuote:
-                                                            latestMsg.content,
-                                                        source: 'tavern',
-                                                      );
-                                                      if (saved != null &&
-                                                          context.mounted) {
-                                                        ScaffoldMessenger.of(
-                                                          context,
-                                                        ).showSnackBar(
-                                                          SnackBar(
-                                                            content: const Text(
-                                                              '📸 已冲印并收入羁绊拍立得相册！',
+                                                                .streamingPatchNotifier,
+                                                        onSelectChoice:
+                                                            (choiceText) {
+                                                          unawaited(
+                                                            controller
+                                                                .sendUserMessage(
+                                                              choiceText,
                                                             ),
-                                                            action:
-                                                                SnackBarAction(
-                                                              label: '去看看',
-                                                              onPressed: () =>
-                                                                  context.push(
-                                                                '/memories',
+                                                          );
+                                                        },
+                                                        onSpeakLatest: (latestMsg) {
+                                                          voiceCtrl
+                                                              .toggleSpeakMessage(
+                                                            messageId: latestMsg.id,
+                                                            rawText:
+                                                                latestMsg.content,
+                                                            character:
+                                                                resolveVoiceCharacterFor(
+                                                              latestMsg,
+                                                            ),
+                                                          );
+                                                        },
+                                                        onSwitchBranch:
+                                                            (latestMsg, delta) =>
+                                                                controller
+                                                                    .swipeBranch(
+                                                          latestMsg.id,
+                                                          delta,
+                                                        ),
+                                                        onRegenerate: controller
+                                                            .regenerateLastAssistantMessage,
+                                                        onCreatePolaroid:
+                                                            (latestMsg) async {
+                                                          final saved =
+                                                              await showCreatePolaroidSheet(
+                                                            context,
+                                                            characterId:
+                                                                activeChar.id,
+                                                            characterName: latestMsg
+                                                                        .speakerName
+                                                                        ?.trim()
+                                                                        .isNotEmpty ==
+                                                                    true
+                                                                ? latestMsg
+                                                                    .speakerName!
+                                                                : activeChar.name,
+                                                            accentColor: activeChar
+                                                                .accentColor,
+                                                            portraitUrl: activeChar
+                                                                    .portraitAssetOrUrl ??
+                                                                '',
+                                                            initialQuote:
+                                                                latestMsg.content,
+                                                            source: 'tavern',
+                                                          );
+                                                          if (saved != null &&
+                                                              context.mounted) {
+                                                            ScaffoldMessenger.of(
+                                                              context,
+                                                            ).showSnackBar(
+                                                              SnackBar(
+                                                                content: const Text(
+                                                                  '📸 已冲印并收入羁绊拍立得相册！',
+                                                                ),
+                                                                action:
+                                                                    SnackBarAction(
+                                                                  label: '去看看',
+                                                                  onPressed: () =>
+                                                                      context.push(
+                                                                    '/memories',
+                                                                  ),
+                                                                ),
                                                               ),
-                                                            ),
+                                                            );
+                                                          }
+                                                        },
+                                                        onCreateQuotePoster:
+                                                            (latestMsg) =>
+                                                                unawaited(
+                                                          showQuotePosterSheet(
+                                                            context,
+                                                            characterName: latestMsg
+                                                                        .speakerName
+                                                                        ?.trim()
+                                                                        .isNotEmpty ==
+                                                                    true
+                                                                ? latestMsg
+                                                                    .speakerName!
+                                                                : activeChar.name,
+                                                            characterTitle:
+                                                                activeChar.title,
+                                                            quoteText:
+                                                                latestMsg.content,
+                                                            accentColor: activeChar
+                                                                .accentColor,
+                                                            portraitUrl: activeChar
+                                                                .portraitAssetOrUrl,
+                                                            status: latestMsg
+                                                                    .statusData ??
+                                                                latestStatus,
                                                           ),
-                                                        );
-                                                      }
+                                                        ),
+                                                        onGenerateIllustration:
+                                                            (latestMsg) =>
+                                                                unawaited(
+                                                          triggerIllustrationForMessage(
+                                                            latestMsg,
+                                                          ),
+                                                        ),
+                                                        isGeneratingIllustration:
+                                                            galLatestId.isNotEmpty &&
+                                                                imgGenState
+                                                                    .isGeneratingForMessage(
+                                                                  galLatestId,
+                                                                ),
+                                                        illustrationStageText:
+                                                            galLatestId.isNotEmpty
+                                                                ? imgGenState
+                                                                    .stageTextForMessage(
+                                                                      galLatestId,
+                                                                    )
+                                                                : '',
+                                                        illustrationError:
+                                                            galLatestId.isNotEmpty
+                                                                ? imgGenState
+                                                                    .errorForMessage(
+                                                                      galLatestId,
+                                                                    )
+                                                                : null,
+                                                        onRetryIllustrationDirect:
+                                                            (latestMsg) =>
+                                                                unawaited(
+                                                          triggerIllustrationForMessage(
+                                                            latestMsg,
+                                                            forceDirect: true,
+                                                          ),
+                                                        ),
+                                                        onEditPromptRetryIllustration:
+                                                            (latestMsg) =>
+                                                                unawaited(
+                                                          triggerIllustrationForMessage(
+                                                            latestMsg,
+                                                            forceOpenComposer:
+                                                                true,
+                                                          ),
+                                                        ),
+                                                        onDismissIllustrationError:
+                                                            (latestMsg) => ref
+                                                                .read(
+                                                                  imageGenControllerProvider
+                                                                      .notifier,
+                                                                )
+                                                                .clearFailureForMessage(
+                                                                  latestMsg.id,
+                                                                ),
+                                                        onContinueLatest:
+                                                            (latestMsg) =>
+                                                                unawaited(
+                                                          continueMessageWithUndo(
+                                                            latestMsg,
+                                                          ),
+                                                        ),
+                                                      );
                                                     },
-                                                    onCreateQuotePoster:
-                                                        (latestMsg) =>
-                                                            unawaited(
-                                                      showQuotePosterSheet(
-                                                        context,
-                                                        characterName: latestMsg
-                                                                    .speakerName
-                                                                    ?.trim()
-                                                                    .isNotEmpty ==
-                                                                true
-                                                            ? latestMsg
-                                                                .speakerName!
-                                                            : activeChar.name,
-                                                        characterTitle:
-                                                            activeChar.title,
-                                                        quoteText:
-                                                            latestMsg.content,
-                                                        accentColor: activeChar
-                                                            .accentColor,
-                                                        portraitUrl: activeChar
-                                                            .portraitAssetOrUrl,
-                                                        status: latestMsg
-                                                                .statusData ??
-                                                            latestStatus,
-                                                      ),
-                                                    ),
-                                                    onGenerateIllustration:
-                                                        (latestMsg) =>
-                                                            unawaited(
-                                                      triggerIllustrationForMessage(
-                                                        latestMsg,
-                                                      ),
-                                                    ),
-                                                    onContinueLatest:
-                                                        (latestMsg) =>
-                                                            unawaited(
-                                                      continueMessageWithUndo(
-                                                        latestMsg,
-                                                      ),
-                                                    ),
                                                   )
                                                 : ListView.builder(
                                           controller: _chatScrollController,
@@ -2168,6 +2258,40 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage> {
                                                 : null,
                                         isGeneratingIllustration: imgGenState
                                             .isGeneratingForMessage(msg.id),
+                                        illustrationStageText: imgGenState
+                                            .stageTextForMessage(msg.id),
+                                        illustrationError: imgGenState
+                                            .errorForMessage(msg.id),
+                                        onRetryIllustrationDirect:
+                                            msg.role == MessageRole.assistant &&
+                                                    msg.content
+                                                        .trim()
+                                                        .isNotEmpty
+                                                ? () => unawaited(
+                                                      triggerIllustrationForMessage(
+                                                        msg,
+                                                        forceDirect: true,
+                                                      ),
+                                                    )
+                                                : null,
+                                        onEditPromptRetryIllustration:
+                                            msg.role == MessageRole.assistant &&
+                                                    msg.content
+                                                        .trim()
+                                                        .isNotEmpty
+                                                ? () => unawaited(
+                                                      triggerIllustrationForMessage(
+                                                        msg,
+                                                        forceOpenComposer: true,
+                                                      ),
+                                                    )
+                                                : null,
+                                        onDismissIllustrationError: () => ref
+                                            .read(
+                                              imageGenControllerProvider
+                                                  .notifier,
+                                            )
+                                            .clearFailureForMessage(msg.id),
                                         onRegenerateIllustration: (item) =>
                                             unawaited(
                                           triggerIllustrationForMessage(

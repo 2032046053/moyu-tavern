@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 
+import 'plugin_sandbox_view.dart' show PluginFloatingBallMeta;
+
 Widget buildPluginSandboxView({
   required String sandboxUrl,
   VoidCallback? onStateSynced,
   ValueChanged<String>? onSlashCommand,
   VoidCallback? onChatMutated,
   VoidCallback? onPresetChanged,
+  ValueChanged<PluginFloatingBallMeta>? onFloatingBallMeta,
 }) {
   return const Center(
     child: Padding(

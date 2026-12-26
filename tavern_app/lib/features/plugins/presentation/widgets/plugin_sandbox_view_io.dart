@@ -9,7 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:tavern_portrait_host/tavern_portrait_host.dart';
 import 'package:webview_windows/webview_windows.dart';
 
-import 'plugin_sandbox_view.dart' show isSameSandboxTargetUrl;
+import 'plugin_sandbox_view.dart'
+    show PluginFloatingBallMeta, isSameSandboxTargetUrl;
 
 void _dispatchSandboxBridgeMessage(
   dynamic raw, {
@@ -17,6 +18,7 @@ void _dispatchSandboxBridgeMessage(
   ValueChanged<String>? onSlashCommand,
   VoidCallback? onChatMutated,
   VoidCallback? onPresetChanged,
+  ValueChanged<PluginFloatingBallMeta>? onFloatingBallMeta,
 }) {
   try {
     final parsed = raw is String ? jsonDecode(raw) : raw;
@@ -39,6 +41,18 @@ void _dispatchSandboxBridgeMessage(
       case 'preset_changed':
         onPresetChanged?.call();
         break;
+      case 'floating_ball_meta':
+        if (payload is Map && onFloatingBallMeta != null) {
+          final metaMap = Map<String, dynamic>.from(payload);
+          if ((metaMap['pluginId'] ?? '').toString().trim().isEmpty) {
+            metaMap['pluginId'] = (parsed['pluginId'] ?? '').toString();
+          }
+          final meta = PluginFloatingBallMeta.fromJson(metaMap);
+          if (meta.pluginId.isNotEmpty) {
+            onFloatingBallMeta(meta);
+          }
+        }
+        break;
       default:
         break;
     }
@@ -51,6 +65,7 @@ Widget buildPluginSandboxView({
   ValueChanged<String>? onSlashCommand,
   VoidCallback? onChatMutated,
   VoidCallback? onPresetChanged,
+  ValueChanged<PluginFloatingBallMeta>? onFloatingBallMeta,
 }) {
   if (Platform.isWindows) {
     return _WindowsPluginSandboxView(
@@ -59,6 +74,7 @@ Widget buildPluginSandboxView({
       onSlashCommand: onSlashCommand,
       onChatMutated: onChatMutated,
       onPresetChanged: onPresetChanged,
+      onFloatingBallMeta: onFloatingBallMeta,
     );
   }
   if (Platform.isAndroid) {
@@ -68,6 +84,7 @@ Widget buildPluginSandboxView({
       onSlashCommand: onSlashCommand,
       onChatMutated: onChatMutated,
       onPresetChanged: onPresetChanged,
+      onFloatingBallMeta: onFloatingBallMeta,
     );
   }
   return Center(
@@ -89,6 +106,7 @@ class _WindowsPluginSandboxView extends StatefulWidget {
     this.onSlashCommand,
     this.onChatMutated,
     this.onPresetChanged,
+    this.onFloatingBallMeta,
   });
 
   final String sandboxUrl;
@@ -96,6 +114,7 @@ class _WindowsPluginSandboxView extends StatefulWidget {
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onChatMutated;
   final VoidCallback? onPresetChanged;
+  final ValueChanged<PluginFloatingBallMeta>? onFloatingBallMeta;
 
   @override
   State<_WindowsPluginSandboxView> createState() =>
@@ -117,7 +136,7 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
 
   void _scheduleStateSynced() {
     _syncDebounce?.cancel();
-    _syncDebounce = Timer(const Duration(milliseconds: 650), () {
+    _syncDebounce = Timer(const Duration(milliseconds: 900), () {
       if (mounted) widget.onStateSynced?.call();
     });
   }
@@ -133,6 +152,7 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
           onSlashCommand: widget.onSlashCommand,
           onChatMutated: widget.onChatMutated,
           onPresetChanged: widget.onPresetChanged,
+          onFloatingBallMeta: widget.onFloatingBallMeta,
         );
       });
       await _ctrl.loadUrl(widget.sandboxUrl);
@@ -183,7 +203,7 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
         ),
       );
     }
-    return Webview(_ctrl);
+    return RepaintBoundary(child: Webview(_ctrl));
   }
 }
 
@@ -194,6 +214,7 @@ class _AndroidPluginSandboxView extends StatefulWidget {
     this.onSlashCommand,
     this.onChatMutated,
     this.onPresetChanged,
+    this.onFloatingBallMeta,
   });
 
   final String sandboxUrl;
@@ -201,6 +222,7 @@ class _AndroidPluginSandboxView extends StatefulWidget {
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onChatMutated;
   final VoidCallback? onPresetChanged;
+  final ValueChanged<PluginFloatingBallMeta>? onFloatingBallMeta;
 
   @override
   State<_AndroidPluginSandboxView> createState() =>
@@ -254,6 +276,7 @@ class _AndroidPluginSandboxViewState extends State<_AndroidPluginSandboxView> {
               onSlashCommand: widget.onSlashCommand,
               onChatMutated: widget.onChatMutated,
               onPresetChanged: widget.onPresetChanged,
+              onFloatingBallMeta: widget.onFloatingBallMeta,
             );
           }
           return null;

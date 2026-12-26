@@ -31,7 +31,11 @@ from ..engine.model_context import (
     estimate_messages_tokens,
     infer_model_context_tokens,
 )
-from ..engine.plugin_engine import apply_user_plugins_to_turn
+from ..engine.ny_bagu_engine import apply_ny_bagu_cleaner
+from ..engine.plugin_engine import (
+    apply_user_plugins_to_turn,
+    collect_user_plugin_postprocessors,
+)
 from ..engine.preset_engine import get_default_preset_dict, normalize_prompts, normalize_sampling
 from ..engine.session_worldbooks import (
     _build_session_worldbooks_payload,
@@ -1717,8 +1721,10 @@ def commit_local_chat_reply(
     _pid, _pname, preset_dict = _resolve_session_preset(db, current_user, session)
     player_name, _, _ = _player_identity(db, current_user, session)
     sampling = preset_dict.get("sampling") if isinstance(preset_dict, dict) else None
+    plugin_rx, plugin_ny_bagu = collect_user_plugin_postprocessors(db, current_user.id)
     regex_scripts = [
         *((sampling or {}).get("regex_scripts") or ()),
+        *plugin_rx,
         *(extract_card_regex_scripts(character.raw_card_json) or ()),
     ]
 
@@ -1754,10 +1760,20 @@ def commit_local_chat_reply(
                 regex_scripts,
                 char_name=character.name,
                 user_name=player_name,
+                seed_key=message_id,
             )
             clean_prose = cleaned or clean_prose
         else:
             clean_prose = normalize_choice_blocks_for_display(clean_prose) or clean_prose
+        for ny_cfg in plugin_ny_bagu:
+            cleaned_ny = apply_ny_bagu_cleaner(
+                clean_prose,
+                ny_cfg,
+                streaming=False,
+                seed_key=message_id,
+            )
+            if cleaned_ny:
+                clean_prose = cleaned_ny
         if state_patch:
             cur_st = normalize_story_state(
                 getattr(session, "story_state_json", "{}"),

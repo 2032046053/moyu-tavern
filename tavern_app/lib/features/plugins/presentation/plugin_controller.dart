@@ -51,16 +51,37 @@ class PluginCenterState {
 }
 
 class PluginCenterNotifier extends Notifier<PluginCenterState> {
+  bool _syncInFlight = false;
+  DateTime? _lastSilentSyncAt;
+
   @override
   PluginCenterState build() => const PluginCenterState();
 
   void reset() {
+    _syncInFlight = false;
+    _lastSilentSyncAt = null;
     state = const PluginCenterState();
   }
 
-  Future<void> syncFromServer() async {
+  Future<void> syncFromServerSilent() => _syncInternal(silent: true);
+
+  Future<void> syncFromServer() => _syncInternal(silent: false);
+
+  Future<void> _syncInternal({required bool silent}) async {
     if (!TavernApiClient.instance.hasToken) return;
-    state = state.copyWith(loading: true, clearError: true);
+    if (silent) {
+      if (_syncInFlight) return;
+      final last = _lastSilentSyncAt;
+      if (last != null &&
+          DateTime.now().difference(last) < const Duration(milliseconds: 1500)) {
+        return;
+      }
+      _lastSilentSyncAt = DateTime.now();
+    }
+    _syncInFlight = true;
+    if (!silent) {
+      state = state.copyWith(loading: true, clearError: true);
+    }
     try {
       final res = await TavernApiClient.instance.getJson('/api/plugins');
       final rawPlugins = res['plugins'];
@@ -96,7 +117,11 @@ class PluginCenterNotifier extends Notifier<PluginCenterState> {
             : const [],
       );
     } catch (e) {
-      state = state.copyWith(loading: false, error: e.toString());
+      if (!silent) {
+        state = state.copyWith(loading: false, error: e.toString());
+      }
+    } finally {
+      _syncInFlight = false;
     }
   }
 

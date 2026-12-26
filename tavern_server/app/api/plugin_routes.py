@@ -1999,6 +1999,28 @@ def get_sandbox_plugin_state(
     return _build_sandbox_state_payload(db, plugin, user, character_id=characterId)
 
 
+def _build_sandbox_lightweight_state(plugin: UserPlugin) -> Dict[str, Any]:
+    """用于 PUT /state 写回后的轻量响应（~2KB，跳过 40 个预设与历史聊天全量查询，提速 30x 消除沙盒交互卡顿）。"""
+    try:
+        settings_obj = json.loads(plugin.settings_json or "{}")
+        if not isinstance(settings_obj, dict):
+            settings_obj = {}
+    except Exception:
+        settings_obj = {}
+    try:
+        hooks_obj = normalize_plugin_hooks(json.loads(plugin.hooks_json or "{}"))
+    except Exception:
+        hooks_obj = normalize_plugin_hooks({})
+    return {
+        "pluginId": plugin.id,
+        "slug": plugin.slug,
+        "pluginName": plugin.name,
+        "version": plugin.version,
+        "settings": settings_obj,
+        "hooks": hooks_obj,
+    }
+
+
 @router.put("/sandbox/{plugin_id}/state")
 def sync_sandbox_plugin_state(
     plugin_id: str,
@@ -2070,7 +2092,7 @@ def sync_sandbox_plugin_state(
     plugin.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(plugin)
-    return {"ok": True, "state": _build_sandbox_state_payload(db, plugin, user)}
+    return {"ok": True, "state": _build_sandbox_lightweight_state(plugin)}
 
 
 def _render_sandbox_host_html(
@@ -2118,6 +2140,7 @@ def _render_sandbox_host_html(
     border_color = "rgba(31,36,48,0.12)" if is_light else "rgba(255,255,255,0.12)"
     banner_display = "none" if floating else "flex"
     body_pad = "10px" if floating else "14px"
+    is_floating_js = "true" if floating else "false"
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -2140,6 +2163,11 @@ def _render_sandbox_host_html(
     html, body {{
       min-height: 100%;
       overflow-x: hidden;
+      -webkit-overflow-scrolling: touch;
+      scroll-behavior: auto;
+    }}
+    #extensions_settings, #extensions_settings2, #form_sheld, #sheld, #chat, #right-nav-panel, #left-nav-panel {{
+      contain: layout style;
     }}
     body {{
       margin: 0;
@@ -3276,8 +3304,9 @@ def _render_sandbox_host_html(
         for (const blob of candidates) {{
           if (!blob || !Array.isArray(blob.regexRules)) continue;
           foundRegexHost = true;
-          if (blob.enabled === false || blob.masterSwitch === false) continue;
-          for (let i = 0; i < blob.regexRules.length && bridged.length < 40; i++) {{
+          // 尊重插件总开关及「只标出来，我自己点」(mode === 'review') 模式：不强制自动改写正文
+          if (blob.enabled === false || blob.masterSwitch === false || String(blob.mode || '').toLowerCase() === 'review') continue;
+          for (let i = 0; i < blob.regexRules.length && bridged.length < 150; i++) {{
             const rule = blob.regexRules[i];
             if (!rule || rule.enabled === false || rule.disabled === true) continue;
             const rawPat = String(rule.pattern || rule.findRegex || '').trim();
@@ -3287,12 +3316,8 @@ def _render_sandbox_host_html(
               const flags = String(rule.flags || 'g').replace(/[^gimsu]/g, '') || 'g';
               findRegex = '/' + findRegex.replace(/\\//g, '\\\\/') + '/' + (flags.includes('g') ? flags : flags + 'g');
             }}
-            let rep = String(rule.replacement ?? rule.replaceString ?? '');
-            // 兼容 Ny八股去除器用 `|` 分隔的多候选同义词池（如 "微微|轻轻|悄然"）：取首个自然候选词
-            if (rep.includes('|') && !rep.includes('{{{{')) {{
-              const parts = rep.split('|').map(x => x.trim()).filter(Boolean);
-              if (parts.length > 1) rep = parts[0];
-            }}
+            const rep = String(rule.replacement ?? rule.replaceString ?? '');
+            const hasPool = !rep.includes('{{{{') && (rep.includes('/') || rep.includes('|') || rep.includes('[删除]') || rep.includes('[空]'));
             bridged.push({{
               id: 'st_ext_rx_' + (bridged.length + 1),
               scriptName: String(rule.name || rule.scriptName || ('扩展正则 ' + (bridged.length + 1))).slice(0, 80),
@@ -3300,6 +3325,10 @@ def _render_sandbox_host_html(
               replaceString: rep.slice(0, 1000),
               placement: [2],
               disabled: false,
+              ...(hasPool ? {{ candidatePool: true }} : {{}}),
+              ...(rule.applyToDialogue ? {{ applyToDialogue: true }} : {{}}),
+              ...(rule.keepFirst ? {{ keepFirst: true }} : {{}}),
+              ...(rule.category ? {{ category: String(rule.category).slice(0, 32) }} : {{}}),
             }});
           }}
         }}
@@ -3421,7 +3450,7 @@ def _render_sandbox_host_html(
             const manualRx = Array.isArray(INITIAL.hooks && INITIAL.hooks.regexRules)
               ? INITIAL.hooks.regexRules.filter(r => r && !String(r.id || '').startsWith('st_ext_rx_'))
               : [];
-            hooksPayload.regexRules = [...manualRx, ...rxInfo.bridged].slice(0, 50);
+            hooksPayload.regexRules = [...manualRx, ...rxInfo.bridged].slice(0, 160);
             logParts.push('正则规则 ' + rxInfo.bridged.length + ' 条');
           }}
         }}
@@ -3436,12 +3465,58 @@ def _render_sandbox_host_html(
     }}
 
     let saveTimer = null;
+    let _lastSavedSettingsJson = '';
+    try {{ _lastSavedSettingsJson = JSON.stringify(extension_settings || {{}}); }} catch (_) {{}}
+    function flushMergedSettingsAndDirectives(logStage, logMessage) {{
+      let curJson = '';
+      try {{ curJson = JSON.stringify(extension_settings || {{}}); }} catch (_) {{}}
+      const settingsChanged = curJson && curJson !== _lastSavedSettingsJson;
+      const body = {{}};
+      if (settingsChanged) {{
+        _lastSavedSettingsJson = curJson;
+        body.settings = extension_settings;
+      }}
+      const patch = extractRuntimeDirectivesFromSandbox();
+      const keys = Object.keys(patch);
+      const hooksPayload = {{}};
+      const logParts = [];
+      if (keys.length) {{
+        const hash = JSON.stringify(patch);
+        if (hash !== _lastDerivedHash) {{
+          _lastDerivedHash = hash;
+          hooksPayload.requestOverrides = patch;
+          logParts.push('运行参数(' + keys.join(', ') + ')');
+        }}
+      }}
+      const rxInfo = extractRegexRulesFromSandbox();
+      if (rxInfo.foundRegexHost) {{
+        const rxHash = JSON.stringify(rxInfo.bridged);
+        if (rxHash !== _lastDerivedRxHash) {{
+          _lastDerivedRxHash = rxHash;
+          const manualRx = Array.isArray(INITIAL.hooks && INITIAL.hooks.regexRules)
+            ? INITIAL.hooks.regexRules.filter(r => r && !String(r.id || '').startsWith('st_ext_rx_'))
+            : [];
+          hooksPayload.regexRules = [...manualRx, ...rxInfo.bridged].slice(0, 160);
+          logParts.push('正则规则 ' + rxInfo.bridged.length + ' 条');
+        }}
+      }}
+      if (Object.keys(hooksPayload).length) {{
+        body.hooks = hooksPayload;
+        body.mergeHooks = true;
+      }}
+      if (!body.settings && !body.hooks) return;
+      body.logStage = body.hooks ? 'directive_bridge' : (logStage || 'settings');
+      body.logMessage = body.hooks
+        ? ('已自动桥接脚本：' + logParts.join('、'))
+        : (logMessage || '插件已保存扩展设置');
+      persistState(body).catch(() => {{}});
+    }}
     function saveSettingsDebounced() {{
       clearTimeout(saveTimer);
+      clearTimeout(_deriveTimer);
       saveTimer = setTimeout(() => {{
-        persistState({{ settings: extension_settings, logMessage: '插件已保存扩展设置', logStage: 'settings' }}).catch(() => {{}});
-        scheduleDerivedDirectivesSync();
-      }}, 350);
+        flushMergedSettingsAndDirectives('settings', '插件已保存扩展设置');
+      }}, 420);
     }}
 
     function syncPromptsToHooks() {{
@@ -3664,17 +3739,30 @@ def _render_sandbox_host_html(
         if (!extension_settings.__localStorage || typeof extension_settings.__localStorage !== 'object') {{
           extension_settings.__localStorage = {{}};
         }}
-        if (val === null) delete extension_settings.__localStorage[key];
-        else if (String(val).length <= 120000) extension_settings.__localStorage[key] = String(val);
+        const prevVal = Object.prototype.hasOwnProperty.call(extension_settings.__localStorage, key)
+          ? extension_settings.__localStorage[key]
+          : null;
+        if (val === null) {{
+          if (prevVal === null) return;
+          delete extension_settings.__localStorage[key];
+        }} else {{
+          const sVal = String(val);
+          if (sVal.length > 120000 || prevVal === sVal) return;
+          extension_settings.__localStorage[key] = sVal;
+        }}
         clearTimeout(_lsSyncTimer);
+        clearTimeout(_deriveTimer);
         _lsSyncTimer = setTimeout(() => {{
-          persistState({{ settings: extension_settings, logStage: 'storage', logMessage: '已持久化脚本本地设置' }}).catch(() => {{}});
-          scheduleDerivedDirectivesSync();
-        }}, 600);
+          flushMergedSettingsAndDirectives('storage', '已持久化脚本本地设置');
+        }}, 700);
       }};
       Storage.prototype.setItem = function(k, v) {{
-        _origSetItem.call(this, k, v);
-        if (this === window.localStorage) _scheduleLsSync(String(k), String(v));
+        const keyStr = String(k);
+        const valStr = String(v);
+        let prev = null;
+        try {{ prev = this.getItem(keyStr); }} catch (_) {{}}
+        _origSetItem.call(this, keyStr, valStr);
+        if (this === window.localStorage && prev !== valStr) _scheduleLsSync(keyStr, valStr);
       }};
       Storage.prototype.removeItem = function(k) {{
         _origRemoveItem.call(this, k);
@@ -4106,8 +4194,97 @@ def _render_sandbox_host_html(
       }},
     }};
 
-    // 5. 自动检测并护航脚本自带的悬浮按钮 / 浮窗面板（防止定位跑出视口或初始隐藏找不到入口）
+    // 5. 自动检测、提取并护航脚本自带的悬浮球与浮窗面板：
+    //    - 提取脚本悬浮球真实图标（<img> / CSS background-image / <svg> / 表情标签），透传给外层聊天室悬浮球直接呈现；
+    //    - 在聊天室浮窗模式（floating=1）下自动一键展开脚本面板并隐去沙盒内重复的悬浮球，消除「打开浮窗还得再点一次球」的割裂体验；
+    //    - 对已扫描节点使用 WeakSet 缓存，杜绝每次 DOM 变动触发全页 getComputedStyle 重排卡顿。
+    const IS_FLOATING_MODE = {is_floating_js};
     const _detectedFloats = new WeakSet();
+    const _inspectedBodyNodes = new WeakSet();
+    let _primaryFloatTrigger = null;
+    let _primaryHiddenModal = null;
+    let _lastBallMetaSig = '';
+    let _autoOpenedFloatPanel = false;
+
+    function _extractFloatBallVisual(el) {{
+      let iconUrl = '';
+      let label = '';
+      let bgColor = '';
+      try {{
+        const cs = getComputedStyle(el);
+        if (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {{
+          bgColor = cs.backgroundColor;
+        }}
+        const img = el.tagName === 'IMG' ? el : (el.querySelector ? el.querySelector('img') : null);
+        if (img && img.getAttribute('src')) {{
+          const rawSrc = String(img.getAttribute('src') || img.src || '').trim();
+          if (rawSrc.startsWith('data:image/')) iconUrl = rawSrc;
+          else if (rawSrc) {{
+            try {{ iconUrl = new URL(rawSrc, window.location.href).href; }} catch (_) {{ iconUrl = rawSrc; }}
+          }}
+        }}
+        if (!iconUrl && cs.backgroundImage && cs.backgroundImage !== 'none') {{
+          const m = cs.backgroundImage.match(/url\\(["']?([^"')]+)["']?\\)/i);
+          if (m && m[1]) {{
+            const rawBg = m[1].trim();
+            if (rawBg.startsWith('data:image/')) iconUrl = rawBg;
+            else {{
+              try {{ iconUrl = new URL(rawBg, window.location.href).href; }} catch (_) {{ iconUrl = rawBg; }}
+            }}
+          }}
+        }}
+        if (!iconUrl) {{
+          const svg = el.tagName === 'SVG' ? el : (el.querySelector ? el.querySelector('svg') : null);
+          if (svg) {{
+            const xml = new XMLSerializer().serializeToString(svg);
+            if (xml && xml.length <= 24000) {{
+              iconUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+            }}
+          }}
+        }}
+        label = String(
+          el.getAttribute('title') ||
+          el.getAttribute('aria-label') ||
+          el.textContent ||
+          ''
+        ).replace(/\\s+/g, ' ').trim().slice(0, 18);
+      }} catch (_) {{}}
+      return {{ iconUrl: iconUrl.slice(0, 140000), label, bgColor }};
+    }}
+
+    function _fireFloatingTrigger(el) {{
+      if (!el) return;
+      try {{
+        const r = el.getBoundingClientRect();
+        const cx = r.left + (r.width || 24) / 2;
+        const cy = r.top + (r.height || 24) / 2;
+        const evOpts = {{ bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: 0 }};
+        try {{ el.dispatchEvent(new PointerEvent('pointerdown', evOpts)); }} catch (_) {{}}
+        try {{ el.dispatchEvent(new MouseEvent('mousedown', evOpts)); }} catch (_) {{}}
+        try {{ el.dispatchEvent(new PointerEvent('pointerup', evOpts)); }} catch (_) {{}}
+        try {{ el.dispatchEvent(new MouseEvent('mouseup', evOpts)); }} catch (_) {{}}
+        if (typeof el.click === 'function') el.click();
+      }} catch (_) {{}}
+    }}
+
+    function toggleScriptFloatingPanel() {{
+      if (_primaryFloatTrigger) {{
+        _fireFloatingTrigger(_primaryFloatTrigger);
+        return true;
+      }}
+      if (_primaryHiddenModal) {{
+        const isHidden = getComputedStyle(_primaryHiddenModal).display === 'none';
+        _primaryHiddenModal.style.display = isHidden ? 'block' : 'none';
+        return true;
+      }}
+      const firstScriptBtn = document.querySelector('#moyu_script_buttons_bar button');
+      if (firstScriptBtn && typeof firstScriptBtn.click === 'function') {{
+        firstScriptBtn.click();
+        return true;
+      }}
+      return false;
+    }}
+
     function inspectFloatingWidgets() {{
       const helper = document.getElementById('moyu_float_helper');
       if (!helper) return;
@@ -4120,23 +4297,23 @@ def _render_sandbox_host_html(
           && el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE' && el.tagName !== 'LINK';
       }});
 
-      let foundFixedTrigger = null;
-      let foundHiddenModal = null;
       for (const el of bodyChildren) {{
+        if (_inspectedBodyNodes.has(el)) continue;
+        _inspectedBodyNodes.add(el);
         const cs = getComputedStyle(el);
         if (cs.position === 'fixed') {{
           // 约束过宽/过高的浮窗，确保完整落在当前沙盒视口内可滚可点
           el.style.maxWidth = 'calc(100vw - 16px)';
           el.style.maxHeight = 'calc(100vh - 16px)';
           const r = el.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0 && r.width <= 180 && r.height <= 90) {{
-            foundFixedTrigger = el;
+          if (r.width > 0 && r.height > 0 && r.width <= 180 && r.height <= 110) {{
+            _primaryFloatTrigger = el;
           }}
           if (cs.display === 'none') {{
-            foundHiddenModal = el;
+            _primaryHiddenModal = el;
           }}
         }} else if (cs.display === 'none' && el.innerHTML && el.innerHTML.length > 80) {{
-          foundHiddenModal = el;
+          _primaryHiddenModal = el;
         }}
         if (!_detectedFloats.has(el)) {{
           _detectedFloats.add(el);
@@ -4144,23 +4321,50 @@ def _render_sandbox_host_html(
         }}
       }}
 
+      if (_primaryFloatTrigger) {{
+        const visual = _extractFloatBallVisual(_primaryFloatTrigger);
+        const sig = visual.iconUrl.slice(0, 120) + '|' + visual.label + '|' + visual.bgColor;
+        if (sig !== _lastBallMetaSig) {{
+          _lastBallMetaSig = sig;
+          notifyParent('floating_ball_meta', {{
+            pluginId: INITIAL.pluginId,
+            iconUrl: visual.iconUrl,
+            label: visual.label || INITIAL.pluginName || '',
+            bgColor: visual.bgColor,
+            hasTrigger: true,
+          }});
+        }}
+        // 聊天室悬浮窗模式（floating=1）：悬浮球已抬升至外层聊天窗口，直接自动展开脚本面板并隐去沙盒内重复悬浮球
+        if (IS_FLOATING_MODE && !_autoOpenedFloatPanel) {{
+          _autoOpenedFloatPanel = true;
+          setTimeout(() => {{
+            _fireFloatingTrigger(_primaryFloatTrigger);
+            if (_primaryFloatTrigger) {{
+              _primaryFloatTrigger.dataset.moyuLiftedBall = '1';
+              _primaryFloatTrigger.style.opacity = '0';
+              _primaryFloatTrigger.style.pointerEvents = 'none';
+            }}
+          }}, 120);
+        }}
+      }} else if (IS_FLOATING_MODE && _primaryHiddenModal && !_autoOpenedFloatPanel) {{
+        const settingsEmptyNow = !document.getElementById('extensions_settings')?.children.length
+          && !document.getElementById('extensions_settings2')?.children.length;
+        if (settingsEmptyNow) {{
+          _autoOpenedFloatPanel = true;
+          _primaryHiddenModal.style.display = 'block';
+        }}
+      }}
+
       const settingsEmpty = !document.getElementById('extensions_settings')?.children.length
         && !document.getElementById('extensions_settings2')?.children.length;
-      if (settingsEmpty && (foundFixedTrigger || foundHiddenModal) && !helper.dataset.mounted) {{
+      if (settingsEmpty && (_primaryFloatTrigger || _primaryHiddenModal) && !helper.dataset.mounted) {{
         helper.dataset.mounted = '1';
         const tip = document.createElement('span');
-        tip.textContent = '已识别脚本自带浮窗控件：';
+        tip.textContent = IS_FLOATING_MODE ? '悬浮球已同步至聊天窗：' : '已识别脚本自带浮窗控件：';
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.textContent = '展开 / 切换脚本浮窗';
-        btn.onclick = () => {{
-          if (foundFixedTrigger && typeof foundFixedTrigger.click === 'function') {{
-            foundFixedTrigger.click();
-          }} else if (foundHiddenModal) {{
-            const isHidden = getComputedStyle(foundHiddenModal).display === 'none';
-            foundHiddenModal.style.display = isHidden ? 'block' : 'none';
-          }}
-        }};
+        btn.onclick = () => toggleScriptFloatingPanel();
         helper.appendChild(tip);
         helper.appendChild(btn);
       }}
@@ -4194,7 +4398,7 @@ def _render_sandbox_host_html(
       _moTimer = setTimeout(() => {{
         autoOpenSettingsDrawers();
         inspectFloatingWidgets();
-      }}, 90);
+      }}, 220);
     }}
     const _mo = new MutationObserver(scheduleDomInspect);
     _mo.observe(document.body, {{ childList: true, subtree: false }});
@@ -4218,6 +4422,10 @@ def _render_sandbox_host_html(
       try {{
         const data = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
         if (!data || data.source !== 'moyu_host') return;
+        if (data.type === 'toggle_floating_panel') {{
+          toggleScriptFloatingPanel();
+          return;
+        }}
         if (data.type === 'refresh_context' || data.type === 'chat_updated' || data.type === 'preset_changed') {{
           window.MoyuPluginBridge.refreshContext().then(() => {{
             if (data.type === 'chat_updated') {{
@@ -5092,7 +5300,7 @@ def serve_virtual_st_script_js(
     return Response(
         content=_VIRTUAL_SCRIPT_JS,
         media_type="application/javascript; charset=utf-8",
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "private, max-age=3600"},
     )
 
 
@@ -5103,6 +5311,7 @@ def serve_sandbox_scripts_and_assets(
     stoken: Optional[str] = Query(default=None),
     x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
     moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    if_none_match: Optional[str] = Header(default=None, alias="If-None-Match"),
     db: Session = Depends(get_db),
 ):
     plugin, _, _ = _require_sandbox_plugin(
@@ -5127,6 +5336,13 @@ def serve_sandbox_scripts_and_assets(
         target = (base_dir / rel_file).resolve()
         if not str(target).startswith(str(base_dir.resolve())) or not target.is_file():
             raise HTTPException(status_code=404, detail="插件资源不存在")
+        stat = target.stat()
+        etag = f'W/"{plugin.id}-{stat.st_size}-{int(stat.st_mtime_ns)}"'
+        if if_none_match and if_none_match.strip() == etag:
+            return Response(
+                status_code=304,
+                headers={"ETag": etag, "Cache-Control": "private, max-age=120, must-revalidate"},
+            )
         mime, _ = mimetypes.guess_type(str(target))
         raw_bytes = target.read_bytes()
         if target.suffix.lower() in (".js", ".mjs"):
@@ -5154,7 +5370,7 @@ def serve_sandbox_scripts_and_assets(
         return Response(
             content=raw_bytes,
             media_type=mime,
-            headers={"Cache-Control": "no-store"},
+            headers={"ETag": etag, "Cache-Control": "private, max-age=120, must-revalidate"},
         )
 
     # 2. SillyTavern 核心兼容虚拟 ES 模块（全面补齐 extensionTypes / preset-manager / world-info / i18n / variables 等）
@@ -5197,6 +5413,6 @@ def serve_sandbox_scripts_and_assets(
         return Response(
             content=js_src,
             media_type="application/javascript; charset=utf-8",
-            headers={"Cache-Control": "no-store"},
+            headers={"Cache-Control": "private, max-age=3600"},
         )
     raise HTTPException(status_code=404, detail="未知的沙盒模块路径")

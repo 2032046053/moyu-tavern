@@ -99,7 +99,7 @@ def test_minified_esm_ny_bagu_and_classic_iife_twintail_sandbox_and_activation()
         ny_url = ny_plg["sandboxUrl"]
         assert ny_url
 
-        # 验证 host.html 精准使用 <script type="module"> 并包含双前缀 fetch 修复、扩展版本应答和自动展开抽屉
+        # 验证 host.html 精准使用 <script type="module"> 并包含双前缀 fetch 修复、扩展版本应答、悬浮球图标提取与合并防抖同步
         ny_host = client.get(ny_url)
         assert ny_host.status_code == 200, ny_host.text
         assert '<script type="module" src="./scripts/extensions/third-party/' in ny_host.text
@@ -107,23 +107,42 @@ def test_minified_esm_ny_bagu_and_classic_iife_twintail_sandbox_and_activation()
         assert "/api/extensions/version" in ny_host.text
         assert "autoOpenSettingsDrawers" in ny_host.text
         assert "extractRegexRulesFromSandbox" in ny_host.text
+        assert "_extractFloatBallVisual" in ny_host.text
+        assert "floating_ball_meta" in ny_host.text
+        assert "flushMergedSettingsAndDirectives" in ny_host.text
 
-        # 验证 settings.html 在真实沙盒路径下返回 200（带 cookie 或 X-Plugin-Sandbox-Token）
+        # 验证聊天室浮窗模式 host.html?floating=1 开启悬浮球抬升与自动展开面板标记
+        sep = "&" if "?" in ny_url else "?"
+        ny_float_host = client.get(f"{ny_url}{sep}floating=1")
+        assert ny_float_host.status_code == 200
+        assert "const IS_FLOATING_MODE = true;" in ny_float_host.text
+        assert "toggle_floating_panel" in ny_float_host.text
+
+        # 验证 settings.html 在真实沙盒路径下返回 200 + ETag，带 If-None-Match 命中 304 加速缓存
         stoken = ny_url.split("stoken=")[1]
+        settings_url = f"/api/plugins/sandbox/{ny_id}/scripts/extensions/third-party/{ny_plg['slug']}/settings.html"
         settings_res = client.get(
-            f"/api/plugins/sandbox/{ny_id}/scripts/extensions/third-party/{ny_plg['slug']}/settings.html",
+            settings_url,
             headers={"X-Plugin-Sandbox-Token": stoken},
         )
         assert settings_res.status_code == 200
         assert "nybg_settings_root" in settings_res.text
+        etag = settings_res.headers.get("etag")
+        assert etag
+        cached_res = client.get(
+            settings_url,
+            headers={"X-Plugin-Sandbox-Token": stoken, "If-None-Match": etag},
+        )
+        assert cached_res.status_code == 304
 
-        # 验证 ../../../extensions.js 虚拟模块导出 extensionTypes 与 extension_settings
+        # 验证 ../../../extensions.js 虚拟模块导出 extensionTypes 与 extension_settings 并开启私密缓存提速
         ext_js_res = client.get(
             f"/api/plugins/sandbox/{ny_id}/scripts/extensions.js",
             headers={"X-Plugin-Sandbox-Token": stoken},
         )
         assert ext_js_res.status_code == 200
         assert "export const extensionTypes" in ext_js_res.text
+        assert "max-age=3600" in (ext_js_res.headers.get("cache-control") or "")
 
         # 模拟 Ny八股去除器在沙盒中保存配置与桥接的正则规则 -> 验证在聊天管线真正生效
         sync_ny = client.put(
@@ -204,7 +223,11 @@ def test_minified_esm_ny_bagu_and_classic_iife_twintail_sandbox_and_activation()
             },
         )
         assert sync_tt.status_code == 200, sync_tt.text
-        synced_ov = sync_tt.json()["state"]["hooks"]["requestOverrides"]
+        synced_state = sync_tt.json()["state"]
+        # PUT /state 返回轻量负载（不携带重型 presets/chat 列表），彻底消除点击卡顿
+        assert "presets" not in synced_state
+        assert "chat" not in synced_state
+        synced_ov = synced_state["hooks"]["requestOverrides"]
         assert synced_ov["respectTavernSettings"] is False
         assert synced_ov["thinkingMode"] == "control"
         assert synced_ov["antiTruncation"] is True
