@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
@@ -115,9 +115,12 @@ class _MiniGamesScreenState extends ConsumerState<MiniGamesScreen> {
     final tokens = Theme.of(context).extension<TavernThemeTokens>()!;
     final chars = ref.watch(characterListProvider);
     if (chars.isEmpty) {
-      return Scaffold(
-        backgroundColor: tokens.scaffoldBg,
-        appBar: AppBar(title: const Text('酒馆微醺小游戏厅')),
+      return TavernSecondaryPageScaffold(
+        title: '酒馆微醺小游戏厅',
+        subtitle: '真心话大冒险 · 心有灵犀默契考验 · 22 大阿卡纳塔罗占卜',
+        glyph: TavernVectorGlyph.effectsSpark,
+        backLabel: '返回游乐厅',
+        desktopMaxWidth: 960,
         body: const Center(child: Text('请先在酒馆书架准备至少一位角色卡')),
       );
     }
@@ -125,31 +128,13 @@ class _MiniGamesScreenState extends ConsumerState<MiniGamesScreen> {
     final accent = activeChar.accentColor;
     final isCompact = MediaQuery.sizeOf(context).width < 520;
 
-    return Scaffold(
-      backgroundColor: tokens.scaffoldBg,
-      appBar: AppBar(
-        backgroundColor: tokens.surfaceGlass.withValues(alpha: 0.85),
-        elevation: 0,
-        leading: IconButton(
-          tooltip: '返回',
-          icon: Icon(Icons.arrow_back_ios_new_rounded, color: tokens.primaryText),
-          onPressed: () {
-            if (context.canPop()) {
-              context.pop();
-            } else {
-              context.go('/');
-            }
-          },
-        ),
-        title: Text(
-          '酒馆微醺小游戏厅',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w800,
-            color: tokens.primaryText,
-          ),
-        ),
-      ),
+    return TavernSecondaryPageScaffold(
+      title: '酒馆微醺小游戏厅',
+      subtitle: '三档真心话大冒险 · 心有灵犀默契考验 · 22 大阿卡纳角色塔罗占卜',
+      glyph: TavernVectorGlyph.effectsSpark,
+      backLabel: '返回游乐厅',
+      stageKey: const Key('desktop_mini_games_stage'),
+      desktopMaxWidth: 960,
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 820),

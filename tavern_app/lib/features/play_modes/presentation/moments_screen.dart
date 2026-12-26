@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
@@ -342,64 +343,50 @@ class _MomentsScreenState extends ConsumerState<MomentsScreen> {
     final width = MediaQuery.sizeOf(context).width;
     final isCompact = width < 520;
 
-    return Scaffold(
-      backgroundColor: tokens.scaffoldBg,
-      appBar: AppBar(
-        backgroundColor: tokens.surfaceGlass.withValues(alpha: 0.85),
-        elevation: 0,
-        leading: IconButton(
-          tooltip: '返回',
-          icon: Icon(Icons.arrow_back_ios_new_rounded, color: tokens.primaryText),
-          onPressed: () {
-            if (context.canPop()) {
-              context.pop();
-            } else {
-              context.go('/');
-            }
-          },
+    final refreshBtn = IconButton(
+      tooltip: '刷新动态',
+      onPressed: _loading ? null : _loadMoments,
+      icon: Icon(Icons.refresh_rounded, color: tokens.primaryText),
+    );
+    final generateBtn = FilledButton.icon(
+      key: const Key('moments_generate_button'),
+      onPressed: _generating ? null : () => _openComposeSheet(characters),
+      style: FilledButton.styleFrom(
+        backgroundColor: tokens.accent,
+        foregroundColor: Colors.white,
+        padding: EdgeInsets.symmetric(
+          horizontal: isCompact ? 10 : 14,
+          vertical: 8,
         ),
-        title: Text(
-          '墨屿朋友圈',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w800,
-            color: tokens.primaryText,
-          ),
-        ),
-        actions: [
-          IconButton(
-            tooltip: '刷新动态',
-            onPressed: _loading ? null : _loadMoments,
-            icon: Icon(Icons.refresh_rounded, color: tokens.primaryText),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton.icon(
-              key: const Key('moments_generate_button'),
-              onPressed: _generating ? null : () => _openComposeSheet(characters),
-              style: FilledButton.styleFrom(
-                backgroundColor: tokens.accent,
-                foregroundColor: Colors.white,
-                padding: EdgeInsets.symmetric(
-                  horizontal: isCompact ? 10 : 14,
-                  vertical: 8,
-                ),
-              ),
-              icon: _generating
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.auto_awesome_rounded, size: 16),
-              label: Text(isCompact ? '发动态' : '召唤好友发动态'),
-            ),
-          ),
-        ],
       ),
+      icon: _generating
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
+          : const Icon(Icons.auto_awesome_rounded, size: 16),
+      label: Text(isCompact ? '发动态' : '召唤好友发动态'),
+    );
+
+    return TavernSecondaryPageScaffold(
+      title: '墨屿朋友圈',
+      subtitle: '角色结合剧情记忆发布日常动态 · 点赞评论与好友串门吃醋修罗场',
+      glyph: TavernVectorGlyph.companion,
+      backLabel: '返回游乐厅',
+      stageKey: const Key('desktop_moments_stage'),
+      desktopMaxWidth: 920,
+      actions: [
+        refreshBtn,
+        Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: generateBtn,
+        ),
+      ],
+      desktopActions: [refreshBtn, generateBtn],
       body: RefreshIndicator(
         onRefresh: _loadMoments,
         child: Center(

@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
@@ -474,61 +474,46 @@ class _SlowLettersScreenState extends ConsumerState<SlowLettersScreen> {
         .where((l) => l.direction == 'to_user' && l.keepsakeName.isNotEmpty)
         .toList();
 
-    return Scaffold(
-      backgroundColor: tokens.scaffoldBg,
-      appBar: AppBar(
-        backgroundColor: tokens.surfaceGlass.withValues(alpha: 0.85),
-        elevation: 0,
-        leading: IconButton(
-          tooltip: '返回',
-          icon: Icon(Icons.arrow_back_ios_new_rounded, color: tokens.primaryText),
-          onPressed: () {
-            if (context.canPop()) {
-              context.pop();
-            } else {
-              context.go('/');
-            }
-          },
+    final composeBtn = FilledButton.icon(
+      key: const Key('letters_compose_btn'),
+      onPressed: _sending || chars.isEmpty
+          ? null
+          : () => _openComposeDialog(chars),
+      style: FilledButton.styleFrom(
+        backgroundColor: tokens.accent,
+        foregroundColor: Colors.white,
+        padding: EdgeInsets.symmetric(
+          horizontal: isCompact ? 10 : 14,
+          vertical: 8,
         ),
-        title: Text(
-          '墨屿慢递信箱',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w800,
-            color: tokens.primaryText,
-          ),
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton.icon(
-              key: const Key('letters_compose_btn'),
-              onPressed: _sending || chars.isEmpty
-                  ? null
-                  : () => _openComposeDialog(chars),
-              style: FilledButton.styleFrom(
-                backgroundColor: tokens.accent,
-                foregroundColor: Colors.white,
-                padding: EdgeInsets.symmetric(
-                  horizontal: isCompact ? 10 : 14,
-                  vertical: 8,
-                ),
-              ),
-              icon: _sending
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.mail_outline_rounded, size: 17),
-              label: Text(isCompact ? '写信' : '写信 / 召唤来信'),
-            ),
-          ),
-        ],
       ),
+      icon: _sending
+          ? const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white,
+              ),
+            )
+          : const Icon(Icons.mail_outline_rounded, size: 17),
+      label: Text(isCompact ? '写信' : '写信 / 召唤来信'),
+    );
+
+    return TavernSecondaryPageScaffold(
+      title: '墨屿慢递信箱',
+      subtitle: '4 款精装信纸手写长信 · 火漆印章拆封仪式与随信纪念信物柜',
+      glyph: TavernVectorGlyph.effectsSpark,
+      backLabel: '返回游乐厅',
+      stageKey: const Key('desktop_letters_stage'),
+      desktopMaxWidth: 1020,
+      actions: [
+        Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: composeBtn,
+        ),
+      ],
+      desktopActions: [composeBtn],
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 820),

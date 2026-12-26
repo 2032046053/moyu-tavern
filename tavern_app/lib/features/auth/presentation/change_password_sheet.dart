@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import 'auth_controller.dart';
 
-/// 修改登录密码毛玻璃底部面板
+/// 修改登录密码毛玻璃自适应面板（移动端底栏抽屉 / 平板桌面端居中琉璃弹窗）
 void showChangePasswordSheet(BuildContext context) {
-  showModalBottomSheet<void>(
+  showTavernAdaptiveModal<void>(
     context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
+    desktopMaxWidth: 460,
+    desktopMaxHeightFactor: 0.82,
     builder: (_) => const _ChangePasswordSheet(),
   );
 }
@@ -61,35 +62,41 @@ class _ChangePasswordSheetState extends ConsumerState<_ChangePasswordSheet> {
     final tokens = context.tavernTokens;
     final prefs = ref.watch(uiPreferencesProvider);
     final isGuest = ref.watch(authControllerProvider).user?.isGuest ?? false;
+    final isDialogMode = isTabletOrDesktopLayout(context);
 
-    return Padding(
-      padding: EdgeInsets.only(
-        left: 14,
-        right: 14,
-        bottom: MediaQuery.viewInsetsOf(context).bottom + 14,
+    final content = GlassSurface(
+      blur: (prefs.glassBlur + 6).clamp(14.0, 22.0),
+      color: tokens.surfaceElevated.withOpacityCompat(
+        tokens.isDark ? 0.88 : 0.95,
       ),
-      child: SafeArea(
-        top: false,
-        child: GlassSurface(
-          blur: prefs.glassBlur + 6,
-          color: tokens.surfaceElevated,
-          borderRadius: BorderRadius.circular(24),
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+      borderColor: tokens.accent.withOpacityCompat(0.32),
+      borderRadius: BorderRadius.circular(24),
+      padding: EdgeInsets.fromLTRB(
+        isDialogMode ? 22 : 20,
+        isDialogMode ? 18 : 14,
+        isDialogMode ? 22 : 20,
+        20,
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: tokens.secondaryText.withOpacityCompat(0.35),
-                    borderRadius: BorderRadius.circular(999),
+              if (!isDialogMode) ...[
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: tokens.secondaryText.withOpacityCompat(0.35),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 16),
+                const SizedBox(height: 16),
+              ],
               Row(
                 children: [
                   Icon(Icons.lock_reset_rounded, color: tokens.accent, size: 22),
@@ -114,6 +121,17 @@ class _ChangePasswordSheetState extends ConsumerState<_ChangePasswordSheet> {
                     ),
                     onPressed: () => setState(() => _obscure = !_obscure),
                   ),
+                  if (isDialogMode)
+                    IconButton(
+                      tooltip: '关闭',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.pop(context),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 19,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 14),
@@ -176,6 +194,18 @@ class _ChangePasswordSheetState extends ConsumerState<_ChangePasswordSheet> {
             ],
           ),
         ),
+      ),
+    );
+    if (isDialogMode) return content;
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 14,
+        right: 14,
+        bottom: MediaQuery.viewInsetsOf(context).bottom + 14,
+      ),
+      child: SafeArea(
+        top: false,
+        child: content,
       ),
     );
   }

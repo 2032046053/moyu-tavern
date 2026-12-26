@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
@@ -126,42 +126,24 @@ class _CrossoverArenaScreenState extends ConsumerState<CrossoverArenaScreen> {
     final cast = _selectedCharacters(chars);
     final isCompact = MediaQuery.sizeOf(context).width < 520;
 
-    return Scaffold(
-      backgroundColor: tokens.scaffoldBg,
-      appBar: AppBar(
-        backgroundColor: tokens.surfaceGlass.withValues(alpha: 0.85),
-        elevation: 0,
-        leading: IconButton(
-          tooltip: '返回',
-          icon: Icon(Icons.arrow_back_ios_new_rounded, color: tokens.primaryText),
-          onPressed: () {
-            if (context.canPop()) {
-              context.pop();
-            } else {
-              context.go('/');
-            }
-          },
-        ),
-        title: Text(
-          '跨次元吃瓜小剧场',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w800,
-            color: tokens.primaryText,
+    return TavernSecondaryPageScaffold(
+      title: '跨次元吃瓜小剧场',
+      subtitle: '任选书架 2~3 位角色同台飙戏 · 弹幕拱火并颁发偏爱 MVP',
+      glyph: TavernVectorGlyph.effectsSpark,
+      backLabel: '返回游乐厅',
+      stageKey: const Key('desktop_arena_stage'),
+      desktopMaxWidth: 1020,
+      actions: [
+        if (_lines.isNotEmpty)
+          TextButton.icon(
+            onPressed: () => setState(() {
+              _lines.clear();
+              _mvpId = null;
+            }),
+            icon: const Icon(Icons.refresh_rounded, size: 17),
+            label: const Text('重置舞台'),
           ),
-        ),
-        actions: [
-          if (_lines.isNotEmpty)
-            TextButton.icon(
-              onPressed: () => setState(() {
-                _lines.clear();
-                _mvpId = null;
-              }),
-              icon: const Icon(Icons.refresh_rounded, size: 17),
-              label: const Text('重置舞台'),
-            ),
-        ],
-      ),
+      ],
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 880),

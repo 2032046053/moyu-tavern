@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
 import '../../characters/data/mock_character_repository.dart';
@@ -277,50 +277,35 @@ class _MemoriesAndAchievementsScreenState
     final isCompact = MediaQuery.sizeOf(context).width < 540;
     final ov = _overview;
 
-    return Scaffold(
-      backgroundColor: tokens.scaffoldBg,
-      appBar: AppBar(
-        backgroundColor: tokens.surfaceGlass.withValues(alpha: 0.85),
-        elevation: 0,
-        leading: IconButton(
-          tooltip: '返回',
-          icon: Icon(Icons.arrow_back_ios_new_rounded, color: tokens.primaryText),
-          onPressed: () {
-            if (context.canPop()) {
-              context.pop();
-            } else {
-              context.go('/');
-            }
-          },
+    final polaroidBtn = FilledButton.icon(
+      key: const Key('memories_new_polaroid_btn'),
+      onPressed: chars.isEmpty ? null : () => _createManualPolaroid(chars),
+      style: FilledButton.styleFrom(
+        backgroundColor: tokens.accent,
+        foregroundColor: Colors.white,
+        padding: EdgeInsets.symmetric(
+          horizontal: isCompact ? 10 : 14,
+          vertical: 8,
         ),
-        title: Text(
-          '羁绊纪念册 & 成就墙',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w800,
-            color: tokens.primaryText,
-          ),
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton.icon(
-              key: const Key('memories_new_polaroid_btn'),
-              onPressed: chars.isEmpty ? null : () => _createManualPolaroid(chars),
-              style: FilledButton.styleFrom(
-                backgroundColor: tokens.accent,
-                foregroundColor: Colors.white,
-                padding: EdgeInsets.symmetric(
-                  horizontal: isCompact ? 10 : 14,
-                  vertical: 8,
-                ),
-              ),
-              icon: const Icon(Icons.camera_alt_rounded, size: 16),
-              label: Text(isCompact ? '拍一张' : '定格拍立得'),
-            ),
-          ),
-        ],
       ),
+      icon: const Icon(Icons.camera_alt_rounded, size: 16),
+      label: Text(isCompact ? '拍一张' : '定格拍立得'),
+    );
+
+    return TavernSecondaryPageScaffold(
+      title: '羁绊纪念册 & 成就墙',
+      subtitle: '自动点亮全站 10 枚羁绊勋章 · 收藏角色手写批注心动拍立得相册',
+      glyph: TavernVectorGlyph.themeStars,
+      backLabel: '返回游乐厅',
+      stageKey: const Key('desktop_memories_stage'),
+      desktopMaxWidth: 1060,
+      actions: [
+        Padding(
+          padding: const EdgeInsets.only(right: 12),
+          child: polaroidBtn,
+        ),
+      ],
+      desktopActions: [polaroidBtn],
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 960),

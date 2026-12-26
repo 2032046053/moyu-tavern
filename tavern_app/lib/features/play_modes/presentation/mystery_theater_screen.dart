@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/network/tavern_api_client.dart';
 import '../../../core/theme/tavern_theme.dart';
 import '../../../shared/widgets/tavern_portrait_image.dart';
@@ -906,54 +907,50 @@ class _MysteryTheaterScreenState extends ConsumerState<MysteryTheaterScreen> {
     final characters = ref.watch(characterListProvider);
     final session = _activeSession;
 
-    return Scaffold(
-      backgroundColor: tokens.scaffoldBg,
-      appBar: AppBar(
-        backgroundColor: tokens.surfaceGlass.withValues(alpha: 0.85),
-        elevation: 0,
-        leading: IconButton(
-          tooltip: session != null ? '返回选本大厅' : '返回',
-          icon: Icon(Icons.arrow_back_ios_new_rounded, color: tokens.primaryText),
-          onPressed: () {
-            if (session != null && widget.initialSession == null) {
-              setState(() => _activeSession = null);
-              return;
-            }
-            if (context.canPop()) {
-              context.pop();
-            } else {
-              context.go('/');
-            }
-          },
-        ),
-        title: Text(
-          session == null ? '单人 AI 剧本杀剧场' : session.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 16.5,
-            fontWeight: FontWeight.w800,
-            color: tokens.primaryText,
-          ),
-        ),
-        actions: [
-          if (session != null && !session.isSolved)
-            Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: FilledButton.icon(
-                key: const Key('mystery_open_accuse_btn'),
-                onPressed: _openAccuseDialog,
-                style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFFF59E0B),
-                  foregroundColor: Colors.black,
-                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                ),
-                icon: const Icon(Icons.gavel_rounded, size: 16),
-                label: const Text('指认结案'),
-              ),
-            ),
-        ],
+    final accuseBtn = FilledButton.icon(
+      key: const Key('mystery_open_accuse_btn'),
+      onPressed: _openAccuseDialog,
+      style: FilledButton.styleFrom(
+        backgroundColor: const Color(0xFFF59E0B),
+        foregroundColor: Colors.black,
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
       ),
+      icon: const Icon(Icons.gavel_rounded, size: 16),
+      label: const Text('指认结案'),
+    );
+
+    return TavernSecondaryPageScaffold(
+      title: session == null ? '单人 AI 剧本杀剧场' : session.title,
+      subtitle: session == null
+          ? '3 套官方推理本 + 自选角色卡组局 · 大厅对质 · 小黑屋 1v1 私聊搜证'
+          : '正在搜证与对质中 · 收集关键线索后点击右上角「指认结案」',
+      glyph: TavernVectorGlyph.effectsSpark,
+      backLabel: session != null && widget.initialSession == null
+          ? '返回选本大厅'
+          : '返回游乐厅',
+      stageKey: const Key('desktop_mystery_stage'),
+      desktopMaxWidth: 1120,
+      onBack: () {
+        if (session != null && widget.initialSession == null) {
+          setState(() => _activeSession = null);
+          return;
+        }
+        if (context.canPop()) {
+          context.pop();
+        } else {
+          context.go('/');
+        }
+      },
+      actions: [
+        if (session != null && !session.isSolved)
+          Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: accuseBtn,
+          ),
+      ],
+      desktopActions: [
+        if (session != null && !session.isSolved) accuseBtn,
+      ],
       body: session == null
           ? _buildLobby(tokens, characters)
           : _buildStage(tokens, session),

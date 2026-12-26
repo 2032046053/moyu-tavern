@@ -857,9 +857,201 @@ class _TavernVectorIconPainter extends CustomPainter {
       oldDelegate.strokeWidth != strokeWidth;
 }
 
-/// 桌面端二级页面高定剧场舞台包装器（角色工坊、提示词预设、钱包、外观设置、新手指南、世界书管理等）
-/// - 手机端（< 960）：零开销直通返回 child，100% 保持原移动 App 布局
-/// - 桌面端（>= 960）：全屏铺满当前主题 2K 壁纸与柔光景深遮罩，内容区居中呈现为高定悬浮琉璃工作室，
+/// 二级页面轻量主题极光氛围幕布（移动端/平板端及桌面非壁纸场景共用，彻底消除纯黑/纯灰单调底色）
+class TavernAmbientPageBackdrop extends ConsumerWidget {
+  const TavernAmbientPageBackdrop({
+    super.key,
+    required this.child,
+    this.showWallpaperVeil = true,
+  });
+
+  final Widget child;
+  final bool showWallpaperVeil;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tokens = context.tavernTokens;
+    final prefs = ref.watch(uiPreferencesProvider);
+    final isWide = MediaQuery.sizeOf(context).width >= 680;
+    final customBg = prefs.customHomeBackgroundUrl?.trim() ?? '';
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (showWallpaperVeil && (tokens.hasHomeHeroBanner || customBg.isNotEmpty))
+          IgnorePointer(
+            child: Opacity(
+              opacity: tokens.isDark ? 0.24 : 0.18,
+              child: RepaintBoundary(
+                child: TavernPortraitImage(
+                  source: customBg.isNotEmpty
+                      ? customBg
+                      : prefs.preset.wallpaperAssetFor(isWide: isWide),
+                  enableVideo: false,
+                  maxDecodeWidth:
+                      recommendedBackdropDecodeWidth(context, desktopMax: 1600),
+                  alignment: prefs.preset.wallpaperAlignment,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
+          ),
+        // 主题双角柔光极光网格，赋予页面与大厅一致的通透层次感
+        IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  tokens.accent.withOpacityCompat(tokens.isDark ? 0.14 : 0.09),
+                  tokens.scaffoldBg
+                      .withOpacityCompat(tokens.isDark ? 0.72 : 0.78),
+                  tokens.secondaryAccent
+                      .withOpacityCompat(tokens.isDark ? 0.12 : 0.08),
+                ],
+                stops: const [0.0, 0.52, 1.0],
+              ),
+            ),
+          ),
+        ),
+        IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(-0.85, -0.85),
+                radius: 1.15,
+                colors: [
+                  tokens.accent.withOpacityCompat(tokens.isDark ? 0.16 : 0.10),
+                  Colors.transparent,
+                ],
+              ),
+            ),
+          ),
+        ),
+        child,
+      ],
+    );
+  }
+}
+
+/// 全站二级页面统一高定骨架：
+/// - 桌面端（>= 960）：直接进入与大厅同源的 2K 主题壁纸 + 双角极光 + 悬浮琉璃工作室舞台（DesktopPageStageWrapper）
+/// - 手机/平板端（< 960）：半透明主题色顶栏 + TavernAmbientPageBackdrop 氛围幕布，彻底告别纯黑死板底色
+class TavernSecondaryPageScaffold extends StatelessWidget {
+  const TavernSecondaryPageScaffold({
+    super.key,
+    required this.title,
+    required this.body,
+    this.subtitle,
+    this.glyph,
+    this.actions,
+    this.desktopActions,
+    this.onBack,
+    this.backLabel = '返回大厅',
+    this.desktopMaxWidth = 1120,
+    this.footer,
+    this.stageKey,
+    this.showWallpaperVeilOnMobile = true,
+  });
+
+  final String title;
+  final String? subtitle;
+  final TavernVectorGlyph? glyph;
+  final Widget body;
+  final List<Widget>? actions;
+  final List<Widget>? desktopActions;
+  final VoidCallback? onBack;
+  final String backLabel;
+  final double desktopMaxWidth;
+  final Widget? footer;
+  final Key? stageKey;
+  final bool showWallpaperVeilOnMobile;
+
+  void _handleBack(BuildContext context) {
+    if (onBack != null) {
+      onBack!();
+      return;
+    }
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+      return;
+    }
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    if (isDesktopTavernLayout(context)) {
+      return Scaffold(
+        backgroundColor: tokens.scaffoldBg,
+        body: DesktopPageStageWrapper(
+          maxWidth: desktopMaxWidth,
+          stageKey: stageKey,
+          title: title,
+          subtitle: subtitle,
+          glyph: glyph,
+          backLabel: backLabel,
+          onBack: () => _handleBack(context),
+          actions: desktopActions ?? actions,
+          footer: footer,
+          child: body,
+        ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: tokens.scaffoldBg,
+      appBar: AppBar(
+        backgroundColor: tokens.surfaceElevated.withOpacityCompat(
+          tokens.isDark ? 0.88 : 0.94,
+        ),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Container(
+            height: 1,
+            color: tokens.glassBorder.withOpacityCompat(0.7),
+          ),
+        ),
+        leading: IconButton(
+          tooltip: '返回',
+          icon: Icon(
+            Icons.arrow_back_ios_new_rounded,
+            size: 19,
+            color: tokens.primaryText,
+          ),
+          onPressed: () => _handleBack(context),
+        ),
+        title: Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 16.5,
+            fontWeight: FontWeight.w800,
+            color: tokens.primaryText,
+          ),
+        ),
+        actions: actions,
+      ),
+      body: TavernAmbientPageBackdrop(
+        showWallpaperVeil: showWallpaperVeilOnMobile,
+        child: body,
+      ),
+    );
+  }
+}
+
+/// 桌面端二级页面高定剧场舞台包装器（角色工坊、提示词预设、游乐厅、钱包、外观设置、新手指南、世界书管理等）
+/// - 手机/平板端（< 960）：包裹轻量主题壁纸与双角极光氛围幕布 + 平板限宽，彻底消除平淡纯色底
+/// - 桌面端（>= 960）：全屏铺满当前主题 2K 壁纸与通透柔光极光景深遮罩，内容区居中呈现为高定悬浮琉璃工作室，
 ///   传入 [title] 时自动渲染与桌面大厅/聊天室同源的悬浮琉璃顶栏（「返回大厅」胶囊 + 徽章标题 + 右侧操作组）
 class DesktopPageStageWrapper extends ConsumerWidget {
   const DesktopPageStageWrapper({
@@ -902,10 +1094,12 @@ class DesktopPageStageWrapper extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (!isDesktopTavernLayout(context)) {
-      return TavernTabletContentConstraint(
-        maxWidth: 760,
-        horizontalPadding: 16,
-        child: child,
+      return TavernAmbientPageBackdrop(
+        child: TavernTabletContentConstraint(
+          maxWidth: 760,
+          horizontalPadding: 16,
+          child: child,
+        ),
       );
     }
 
@@ -926,15 +1120,16 @@ class DesktopPageStageWrapper extends ConsumerWidget {
       DesktopFxProfile.calm => 0,
     };
     final outerMargin = desktopOuterMargin(viewportWidth);
+    final customBg = prefs.customHomeBackgroundUrl?.trim() ?? '';
 
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (tokens.hasHomeHeroBanner)
+        if (tokens.hasHomeHeroBanner || customBg.isNotEmpty)
           RepaintBoundary(
             child: TavernPortraitImage(
-              source: prefs.customHomeBackgroundUrl?.trim().isNotEmpty == true
-                  ? prefs.customHomeBackgroundUrl
+              source: customBg.isNotEmpty
+                  ? customBg
                   : prefs.preset.wallpaperAssetFor(isWide: true),
               enableVideo: true,
               maxDecodeWidth: 2560,
@@ -942,6 +1137,7 @@ class DesktopPageStageWrapper extends ConsumerWidget {
               fit: BoxFit.cover,
             ),
           ),
+        // 通透景深遮罩 + 双角主题极光泛光，让 2K 壁纸在琉璃舞台背后柔和呼吸而非被死黑压闷
         IgnorePointer(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -951,14 +1147,43 @@ class DesktopPageStageWrapper extends ConsumerWidget {
                 colors: [
                   tokens.scaffoldBg.withOpacityCompat(
                     tokens.isDark
-                        ? (isWindowsDesktopApp ? 0.58 : 0.66)
-                        : (isWindowsDesktopApp ? 0.68 : 0.74),
+                        ? (isWindowsDesktopApp ? 0.46 : 0.54)
+                        : (isWindowsDesktopApp ? 0.56 : 0.64),
                   ),
                   tokens.scaffoldBg.withOpacityCompat(
                     tokens.isDark
-                        ? (isWindowsDesktopApp ? 0.78 : 0.84)
-                        : (isWindowsDesktopApp ? 0.82 : 0.88),
+                        ? (isWindowsDesktopApp ? 0.68 : 0.74)
+                        : (isWindowsDesktopApp ? 0.74 : 0.80),
                   ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(-0.82, -0.78),
+                radius: 1.05,
+                colors: [
+                  tokens.accent.withOpacityCompat(tokens.isDark ? 0.16 : 0.11),
+                  Colors.transparent,
+                ],
+              ),
+            ),
+          ),
+        ),
+        IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(0.86, 0.82),
+                radius: 1.0,
+                colors: [
+                  tokens.secondaryAccent
+                      .withOpacityCompat(tokens.isDark ? 0.14 : 0.09),
+                  Colors.transparent,
                 ],
               ),
             ),

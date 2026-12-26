@@ -1,15 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/layout/tavern_responsive.dart';
 import '../../../core/theme/tavern_theme.dart';
 import 'auth_controller.dart';
 
 /// 打开「双重验证 (2FA / TOTP)」安全管理弹窗
 Future<void> showTwoFactorSettingsSheet(BuildContext context) {
-  return showModalBottomSheet<void>(
+  return showTavernAdaptiveModal<void>(
     context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
+    desktopMaxWidth: 520,
+    desktopMaxHeightFactor: 0.88,
     builder: (_) => const _TwoFactorSettingsSheet(),
   );
 }
@@ -156,42 +157,56 @@ class _TwoFactorSettingsSheetState
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
+    final prefs = ref.watch(uiPreferencesProvider);
     final user = ref.watch(authControllerProvider).user;
     final isGuest = user == null || user.isGuest;
     final enabled = user?.twoFactorEnabled == true;
+    final isDialogMode = isTabletOrDesktopLayout(context);
 
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+    return GlassSurface(
+      blur: (prefs.glassBlur + 6).clamp(14.0, 22.0),
+      color: tokens.surfaceElevated.withOpacityCompat(
+        tokens.isDark ? 0.88 : 0.95,
       ),
-      decoration: BoxDecoration(
-        color: tokens.surfaceElevated,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border.all(color: tokens.glassBorder),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(context).bottom,
+      borderColor: tokens.accent.withOpacityCompat(0.32),
+      borderRadius: isDialogMode
+          ? BorderRadius.circular(24)
+          : const BorderRadius.vertical(top: Radius.circular(24)),
+      child: Material(
+        type: MaterialType.transparency,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * 0.86,
           ),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(18, 14, 18, 22),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: Container(
-                    width: 38,
-                    height: 4,
-                    margin: const EdgeInsets.only(bottom: 12),
-                    decoration: BoxDecoration(
-                      color: tokens.secondaryText.withOpacityCompat(0.32),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                  ),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.only(
+                bottom: isDialogMode ? 0 : MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  isDialogMode ? 22 : 18,
+                  isDialogMode ? 18 : 14,
+                  isDialogMode ? 22 : 18,
+                  22,
                 ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!isDialogMode)
+                      Center(
+                        child: Container(
+                          width: 38,
+                          height: 4,
+                          margin: const EdgeInsets.only(bottom: 12),
+                          decoration: BoxDecoration(
+                            color: tokens.secondaryText.withOpacityCompat(0.32),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
                 Row(
                   children: [
                     Icon(
@@ -625,7 +640,9 @@ class _TwoFactorSettingsSheetState
                     ),
                   ),
                 ],
-              ],
+                  ],
+                ),
+              ),
             ),
           ),
         ),
