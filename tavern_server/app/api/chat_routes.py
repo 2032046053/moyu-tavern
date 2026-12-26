@@ -431,6 +431,61 @@ def _reply_speaker(db, user, session, primary, message):
     }
 
 
+def _resolve_turn_temperature(
+    sampling: Optional[Dict[str, Any]],
+    session_temperature: Optional[float],
+) -> float:
+    """统一解析本轮生效温度：插件显式 temperature 覆盖 > 会话温度滑块（切预设时已同步为预设温度） > 预设温度兜底。"""
+    if isinstance(sampling, dict):
+        if sampling.get("_plugin_temperature_override") and sampling.get("temperature") is not None:
+            return float(sampling["temperature"])
+    if session_temperature is not None:
+        return float(session_temperature)
+    if isinstance(sampling, dict) and sampling.get("temperature") is not None:
+        return float(sampling["temperature"])
+    return 0.85
+
+
+def _summarize_effective_sampling(
+    sampling: Optional[Dict[str, Any]],
+    effective_temperature: float,
+) -> Dict[str, Any]:
+    """提炼供预览与本机订阅透传的安全采样摘要（剥离内部标记与大体积正则列表）。"""
+    samp = sampling if isinstance(sampling, dict) else {}
+    out: Dict[str, Any] = {
+        "temperature": round(float(effective_temperature), 4),
+        "top_p": samp.get("top_p"),
+        "top_k": samp.get("top_k"),
+        "min_p": samp.get("min_p"),
+        "frequency_penalty": samp.get("frequency_penalty"),
+        "presence_penalty": samp.get("presence_penalty"),
+        "max_tokens": samp.get("max_tokens"),
+        "thinking_mode": samp.get("thinking_mode", "follow"),
+        "reasoning_effort": samp.get("reasoning_effort", ""),
+        "stream": samp.get("stream", True),
+        "anti_truncation": bool(samp.get("anti_truncation", False)),
+        "has_prefill": bool(str(samp.get("assistant_prefill") or "").strip()),
+        "regex_count": len(samp.get("regex_scripts") or ()),
+        "ny_bagu_count": len(samp.get("ny_bagu_configs") or ()),
+    }
+    if samp.get("thinkingBudget") is not None:
+        out["thinkingBudget"] = samp["thinkingBudget"]
+    if isinstance(samp.get("extra_body"), dict) and samp["extra_body"]:
+        out["extra_body"] = dict(samp["extra_body"])
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _append_prefill_to_local_messages(
+    messages: List[Dict[str, str]],
+    sampling: Optional[Dict[str, Any]],
+) -> List[Dict[str, str]]:
+    out = list(messages)
+    prefill = str((sampling or {}).get("assistant_prefill") or "")
+    if prefill.strip() and (not out or out[-1].get("role") != "assistant"):
+        out.append({"role": "assistant", "content": prefill})
+    return out
+
+
 @dataclass
 class _TurnPrompt:
     messages: List[Dict[str, str]]
@@ -440,6 +495,9 @@ class _TurnPrompt:
     affinity: int
     sampling: Dict[str, Any]
     needs_summary: bool
+    preset_id: str = ""
+    preset_name: str = ""
+    applied_plugins: List[Dict[str, Any]] = None  # type: ignore[assignment]
 
 
 def _build_turn_prompt(
@@ -465,7 +523,7 @@ def _build_turn_prompt(
     lore = _collect_candidate_lore_entries(db=db, session=session, character=character)
     affinity = _latest_affinity(rows, character.initial_affinity)
     current_location = _latest_location(rows, character.initial_location)
-    _, _, preset = _resolve_session_preset(db, user, session)
+    preset_id, preset_name, preset = _resolve_session_preset(db, user, session)
     player, description, depth = _player_identity(db, user, session)
     config = normalize_compiler_config(session.context_compiler_config_json)
     opts, count, summary = _archive(db, session, history, False, config=config)
@@ -516,7 +574,7 @@ def _build_turn_prompt(
             "excerpt": summary.strip()[:160],
             "score": None,
         })
-    messages, merged_sampling, _plugin_audit = apply_user_plugins_to_turn(
+    messages, merged_sampling, plugin_audit = apply_user_plugins_to_turn(
         db=db,
         user_id=user.id,
         messages=messages,
@@ -530,6 +588,9 @@ def _build_turn_prompt(
         sampling=merged_sampling,
         needs_summary=opts.autoSummarize and count > session.merged_count
         and "memory_summary" not in config["excludedBlockIds"],
+        preset_id=preset_id,
+        preset_name=preset_name,
+        applied_plugins=plugin_audit,
     )
 
 
@@ -1191,14 +1252,36 @@ def get_or_create_chat_session(
         raw_card_json=character.raw_card_json,
         max_context_chars=budget["maxContextChars"],
     )
+    preview_prompt, preview_sampling, applied_plugins = apply_user_plugins_to_turn(
+        db=db,
+        user_id=current_user.id,
+        messages=preview_prompt,
+        sampling=preset_dict.get("sampling"),
+        char_name=character.name,
+        user_name=player_name,
+        chat_id=session.id,
+        record_logs=False,
+    )
+    effective_temp = _resolve_turn_temperature(preview_sampling, session.temperature)
     used_tokens = estimate_messages_tokens(preview_prompt)
-    input_limit = _prompt_input_limit(budget, preset_dict)
+    input_limit = _prompt_input_limit(budget, {"sampling": preview_sampling})
     preview_budget = {"contextInputLimitTokens": input_limit, "contextBudgetExceeded": used_tokens > input_limit}
     if preview:
-        return {"messages": preview_prompt, "estimatedTokens": used_tokens, "zoneTokens": zone_usage,
-                **preview_budget,
-                "note": session.memory_note, "version": session.memory_version,
-                "memoryOptions": opts.model_dump(), "archivedCount": archived_count}
+        preview_messages = _append_prefill_to_local_messages(preview_prompt, preview_sampling)
+        return {
+            "messages": preview_messages,
+            "estimatedTokens": estimate_messages_tokens(preview_messages),
+            "zoneTokens": zone_usage,
+            **preview_budget,
+            "note": session.memory_note,
+            "version": session.memory_version,
+            "memoryOptions": opts.model_dump(),
+            "archivedCount": archived_count,
+            "activePreset": {"id": preset_id, "name": preset_name},
+            "effectiveTemperature": effective_temp,
+            "effectiveSampling": _summarize_effective_sampling(preview_sampling, effective_temp),
+            "appliedPlugins": applied_plugins,
+        }
 
     returned_msgs = serialized_msgs[-limit:] if (limit is not None and len(serialized_msgs) > limit) else serialized_msgs
     has_more = total_messages > len(returned_msgs)
@@ -1505,9 +1588,7 @@ def _send_chat_message_sync(
         message_id=ai_msg.id,
         branch_index=0,
         prompt_messages=turn.messages,
-        temperature=float(turn.sampling["temperature"])
-        if isinstance(turn.sampling, dict) and turn.sampling.get("temperature") is not None
-        else session.temperature,
+        temperature=_resolve_turn_temperature(turn.sampling, session.temperature),
         sampling=turn.sampling,
         user_id=current_user.id,
         char_name=character.name,
@@ -1610,9 +1691,7 @@ def _regenerate_last_reply_sync(
         message_id=target_msg.id,
         branch_index=new_branch_idx,
         prompt_messages=turn.messages,
-        temperature=float(turn.sampling["temperature"])
-        if isinstance(turn.sampling, dict) and turn.sampling.get("temperature") is not None
-        else session.temperature,
+        temperature=_resolve_turn_temperature(turn.sampling, session.temperature),
         sampling=turn.sampling,
         user_id=current_user.id,
         char_name=character.name,
@@ -1769,13 +1848,18 @@ def _prepare_local_chat_message_sync(
     )
     _set_message_worldbook_hits(ai_msg, turn.lore_hits)
     _set_message_memory_hits(ai_msg, turn.memory_hits)
-    used_tokens = estimate_messages_tokens(turn.messages)
+    local_messages = _append_prefill_to_local_messages(turn.messages, turn.sampling)
+    used_tokens = estimate_messages_tokens(local_messages)
+    eff_temp = _resolve_turn_temperature(turn.sampling, session.temperature)
 
     return _commit_local_prepare(db, receipt, {
         "userMessage": _serialize_message(user_msg),
         "assistantMessage": _serialize_message(ai_msg),
         "branchIndex": 0,
-        "promptMessages": turn.messages,
+        "promptMessages": local_messages,
+        "sampling": _summarize_effective_sampling(turn.sampling, eff_temp),
+        "effectiveTemperature": eff_temp,
+        "appliedPlugins": turn.applied_plugins or [],
         "contextTokensUsed": used_tokens,
         "contextLimitTokens": budget["contextLimitTokens"],
     })
@@ -1834,7 +1918,9 @@ def _prepare_local_regenerate_sync(
     )
     character, group = _reply_speaker(db, current_user, session, character, target_msg)
     turn = _build_turn_prompt(db, current_user, session, character, prior_msgs, budget, group=group)
-    used_tokens = estimate_messages_tokens(turn.messages)
+    local_messages = _append_prefill_to_local_messages(turn.messages, turn.sampling)
+    used_tokens = estimate_messages_tokens(local_messages)
+    eff_temp = _resolve_turn_temperature(turn.sampling, session.temperature)
 
     target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
     # 客户端在新分支上展示流式内容，数据库保留原选中分支，直到新回复提交。
@@ -1845,7 +1931,10 @@ def _prepare_local_regenerate_sync(
     return _commit_local_prepare(db, receipt, {
         "assistantMessage": {**_serialize_message(target_msg), "activeBranchIndex": new_branch_idx},
         "branchIndex": new_branch_idx,
-        "promptMessages": turn.messages,
+        "promptMessages": local_messages,
+        "sampling": _summarize_effective_sampling(turn.sampling, eff_temp),
+        "effectiveTemperature": eff_temp,
+        "appliedPlugins": turn.applied_plugins or [],
         "contextTokensUsed": used_tokens,
         "contextLimitTokens": budget["contextLimitTokens"],
     })

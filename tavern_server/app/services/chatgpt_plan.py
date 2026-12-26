@@ -213,14 +213,23 @@ def for_user(user):
     return None
 
 
-def request_body(model, messages):
+def request_body(model, messages, sampling=None):
     items = []
     for msg in messages:
         role = msg["role"]
         if role not in ("system", "developer", "user", "assistant") or not isinstance(msg["content"], str):
             raise ValueError("订阅通道目前仅支持文本角色对话")
         items.append({"role": "developer" if role == "system" else role, "content": msg["content"]})
-    return {"model": model, "input": items, "store": False, "stream": True}
+    samp = sampling if isinstance(sampling, dict) else {}
+    prefill = str(samp.get("assistant_prefill") or "")
+    if prefill.strip() and (not items or items[-1]["role"] != "assistant"):
+        items.append({"role": "assistant", "content": prefill})
+    body = {"model": model, "input": items, "store": False, "stream": True}
+    mode = str(samp.get("thinking_mode") or "follow").strip().lower()
+    effort = str(samp.get("reasoning_effort") or "").strip().lower()
+    if mode == "control" and effort in ("low", "medium", "high"):
+        body["reasoning"] = {"effort": effort}
+    return body
 
 
 @asynccontextmanager
@@ -256,8 +265,8 @@ async def _open_stream(session, body):
                 await asyncio.sleep(_CAPACITY_RETRY_DELAY)
 
 
-async def stream(plan, messages, usage, on_payload):
-    body = request_body(plan.model, messages)
+async def stream(plan, messages, usage, on_payload, *, sampling=None):
+    body = request_body(plan.model, messages, sampling=sampling)
     if on_payload:
         on_payload(body)
     async with _open_stream(session_for(plan.access), body) as (response, tokens):

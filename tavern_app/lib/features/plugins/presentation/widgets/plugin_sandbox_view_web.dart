@@ -14,6 +14,8 @@ int _nextSandboxViewId = 0;
 Widget buildPluginSandboxView({
   required String sandboxUrl,
   bool isVisible = true,
+  int chatRevision = 0,
+  String activePresetId = '',
   VoidCallback? onStateSynced,
   ValueChanged<String>? onSlashCommand,
   VoidCallback? onChatMutated,
@@ -22,6 +24,8 @@ Widget buildPluginSandboxView({
 }) {
   return _WebPluginSandboxIframe(
     sandboxUrl: sandboxUrl,
+    chatRevision: chatRevision,
+    activePresetId: activePresetId,
     onStateSynced: onStateSynced,
     onSlashCommand: onSlashCommand,
     onChatMutated: onChatMutated,
@@ -33,6 +37,8 @@ Widget buildPluginSandboxView({
 class _WebPluginSandboxIframe extends StatefulWidget {
   const _WebPluginSandboxIframe({
     required this.sandboxUrl,
+    this.chatRevision = 0,
+    this.activePresetId = '',
     this.onStateSynced,
     this.onSlashCommand,
     this.onChatMutated,
@@ -41,6 +47,8 @@ class _WebPluginSandboxIframe extends StatefulWidget {
   });
 
   final String sandboxUrl;
+  final int chatRevision;
+  final String activePresetId;
   final VoidCallback? onStateSynced;
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onChatMutated;
@@ -128,12 +136,33 @@ class _WebPluginSandboxIframeState extends State<_WebPluginSandboxIframe> {
     });
   }
 
+  void _postHostEvent(String type) {
+    final win = _iframe?.contentWindow;
+    if (win == null) return;
+    try {
+      final msg = jsonEncode(<String, dynamic>{
+        'source': 'moyu_host',
+        'type': type,
+      });
+      win.postMessage(msg.toJS, '*'.toJS);
+    } catch (_) {}
+  }
+
   @override
   void didUpdateWidget(covariant _WebPluginSandboxIframe oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!isSameSandboxTargetUrl(oldWidget.sandboxUrl, widget.sandboxUrl) &&
         _iframe != null) {
       _iframe!.src = widget.sandboxUrl;
+      return;
+    }
+    if (oldWidget.chatRevision != widget.chatRevision &&
+        widget.chatRevision > 0) {
+      _postHostEvent('chat_updated');
+    }
+    if (oldWidget.activePresetId != widget.activePresetId &&
+        widget.activePresetId.isNotEmpty) {
+      _postHostEvent('preset_changed');
     }
   }
 

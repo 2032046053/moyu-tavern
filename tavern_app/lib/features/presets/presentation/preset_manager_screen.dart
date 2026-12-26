@@ -110,6 +110,9 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
     if (current == null || _saving) return;
     setState(() => _saving = true);
     try {
+      final prevActivePresetId = widget.characterId != null
+          ? ref.read(chatSessionProvider(widget.characterId!)).presetId
+          : null;
       PromptPresetModel finalPreset = current;
       if (_dirty) {
         finalPreset =
@@ -119,14 +122,26 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
           _dirty = false;
         });
       }
-      if (applyToChat && widget.characterId != null) {
+      final clonedActiveOfficial = widget.characterId != null &&
+          current.isOfficial &&
+          finalPreset.id != current.id &&
+          prevActivePresetId == current.id;
+      if ((applyToChat || clonedActiveOfficial) && widget.characterId != null) {
         await ref
             .read(chatSessionProvider(widget.characterId!).notifier)
             .updatePreset(finalPreset.id, presetName: finalPreset.name);
+      } else if (widget.characterId != null &&
+          prevActivePresetId == finalPreset.id) {
+        await ref
+            .read(chatSessionProvider(widget.characterId!).notifier)
+            .refreshRemoteSession(silent: true, bypassThrottle: true);
       }
       if (!mounted) return;
-      final msg = applyToChat && widget.characterId != null
-          ? '已应用预设「${finalPreset.name}」到当前会话'
+      final msg = (applyToChat || clonedActiveOfficial) &&
+              widget.characterId != null
+          ? (clonedActiveOfficial
+              ? '官方预设已另存为「${finalPreset.name}」并自动应用到当前会话'
+              : '已应用预设「${finalPreset.name}」到当前会话')
           : (current.isOfficial && finalPreset.id != current.id
               ? '官方预设不可覆盖，已另存为「${finalPreset.name}」'
               : '已保存预设「${finalPreset.name}」');

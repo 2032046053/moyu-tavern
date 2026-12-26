@@ -399,6 +399,21 @@ def normalize_sampling(raw: Any) -> Dict[str, Any]:
     base["presence_penalty"] = _f("presence_penalty", 0.0, -2.0, 2.0)
     if isinstance(raw, dict) and raw.get("thinkingBudget") is not None:
         base["thinkingBudget"] = _i("thinkingBudget", 0, -1, 32768)
+    raw_tm = str(raw.get("thinking_mode") or raw.get("thinkingMode") or "").strip().lower()
+    if raw_tm in ("follow", "control", "disable"):
+        base["thinking_mode"] = raw_tm
+    raw_re = str(raw.get("reasoning_effort") or raw.get("reasoningEffort") or "").strip().lower()
+    if raw_re in ("min", "minimum"):
+        raw_re = "minimal"
+    elif raw_re in ("max", "maximum"):
+        raw_re = "high"
+    if raw_re in ("none", "minimal", "low", "medium", "high"):
+        base["reasoning_effort"] = raw_re
+    raw_prefill = raw.get("assistant_prefill")
+    if raw_prefill is None:
+        raw_prefill = raw.get("assistantPrefill")
+    if isinstance(raw_prefill, str) and raw_prefill.strip():
+        base["assistant_prefill"] = raw_prefill[:1000]
     base["max_tokens"] = _i("max_tokens", 2048, 128, 32768)
     base["squash_mid_system"] = bool(raw.get("squash_mid_system", False))
     scripts = normalize_regex_scripts(raw.get("regex_scripts"))
@@ -650,7 +665,28 @@ def parse_imported_preset_json(
     # 1. 解析采样参数（兼容嵌套 sampling 与 SillyTavern 顶层扁平字段）
     sampling_src = data.get("sampling") if isinstance(data.get("sampling"), dict) else {}
     merged_sampling = {
-        "thinkingBudget": sampling_src.get("thinkingBudget", data.get("thinkingBudget")),
+        "thinkingBudget": sampling_src.get(
+            "thinkingBudget",
+            data.get("thinkingBudget", data.get("thinking_budget")),
+        ),
+        "thinking_mode": sampling_src.get(
+            "thinking_mode",
+            sampling_src.get("thinkingMode", data.get("thinking_mode")),
+        ),
+        "reasoning_effort": sampling_src.get(
+            "reasoning_effort",
+            sampling_src.get(
+                "reasoningEffort",
+                data.get("reasoning_effort", data.get("openai_reasoning_effort")),
+            ),
+        ),
+        "assistant_prefill": sampling_src.get(
+            "assistant_prefill",
+            sampling_src.get(
+                "assistantPrefill",
+                data.get("assistant_prefill", data.get("continue_prefill")),
+            ),
+        ),
         "temperature": sampling_src.get("temperature", data.get("temperature", 0.85)),
         "top_p": sampling_src.get("top_p", data.get("top_p", 0.92)),
         "top_k": sampling_src.get("top_k", data.get("top_k", 0)),
@@ -725,14 +761,24 @@ def parse_imported_preset_json(
             return None
 
         enabled = enabled_override if enabled_override is not None else _as_bool(p.get("enabled"))
+        pos_obj = p.get("position")
+        if isinstance(pos_obj, dict):
+            pos_type = str(pos_obj.get("type") or "").strip().lower()
+            inj_pos = 1 if pos_type in ("in_chat", "depth", "at_depth") else 0
+            inj_depth = _as_int(pos_obj.get("depth"), 0)
+            pos_role = str(pos_obj.get("role") or "").strip().lower()
+        else:
+            inj_pos = _as_int(p.get("injection_position"), 0)
+            inj_depth = _as_int(p.get("injection_depth"), 0)
+            pos_role = ""
         return {
             "identifier": raw_ident or f"entry_{len(converted)}",
             "name": str(p.get("name") or raw_ident or f"条目 {len(converted) + 1}").strip(),
-            "role": str(p.get("role") or "system").strip().lower(),
+            "role": str(p.get("role") or pos_role or "system").strip().lower(),
             "enabled": enabled,
             "is_slot": bool(p.get("is_slot", False)) or (raw_ident in SLOT_IDENTIFIERS),
-            "injection_position": _as_int(p.get("injection_position"), 0),
-            "injection_depth": _as_int(p.get("injection_depth"), 0),
+            "injection_position": inj_pos,
+            "injection_depth": inj_depth,
             "content": content,
         }
 

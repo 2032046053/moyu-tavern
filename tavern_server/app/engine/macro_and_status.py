@@ -88,7 +88,7 @@ def expand_macros(text: str, char_name: str, user_name: str, *,
                   persona: Optional[str] = None, dynamic: bool = False, description=None, scenario=None, anchor=None, idle_seconds=None,
                   variables: Optional[Dict[str, str]] = None) -> str:
     """静态设定只展开固定值，实时宏在动态注入位置展开。"""
-    text = expand_st_macros(text, variables)
+    text = _ST_COMMENT_RE.sub("", text or "")
     fixed = {"char": char_name, "bot": char_name, "user": user_name}
     if persona is not None:
         fixed["persona"] = persona
@@ -129,7 +129,13 @@ def expand_macros(text: str, char_name: str, user_name: str, *,
                                + int(dice[3] or 0))
         return match.group()
 
-    return _MACRO_RE.sub(replace, text or "")
+    # 先展开固定/实时宏，再求值 ST 变量宏（支持 {{setvar::k::{{char}}...}}{{getvar::k}} 同段嵌套），
+    # 最后若 getvar 展开值内含宏再补一轮展开。
+    expanded = _MACRO_RE.sub(replace, text)
+    expanded = expand_st_macros(expanded, variables)
+    if "{{" in expanded or "<BOT>" in expanded or "<USER>" in expanded:
+        expanded = _MACRO_RE.sub(replace, expanded)
+    return expanded
 
 
 _HISTORY_STATUS_RE = re.compile(

@@ -36,14 +36,47 @@ def _format_lore_lines(
     persona: str,
     dynamic: bool = False,
     macro_context=None,
+    variables: Optional[Dict[str, str]] = None,
 ) -> str:
     lines: List[str] = []
     for e in entries:
         book_prefix = f"《{e['bookTitle']}》" if e.get("bookTitle") else ""
         title = str(e.get("title") or "设定").strip()
-        body = expand_macros(str(e.get("content") or "").strip(), char_name, user_name, persona=persona, dynamic=dynamic, **(macro_context or {}))
+        body = expand_macros(
+            str(e.get("content") or "").strip(),
+            char_name,
+            user_name,
+            persona=persona,
+            dynamic=dynamic,
+            variables=variables,
+            **(macro_context or {}),
+        )
         lines.append(f"- {book_prefix}[{title}]: {body}")
     return "\n".join(lines)
+
+
+def insert_before_trailing_prefill(
+    messages: List[Dict[str, str]],
+    item: Dict[str, str],
+) -> None:
+    """将尾部系统指令插入在预设末尾 assistant 预填充之前，防止附加的避雷词/导演提示压在 prefill 后面破坏预填充生效。"""
+    if not messages:
+        messages.append(item)
+        return
+    last_user_idx = -1
+    for i in range(len(messages) - 1, -1, -1):
+        if messages[i].get("role") == "user":
+            last_user_idx = i
+            break
+    # 若存在位于最后一条 user 消息之后的尾部 assistant 预填充块，插在它之前
+    if last_user_idx != -1 and messages[-1].get("role") == "assistant":
+        insert_at = len(messages)
+        while insert_at - 1 > last_user_idx and messages[insert_at - 1].get("role") == "assistant":
+            insert_at -= 1
+        if insert_at < len(messages):
+            messages.insert(insert_at, item)
+            return
+    messages.append(item)
 
 
 def _chunked_evict_history(
@@ -114,11 +147,21 @@ def _resolve_slot_text(
     current_affinity: int,
     static_entries: List[Dict[str, Any]],
     dynamic_entries: List[Dict[str, Any]],
+    variables: Optional[Dict[str, str]] = None,
 ) -> str:
     if identifier == "char_description":
         parts = [f"角色名称：{char_name}（{char_title}）"]
         if system_persona.strip():
-            parts.append(expand_macros(system_persona.strip(), char_name, user_name, persona=user_persona, **(macro_context or {})))
+            parts.append(
+                expand_macros(
+                    system_persona.strip(),
+                    char_name,
+                    user_name,
+                    persona=user_persona,
+                    variables=variables,
+                    **(macro_context or {}),
+                )
+            )
         return "【角色与酒馆设定】\n" + "\n".join(parts)
 
     if identifier == "user_persona":
@@ -131,7 +174,14 @@ def _resolve_slot_text(
             return ""
         return (
             "【静态区 · 常驻加载世界书】\n"
-            + _format_lore_lines(static_entries, char_name, user_name, user_persona, macro_context=macro_context)
+            + _format_lore_lines(
+                static_entries,
+                char_name,
+                user_name,
+                user_persona,
+                macro_context=macro_context,
+                variables=variables,
+            )
         )
 
     if identifier == "status_bar_protocol":
@@ -149,7 +199,15 @@ def _resolve_slot_text(
         return (
             "【动态区 · 按需触发世界书设定】\n"
             "以下设定因本轮对话命中关键词而临时唤醒，请自然融入当前剧情演绎：\n"
-            + _format_lore_lines(dynamic_entries, char_name, user_name, user_persona, dynamic=True, macro_context=macro_context)
+            + _format_lore_lines(
+                dynamic_entries,
+                char_name,
+                user_name,
+                user_persona,
+                dynamic=True,
+                macro_context=macro_context,
+                variables=variables,
+            )
         )
 
     if identifier == "dynamic_status":
@@ -356,6 +414,7 @@ def build_tavern_messages(
                 current_affinity=current_affinity,
                 static_entries=static_entries,
                 dynamic_entries=dynamic_entries,
+                variables=variables,
             )
             if text.strip():
                 if ident == "world_info_before":
@@ -404,6 +463,7 @@ def build_tavern_messages(
             current_affinity=current_affinity,
             static_entries=static_entries,
             dynamic_entries=dynamic_entries,
+            variables=variables,
         )
         if fallback_static.strip():
             _append_or_merge_prefix(prefix_messages, "system", fallback_static)
@@ -423,6 +483,7 @@ def build_tavern_messages(
             current_affinity=current_affinity,
             static_entries=static_entries,
             dynamic_entries=dynamic_entries,
+            variables=variables,
         )
         if fallback_dynamic.strip():
             depth_injections.append((1, len(prompts) + 1, "system", fallback_dynamic.strip()))
@@ -521,7 +582,7 @@ def build_tavern_messages(
             "role": "system", "content": "【本轮导演补充指令】\n" + config["authorNote"],
         })
     if director_prompt:
-        messages.append({"role": "system", "content": director_prompt})
+        insert_before_trailing_prefill(messages, {"role": "system", "content": director_prompt})
     if banned_phrases:
         cleaned_bans: List[str] = []
         seen_bans: set[str] = set()
@@ -534,29 +595,31 @@ def build_tavern_messages(
                 break
         if cleaned_bans:
             joined_bans = "、".join(f"「{p}」" for p in cleaned_bans)
-            messages.append(
+            insert_before_trailing_prefill(
+                messages,
                 {
                     "role": "system",
                     "content": (
                         "【防复读文风约束（本轮避雷词）】\n"
                         f"以下表达近期已高频出现，请本轮尽量避免原样复读，改用更自然细腻的细节、动作或台词表达：{joined_bans}"
                     ),
-                }
+                },
             )
     clean_whisper = str(director_whisper or "").strip()[:400]
     if clean_whisper:
-        messages.append(
+        insert_before_trailing_prefill(
+            messages,
             {
                 "role": "system",
                 "content": (
                     "【导演秘密纸条（仅对本轮生效，请自然融入剧情演出，严禁在正文中提及存在纸条或导演指令）】\n"
                     + clean_whisper
                 ),
-            }
+            },
         )
     clean_img_proto = str(inline_image_prompt_protocol or "").strip()
     if clean_img_proto:
-        messages.append({"role": "system", "content": clean_img_proto})
+        insert_before_trailing_prefill(messages, {"role": "system", "content": clean_img_proto})
     history_ids = {id(m) for m in selected_history}
     prefix_ids = {id(m) for m in prefix_messages}
     if input_limit is not None:

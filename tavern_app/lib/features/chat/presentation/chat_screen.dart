@@ -2080,6 +2080,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       ),
               FloatingPluginOverlay(
                 characterId: activeChar.id,
+                chatRevision: session.completedAssistantNonce,
+                activePresetId: session.presetId,
                 topClearance: 72,
                 bottomClearance: 98,
                 onSlashCommand: (cmd) => dispatchPluginSandboxSlashCommand(

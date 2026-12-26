@@ -158,7 +158,7 @@ def prepare_cache_aware_payload(
     if samp.get("min_p") is not None and float(samp["min_p"]) > 0.0:
         payload["min_p"] = float(samp["min_p"])
 
-    # 插件安全扩展参数（仅透传白名单字段）
+    # 插件安全扩展参数（仅透传白名单字段，兼容预设 thinkingBudget 与插件 extra_body.thinking_budget）
     extra_body = samp.get("extra_body")
     if isinstance(extra_body, dict):
         if extra_body.get("seed") is not None:
@@ -167,6 +167,13 @@ def prepare_cache_aware_payload(
             payload["repetition_penalty"] = float(extra_body["repetition_penalty"])
         if extra_body.get("thinking_budget") is not None:
             payload["thinking_budget"] = int(extra_body["thinking_budget"])
+    if "thinking_budget" not in payload and samp.get("thinkingBudget") is not None:
+        try:
+            tb_val = int(samp["thinkingBudget"])
+            if tb_val >= 0:
+                payload["thinking_budget"] = tb_val
+        except (TypeError, ValueError):
+            pass
 
     # 插件尾部预填充（Assistant Prefill）：在末位不是 assistant 时自动追加预填充引导句
     prefill_text = str(samp.get("assistant_prefill") or "")
@@ -235,7 +242,7 @@ async def stream_llm_completion(
     if plan:
         if official_model is not None:
             raise RuntimeError("订阅通道与付费模型冲突，已停止生成")
-        inner = chatgpt_plan.stream(plan, messages, usage_out, on_payload)
+        inner = chatgpt_plan.stream(plan, messages, usage_out, on_payload, sampling=sampling)
         try:
             async for delta in inner:
                 yield delta
@@ -246,7 +253,7 @@ async def stream_llm_completion(
     if gemini:
         if official_model is not None:
             raise RuntimeError("订阅通道与付费模型冲突，已停止生成")
-        inner = gemini_plan.stream(gemini, messages, usage_out, on_payload)
+        inner = gemini_plan.stream(gemini, messages, usage_out, on_payload, sampling=sampling)
         try:
             async for delta in inner:
                 yield delta

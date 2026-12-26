@@ -13,6 +13,10 @@ class PresetSampling {
     this.maxTokens = 2048,
     this.squashMidSystem = false,
     this.regexScripts = const [],
+    this.thinkingBudget,
+    this.thinkingMode,
+    this.reasoningEffort,
+    this.assistantPrefill,
   });
 
   final double temperature;
@@ -24,6 +28,10 @@ class PresetSampling {
   final int maxTokens;
   final bool squashMidSystem;
   final List<Map<String, dynamic>> regexScripts;
+  final int? thinkingBudget;
+  final String? thinkingMode;
+  final String? reasoningEffort;
+  final String? assistantPrefill;
 
   PresetSampling copyWith({
     double? temperature,
@@ -35,6 +43,10 @@ class PresetSampling {
     int? maxTokens,
     bool? squashMidSystem,
     List<Map<String, dynamic>>? regexScripts,
+    int? thinkingBudget,
+    String? thinkingMode,
+    String? reasoningEffort,
+    String? assistantPrefill,
   }) {
     return PresetSampling(
       temperature: temperature ?? this.temperature,
@@ -46,6 +58,10 @@ class PresetSampling {
       maxTokens: maxTokens ?? this.maxTokens,
       squashMidSystem: squashMidSystem ?? this.squashMidSystem,
       regexScripts: regexScripts ?? this.regexScripts,
+      thinkingBudget: thinkingBudget ?? this.thinkingBudget,
+      thinkingMode: thinkingMode ?? this.thinkingMode,
+      reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+      assistantPrefill: assistantPrefill ?? this.assistantPrefill,
     );
   }
 
@@ -59,6 +75,13 @@ class PresetSampling {
         'max_tokens': maxTokens,
         'squash_mid_system': squashMidSystem,
         'regex_scripts': regexScripts,
+        if (thinkingBudget != null) 'thinkingBudget': thinkingBudget,
+        if (thinkingMode != null && thinkingMode!.isNotEmpty)
+          'thinking_mode': thinkingMode,
+        if (reasoningEffort != null && reasoningEffort!.isNotEmpty)
+          'reasoning_effort': reasoningEffort,
+        if (assistantPrefill != null && assistantPrefill!.trim().isNotEmpty)
+          'assistant_prefill': assistantPrefill,
       };
 
   factory PresetSampling.fromJson(Map<String, dynamic>? json) {
@@ -72,6 +95,11 @@ class PresetSampling {
             .map((e) => Map<String, dynamic>.from(e))
             .toList()
         : const <Map<String, dynamic>>[];
+    final rawTb = json['thinkingBudget'];
+    final tb = rawTb is num ? rawTb.toInt() : null;
+    final tm = (json['thinking_mode'] ?? json['thinkingMode'])?.toString().trim();
+    final re = (json['reasoning_effort'] ?? json['reasoningEffort'])?.toString().trim();
+    final pf = (json['assistant_prefill'] ?? json['assistantPrefill'])?.toString();
     return PresetSampling(
       temperature: d('temperature', 0.85),
       topP: d('top_p', 0.92),
@@ -82,6 +110,10 @@ class PresetSampling {
       maxTokens: i('max_tokens', 2048),
       squashMidSystem: json['squash_mid_system'] == true,
       regexScripts: scripts,
+      thinkingBudget: tb,
+      thinkingMode: (tm != null && tm.isNotEmpty) ? tm : null,
+      reasoningEffort: (re != null && re.isNotEmpty) ? re : null,
+      assistantPrefill: (pf != null && pf.trim().isNotEmpty) ? pf : null,
     );
   }
 }

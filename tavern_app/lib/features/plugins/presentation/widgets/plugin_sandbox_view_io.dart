@@ -63,6 +63,8 @@ void _dispatchSandboxBridgeMessage(
 Widget buildPluginSandboxView({
   required String sandboxUrl,
   bool isVisible = true,
+  int chatRevision = 0,
+  String activePresetId = '',
   VoidCallback? onStateSynced,
   ValueChanged<String>? onSlashCommand,
   VoidCallback? onChatMutated,
@@ -73,6 +75,8 @@ Widget buildPluginSandboxView({
     return _WindowsPluginSandboxView(
       sandboxUrl: sandboxUrl,
       isVisible: isVisible,
+      chatRevision: chatRevision,
+      activePresetId: activePresetId,
       onStateSynced: onStateSynced,
       onSlashCommand: onSlashCommand,
       onChatMutated: onChatMutated,
@@ -106,6 +110,8 @@ class _WindowsPluginSandboxView extends StatefulWidget {
   const _WindowsPluginSandboxView({
     required this.sandboxUrl,
     this.isVisible = true,
+    this.chatRevision = 0,
+    this.activePresetId = '',
     this.onStateSynced,
     this.onSlashCommand,
     this.onChatMutated,
@@ -115,6 +121,8 @@ class _WindowsPluginSandboxView extends StatefulWidget {
 
   final String sandboxUrl;
   final bool isVisible;
+  final int chatRevision;
+  final String activePresetId;
   final VoidCallback? onStateSynced;
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onChatMutated;
@@ -238,6 +246,15 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
     }
   }
 
+  void _postHostEvent(String type) {
+    if (!_nativeCreated || !_ready || _disposed) return;
+    final payload = jsonEncode(<String, dynamic>{
+      'source': 'moyu_host',
+      'type': type,
+    });
+    unawaited(_ctrl.postWebMessage(payload).catchError((_) {}));
+  }
+
   @override
   void didUpdateWidget(covariant _WindowsPluginSandboxView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -249,6 +266,15 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
         !_disposed) {
       unawaited(_ctrl.setBackgroundColor(_surfaceBg).catchError((_) {}));
       unawaited(_ctrl.loadUrl(widget.sandboxUrl).catchError((_) {}));
+      return;
+    }
+    if (oldWidget.chatRevision != widget.chatRevision &&
+        widget.chatRevision > 0) {
+      _postHostEvent('chat_updated');
+    }
+    if (oldWidget.activePresetId != widget.activePresetId &&
+        widget.activePresetId.isNotEmpty) {
+      _postHostEvent('preset_changed');
     }
   }
 

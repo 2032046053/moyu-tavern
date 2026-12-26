@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..models.entities import UserPlugin
 from .macro_and_status import apply_regex_scripts, expand_macros
+from .prompt_builder import insert_before_trailing_prefill
 from .ny_bagu_engine import (
     apply_ny_bagu_cleaner,
     extract_default_ny_bagu_config_from_js,
@@ -146,7 +147,7 @@ def normalize_plugin_hooks(raw: Any) -> Dict[str, Any]:
                 }
             )
 
-    # 2. SillyTavern-compatible Regex scripts
+    # 2. SillyTavern-compatible Regex scripts（对齐预设正则规格，完整保留长 HTML/CSS 美化与 trimStrings）
     regex_rules: List[Dict[str, Any]] = []
     raw_rx = src.get("regexRules")
     if isinstance(raw_rx, list):
@@ -154,22 +155,40 @@ def normalize_plugin_hooks(raw: Any) -> Dict[str, Any]:
             if not isinstance(item, dict):
                 continue
             find_rx = str(item.get("findRegex") or "").strip()
-            if not find_rx or len(find_rx) > 512:
+            if not find_rx or len(find_rx) > 4000:
                 continue
             places_raw = item.get("placement")
             if isinstance(places_raw, list):
-                places = [int(p) for p in places_raw if str(p).isdigit() and int(p) in (1, 2, 3)]
+                parsed_places: List[int] = []
+                for p in places_raw:
+                    if isinstance(p, bool):
+                        continue
+                    try:
+                        pi = int(p)
+                    except (TypeError, ValueError):
+                        continue
+                    if pi in (1, 2, 3) and pi not in parsed_places:
+                        parsed_places.append(pi)
+                    elif pi == 0 and 2 not in parsed_places:
+                        # SillyTavern MD_DISPLAY(0) 对应墨屿的展示/输出管道
+                        parsed_places.append(2)
+                places = parsed_places or [2]
             else:
                 places = [2]
-            if not places:
-                places = [2]
+            raw_trims = item.get("trimStrings")
+            trim_strings = (
+                [str(s)[:200] for s in raw_trims[:20] if isinstance(s, str) and s]
+                if isinstance(raw_trims, list)
+                else []
+            )
             min_d = _safe_int(item.get("minDepth"), 0, 500)
             max_d = _safe_int(item.get("maxDepth"), 0, 500)
             entry: Dict[str, Any] = {
                 "id": str(item.get("id") or f"rx_{idx + 1}")[:48],
                 "scriptName": str(item.get("scriptName") or item.get("name") or f"正则 {idx + 1}").strip()[:80],
                 "findRegex": find_rx,
-                "replaceString": str(item.get("replaceString") or "")[:2000],
+                "replaceString": str(item.get("replaceString") or "")[:262144],
+                "trimStrings": trim_strings,
                 "placement": places,
                 "disabled": bool(item.get("disabled", False)),
                 "promptOnly": bool(item.get("promptOnly", False)),
@@ -1414,6 +1433,45 @@ def _resolve_plugin_ny_bagu_configs(
     return []
 
 
+def has_active_request_overrides(raw_ov: Any) -> bool:
+    """判断一份 requestOverrides 字典中是否包含任意明确生效的请求覆盖项。"""
+    if not isinstance(raw_ov, dict):
+        return False
+    tm = str(raw_ov.get("thinkingMode") or raw_ov.get("thinking_mode") or "follow").strip().lower()
+    re_val = str(raw_ov.get("reasoningEffort") or raw_ov.get("reasoning_effort") or "").strip().lower()
+    stream_val = raw_ov.get("stream")
+    sid = str(raw_ov.get("sessionIdMode") or raw_ov.get("session_id_mode") or "off").strip().lower()
+    prefill = str(raw_ov.get("assistantPrefill") or raw_ov.get("assistant_prefill") or "").strip()
+    anti = bool(
+        raw_ov.get("antiTruncation")
+        if raw_ov.get("antiTruncation") is not None
+        else raw_ov.get("anti_truncation", False)
+    )
+    extra = raw_ov.get("extraBody") or raw_ov.get("extra_body")
+    has_extra = isinstance(extra, dict) and any(v is not None for v in extra.values())
+    return (
+        tm in ("control", "disable")
+        or bool(re_val)
+        or isinstance(stream_val, bool)
+        or sid in ("fixed", "random")
+        or bool(prefill)
+        or anti
+        or has_extra
+        or any(
+            raw_ov.get(k) is not None
+            for k in (
+                "temperature",
+                "top_p",
+                "max_tokens",
+                "frequency_penalty",
+                "presence_penalty",
+                "top_k",
+                "min_p",
+            )
+        )
+    )
+
+
 def apply_user_plugins_to_turn(
     db: Session,
     user_id: str,
@@ -1423,6 +1481,7 @@ def apply_user_plugins_to_turn(
     char_name: str,
     user_name: str,
     chat_id: str = "",
+    record_logs: bool = True,
 ) -> Tuple[List[Dict[str, str]], Dict[str, Any], List[Dict[str, Any]]]:
     """将当前用户已启用的全部插件钩子按 load_order 顺序应用到本轮对话请求中。
 
@@ -1500,11 +1559,17 @@ def apply_user_plugins_to_turn(
                         break
                 out_messages.insert(insert_idx, {"role": role, "content": text})
             elif pos == "after_last_user":
-                out_messages.append({"role": role, "content": text})
+                if role == "assistant":
+                    out_messages.append({"role": role, "content": text})
+                else:
+                    insert_before_trailing_prefill(out_messages, {"role": role, "content": text})
             elif pos == "depth":
                 depth = max(0, int(inj.get("depth") or 0))
-                insert_idx = max(0, len(out_messages) - depth)
-                out_messages.insert(insert_idx, {"role": role, "content": text})
+                if depth == 0 and role != "assistant":
+                    insert_before_trailing_prefill(out_messages, {"role": role, "content": text})
+                else:
+                    insert_idx = max(0, len(out_messages) - depth)
+                    out_messages.insert(insert_idx, {"role": role, "content": text})
             existing_texts.append(text)
             inj_count += 1
         if inj_count:
@@ -1611,11 +1676,13 @@ def apply_user_plugins_to_turn(
             for key in ("temperature", "top_p", "max_tokens", "frequency_penalty", "presence_penalty", "top_k", "min_p"):
                 if ov.get(key) is not None:
                     out_sampling[key] = ov[key]
+                    if key == "temperature":
+                        out_sampling["_plugin_temperature_override"] = True
                     ov_applied.append(f"{key}={ov[key]}")
         if ov_applied:
             changes.append("参数(" + ", ".join(ov_applied) + ")")
 
-        # 5. 去八股/禁用词类插件设置自动联动（仅在启用插件设置中存在词表且未重复注入时附加精炼约束）
+        # 5. 去八股/禁用词类插件设置自动联动（插入在尾部 assistant prefill 之前，绝不覆盖预设预填充！）
         plugin_banned = _extract_plugin_banned_words(plugin_settings_obj)
         if plugin_banned:
             ban_line = "、".join(f"「{w}」" for w in plugin_banned[:24])
@@ -1624,7 +1691,7 @@ def apply_user_plugins_to_turn(
                 f"本轮请严格避免使用以下八股套话或高频模板词，改用具体感官与动作细节替代：{ban_line}"
             )
             if not any(ban_line in str(m.get("content") or "") for m in out_messages):
-                out_messages.append({"role": "system", "content": ban_block})
+                insert_before_trailing_prefill(out_messages, {"role": "system", "content": ban_block})
                 changes.append(f"去八股词 {len(plugin_banned)} 项")
 
         if changes:
@@ -1635,12 +1702,13 @@ def apply_user_plugins_to_turn(
                     "summary": " / ".join(changes),
                 }
             )
-            plugin.logs_json = append_plugin_log_entry(
-                plugin.logs_json,
-                level="info",
-                stage="prompt",
-                message=f"已对「{char_name}」生效：{'；'.join(changes)}",
-            )
+            if record_logs:
+                plugin.logs_json = append_plugin_log_entry(
+                    plugin.logs_json,
+                    level="info",
+                    stage="prompt",
+                    message=f"已对「{char_name}」生效：{'；'.join(changes)}",
+                )
 
     # Expand custom plugin macros across all messages
     if merged_macros:

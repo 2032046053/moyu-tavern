@@ -256,14 +256,50 @@ class SessionControlDrawer extends ConsumerWidget {
       if (preview) {
         final zones = data['zoneTokens'] as Map? ?? {};
         final messages = (data['messages'] as List).whereType<Map>();
+        final activePreset = data['activePreset'] as Map?;
+        final effSampling = data['effectiveSampling'] as Map?;
+        final appliedPlugins =
+            (data['appliedPlugins'] as List?)?.whereType<Map>().toList() ??
+                const <Map>[];
+        final headerLines = <String>[
+          "静态前缀 ${zones['prefix'] ?? 0} | 历史 ${zones['history'] ?? 0} | 动态 ${zones['dynamic'] ?? 0} Token | 归档 ${data['archivedCount'] ?? 0} 条",
+          if (activePreset != null &&
+              (activePreset['name']?.toString().trim().isNotEmpty ?? false))
+            "生效预设：${activePreset['name']}",
+          if (effSampling != null)
+            () {
+              final parts = <String>[
+                if (effSampling['temperature'] != null)
+                  "T=${effSampling['temperature']}",
+                if (effSampling['top_p'] != null)
+                  "top_p=${effSampling['top_p']}",
+                if (effSampling['max_tokens'] != null)
+                  "max=${effSampling['max_tokens']}",
+                if ((effSampling['thinking_mode'] ?? 'follow') != 'follow')
+                  "思考=${effSampling['thinking_mode']}${(effSampling['reasoning_effort']?.toString().isNotEmpty ?? false) ? '(${effSampling['reasoning_effort']})' : ''}",
+                if (effSampling['has_prefill'] == true) '尾部预填充已激活',
+                if (effSampling['anti_truncation'] == true) '抗截断已开启',
+                if (((effSampling['regex_count'] as num?)?.toInt() ?? 0) > 0)
+                  "正则 ${effSampling['regex_count']} 条",
+                if (((effSampling['ny_bagu_count'] as num?)?.toInt() ?? 0) > 0)
+                  '去八股已启用',
+              ];
+              return parts.isEmpty ? '' : "生效参数：${parts.join(' | ')}";
+            }(),
+          if (appliedPlugins.isNotEmpty)
+            "生效插件（${appliedPlugins.length}）：\n${appliedPlugins.map((p) => "  - ${p['name']}：${p['summary']}").join('\n')}",
+        ].where((s) => s.isNotEmpty).join('\n');
         await showDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
-            title: Text('当前上下文 · 约 ${data['estimatedTokens']} Token'),
+            title: Text('当前上下文 | 约 ${data['estimatedTokens']} Token'),
             content: SingleChildScrollView(
-              child: SelectableText("静态前缀 ${zones['prefix'] ?? 0} · 历史 ${zones['history'] ?? 0} · 动态 ${zones['dynamic'] ?? 0} Token\n归档 ${data['archivedCount'] ?? 0} 条\n\n" + messages
-                  .map((m) => "${m['role']}\n${m['content']}")
-                  .join('\n\n')),
+              child: SelectableText(
+                "$headerLines\n\n" +
+                    messages
+                        .map((m) => "${m['role']}\n${m['content']}")
+                        .join('\n\n'),
+              ),
             ),
             actions: [TextButton(onPressed: () => Navigator.pop(ctx),
                 child: const Text('关闭'))],

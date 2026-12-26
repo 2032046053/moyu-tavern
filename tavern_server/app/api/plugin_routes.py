@@ -46,6 +46,7 @@ from ..engine.plugin_engine import (
     extract_safe_plugin_zip,
     extract_single_js_plugin,
     extract_tavern_helper_script_plugin,
+    has_active_request_overrides,
     is_tavern_helper_script_json,
     make_plugin_slug,
     normalize_plugin_hooks,
@@ -106,6 +107,7 @@ class ImportPluginSettingsRequest(BaseModel):
 
 class SandboxPresetUpdateRequest(BaseModel):
     name: Optional[str] = None
+    characterId: str = ""
     sampling: Optional[Dict[str, Any]] = None
     settings: Optional[Dict[str, Any]] = None
     prompts: Optional[List[Dict[str, Any]]] = None
@@ -1858,6 +1860,7 @@ def _serialize_preset_for_sandbox(
         "id": pr.id,
         "name": pr.name,
         "isOfficial": bool(pr.is_official),
+        "promptsLoaded": bool(include_prompts),
         "sampling": p_sampling,
         "settings": p_sampling,
         "prompts": st_prompts,
@@ -1962,7 +1965,7 @@ def _build_sandbox_state_payload(
     ).all()
     preset_summaries: List[Dict[str, Any]] = []
     active_preset_name = ""
-    full_extra_budget = 3
+    full_extra_budget = 12
     for pr in preset_rows:
         is_active = pr.id == active_preset_id
         if is_active:
@@ -2114,22 +2117,8 @@ def sync_sandbox_plugin_state(
                 merged_ov = {**cur_ov, **incoming_ov}
                 # 当插件初次从沙盒同步活跃运行指令且此前尚未配置过任何覆盖项时，自动放行覆盖开关，
                 # 避免双马尾等沙盒脚本配置完毕后仍因初始默认 respectTavernSettings=True 而无法生效
-                cur_had_active = (
-                    cur_ov.get("thinkingMode") in ("control", "disable")
-                    or cur_ov.get("stream") is not None
-                    or bool(cur_ov.get("antiTruncation"))
-                    or bool(str(cur_ov.get("assistantPrefill") or "").strip())
-                    or cur_ov.get("sessionIdMode") in ("fixed", "random")
-                    or cur_ov.get("temperature") is not None
-                )
-                inc_has_active = (
-                    incoming_ov.get("thinkingMode") in ("control", "disable")
-                    or incoming_ov.get("stream") is not None
-                    or bool(incoming_ov.get("antiTruncation"))
-                    or bool(str(incoming_ov.get("assistantPrefill") or "").strip())
-                    or incoming_ov.get("sessionIdMode") in ("fixed", "random")
-                    or incoming_ov.get("temperature") is not None
-                )
+                cur_had_active = has_active_request_overrides(cur_ov)
+                inc_has_active = has_active_request_overrides(incoming_ov)
                 if "respectTavernSettings" not in incoming_ov and not cur_had_active and inc_has_active:
                     merged_ov["respectTavernSettings"] = False
                 merged["requestOverrides"] = merged_ov
@@ -3294,10 +3283,48 @@ def _render_sandbox_host_html(
       reasoning_effort: (INITIAL.hooks?.requestOverrides?.reasoningEffort) || '',
       stream_openai: INITIAL.hooks?.requestOverrides?.stream !== false,
     }};
+    const _initOaiEffort = oai_settings.reasoning_effort;
+    const _initOaiStream = oai_settings.stream_openai;
     const extension_prompts = {{}};
+    const thInjectedPrompts = {{}};
+    const _manualPromptInjections = [];
+    try {{
+      const _initInjs = Array.isArray(INITIAL.hooks && INITIAL.hooks.promptInjections)
+        ? INITIAL.hooks.promptInjections
+        : [];
+      for (const item of _initInjs) {{
+        if (!item || typeof item !== 'object') continue;
+        const iid = String(item.id || '');
+        if (iid.startsWith('st_prompt_')) {{
+          const k = iid.slice('st_prompt_'.length);
+          const posNum = item.position === 'system_prefix' ? 2 : (item.position === 'depth' ? 1 : 0);
+          const roleNum = item.role === 'user' ? 1 : (item.role === 'assistant' ? 2 : 0);
+          extension_prompts[k] = {{ value: String(item.content || ''), position: posNum, depth: Number(item.depth || 1), scan: false, role: roleNum }};
+        }} else if (iid.startsWith('th_inj_')) {{
+          const k = iid.slice('th_inj_'.length);
+          thInjectedPrompts[k] = {{
+            id: k,
+            position: item.position || 'depth',
+            role: item.role || 'system',
+            depth: Number(item.depth ?? 1),
+            content: String(item.content || ''),
+            enabled: item.enabled !== false,
+          }};
+        }} else if (!iid.startsWith('st_ready_')) {{
+          _manualPromptInjections.push(item);
+        }}
+      }}
+    }} catch (_) {{}}
     const registeredMacros = Object.assign({{}}, INITIAL.hooks?.macros || {{}});
     const registeredCommands = [...(INITIAL.hooks?.slashCommands || [])];
     const localVariables = {{}};
+    let _lastOaiPromptsSig = '';
+    try {{
+      _lastOaiPromptsSig = JSON.stringify({{
+        p: oai_settings.prompts || [],
+        o: oai_settings.prompt_order || [],
+      }});
+    }} catch (_) {{}}
 
     function syncModelDom(modelName) {{
       oai_settings.openai_model = modelName || '未配置模型';
@@ -3344,17 +3371,43 @@ def _render_sandbox_host_html(
       return json;
     }}
 
+    async function ensurePresetLoaded(presetObj) {{
+      if (!presetObj || !presetObj.id) return presetObj;
+      if (presetObj.promptsLoaded !== false && Array.isArray(presetObj.prompts) && presetObj.prompts.length > 0) {{
+        return presetObj;
+      }}
+      try {{
+        const resp = await fetch('./presets/' + encodeURIComponent(presetObj.id) + '?stoken=' + encodeURIComponent(STOKEN));
+        if (resp.ok) {{
+          const json = await resp.json().catch(() => ({{}}));
+          if (json && json.preset) {{
+            const idx = presetState.list.findIndex(p => p.id === json.preset.id);
+            if (idx >= 0) presetState.list[idx] = json.preset;
+            return json.preset;
+          }}
+        }}
+      }} catch (_) {{}}
+      return presetObj;
+    }}
+
     async function savePresetToServer(presetObj) {{
       if (!presetObj || !presetObj.id) return null;
+      const existing = presetState.list.find(p => p.id === presetObj.id);
+      const wasActive = (presetObj.id === presetState.activeId || presetObj.name === presetState.activeName);
+      // 防止将未完整加载的空 prompts 误写回服务器导致覆盖清空预设
+      const safePrompts = (Array.isArray(presetObj.prompts) && presetObj.prompts.length > 0)
+        ? presetObj.prompts
+        : (existing && existing.promptsLoaded === false ? undefined : presetObj.prompts);
       const resp = await fetch('./presets/' + encodeURIComponent(presetObj.id) + '?stoken=' + encodeURIComponent(STOKEN), {{
         method: 'PUT',
         headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
         body: JSON.stringify({{
           name: presetObj.name,
+          characterId: INITIAL.characterId || '',
           sampling: presetObj.sampling || presetObj.settings,
           settings: presetObj.settings || presetObj.sampling,
-          prompts: presetObj.prompts,
-          prompt_order: presetObj.prompt_order,
+          prompts: safePrompts,
+          prompt_order: safePrompts !== undefined ? presetObj.prompt_order : undefined,
           extensions: presetObj.extensions,
         }}),
       }});
@@ -3363,11 +3416,18 @@ def _render_sandbox_host_html(
         const idx = presetState.list.findIndex(p => p.id === json.preset.id);
         if (idx >= 0) presetState.list[idx] = json.preset;
         else presetState.list.unshift(json.preset);
-        if (json.preset.id === presetState.activeId || json.preset.name === presetState.activeName) {{
+        if (wasActive || json.preset.id === presetState.activeId || json.preset.name === presetState.activeName) {{
           presetState.activeId = json.preset.id;
           presetState.activeName = json.preset.name;
+          oai_settings.preset_settings_openai = json.preset.name;
           oai_settings.prompts = json.preset.prompts || [];
           oai_settings.prompt_order = json.preset.prompt_order || [];
+          try {{
+            _lastOaiPromptsSig = JSON.stringify({{
+              p: oai_settings.prompts || [],
+              o: oai_settings.prompt_order || [],
+            }});
+          }} catch (_) {{}}
         }}
         syncModelDom(oai_settings.openai_model);
         notifyParent('preset_changed', {{ presetId: json.preset.id, name: json.preset.name }});
@@ -3414,25 +3474,34 @@ def _render_sandbox_host_html(
 
     async function selectPresetOnServer(presetObj) {{
       if (!presetObj) return false;
-      presetState.activeId = presetObj.id;
-      presetState.activeName = presetObj.name;
-      oai_settings.preset_settings_openai = presetObj.name;
-      oai_settings.prompts = presetObj.prompts || [];
-      oai_settings.prompt_order = presetObj.prompt_order || [];
+      const loaded = await ensurePresetLoaded(presetObj);
+      presetState.activeId = loaded.id;
+      presetState.activeName = loaded.name;
+      oai_settings.preset_settings_openai = loaded.name;
+      oai_settings.prompts = loaded.prompts || [];
+      oai_settings.prompt_order = loaded.prompt_order || [];
+      try {{
+        _lastOaiPromptsSig = JSON.stringify({{
+          p: oai_settings.prompts || [],
+          o: oai_settings.prompt_order || [],
+        }});
+      }} catch (_) {{}}
       syncModelDom(oai_settings.openai_model);
-      const resp = await fetch('./presets/' + encodeURIComponent(presetObj.id) + '/select?stoken=' + encodeURIComponent(STOKEN), {{
+      const resp = await fetch('./presets/' + encodeURIComponent(loaded.id) + '/select?stoken=' + encodeURIComponent(STOKEN), {{
         method: 'POST',
         headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
         body: JSON.stringify({{ characterId: INITIAL.characterId || '' }}),
       }}).catch(() => null);
-      eventSource.emit(event_types.PRESET_CHANGED, presetObj.name);
-      notifyParent('preset_changed', {{ presetId: presetObj.id, name: presetObj.name }});
+      eventSource.emit(event_types.PRESET_CHANGED, loaded.name);
+      notifyParent('preset_changed', {{ presetId: loaded.id, name: loaded.name }});
       return Boolean(resp && resp.ok);
     }}
 
     // 智能运行时指令与正则桥接：提取双马尾/思考控制/抗截断/尾部预填充、以及 Ny八股去除器等扩展的正则规则，同步到后端执行管线
     let _lastDerivedHash = '';
     let _lastDerivedRxHash = '';
+    let _lastReadyInjHash = '';
+    let _hadDerivedOverrides = false;
     let _deriveTimer = null;
     try {{
       const initOv = (INITIAL.hooks && INITIAL.hooks.requestOverrides) || {{}};
@@ -3443,11 +3512,22 @@ def _render_sandbox_host_html(
       if (initOv.sessionIdMode && initOv.sessionIdMode !== 'off') seeded.sessionIdMode = initOv.sessionIdMode;
       if (initOv.antiTruncation) seeded.antiTruncation = true;
       if (initOv.assistantPrefill) seeded.assistantPrefill = initOv.assistantPrefill;
-      if (Object.keys(seeded).length) _lastDerivedHash = JSON.stringify(seeded);
+      if (initOv.extraBody && Object.keys(initOv.extraBody).length) seeded.extraBody = initOv.extraBody;
+      for (const nk of ['temperature', 'top_p', 'top_k', 'min_p', 'max_tokens', 'frequency_penalty', 'presence_penalty']) {{
+        if (initOv[nk] !== null && initOv[nk] !== undefined) seeded[nk] = initOv[nk];
+      }}
+      if (Object.keys(seeded).length) {{
+        _lastDerivedHash = JSON.stringify(seeded);
+        _hadDerivedOverrides = true;
+      }}
       const initRx = Array.isArray(INITIAL.hooks && INITIAL.hooks.regexRules)
         ? INITIAL.hooks.regexRules.filter(r => r && String(r.id || '').startsWith('st_ext_rx_'))
         : [];
       if (initRx.length) _lastDerivedRxHash = JSON.stringify(initRx);
+      const initReadyInj = Array.isArray(INITIAL.hooks && INITIAL.hooks.promptInjections)
+        ? INITIAL.hooks.promptInjections.filter(r => r && String(r.id || '').startsWith('st_ready_'))
+        : [];
+      if (initReadyInj.length) _lastReadyInjHash = JSON.stringify(initReadyInj);
     }} catch (_) {{}}
 
     function extractRegexRulesFromSandbox() {{
@@ -3469,7 +3549,7 @@ def _render_sandbox_host_html(
             const rule = blob.regexRules[i];
             if (!rule || rule.enabled === false || rule.disabled === true) continue;
             const rawPat = String(rule.pattern || rule.findRegex || '').trim();
-            if (!rawPat || rawPat.length > 480) continue;
+            if (!rawPat || rawPat.length > 3800) continue;
             let findRegex = rawPat;
             if (!findRegex.startsWith('/')) {{
               const flags = String(rule.flags || 'g').replace(/[^gimsu]/g, '') || 'g';
@@ -3477,13 +3557,17 @@ def _render_sandbox_host_html(
             }}
             const rep = String(rule.replacement ?? rule.replaceString ?? '');
             const hasPool = !rep.includes('{{{{') && (rep.includes('/') || rep.includes('|') || rep.includes('[删除]') || rep.includes('[空]'));
+            const places = Array.isArray(rule.placement) && rule.placement.length ? rule.placement : [2];
             bridged.push({{
               id: 'st_ext_rx_' + (bridged.length + 1),
               scriptName: String(rule.name || rule.scriptName || ('扩展正则 ' + (bridged.length + 1))).slice(0, 80),
               findRegex,
-              replaceString: rep.slice(0, 1000),
-              placement: [2],
+              replaceString: rep.slice(0, 260000),
+              placement: places,
               disabled: false,
+              ...(Array.isArray(rule.trimStrings) && rule.trimStrings.length ? {{ trimStrings: rule.trimStrings }} : {{}}),
+              ...(rule.promptOnly ? {{ promptOnly: true }} : {{}}),
+              ...(rule.markdownOnly ? {{ markdownOnly: true }} : {{}}),
               ...(hasPool ? {{ candidatePool: true }} : {{}}),
               ...(rule.applyToDialogue ? {{ applyToDialogue: true }} : {{}}),
               ...(rule.keepFirst ? {{ keepFirst: true }} : {{}}),
@@ -3504,24 +3588,46 @@ def _render_sandbox_host_html(
         return 'high';
       }}
       const s = String(raw).trim().toLowerCase();
+      if (s === 'min' || s === 'minimum') return 'minimal';
+      if (s === 'max' || s === 'maximum') return 'high';
       if (['none', 'minimal', 'low', 'medium', 'high'].includes(s)) return s;
       const num = parseFloat(s);
       if (!Number.isNaN(num)) return _normalizeEffortValue(num);
       return '';
     }}
 
+    function _collectConfigBlobs(root, out, depth = 0, seen = new Set()) {{
+      if (!root || typeof root !== 'object' || Array.isArray(root) || depth > 3 || seen.has(root)) return;
+      seen.add(root);
+      // 若当前子树存在显式主开关且关闭，跳过其内部覆写项
+      if (root.enabled === false || root.masterSwitch === false || root.globalEnabled === false || root.mainSwitch === false) {{
+        return;
+      }}
+      out.push(root);
+      for (const [k, v] of Object.entries(root)) {{
+        if (k === '__localStorage' || k === 'regexRules' || k === 'prompts' || k === 'stats') continue;
+        if (v && typeof v === 'object' && !Array.isArray(v)) {{
+          _collectConfigBlobs(v, out, depth + 1, seen);
+        }}
+      }}
+    }}
+
     function extractRuntimeDirectivesFromSandbox() {{
       const patch = {{}};
-      const blobs = [extension_settings];
+      const readyInjections = [];
+      const extraBody = {{}};
+      const blobs = [];
+      const seenBlobs = new Set();
+      _collectConfigBlobs(extension_settings, blobs, 0, seenBlobs);
       try {{
         for (let i = 0; i < window.localStorage.length; i++) {{
           const k = window.localStorage.key(i);
           if (!k || k.startsWith(_lsPrefix)) continue;
           const v = window.localStorage.getItem(k);
-          if (v && v.length <= 80000 && v.trim().startsWith('{{')) {{
+          if (v && v.length <= 120000 && v.trim().startsWith('{{')) {{
             try {{
               const obj = JSON.parse(v);
-              if (obj && typeof obj === 'object') blobs.push(obj);
+              if (obj && typeof obj === 'object') _collectConfigBlobs(obj, blobs, 0, seenBlobs);
             }} catch (_) {{}}
           }}
         }}
@@ -3529,90 +3635,283 @@ def _render_sandbox_host_html(
 
       for (const blob of blobs) {{
         if (!blob || typeof blob !== 'object') continue;
-        // 若存在显式主开关且关闭，则不强行覆写
-        const masterOff = blob.enabled === false || blob.masterSwitch === false || blob.globalEnabled === false || blob.mainSwitch === false;
-        if (masterOff) continue;
-        const tm = blob.thinkingMode ?? blob.nativeThinkingMode ?? blob.thinkMode;
-        if (tm !== undefined) {{
+        const tm = blob.thinkingMode ?? blob.nativeThinkingMode ?? blob.thinkMode ?? blob.thinking_mode;
+        if (tm !== undefined && tm !== null && tm !== '') {{
           const tms = String(tm).toLowerCase();
           if (['follow', 'control', 'disable'].includes(tms)) patch.thinkingMode = tms;
-          else if (tms === 'off' || tms === 'none' || tms === 'ban') patch.thinkingMode = 'disable';
-          else if (tms === 'on' || tms === 'custom') patch.thinkingMode = 'control';
+          else if (tms === 'off' || tms === 'none' || tms === 'ban' || tms === 'false') patch.thinkingMode = 'disable';
+          else if (tms === 'on' || tms === 'custom' || tms === 'enable' || tms === 'true') patch.thinkingMode = 'control';
         }}
         const eff = _normalizeEffortValue(blob.reasoningEffort ?? blob.effortLevel ?? blob.reasoning_effort ?? blob.thinkEffort);
-        if (eff) patch.reasoningEffort = eff;
+        if (eff) {{
+          patch.reasoningEffort = eff;
+          if (!patch.thinkingMode) patch.thinkingMode = eff === 'none' ? 'disable' : 'control';
+        }}
+        const tb = blob.thinkingBudget ?? blob.thinking_budget ?? blob.budget_tokens;
+        if (typeof tb === 'number' && Number.isFinite(tb) && tb >= 0) {{
+          extraBody.thinking_budget = Math.floor(tb);
+          if (tb === 0 && !patch.thinkingMode) patch.thinkingMode = 'disable';
+          else if (tb > 0 && !patch.thinkingMode) patch.thinkingMode = 'control';
+        }}
         if (typeof blob.stream === 'boolean') patch.stream = blob.stream;
         else if (typeof blob.useStream === 'boolean') patch.stream = blob.useStream;
+        else if (typeof blob.stream_openai === 'boolean') patch.stream = blob.stream_openai;
         const sid = blob.sessionIdMode ?? blob.session_id_mode ?? blob.sessionMode;
-        if (sid !== undefined) {{
+        if (sid !== undefined && sid !== null && sid !== '') {{
           const sids = String(sid).toLowerCase();
           if (['off', 'fixed', 'random'].includes(sids)) patch.sessionIdMode = sids;
         }}
         if (typeof blob.antiTruncation === 'boolean') patch.antiTruncation = blob.antiTruncation;
         else if (typeof blob.streamAntiTruncation === 'boolean') patch.antiTruncation = blob.streamAntiTruncation;
-        if (typeof blob.assistantPrefill === 'string' && blob.assistantPrefill.trim()) {{
-          patch.assistantPrefill = blob.assistantPrefill.slice(0, 500);
-        }} else if (typeof blob.tailPrefill === 'string' && blob.tailPrefill.trim()) {{
-          patch.assistantPrefill = blob.tailPrefill.slice(0, 500);
+        else if (typeof blob.anti_truncation === 'boolean') patch.antiTruncation = blob.anti_truncation;
+        const pf = blob.assistantPrefill ?? blob.tailPrefill ?? blob.assistant_prefill;
+        if (typeof pf === 'string' && pf.trim()) {{
+          patch.assistantPrefill = pf.slice(0, 500);
+        }}
+        for (const [srcK, dstK] of [
+          ['temperature', 'temperature'],
+          ['top_p', 'top_p'],
+          ['topP', 'top_p'],
+          ['top_k', 'top_k'],
+          ['topK', 'top_k'],
+          ['min_p', 'min_p'],
+          ['minP', 'min_p'],
+          ['max_tokens', 'max_tokens'],
+          ['maxTokens', 'max_tokens'],
+          ['frequency_penalty', 'frequency_penalty'],
+          ['presence_penalty', 'presence_penalty'],
+        ]) {{
+          if (typeof blob[srcK] === 'number' && Number.isFinite(blob[srcK])) {{
+            patch[dstK] = blob[srcK];
+          }}
         }}
       }}
 
-      // 若插件监听了 CHAT_COMPLETION_SETTINGS_READY，做一次安全的无副作用试探，捕获其改写的 reasoning_effort / stream / seed 等
+      // 若插件监听了 CHAT_COMPLETION_SETTINGS_READY，使用干净中性基线做无副作用试探，完整捕获全部参数与注入改写
       const readyListeners = listeners.get(event_types.CHAT_COMPLETION_SETTINGS_READY) || [];
       if (readyListeners.length > 0) {{
+        const baseTemp = Number(activePresetInit?.sampling?.temperature ?? 0.85);
+        const baseMax = Number(activePresetInit?.sampling?.max_tokens ?? 2048);
         const probe = {{
           model: oai_settings.openai_model,
-          messages: [{{ role: 'system', content: 'probe' }}, {{ role: 'user', content: 'probe' }}],
-          temperature: oai_settings.temp_openai,
-          stream: oai_settings.stream_openai,
-          reasoning_effort: oai_settings.reasoning_effort,
+          messages: [
+            {{ role: 'system', content: '__moyu_probe_sys__' }},
+            {{ role: 'user', content: '__moyu_probe_user__' }},
+          ],
+          temperature: baseTemp,
+          max_tokens: baseMax,
+          stream: true,
+          reasoning_effort: '',
         }};
         for (const fn of readyListeners) {{
           try {{ fn(probe); }} catch (_) {{}}
         }}
-        const probedEff = _normalizeEffortValue(probe.reasoning_effort);
-        if (probedEff && probedEff !== oai_settings.reasoning_effort) {{
+        const probedEff = _normalizeEffortValue(
+          probe.reasoning_effort ?? (probe.reasoning && typeof probe.reasoning === 'object' ? probe.reasoning.effort : '')
+        );
+        if (probedEff) {{
           patch.reasoningEffort = probedEff;
-          if (!patch.thinkingMode) patch.thinkingMode = probedEff === 'none' ? 'disable' : 'control';
+          patch.thinkingMode = probedEff === 'none' ? 'disable' : 'control';
         }}
-        if (typeof probe.stream === 'boolean' && probe.stream !== oai_settings.stream_openai) {{
+        if (probe.enable_thinking === false) {{
+          patch.thinkingMode = 'disable';
+        }} else if (probe.enable_thinking === true && !patch.thinkingMode) {{
+          patch.thinkingMode = 'control';
+        }}
+        const probedBudget =
+          probe.thinking_budget ??
+          probe.budget_tokens ??
+          (probe.thinking && typeof probe.thinking === 'object' ? probe.thinking.budget_tokens : undefined) ??
+          (probe.thinkingConfig && typeof probe.thinkingConfig === 'object' ? probe.thinkingConfig.thinkingBudget : undefined);
+        if (typeof probedBudget === 'number' && Number.isFinite(probedBudget) && probedBudget >= 0) {{
+          extraBody.thinking_budget = Math.floor(probedBudget);
+          patch.thinkingMode = probedBudget === 0 ? 'disable' : 'control';
+        }}
+        if (probe.thinking && typeof probe.thinking === 'object' && String(probe.thinking.type || '').toLowerCase() === 'disabled') {{
+          patch.thinkingMode = 'disable';
+        }}
+        if (typeof probe.stream === 'boolean' && probe.stream !== true) {{
           patch.stream = probe.stream;
         }}
-        const extraBody = {{}};
-        if (typeof probe.seed === 'number') extraBody.seed = Math.floor(probe.seed);
-        if (typeof probe.repetition_penalty === 'number') extraBody.repetition_penalty = probe.repetition_penalty;
-        if (Object.keys(extraBody).length) patch.extraBody = extraBody;
+        if (typeof probe.temperature === 'number' && Number.isFinite(probe.temperature) && Math.abs(probe.temperature - baseTemp) > 1e-4) {{
+          patch.temperature = probe.temperature;
+        }}
+        if (typeof probe.max_tokens === 'number' && Number.isFinite(probe.max_tokens) && probe.max_tokens !== baseMax) {{
+          patch.max_tokens = Math.floor(probe.max_tokens);
+        }}
+        for (const numKey of ['top_p', 'top_k', 'min_p', 'frequency_penalty', 'presence_penalty']) {{
+          if (typeof probe[numKey] === 'number' && Number.isFinite(probe[numKey])) {{
+            patch[numKey] = probe[numKey];
+          }}
+        }}
+        if (typeof probe.seed === 'number' && Number.isFinite(probe.seed)) extraBody.seed = Math.floor(probe.seed);
+        if (typeof probe.repetition_penalty === 'number' && Number.isFinite(probe.repetition_penalty)) extraBody.repetition_penalty = probe.repetition_penalty;
+        if (Array.isArray(probe.messages) && probe.messages.length > 2) {{
+          const extraMsgs = probe.messages.filter(m => m && m.content !== '__moyu_probe_sys__' && m.content !== '__moyu_probe_user__');
+          for (let ei = 0; ei < extraMsgs.length; ei++) {{
+            const em = extraMsgs[ei];
+            const txt = String(em.content || '').trim();
+            if (!txt) continue;
+            const role = ['system', 'user', 'assistant'].includes(String(em.role || '')) ? String(em.role) : 'system';
+            if (role === 'assistant' && probe.messages[probe.messages.length - 1] === em) {{
+              patch.assistantPrefill = txt.slice(0, 500);
+            }} else {{
+              readyInjections.push({{
+                id: 'st_ready_s_' + (ei + 1),
+                name: '脚本动态注入 ' + (ei + 1),
+                position: 'after_last_user',
+                role,
+                depth: 0,
+                content: txt.slice(0, 8000),
+                enabled: true,
+              }});
+            }}
+          }}
+        }}
       }}
-      return patch;
+
+      // 若插件监听了 CHAT_COMPLETION_PROMPT_READY，也做无副作用试探提取其附加的提示词或 prefill
+      const promptReadyListeners = listeners.get(event_types.CHAT_COMPLETION_PROMPT_READY) || [];
+      if (promptReadyListeners.length > 0) {{
+        const pEvent = {{
+          chat: [
+            {{ role: 'system', content: '__moyu_probe_sys__' }},
+            {{ role: 'user', content: '__moyu_probe_user__' }},
+          ],
+          dryRun: true,
+        }};
+        for (const fn of promptReadyListeners) {{
+          try {{ fn(pEvent); }} catch (_) {{}}
+        }}
+        if (Array.isArray(pEvent.chat) && pEvent.chat.length > 2) {{
+          const extraMsgs = pEvent.chat.filter(m => m && m.content !== '__moyu_probe_sys__' && m.content !== '__moyu_probe_user__');
+          for (let ei = 0; ei < extraMsgs.length; ei++) {{
+            const em = extraMsgs[ei];
+            const txt = String(em.content || '').trim();
+            if (!txt) continue;
+            const role = ['system', 'user', 'assistant'].includes(String(em.role || '')) ? String(em.role) : 'system';
+            if (role === 'assistant' && pEvent.chat[pEvent.chat.length - 1] === em && !patch.assistantPrefill) {{
+              patch.assistantPrefill = txt.slice(0, 500);
+            }} else {{
+              readyInjections.push({{
+                id: 'st_ready_p_' + (ei + 1),
+                name: '脚本提示词钩子 ' + (ei + 1),
+                position: 'after_last_user',
+                role,
+                depth: 0,
+                content: txt.slice(0, 8000),
+                enabled: true,
+              }});
+            }}
+          }}
+        }}
+      }}
+
+      if (oai_settings.reasoning_effort && oai_settings.reasoning_effort !== _initOaiEffort) {{
+        const oe = _normalizeEffortValue(oai_settings.reasoning_effort);
+        if (oe && !patch.reasoningEffort) {{
+          patch.reasoningEffort = oe;
+          if (!patch.thinkingMode) patch.thinkingMode = oe === 'none' ? 'disable' : 'control';
+        }}
+      }}
+      if (typeof oai_settings.stream_openai === 'boolean' && oai_settings.stream_openai !== _initOaiStream && patch.stream === undefined) {{
+        patch.stream = oai_settings.stream_openai;
+      }}
+
+      if (Object.keys(extraBody).length) patch.extraBody = extraBody;
+      return {{ patch, readyInjections }};
+    }}
+
+    function buildCombinedPromptInjections(readyInjections) {{
+      const list = [..._manualPromptInjections];
+      for (const [k, v] of Object.entries(extension_prompts)) {{
+        if (!v || !String(v.value || '').trim() || Number(v.position) === -1) continue;
+        const posNum = Number(v.position ?? 0);
+        const posStr = posNum === 2 ? 'system_prefix' : (posNum === 1 ? 'depth' : 'system_suffix');
+        const roleStr = Number(v.role) === 1 ? 'user' : (Number(v.role) === 2 ? 'assistant' : 'system');
+        list.push({{
+          id: 'st_prompt_' + k,
+          name: 'ST 扩展注入: ' + k,
+          position: posStr,
+          role: roleStr,
+          depth: Number(v.depth ?? 1),
+          content: String(v.value || ''),
+          enabled: true,
+        }});
+      }}
+      for (const [k, v] of Object.entries(thInjectedPrompts)) {{
+        if (!v || !String(v.content || '').trim() || v.enabled === false) continue;
+        list.push({{
+          id: 'th_inj_' + k,
+          name: '酒馆助手注入: ' + k,
+          position: v.position || 'depth',
+          role: v.role || 'system',
+          depth: Number(v.depth ?? 1),
+          content: String(v.content || ''),
+          enabled: true,
+        }});
+      }}
+      if (Array.isArray(readyInjections) && readyInjections.length) {{
+        for (const r of readyInjections) list.push(r);
+      }}
+      return list;
+    }}
+
+    function _buildHooksPayloadFromDerived(derived, rxInfo) {{
+      const hooksPayload = {{}};
+      const logParts = [];
+      const patch = derived.patch || {{}};
+      const keys = Object.keys(patch);
+      if (keys.length) {{
+        const hash = JSON.stringify(patch);
+        if (hash !== _lastDerivedHash) {{
+          _lastDerivedHash = hash;
+          _hadDerivedOverrides = true;
+          hooksPayload.requestOverrides = patch;
+          logParts.push('运行参数(' + keys.join(', ') + ')');
+        }}
+      }} else if (_hadDerivedOverrides) {{
+        // 用户在插件面板内关闭了之前开启的参数覆盖 -> 显式清回默认中性态，防止旧覆盖粘连不消退
+        _hadDerivedOverrides = false;
+        _lastDerivedHash = '';
+        hooksPayload.requestOverrides = {{
+          thinkingMode: 'follow',
+          reasoningEffort: '',
+          stream: null,
+          sessionIdMode: 'off',
+          assistantPrefill: '',
+          antiTruncation: false,
+          extraBody: {{}},
+        }};
+        logParts.push('已重置插件参数覆盖');
+      }}
+      const readyInjs = derived.readyInjections || [];
+      const readyHash = JSON.stringify(readyInjs);
+      if (readyHash !== _lastReadyInjHash) {{
+        _lastReadyInjHash = readyHash;
+        hooksPayload.promptInjections = buildCombinedPromptInjections(readyInjs);
+        logParts.push('提示词钩子 ' + readyInjs.length + ' 条');
+      }}
+      if (rxInfo.foundRegexHost) {{
+        const rxHash = JSON.stringify(rxInfo.bridged);
+        if (rxHash !== _lastDerivedRxHash) {{
+          _lastDerivedRxHash = rxHash;
+          const manualRx = Array.isArray(INITIAL.hooks && INITIAL.hooks.regexRules)
+            ? INITIAL.hooks.regexRules.filter(r => r && !String(r.id || '').startsWith('st_ext_rx_'))
+            : [];
+          hooksPayload.regexRules = [...manualRx, ...rxInfo.bridged].slice(0, 160);
+          logParts.push('正则规则 ' + rxInfo.bridged.length + ' 条');
+        }}
+      }}
+      return {{ hooksPayload, logParts }};
     }}
 
     function scheduleDerivedDirectivesSync() {{
       clearTimeout(_deriveTimer);
       _deriveTimer = setTimeout(() => {{
-        const patch = extractRuntimeDirectivesFromSandbox();
-        const keys = Object.keys(patch);
-        const hooksPayload = {{}};
-        const logParts = [];
-        if (keys.length) {{
-          const hash = JSON.stringify(patch);
-          if (hash !== _lastDerivedHash) {{
-            _lastDerivedHash = hash;
-            hooksPayload.requestOverrides = patch;
-            logParts.push('运行参数(' + keys.join(', ') + ')');
-          }}
-        }}
+        const derived = extractRuntimeDirectivesFromSandbox();
         const rxInfo = extractRegexRulesFromSandbox();
-        if (rxInfo.foundRegexHost) {{
-          const rxHash = JSON.stringify(rxInfo.bridged);
-          if (rxHash !== _lastDerivedRxHash) {{
-            _lastDerivedRxHash = rxHash;
-            const manualRx = Array.isArray(INITIAL.hooks && INITIAL.hooks.regexRules)
-              ? INITIAL.hooks.regexRules.filter(r => r && !String(r.id || '').startsWith('st_ext_rx_'))
-              : [];
-            hooksPayload.regexRules = [...manualRx, ...rxInfo.bridged].slice(0, 160);
-            logParts.push('正则规则 ' + rxInfo.bridged.length + ' 条');
-          }}
-        }}
+        const {{ hooksPayload, logParts }} = _buildHooksPayloadFromDerived(derived, rxInfo);
         if (!Object.keys(hooksPayload).length) return;
         persistState({{
           hooks: hooksPayload,
@@ -3627,6 +3926,31 @@ def _render_sandbox_host_html(
     let _lastSavedSettingsJson = '';
     try {{ _lastSavedSettingsJson = JSON.stringify(extension_settings || {{}}); }} catch (_) {{}}
     function flushMergedSettingsAndDirectives(logStage, logMessage) {{
+      // 检测扩展是否直接改写了 oai_settings.prompts / prompt_order，若是则自动同步回后端当前预设
+      try {{
+        const curOaiSig = JSON.stringify({{
+          p: oai_settings.prompts || [],
+          o: oai_settings.prompt_order || [],
+        }});
+        if (curOaiSig !== _lastOaiPromptsSig && Array.isArray(oai_settings.prompts) && oai_settings.prompts.length > 0) {{
+          _lastOaiPromptsSig = curOaiSig;
+          const activeTarget = presetState.list.find(p => p.id === presetState.activeId);
+          if (activeTarget) {{
+            savePresetToServer({{
+              id: activeTarget.id,
+              name: activeTarget.name,
+              prompts: oai_settings.prompts,
+              prompt_order: oai_settings.prompt_order,
+              sampling: Object.assign({{}}, activeTarget.sampling || {{}}, {{
+                temperature: Number(oai_settings.temp_openai ?? activeTarget.sampling?.temperature ?? 0.85),
+                max_tokens: Number(oai_settings.openai_max_tokens ?? activeTarget.sampling?.max_tokens ?? 2048),
+              }}),
+              extensions: activeTarget.extensions,
+            }}).catch(() => {{}});
+          }}
+        }}
+      }} catch (_) {{}}
+
       let curJson = '';
       try {{ curJson = JSON.stringify(extension_settings || {{}}); }} catch (_) {{}}
       const settingsChanged = curJson && curJson !== _lastSavedSettingsJson;
@@ -3635,30 +3959,9 @@ def _render_sandbox_host_html(
         _lastSavedSettingsJson = curJson;
         body.settings = extension_settings;
       }}
-      const patch = extractRuntimeDirectivesFromSandbox();
-      const keys = Object.keys(patch);
-      const hooksPayload = {{}};
-      const logParts = [];
-      if (keys.length) {{
-        const hash = JSON.stringify(patch);
-        if (hash !== _lastDerivedHash) {{
-          _lastDerivedHash = hash;
-          hooksPayload.requestOverrides = patch;
-          logParts.push('运行参数(' + keys.join(', ') + ')');
-        }}
-      }}
+      const derived = extractRuntimeDirectivesFromSandbox();
       const rxInfo = extractRegexRulesFromSandbox();
-      if (rxInfo.foundRegexHost) {{
-        const rxHash = JSON.stringify(rxInfo.bridged);
-        if (rxHash !== _lastDerivedRxHash) {{
-          _lastDerivedRxHash = rxHash;
-          const manualRx = Array.isArray(INITIAL.hooks && INITIAL.hooks.regexRules)
-            ? INITIAL.hooks.regexRules.filter(r => r && !String(r.id || '').startsWith('st_ext_rx_'))
-            : [];
-          hooksPayload.regexRules = [...manualRx, ...rxInfo.bridged].slice(0, 160);
-          logParts.push('正则规则 ' + rxInfo.bridged.length + ' 条');
-        }}
-      }}
+      const {{ hooksPayload, logParts }} = _buildHooksPayloadFromDerived(derived, rxInfo);
       if (Object.keys(hooksPayload).length) {{
         body.hooks = hooksPayload;
         body.mergeHooks = true;
@@ -3679,17 +3982,7 @@ def _render_sandbox_host_html(
     }}
 
     function syncPromptsToHooks() {{
-      const injections = Object.entries(extension_prompts)
-        .filter(([, v]) => v && String(v.value || '').trim())
-        .map(([k, v]) => ({{
-          id: 'st_prompt_' + k,
-          name: 'ST 扩展注入: ' + k,
-          position: v.position === 1 ? 'depth' : 'system_suffix',
-          role: v.role === 1 ? 'user' : (v.role === 2 ? 'assistant' : 'system'),
-          depth: Number(v.depth || 1),
-          content: String(v.value || ''),
-          enabled: true,
-        }}));
+      const injections = buildCombinedPromptInjections([]);
       persistState({{
         hooks: {{ promptInjections: injections }},
         mergeHooks: true,
@@ -4028,11 +4321,56 @@ def _render_sandbox_host_html(
       }},
       selectPreset: async (name) => await window.TavernHelper.loadPreset(name),
       updatePresetWith: async (name, updater) => {{
+        const target = (!name || name === 'in_use')
+          ? (presetState.list.find(p => p.id === presetState.activeId) || presetState.list[0])
+          : presetState.list.find(p => p.name === name);
+        if (target) await ensurePresetLoaded(target);
         const cur = window.TavernHelper.getPreset(name);
         if (!cur || typeof updater !== 'function') return cur;
         const next = await updater(cur);
         if (next) await window.TavernHelper.replacePreset(name, next);
         return next || cur;
+      }},
+      injectPrompts: (prompts) => {{
+        const arr = Array.isArray(prompts) ? prompts : (prompts && typeof prompts === 'object' ? [prompts] : []);
+        let changed = false;
+        for (const item of arr) {{
+          if (!item || typeof item !== 'object') continue;
+          const content = String(item.content ?? '').trim();
+          if (!content) continue;
+          const id = String(item.id || ('p_' + Math.random().toString(16).slice(2, 8))).slice(0, 40);
+          const rawPos = String(item.position || 'in_chat').toLowerCase();
+          const pos = (rawPos === 'before_prompt' || rawPos === 'system_prefix')
+            ? 'system_prefix'
+            : ((rawPos === 'after_prompt' || rawPos === 'system_suffix')
+              ? 'system_suffix'
+              : (rawPos === 'after_last_user' ? 'after_last_user' : 'depth'));
+          const role = ['system', 'user', 'assistant'].includes(String(item.role || '').toLowerCase())
+            ? String(item.role).toLowerCase()
+            : 'system';
+          thInjectedPrompts[id] = {{
+            id,
+            position: pos,
+            role,
+            depth: Number(item.depth ?? 0),
+            content: content.slice(0, 8000),
+            enabled: item.enabled !== false,
+          }};
+          changed = true;
+        }}
+        if (changed) syncPromptsToHooks();
+      }},
+      uninjectPrompts: (ids) => {{
+        const arr = Array.isArray(ids) ? ids : (typeof ids === 'string' ? [ids] : []);
+        let changed = false;
+        for (const id of arr) {{
+          const key = String(id || '');
+          if (key && Object.prototype.hasOwnProperty.call(thInjectedPrompts, key)) {{
+            delete thInjectedPrompts[key];
+            changed = true;
+          }}
+        }}
+        if (changed) syncPromptsToHooks();
       }},
       getWorldbookNames: () => [...worldbookNames],
       getCharWorldbookNames: () => ({{
@@ -4292,6 +4630,8 @@ def _render_sandbox_host_html(
       loadPreset: window.TavernHelper.loadPreset,
       selectPreset: window.TavernHelper.selectPreset,
       updatePresetWith: window.TavernHelper.updatePresetWith,
+      injectPrompts: window.TavernHelper.injectPrompts,
+      uninjectPrompts: window.TavernHelper.uninjectPrompts,
       getWorldbookNames: window.TavernHelper.getWorldbookNames,
       getCharWorldbookNames: window.TavernHelper.getCharWorldbookNames,
       getWorldbook: window.TavernHelper.getWorldbook,
@@ -5359,6 +5699,28 @@ def sandbox_list_presets(
     return {"presets": payload["presets"], "activePresetId": payload["activePresetId"]}
 
 
+@router.get("/sandbox/{plugin_id}/presets/{preset_id}")
+def sandbox_get_preset(
+    plugin_id: str,
+    preset_id: str,
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    _, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    entity = db.get(PromptPreset, preset_id)
+    if entity is None or (not entity.is_official and entity.owner_id != user.id):
+        raise HTTPException(status_code=404, detail="预设不存在")
+    return {"preset": _serialize_preset_for_sandbox(entity, include_prompts=True)}
+
+
 @router.post("/sandbox/{plugin_id}/presets")
 def sandbox_create_preset(
     plugin_id: str,
@@ -5431,7 +5793,9 @@ def sandbox_update_preset(
         else None
     )
 
+    cloned_from_official = False
     if entity.is_official:
+        cloned_from_official = True
         base_samp = (
             dict(incoming_samp)
             if incoming_samp is not None
@@ -5439,20 +5803,35 @@ def sandbox_update_preset(
         )
         if ext_regex is not None:
             base_samp["regex_scripts"] = ext_regex
+        norm_cloned_samp = normalize_sampling(base_samp)
         target = PromptPreset(
             owner_id=user.id,
             name=(req.name or f"{entity.name}（插件微调）").strip()[:100],
             description=entity.description or "",
-            sampling_json=json.dumps(normalize_sampling(base_samp), ensure_ascii=False),
+            sampling_json=json.dumps(norm_cloned_samp, ensure_ascii=False),
             prompts_json=json.dumps(
                 normalize_sandbox_st_prompts(req.prompts, prompt_order=req.prompt_order)
-                if req.prompts is not None
+                if req.prompts
                 else normalize_prompts(json.loads(entity.prompts_json or "[]")),
                 ensure_ascii=False,
             ),
             is_official=False,
         )
         db.add(target)
+        db.flush()
+        # 自动将当前会话切换到新克隆的插件微调副本，确保用户在插件中修改官方预设立即生效
+        char_id = (req.characterId or "").strip()
+        if char_id:
+            sess = db.scalar(
+                select(ChatSession).where(
+                    ChatSession.user_id == user.id,
+                    ChatSession.character_id == char_id,
+                )
+            )
+            if sess is not None:
+                sess.preset_id = target.id
+                if incoming_samp is not None and incoming_samp.get("temperature") is not None:
+                    sess.temperature = float(norm_cloned_samp.get("temperature", sess.temperature))
     else:
         target = entity
         if req.name and req.name.strip():
@@ -5464,13 +5843,26 @@ def sandbox_update_preset(
                     old_samp = {}
             except Exception:
                 old_samp = {}
+            old_temp = normalize_sampling(old_samp).get("temperature", 0.85)
             new_samp = dict(incoming_samp) if incoming_samp is not None else dict(old_samp)
             if ext_regex is not None:
                 new_samp["regex_scripts"] = ext_regex
             elif "regex_scripts" not in new_samp and old_samp.get("regex_scripts"):
                 new_samp["regex_scripts"] = old_samp["regex_scripts"]
-            target.sampling_json = json.dumps(normalize_sampling(new_samp), ensure_ascii=False)
-        if req.prompts is not None:
+            norm_new_samp = normalize_sampling(new_samp)
+            target.sampling_json = json.dumps(norm_new_samp, ensure_ascii=False)
+            new_temp = norm_new_samp.get("temperature", 0.85)
+            char_id = (req.characterId or "").strip()
+            if char_id and abs(float(new_temp) - float(old_temp)) >= 1e-4:
+                sess = db.scalar(
+                    select(ChatSession).where(
+                        ChatSession.user_id == user.id,
+                        ChatSession.character_id == char_id,
+                    )
+                )
+                if sess is not None and abs(float(sess.temperature) - float(old_temp)) < 0.015:
+                    sess.temperature = float(new_temp)
+        if req.prompts:
             target.prompts_json = json.dumps(
                 normalize_sandbox_st_prompts(req.prompts, prompt_order=req.prompt_order),
                 ensure_ascii=False,
@@ -5484,7 +5876,11 @@ def sandbox_update_preset(
     )
     db.commit()
     db.refresh(target)
-    return {"preset": _serialize_preset_for_sandbox(target)}
+    return {
+        "preset": _serialize_preset_for_sandbox(target),
+        "clonedFromOfficial": cloned_from_official,
+        "replacedPresetId": entity.id if cloned_from_official else None,
+    }
 
 
 @router.delete("/sandbox/{plugin_id}/presets/{preset_id}")
@@ -5546,6 +5942,11 @@ def sandbox_select_preset(
         )
         if sess is not None:
             sess.preset_id = entity.id
+            try:
+                p_samp = normalize_sampling(json.loads(entity.sampling_json or "{}"))
+                sess.temperature = float(p_samp.get("temperature", sess.temperature))
+            except Exception:
+                pass
     plugin.logs_json = append_plugin_log_entry(
         plugin.logs_json,
         stage="preset_sync",

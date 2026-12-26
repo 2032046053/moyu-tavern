@@ -14,7 +14,7 @@ from ..engine.preset_engine import (
     parse_imported_preset_json,
     parse_imported_regex_json,
 )
-from ..models.entities import PromptPreset, User
+from ..models.entities import ChatSession, PromptPreset, User
 
 router = APIRouter(prefix="/api/presets", tags=["presets"])
 
@@ -278,6 +278,13 @@ def update_preset(
         raise HTTPException(status_code=404, detail="预设不存在")
 
     # 官方预设不可直接覆盖，自动另存为当前用户的个人副本
+    _PRESERVE_SAMPLING_KEYS = (
+        "regex_scripts",
+        "thinkingBudget",
+        "thinking_mode",
+        "reasoning_effort",
+        "assistant_prefill",
+    )
     if entity.is_official:
         new_name = (req.name or f"{entity.name}（我的定制）").strip()[:100]
         new_desc = (
@@ -285,11 +292,20 @@ def update_preset(
             if req.description is not None
             else (entity.description or "")
         )[:400]
-        new_sampling = (
-            normalize_sampling(req.sampling)
-            if req.sampling is not None
-            else normalize_sampling(json.loads(entity.sampling_json or "{}"))
-        )
+        try:
+            old_samp_raw = json.loads(entity.sampling_json or "{}")
+            if not isinstance(old_samp_raw, dict):
+                old_samp_raw = {}
+        except Exception:
+            old_samp_raw = {}
+        if req.sampling is not None:
+            merged_samp = dict(req.sampling)
+            for pk in _PRESERVE_SAMPLING_KEYS:
+                if pk not in merged_samp and old_samp_raw.get(pk) is not None:
+                    merged_samp[pk] = old_samp_raw[pk]
+            new_sampling = normalize_sampling(merged_samp)
+        else:
+            new_sampling = normalize_sampling(old_samp_raw)
         new_prompts = (
             normalize_prompts(req.prompts)
             if req.prompts is not None
@@ -316,17 +332,31 @@ def update_preset(
     if req.description is not None:
         entity.description = req.description.strip()[:400]
     if req.sampling is not None:
+        try:
+            old_samp_raw = json.loads(entity.sampling_json or "{}")
+            if not isinstance(old_samp_raw, dict):
+                old_samp_raw = {}
+        except Exception:
+            old_samp_raw = {}
+        old_temp = normalize_sampling(old_samp_raw).get("temperature", 0.85)
         new_sampling = dict(req.sampling)
-        if "regex_scripts" not in new_sampling:  # 前端不认识该字段，保存时不能把导入的正则清掉
-            try:
-                old = json.loads(entity.sampling_json or "{}").get("regex_scripts")
-            except Exception:
-                old = None
-            if old:
-                new_sampling["regex_scripts"] = old
-        entity.sampling_json = json.dumps(
-            normalize_sampling(new_sampling), ensure_ascii=False
-        )
+        for pk in _PRESERVE_SAMPLING_KEYS:
+            if pk not in new_sampling and old_samp_raw.get(pk) is not None:
+                new_sampling[pk] = old_samp_raw[pk]
+        norm_new_samp = normalize_sampling(new_sampling)
+        entity.sampling_json = json.dumps(norm_new_samp, ensure_ascii=False)
+        new_temp = norm_new_samp.get("temperature", 0.85)
+        if abs(float(new_temp) - float(old_temp)) >= 1e-4:
+            # 同步更新仍跟随该预设旧默认温度的当前用户会话，确保在预设中心改温度立刻生效
+            is_user_default = (getattr(current_user, "default_preset_id", "") or "").strip() == entity.id
+            user_sessions = db.scalars(
+                select(ChatSession).where(ChatSession.user_id == current_user.id)
+            ).all()
+            for sess in user_sessions:
+                spid = (sess.preset_id or "").strip()
+                uses_this = spid == entity.id or (not spid and is_user_default)
+                if uses_this and abs(float(sess.temperature) - float(old_temp)) < 0.015:
+                    sess.temperature = float(new_temp)
     if req.prompts is not None:
         entity.prompts_json = json.dumps(
             normalize_prompts(req.prompts), ensure_ascii=False

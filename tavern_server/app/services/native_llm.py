@@ -1,6 +1,33 @@
 from urllib.parse import quote, urlsplit
 
 
+def _resolve_thinking_budget_from_params(params: dict) -> tuple[bool, int | None]:
+    """从 preset/plugin sampling 字典解析思考预算，返回 (explicit_disable, budget_or_none)。"""
+    mode = str(params.get("thinking_mode") or "follow").strip().lower()
+    if mode == "disable":
+        return True, 0
+    extra = params.get("extra_body") if isinstance(params.get("extra_body"), dict) else {}
+    raw_budget = extra.get("thinking_budget")
+    if raw_budget is None:
+        raw_budget = params.get("thinkingBudget")
+    if raw_budget is not None:
+        try:
+            b = int(raw_budget)
+            if b == 0:
+                return True, 0
+            if b > 0:
+                return False, b
+        except (TypeError, ValueError):
+            pass
+    effort = str(params.get("reasoning_effort") or "").strip().lower()
+    if effort == "none" and mode == "control":
+        return True, 0
+    effort_map = {"minimal": 1024, "low": 2048, "medium": 4096, "high": 8192}
+    if mode == "control" and effort in effort_map:
+        return False, effort_map[effort]
+    return False, None
+
+
 def native_request(base, model, key, messages, sampling, temperature=None):
     url = urlsplit(base)
     path = url.path.rstrip("/")
@@ -22,7 +49,13 @@ def native_request(base, model, key, messages, sampling, temperature=None):
             turns[-1]["parts"].append(part)
         else:
             turns.append({"role": role, "parts": [part]})
-    params = sampling or {}
+    params = sampling if isinstance(sampling, dict) else {}
+    prefill_text = str(params.get("assistant_prefill") or "")
+    if prefill_text.strip() and (not turns or turns[-1]["role"] != "assistant"):
+        turns.append({"role": "assistant", "parts": [{"text": prefill_text}]})
+    disable_thinking, thinking_budget = _resolve_thinking_budget_from_params(params)
+    session_id = str(params.get("session_id") or "").strip()
+
     if claude:
         endpoint = base if path.endswith("/messages") else base.removesuffix("/v1") + "/v1/messages"
         for part in system:
@@ -35,26 +68,57 @@ def native_request(base, model, key, messages, sampling, temperature=None):
                 part["type"] = "text"
         if len(turns) > 1:
             turns[-2]["content"][-1]["cache_control"] = {"type": "ephemeral"}
-        body = {"model": model, "messages": turns, "stream": True,
-                "max_tokens": int(params.get("max_tokens") or 2048)}
-        if temperature is not None and not model.startswith(("claude-opus-4-7", "claude-opus-4-8")):
-            body["temperature"] = temperature
+        max_tokens = int(params.get("max_tokens") or 2048)
+        body = {"model": model, "messages": turns, "stream": True, "max_tokens": max_tokens}
+        thinking_enabled = False
+        if not disable_thinking and thinking_budget is not None and thinking_budget >= 1024:
+            # Anthropic extended thinking 要求 max_tokens > budget_tokens 且不可附带自定义 temperature/top_p/top_k
+            if max_tokens <= thinking_budget:
+                body["max_tokens"] = min(32768, thinking_budget + 1024)
+            body["thinking"] = {"type": "enabled", "budget_tokens": thinking_budget}
+            thinking_enabled = True
+        if not thinking_enabled:
+            if temperature is not None and not model.startswith(("claude-opus-4-7", "claude-opus-4-8")):
+                body["temperature"] = temperature
+            elif params.get("top_p") is not None and 0 < float(params["top_p"]) < 1.0 and not model.startswith(("claude-opus-4-7", "claude-opus-4-8")):
+                body["top_p"] = float(params["top_p"])
+            if params.get("top_k") is not None and int(params["top_k"]) > 0:
+                body["top_k"] = int(params["top_k"])
         if system:
             body["system"] = system
-        return "claude", endpoint, {"x-api-key": key, "anthropic-version": "2023-06-01"}, body
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+        if session_id:
+            headers["X-Session-Id"] = session_id
+        return "claude", endpoint, headers, body
     root = base if path.endswith(("/v1", "/v1beta")) else base + "/v1beta"
     endpoint = root + "/models/" + quote(model.removeprefix("models/"), safe="") + ":streamGenerateContent?alt=sse"
     for turn in turns:
         if turn["role"] == "assistant":
             turn["role"] = "model"
-    body = {"contents": turns, "generationConfig": {"maxOutputTokens": int(params.get("max_tokens") or 2048)}}
+    gen_cfg = {"maxOutputTokens": int(params.get("max_tokens") or 2048)}
     if temperature is not None:
-        body["generationConfig"]["temperature"] = temperature
-    if params.get("thinkingBudget") is not None:
-        body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": int(params["thinkingBudget"])}
+        gen_cfg["temperature"] = temperature
+    if params.get("top_p") is not None and 0 < float(params["top_p"]) < 1.0:
+        gen_cfg["topP"] = float(params["top_p"])
+    if params.get("top_k") is not None and int(params["top_k"]) > 0:
+        gen_cfg["topK"] = int(params["top_k"])
+    if params.get("frequency_penalty") is not None and float(params["frequency_penalty"]) != 0.0:
+        gen_cfg["frequencyPenalty"] = float(params["frequency_penalty"])
+    if params.get("presence_penalty") is not None and float(params["presence_penalty"]) != 0.0:
+        gen_cfg["presencePenalty"] = float(params["presence_penalty"])
+    if disable_thinking:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+    elif thinking_budget is not None:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
+    elif params.get("thinkingBudget") is not None:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": int(params["thinkingBudget"])}
+    body = {"contents": turns, "generationConfig": gen_cfg}
     if system:
         body["systemInstruction"] = {"parts": system}
-    return "gemini", endpoint, {"x-goog-api-key": key}, body
+    headers = {"x-goog-api-key": key}
+    if session_id:
+        headers["X-Session-Id"] = session_id
+    return "gemini", endpoint, headers, body
 
 
 def token_count(*values):

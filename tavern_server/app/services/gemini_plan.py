@@ -328,6 +328,8 @@ async def stream(
     messages: Sequence[Dict[str, str]],
     usage: Optional[Dict[str, Any]],
     on_payload: Any,
+    *,
+    sampling: Optional[Dict[str, Any]] = None,
 ) -> AsyncGenerator[str, None]:
     """Stream character dialogue from agy, yielding text deltas.
 
@@ -335,7 +337,12 @@ async def stream(
       - {"event":"step_update","step_update":{"text_delta":..., "usage":{...}}}
       - {"event":"result","result":{"status":..., "usage":{...}}}
     """
-    prompt = build_prompt(messages)
+    eff_messages = list(messages)
+    samp = sampling if isinstance(sampling, dict) else {}
+    prefill = str(samp.get("assistant_prefill") or "")
+    if prefill.strip() and (not eff_messages or eff_messages[-1].get("role") != "assistant"):
+        eff_messages.append({"role": "assistant", "content": prefill})
+    prompt = build_prompt(eff_messages)
     args: List[str] = [
         "--model", plan.model,
         "--output-format", "stream-json",

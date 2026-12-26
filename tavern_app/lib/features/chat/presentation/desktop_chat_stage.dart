@@ -2891,6 +2891,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
           // 2.8. 第三方脚本可拖拽悬浮球与非模态脚本浮窗（不遮挡对话、输入框与右栏控制台）
           FloatingPluginOverlay(
             characterId: activeChar.id,
+            chatRevision: session.completedAssistantNonce,
+            activePresetId: session.presetId,
             topClearance: 68,
             bottomClearance: 108,
             rightClearance: showInspector ? 332 : 22,

@@ -22,6 +22,7 @@ from ..engine.macro_and_status import (
     extract_card_regex_scripts,
 )
 from ..engine.model_context import estimate_messages_tokens
+from ..engine.plugin_engine import normalize_plugin_hooks
 from ..engine.preset_engine import normalize_prompts
 from ..engine.story_studio import (
     apply_story_state_patch,
@@ -43,6 +44,7 @@ from ..models.entities import (
     ChatRequestReceipt,
     ChatSession,
     User,
+    UserPlugin,
 )
 from ..services.wallet_holds import recover_expired
 from ..workers.generation_hub import generation_hub
@@ -59,6 +61,7 @@ from .chat_routes import (
     _request_fingerprint,
     _resolve_context_budget,
     _resolve_session_preset,
+    _resolve_turn_temperature,
     _schedule_summary,
     _serialize_message,
     _set_message_memory_hits,
@@ -209,6 +212,47 @@ def _build_compiler_blocks(
                 "content": "\n\n".join(preset_texts),
                 "priority": 98,
                 "canExclude": True,
+                "canLock": True,
+                "defaultLocked": True,
+            }
+        )
+
+    # 1B. 已启用插件的提示词注入块（与发送时实际注入保持一致）
+    enabled_plugins = db.scalars(
+        select(UserPlugin)
+        .where(UserPlugin.user_id == current_user.id, UserPlugin.is_enabled.is_(True))
+        .order_by(UserPlugin.load_order.asc(), UserPlugin.created_at.asc())
+    ).all()
+    plugin_inj_texts: List[str] = []
+    plugin_names: List[str] = []
+    for plg in enabled_plugins:
+        try:
+            hooks = normalize_plugin_hooks(json.loads(plg.hooks_json or "{}"))
+        except Exception:
+            continue
+        for inj in hooks.get("promptInjections") or []:
+            if not inj.get("enabled", True):
+                continue
+            txt = expand_macros(
+                str(inj.get("content") or "").strip(),
+                character.name,
+                player_name,
+                persona=player_description,
+            )
+            if txt:
+                plugin_inj_texts.append(f"[{plg.name}] {txt}")
+                if plg.name not in plugin_names:
+                    plugin_names.append(plg.name)
+    if plugin_inj_texts:
+        blocks.append(
+            {
+                "blockId": "plugin_injections",
+                "sourceType": "preset",
+                "title": f"扩展插件注入（{'、'.join(plugin_names[:2])}）",
+                "role": "system",
+                "content": "\n\n".join(plugin_inj_texts),
+                "priority": 95,
+                "canExclude": False,
                 "canLock": True,
                 "defaultLocked": True,
             }
@@ -1259,7 +1303,7 @@ async def trigger_group_chat_turn(
         message_id=ai_msg.id,
         branch_index=0,
         prompt_messages=turn.messages,
-        temperature=session.temperature,
+        temperature=_resolve_turn_temperature(turn.sampling, session.temperature),
         sampling=turn.sampling,
         user_id=current_user.id,
         char_name=speaker_char.name,

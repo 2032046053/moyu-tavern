@@ -5,6 +5,8 @@ import 'plugin_sandbox_view.dart' show PluginFloatingBallMeta;
 Widget buildPluginSandboxView({
   required String sandboxUrl,
   bool isVisible = true,
+  int chatRevision = 0,
+  String activePresetId = '',
   VoidCallback? onStateSynced,
   ValueChanged<String>? onSlashCommand,
   VoidCallback? onChatMutated,

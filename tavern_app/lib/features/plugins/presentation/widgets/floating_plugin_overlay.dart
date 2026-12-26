@@ -256,6 +256,8 @@ class FloatingPluginOverlay extends ConsumerStatefulWidget {
   const FloatingPluginOverlay({
     super.key,
     required this.characterId,
+    this.chatRevision = 0,
+    this.activePresetId = '',
     this.topClearance = 68,
     this.bottomClearance = 96,
     this.rightClearance = 12,
@@ -265,6 +267,8 @@ class FloatingPluginOverlay extends ConsumerStatefulWidget {
   });
 
   final String characterId;
+  final int chatRevision;
+  final String activePresetId;
   final double topClearance;
   final double bottomClearance;
   final double rightClearance;
@@ -1128,6 +1132,8 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                                         ),
                                         isVisible: floatState.expanded &&
                                             p.id == activePlugin.id,
+                                        chatRevision: widget.chatRevision,
+                                        activePresetId: widget.activePresetId,
                                         onStateSynced: () => ref
                                             .read(pluginCenterProvider.notifier)
                                             .syncFromServerSilent(),
