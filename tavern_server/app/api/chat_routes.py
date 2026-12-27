@@ -74,6 +74,7 @@ from ..models.entities import (
 from ..services.admin_ops import check_user_daily_spend_limit
 from ..services.image_gen_service import (
     INLINE_IMG_PROMPT_PROTOCOL,
+    INLINE_IMG_PROMPT_PROTOCOL_SFW,
     normalize_image_gen_config,
     resolve_character_appearance,
 )
@@ -533,7 +534,11 @@ def _build_turn_prompt(
     inline_img_proto = ""
     if img_cfg.get("promptWriterMode") == "inline_tag":
         appearance = resolve_character_appearance(user, character)
-        inline_img_proto = INLINE_IMG_PROMPT_PROTOCOL
+        inline_img_proto = (
+            INLINE_IMG_PROMPT_PROTOCOL
+            if img_cfg.get("allowNsfwPrompt", True)
+            else INLINE_IMG_PROMPT_PROTOCOL_SFW
+        )
         if appearance:
             inline_img_proto = f"{inline_img_proto}\n角色固定外貌锚点（务必保持一致）：{appearance}"
     messages = _bounded_messages(

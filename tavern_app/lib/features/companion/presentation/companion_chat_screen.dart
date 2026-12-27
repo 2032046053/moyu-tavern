@@ -358,15 +358,19 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen>
                       source: 'companion',
                     );
                     if (saved != null && mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: const Text('📸 已冲印并收入羁绊拍立得相册！'),
-                          action: SnackBarAction(
-                            label: '去看看',
-                            onPressed: () => context.push('/memories'),
+                      ScaffoldMessenger.of(context)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          SnackBar(
+                            duration: const Duration(seconds: 4),
+                            persist: false,
+                            content: const Text('📸 已冲印并收入羁绊拍立得相册！'),
+                            action: SnackBarAction(
+                              label: '去看看',
+                              onPressed: () => context.push('/memories'),
+                            ),
                           ),
-                        ),
-                      );
+                        );
                     }
                   },
                 ),

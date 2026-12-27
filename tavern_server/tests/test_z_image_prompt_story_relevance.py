@@ -381,3 +381,113 @@ def test_inline_prompt_validator_rejects_chinese_and_placeholders():
         "I'm sorry, I cannot generate explicit content."
     )
     assert not image_gen_service.is_valid_inline_image_prompt("古书店雨夜台灯昏黄灯光下的温婉姐姐回眸一笑")
+
+
+@pytest.mark.asyncio
+async def test_allow_nsfw_prompt_context_adaptation_and_toggle(monkeypatch):
+    """验证剧情自动写词默认允许按上下文写入 NSFW 画面元素（日常剧情不误加，成人剧情如实写），且支持配置开关切换 SFW 模式。"""
+    _uid, token = _ensure_user("nsfw_prompt_toggle@moyu.test", writer_model="deepseek-chat")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. 离线线索提取：日常剧情不触发 NSFW，含成人/亲密描写时如实输出 NSFW 线索；关闭 allow_nsfw 时绝不输出 nsfw
+    sfw_prompt = image_gen_service._build_scene_grounded_fallback_prompt(
+        char_name="温如玉",
+        appearance="",
+        current_scene="午后阳光洒进拾光古书店，她微笑着为客人泡了一壶清茶。",
+        status_data={"timeText": "14:00", "location": "古书店一楼", "mood": "恬静"},
+        extra_instruction="",
+        prompt_format="tags",
+        allow_nsfw=True,
+    )
+    assert "nsfw" not in sfw_prompt.lower()
+    assert "antique bookstore" in sfw_prompt.lower()
+
+    nsfw_story = "昏黄台灯下她衣衫不整、香汗淋漓地靠在古书店矮榻上轻声喘息，琥珀棕眼眸迷离水光潋滟。"
+    nsfw_prompt = image_gen_service._build_scene_grounded_fallback_prompt(
+        char_name="温如玉",
+        appearance="",
+        current_scene=nsfw_story,
+        status_data={"timeText": "22:30 · 雨夜", "location": "古书店二楼矮榻", "mood": "沉沦"},
+        extra_instruction="",
+        prompt_format="tags",
+        allow_nsfw=True,
+    )
+    assert "nsfw" in nsfw_prompt.lower()
+    assert "disheveled" in nsfw_prompt.lower() or "sweat" in nsfw_prompt.lower()
+
+    sfw_override_prompt = image_gen_service._build_scene_grounded_fallback_prompt(
+        char_name="温如玉",
+        appearance="",
+        current_scene=nsfw_story,
+        status_data={"timeText": "22:30 · 雨夜", "location": "古书店二楼矮榻", "mood": "沉沦"},
+        extra_instruction="",
+        prompt_format="tags",
+        allow_nsfw=False,
+    )
+    assert "nsfw" not in sfw_override_prompt.lower()
+
+    # 2. 接口配置默认 allowNsfwPrompt=True，并校验发往写词模型的 system prompt 随开关切换
+    captured_systems: list[str] = []
+
+    class _SysCaptureClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, *, json=None, headers=None, **kwargs):
+            req = httpx.Request("POST", url)
+            if isinstance(json, dict) and isinstance(json.get("messages"), list):
+                captured_systems.append(str(json["messages"][0].get("content") or ""))
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "nsfw, 1girl, adult woman, disheveled clothes, dim warm amber lamp, antique bookstore daybed"
+                            }
+                        }
+                    ]
+                },
+            )
+
+    monkeypatch.setattr(image_gen_service.httpx, "AsyncClient", _SysCaptureClient)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        cfg_res = await client.get("/api/image-gen/config", headers=headers)
+        assert cfg_res.status_code == 200
+        assert cfg_res.json()["config"]["allowNsfwPrompt"] is True
+
+        r1 = await client.post(
+            "/api/image-gen/prompt-draft",
+            headers=headers,
+            json={"sceneText": nsfw_story},
+        )
+        assert r1.status_code == 200
+        assert "nsfw" in r1.json()["prompt"].lower()
+        assert "DO NOT censor" in captured_systems[-1]
+
+        put_res = await client.put(
+            "/api/image-gen/config",
+            headers=headers,
+            json={"allowNsfwPrompt": False},
+        )
+        assert put_res.status_code == 200
+        assert put_res.json()["config"]["allowNsfwPrompt"] is False
+
+        r2 = await client.post(
+            "/api/image-gen/prompt-draft",
+            headers=headers,
+            json={"sceneText": nsfw_story},
+        )
+        assert r2.status_code == 200
+        assert "SFW Safe-Mode Rules" in captured_systems[-1]
+        assert "non-explicit" in captured_systems[-1]
+

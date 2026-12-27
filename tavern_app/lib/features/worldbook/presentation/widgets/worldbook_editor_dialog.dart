@@ -207,6 +207,8 @@ class _WorldbookEditorDialogState extends ConsumerState<WorldbookEditorDialog> {
     ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(
+        duration: const Duration(seconds: 4),
+        persist: false,
         content: Text('已删除词条「${removed.title}」'),
         action: SnackBarAction(
           label: '撤销',

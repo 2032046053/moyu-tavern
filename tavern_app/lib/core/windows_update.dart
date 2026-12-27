@@ -134,6 +134,7 @@ Future<bool> notifyIfJustUpgradedWindowsBuild({
             SnackBar(
               behavior: SnackBarBehavior.floating,
               duration: const Duration(seconds: 6),
+              persist: false,
               content: Text('🎉 已完成升级至 Windows 桌面版 Build #$currentBuild'),
               action: onViewChangelog != null
                   ? SnackBarAction(
@@ -543,6 +544,9 @@ void _showWindowsFailureSnack(
     ?..hideCurrentSnackBar()
     ..showSnackBar(
       SnackBar(
+        duration: const Duration(seconds: 5),
+        persist: false,
+        showCloseIcon: true,
         content: Text(text),
         behavior: SnackBarBehavior.floating,
         action: SnackBarAction(

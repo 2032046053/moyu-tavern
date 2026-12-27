@@ -358,5 +358,98 @@ void main() {
         tester.view.resetDevicePixelRatio();
       },
     );
+
+    testWidgets(
+      '5. 带操作按钮的生图失败 SnackBar 显式设置 persist=false 后到时自动消失，不再常驻屏幕',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      ScaffoldMessenger.of(ctx)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          SnackBar(
+                            duration: const Duration(seconds: 5),
+                            persist: false,
+                            showCloseIcon: true,
+                            content: const Text(
+                              "生图失败：生图接口调用失败 (HTTP 403: Model '[即梦]seedream-5.5-nsfw' is not allowed)",
+                            ),
+                            action: SnackBarAction(
+                              label: '立即重试',
+                              onPressed: () {},
+                            ),
+                          ),
+                        );
+                    },
+                    child: const Text('触发失败提示'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('触发失败提示'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('生图失败：'), findsOneWidget);
+        expect(find.text('立即重试'), findsOneWidget);
+
+        // 等待 5 秒 + 退出动画后，失败提示必须自动消失
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('生图失败：'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      '6. 生图工坊配置面板默认开启「按剧情上下文自动写入 NSFW 画面元素」并可自由切换保存',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(640, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: buildTavernTheme(TavernThemePreset.starlightOracle),
+              home: const Scaffold(
+                body: SingleChildScrollView(
+                  child: ImageGenSettingsPanel(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final nsfwSwitch = find.byKey(const Key('img_allow_nsfw_prompt_switch'));
+        await tester.ensureVisible(nsfwSwitch);
+        await tester.pumpAndSettle();
+        expect(nsfwSwitch, findsOneWidget);
+        expect(container.read(imageGenControllerProvider).config.allowNsfwPrompt, isTrue);
+
+        await tester.tap(nsfwSwitch);
+        await tester.pumpAndSettle();
+        final saveBtn = find.byKey(const Key('img_save_config_btn'));
+        await tester.ensureVisible(saveBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        expect(container.read(imageGenControllerProvider).config.allowNsfwPrompt, isFalse);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

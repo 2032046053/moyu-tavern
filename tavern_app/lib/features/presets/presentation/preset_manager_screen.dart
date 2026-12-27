@@ -397,6 +397,7 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
                                           SnackBar(
                                             duration:
                                                 const Duration(seconds: 5),
+                                            persist: false,
                                             content: Text(
                                               '成功导入预设「${created.name}」（共 ${created.prompts.length} 条目$regexHint）',
                                             ),

@@ -354,6 +354,7 @@ class ImageGenController extends StateNotifier<ImageGenState> {
         'autoGenerate': state.config.autoGenerate,
         'confirmBeforeGenerate': state.config.confirmBeforeGenerate,
         'usePortraitReference': state.config.usePortraitReference,
+        'allowNsfwPrompt': state.config.allowNsfwPrompt,
         'sdSteps': state.config.sdSteps,
         'sdCfgScale': state.config.sdCfgScale,
         'characterAppearances': state.config.characterAppearances,

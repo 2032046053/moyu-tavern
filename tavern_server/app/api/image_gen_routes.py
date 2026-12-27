@@ -95,6 +95,7 @@ class UpdateImageGenConfigRequest(BaseModel):
     autoGenerate: Optional[bool] = None
     confirmBeforeGenerate: Optional[bool] = None
     usePortraitReference: Optional[bool] = None
+    allowNsfwPrompt: Optional[bool] = None
     sdSteps: Optional[int] = None
     sdCfgScale: Optional[float] = None
 
@@ -231,6 +232,7 @@ def update_image_gen_config(
         "autoGenerate",
         "confirmBeforeGenerate",
         "usePortraitReference",
+        "allowNsfwPrompt",
         "sdSteps",
         "sdCfgScale",
     ):

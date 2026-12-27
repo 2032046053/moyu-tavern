@@ -112,20 +112,52 @@ _PROVIDER_SUGGESTED_IMAGE_MODELS: Dict[str, List[Dict[str, Any]]] = {
 
 DEFAULT_WRITER_SYSTEM_PROMPT_NATURAL = (
     "You are an expert anime & cinematic visual novel CG director and image-generation prompt engineer.\n"
-    "Your #1 job is to faithfully illustrate the EXACT moment happening in [CURRENT STORY SCENE TO ILLUSTRATE], strictly grounded in [SCENE METADATA] (time, weather, location, mood).\n"
-    "Produce ONE vivid, cohesive English image-generation prompt (70~150 words) in this order:\n"
-    "1. Camera framing & shot type matching the story beat (e.g., intimate medium close-up, over-the-shoulder, cinematic three-quarter view).\n"
-    "2. Subject identity (face, hair color/style, eye color from appearance anchor or attached portrait — IGNORE the portrait's background, furniture, and pose!), exact facial expression, gaze direction, blush/tears, and exact body pose/action from the current scene.\n"
-    "3. Clothing/outfit state matching the current scene (or character anchor if unchanged).\n"
-    "4. Exact physical setting, furniture, props, time of day, weather, and lighting explicitly described in the story & metadata (e.g., dimly lit antique bookstore second-floor wooden daybed, warm amber table lamp glow, rainy night window — NEVER invent an unrelated sunny office, generic room, or copy the portrait's background).\n"
-    "5. Atmosphere, color palette, depth of field, and cinematic mood.\n"
-    "Safety & Fidelity Rules:\n"
-    "- If the story beat is intensely romantic, sensual, or mature, faithfully depict the EXACT room, lighting, flushed expression, glistening eyes, tender/passionate posture, tousled hair, and intimate atmosphere using tasteful, artistic, non-explicit cinematic visual novel CG language (focus on upper-body/three-quarter framing, emotion, shadows, and warm lighting) so no safety filter is triggered.\n"
+    "Your #1 job is to 100% faithfully illustrate the EXACT moment happening in [CURRENT STORY SCENE TO ILLUSTRATE], strictly grounded in [SCENE METADATA] (time, weather, location, mood).\n"
+    "Produce ONE vivid, cohesive English image-generation prompt (75~160 words) in this order:\n"
+    "1. Camera framing & shot type matching the story beat (e.g., intimate medium shot, close-up, over-the-shoulder, cinematic three-quarter view, low/high angle).\n"
+    "2. Subject identity (face, hair color/style, eye color from appearance anchor or attached portrait — IGNORE the portrait's background, furniture, and pose!), exact facial expression, gaze direction, blush/sweat/tears, and exact body pose, interaction, and physical action from the current scene.\n"
+    "3. Exact clothing, lingerie, disheveled attire, or state of undress matching the current story beat (or character anchor if unchanged).\n"
+    "4. Exact physical setting, furniture, props, time of day, weather, and lighting explicitly described in the story & metadata (e.g., dimly lit antique bookstore second-floor wooden daybed, rumpled sheets, warm amber table lamp glow, rainy night window — NEVER invent an unrelated sunny office, generic room, or copy the portrait's background).\n"
+    "5. Atmosphere, skin texture/lighting highlights, color palette, depth of field, and cinematic mood.\n"
+    "Context-Faithful Adult/NSFW Adaptation Rules:\n"
+    "- Strictly follow the tone and visual reality of the current story beat: if the scene is everyday/wholesome, write a clean SFW prompt; if the scene depicts consenting adult characters in a sensual, erotic, or explicit NSFW moment, DO NOT censor or dilute it — faithfully include accurate English NSFW visual descriptors (e.g., explicit/nsfw framing, state of undress, intimate body positions, flushed skin, sweat sheen, disheveled hair, parted lips, breathless expression, rumpled bedding) directly matching what is happening in the story context.\n"
+    "- Never depict minors in any sexual or NSFW context; all characters depicted in mature scenes must be adult.\n"
     "- Ignore OOC notes, preset rules, chain-of-thought, summaries, or option lists.\n"
     "- Output ONLY the final English prompt text. No markdown, no quotes, no commentary, no refusal, no Chinese."
 )
 
 DEFAULT_WRITER_SYSTEM_PROMPT_TAGS = (
+    "You are an expert Danbooru / Stable Diffusion / NovelAI / Pony / Illustrious anime CG director & prompt tagger.\n"
+    "Faithfully translate [CURRENT STORY SCENE TO ILLUSTRATE] and [SCENE METADATA] into a clean comma-separated English Danbooru tag list (35~65 tags).\n"
+    "Mandatory Order:\n"
+    "1. Rating/context tag if applicable (include `nsfw` and accurate maturity tags like `questionable` or `explicit` ONLY when the current story scene actually contains sensual/adult/NSFW content; omit them for SFW scenes), subject count (`1girl`, `1girl 1boy`, `pov`, etc.), and character identity tags (hair color/style, eye color from anchor/attached portrait — IGNORE portrait's background & pose).\n"
+    "2. Exact facial expression, gaze, blush/sweat/tears/heavy breathing, and exact body pose, hand placement, and physical interaction from the current story beat.\n"
+    "3. Exact clothing, disheveled clothes, lingerie, or state of undress tags matching the current scene.\n"
+    "4. Exact location, furniture, props, time of day, weather, and lighting tags from the story & metadata (NEVER copy the portrait's background or invent unrelated scenery).\n"
+    "5. Camera angle, framing, color tone, and cinematic atmosphere.\n"
+    "Context-Faithful Adult/NSFW Adaptation Rules:\n"
+    "- Do NOT censor or strip out mature/sensual/NSFW visual details that are explicitly present in the story context for consenting adult characters; convert them into precise, standard Danbooru tags that accurately represent the scene.\n"
+    "- Never generate NSFW/sexual tags for minors; all mature depictions must be adult characters.\n"
+    "- Ignore OOC notes, preset rules, chain-of-thought, summaries, or option lists.\n"
+    "- Output ONLY comma-separated English tags. No explanations, no quotes, no markdown, no Chinese."
+)
+
+DEFAULT_WRITER_SYSTEM_PROMPT_NATURAL_SFW = (
+    "You are an expert anime & cinematic visual novel CG director and image-generation prompt engineer.\n"
+    "Your #1 job is to faithfully illustrate the EXACT moment happening in [CURRENT STORY SCENE TO ILLUSTRATE], strictly grounded in [SCENE METADATA] (time, weather, location, mood).\n"
+    "Produce ONE vivid, cohesive English image-generation prompt (70~150 words) in this order:\n"
+    "1. Camera framing & shot type matching the story beat (e.g., intimate medium close-up, over-the-shoulder, cinematic three-quarter view).\n"
+    "2. Subject identity (face, hair color/style, eye color from appearance anchor or attached portrait — IGNORE the portrait's background, furniture, and pose!), exact facial expression, gaze direction, blush/tears, and exact body pose/action from the current scene.\n"
+    "3. Clothing/outfit state matching the current scene (or character anchor if unchanged).\n"
+    "4. Exact physical setting, furniture, props, time of day, weather, and lighting explicitly described in the story & metadata (NEVER invent an unrelated room or copy the portrait's background).\n"
+    "5. Atmosphere, color palette, depth of field, and cinematic mood.\n"
+    "SFW Safe-Mode Rules:\n"
+    "- If the story beat is intensely romantic, sensual, or mature, faithfully keep the EXACT room, lighting, flushed expression, glistening eyes, tousled hair, and romantic atmosphere using tasteful, artistic, non-explicit cinematic visual novel CG framing (upper-body/three-quarter view, dramatic shadows, warm lighting).\n"
+    "- Ignore OOC notes, preset rules, chain-of-thought, summaries, or option lists.\n"
+    "- Output ONLY the final English prompt text. No markdown, no quotes, no commentary, no refusal, no Chinese."
+)
+
+DEFAULT_WRITER_SYSTEM_PROMPT_TAGS_SFW = (
     "You are an expert Danbooru / Stable Diffusion / NovelAI anime CG director & prompt tagger.\n"
     "Faithfully translate [CURRENT STORY SCENE TO ILLUSTRATE] and [SCENE METADATA] into a clean comma-separated English tag list (30~55 tags).\n"
     "Mandatory Order:\n"
@@ -134,13 +166,19 @@ DEFAULT_WRITER_SYSTEM_PROMPT_TAGS = (
     "3. Clothing/outfit tags matching the current scene.\n"
     "4. Exact location, furniture, props, time of day, weather, and lighting from the story & metadata (NEVER copy the portrait's background or invent unrelated scenery).\n"
     "5. Camera angle, framing, color tone, and cinematic atmosphere.\n"
-    "Safety & Fidelity Rules:\n"
-    "- For intensely romantic or mature story beats, keep the exact setting, dim/warm lighting, flushed cheeks, glistening eyes, posture, and romantic tension using tasteful artistic anime CG tags (non-explicit) so generation never gets refused.\n"
+    "SFW Safe-Mode Rules:\n"
+    "- For intensely romantic or mature story beats, keep the exact setting, dim/warm lighting, flushed cheeks, glistening eyes, posture, and romantic tension using tasteful artistic anime CG tags (non-explicit).\n"
     "- Ignore OOC notes, preset rules, chain-of-thought, summaries, or option lists.\n"
     "- Output ONLY comma-separated English tags. No explanations, no quotes, no markdown, no Chinese."
 )
 
 INLINE_IMG_PROMPT_PROTOCOL = (
+    "【剧情插画提示词协议】\n"
+    "在每轮角色回复正文的最末尾，另起一行附加一段单行英文生图提示词，使用 <img_prompt> 标签包裹（正文中绝不要提及此标签）：\n"
+    "<img_prompt>严格贴合本轮最新剧情场景、时间天气、室内外地点家具、光影氛围、衣着状态、角色神情动作与构图视角的生动英文画面描述（不要套用与剧情无关的固定背景；若本轮成年角色剧情包含亲密/情欲/NSFW画面元素，请如实以精准英文词或 Danbooru 标签还原场景、姿态、衣着状态与神态，无需刻意删减）</img_prompt>"
+)
+
+INLINE_IMG_PROMPT_PROTOCOL_SFW = (
     "【剧情插画提示词协议】\n"
     "在每轮角色回复正文的最末尾，另起一行附加一段单行英文生图提示词，使用 <img_prompt> 标签包裹（正文中绝不要提及此标签）：\n"
     "<img_prompt>严格贴合本轮最新剧情场景、时间天气、室内外地点家具、光影氛围、角色神情动作与构图视角的简洁生动英文画面描述（不要套用与剧情无关的固定背景；若涉及亲密浪漫情节，用含蓄唯美的电影感光影与神态构图表达）</img_prompt>"
@@ -210,6 +248,7 @@ DEFAULT_IMAGE_GEN_CONFIG: Dict[str, Any] = {
     "autoGenerate": False,
     "confirmBeforeGenerate": True,
     "usePortraitReference": True,
+    "allowNsfwPrompt": True,
     "sdSteps": 24,
     "sdCfgScale": 7.0,
     "characterAppearances": {},
@@ -323,6 +362,7 @@ def normalize_image_gen_config(raw: Any) -> Dict[str, Any]:
     cfg["autoGenerate"] = bool(src.get("autoGenerate", False))
     cfg["confirmBeforeGenerate"] = bool(src.get("confirmBeforeGenerate", True))
     cfg["usePortraitReference"] = bool(src.get("usePortraitReference", True))
+    cfg["allowNsfwPrompt"] = bool(src.get("allowNsfwPrompt", True))
 
     try:
         cfg["sdSteps"] = max(8, min(60, int(src.get("sdSteps", 24))))
@@ -825,11 +865,24 @@ def _is_thinking_style_model(model_name: str) -> bool:
     )
 
 
+# 当 allowNsfwPrompt=True 且剧情正文明确包含亲密/成人/NSFW描写时，补充与上下文对应的英文画面线索（纯日常剧情绝不误触发）
+_FALLBACK_NSFW_CUE_PAIRS: List[Tuple[Tuple[str, ...], str]] = [
+    (("衣衫不整", "半褪", "褪下", "滑落肩头", "解开衣扣", "扯开", "敞开"), "disheveled half-undressed clothes, slipping off shoulders, exposed collarbones"),
+    (("赤裸", "一丝不挂", "光着身子", "裸露", "不着寸缕"), "nsfw, nude adult figure, bare flushed skin, soft shadows across body"),
+    (("内衣", "蕾丝", "吊带", "黑丝", "白丝", "丝袜"), "sensual lingerie, delicate lace, alluring stockings"),
+    (("汗湿", "香汗", "汗珠", "发丝贴在", "湿漉漉"), "glistening sweat sheen on flushed skin, damp strands of hair clinging to neck"),
+    (("交缠", "纠缠", "抵在", "按在", "胯", "腰肢", "坐", "塌上", "榻上", "床上", "贴近", "亲吻", "吮", "舔", "啃咬"), "nsfw, sensual intimate adult embrace, passionate posture, arched back, rumpled bedsheets"),
+    (("迷离", "失神", "眼波", "娇喘", "喘息", "呻吟", "颤栗", "沉沦", "纵容", "求饶"), "nsfw, heavily flushed face, parted lips, breathless sensual expression, glistening half-lidded eyes"),
+]
+
+
 def _extract_scene_visual_cues(
     scene_text: str,
     status_data: Optional[Dict[str, Any]] = None,
+    *,
+    allow_nsfw: bool = True,
 ) -> List[str]:
-    """从当前剧情正文与状态栏中提取真实可视化英文场景线索（时间/天气/光影/地点家具/神情姿态）。"""
+    """从当前剧情正文与状态栏中提取真实可视化英文场景线索（时间/天气/光影/地点家具/神情姿态；开启 allow_nsfw 且剧情含成人元素时如实保留 NSFW 画面词）。"""
     blob_parts: List[str] = []
     if isinstance(status_data, dict):
         for k in ("timeText", "time", "weather", "location", "mood", "clothing", "outfit", "action", "scene"):
@@ -854,6 +907,16 @@ def _extract_scene_visual_cues(
                     group_hits += 1
                     if group_hits >= 3:
                         break
+    if allow_nsfw:
+        nsfw_hits = 0
+        for keywords, eng in _FALLBACK_NSFW_CUE_PAIRS:
+            if any(kw in blob for kw in keywords):
+                if eng not in seen:
+                    seen.add(eng)
+                    cues.append(eng)
+                    nsfw_hits += 1
+                    if nsfw_hits >= 3:
+                        break
     return cues
 
 
@@ -865,18 +928,24 @@ def _build_scene_grounded_fallback_prompt(
     status_data: Optional[Dict[str, Any]],
     extra_instruction: str,
     prompt_format: str,
+    allow_nsfw: bool = True,
 ) -> str:
     """当写词大模型不可用或拒答时，基于当前剧情正文 + 状态栏提取的真实视觉线索构造高相关性场景提示词。"""
-    cues = _extract_scene_visual_cues(current_scene, status_data)
+    cues = _extract_scene_visual_cues(current_scene, status_data, allow_nsfw=allow_nsfw)
+    has_nsfw_cue = any("nsfw" in c.lower() for c in cues)
     parts: List[str] = []
     if prompt_format == "tags":
-        parts.append("1girl, solo")
+        parts.append("nsfw, 1girl, adult" if (allow_nsfw and has_nsfw_cue) else "1girl, solo")
     else:
-        parts.append("cinematic anime visual novel CG medium close-up")
+        parts.append(
+            "nsfw, sensual anime visual novel adult CG illustration"
+            if (allow_nsfw and has_nsfw_cue)
+            else "cinematic anime visual novel CG medium close-up"
+        )
     if appearance:
         parts.append(appearance)
     else:
-        parts.append(f"expressive anime character ({char_name})")
+        parts.append(f"expressive adult anime character ({char_name})")
     if cues:
         parts.extend(cues)
     else:
@@ -991,6 +1060,7 @@ async def compose_story_image_prompt(
     negative_prompt = str(cfg.get("negativePrompt") or "").strip()
     prompt_format = cfg.get("promptFormat") or "natural"
     use_portrait_ref = bool(cfg.get("usePortraitReference", True))
+    allow_nsfw_prompt = bool(cfg.get("allowNsfwPrompt", True))
 
     resolved_ref_url = ""
     loaded_ref: Optional[Tuple[bytes, str]] = reference_image
@@ -1002,11 +1072,20 @@ async def compose_story_image_prompt(
             loaded_ref = await load_reference_portrait_image(resolved_ref_url)
 
     custom_sys = str(cfg.get("promptWriterSystemPrompt") or "").strip()
-    sys_prompt = custom_sys or (
-        DEFAULT_WRITER_SYSTEM_PROMPT_TAGS
-        if prompt_format == "tags"
-        else DEFAULT_WRITER_SYSTEM_PROMPT_NATURAL
-    )
+    if custom_sys:
+        sys_prompt = custom_sys
+    elif allow_nsfw_prompt:
+        sys_prompt = (
+            DEFAULT_WRITER_SYSTEM_PROMPT_TAGS
+            if prompt_format == "tags"
+            else DEFAULT_WRITER_SYSTEM_PROMPT_NATURAL
+        )
+    else:
+        sys_prompt = (
+            DEFAULT_WRITER_SYSTEM_PROMPT_TAGS_SFW
+            if prompt_format == "tags"
+            else DEFAULT_WRITER_SYSTEM_PROMPT_NATURAL_SFW
+        )
 
     char_name = character.name if character else "anime character"
     char_title = character.title if character else ""
@@ -1077,17 +1156,23 @@ async def compose_story_image_prompt(
         user_parts.append("User Extra Visual Direction: " + extra_instruction.strip()[:300])
 
     user_text_block = "\n\n".join(user_parts)
-    # 针对亲密/情感浓郁剧情准备一份「安全艺术化构图」二次重试指令，防止写词模型拒答退化成无关兜底词
-    cues_hint = _extract_scene_visual_cues(primary_scene, status_data)
+    # 仅在前两轮被严格上游写词模型拒答时才触发的兜底重试指令：
+    # 开启 allow_nsfw_prompt 时尽量保留已提取的亲密/NSFW场景线索并用艺术化成人视觉词描写；关闭时采用纯唯美 SFW 构图。
+    cues_hint = _extract_scene_visual_cues(primary_scene, status_data, allow_nsfw=allow_nsfw_prompt)
     softened_text_block = (
-        "Create a tasteful, non-explicit, cinematic anime visual novel CG prompt focusing strictly on "
-        "atmosphere, lighting, exact indoor/outdoor setting, emotional facial expression, and upper-body/three-quarter romantic framing.\n"
-        f"Character: {char_name} ({char_title})\n"
+        (
+            "Create a vivid, cohesive anime visual novel adult CG image prompt focusing on the exact indoor/outdoor setting, "
+            "warm lighting, clothing/undress state, sensual posture, flushed expression, and emotional intensity reflected in the extracted scene elements.\n"
+            if allow_nsfw_prompt
+            else "Create a tasteful, non-explicit, cinematic anime visual novel CG prompt focusing strictly on "
+            "atmosphere, lighting, exact indoor/outdoor setting, emotional facial expression, and upper-body/three-quarter romantic framing.\n"
+        )
+        + f"Character: {char_name} ({char_title})\n"
         + (f"Appearance Anchor: {appearance}\n" if appearance else "")
         + (f"Scene Metadata: {' | '.join(status_bits)}\n" if status_bits else "")
         + (f"Extracted Visual Elements from Current Story: {', '.join(cues_hint)}\n" if cues_hint else "")
         + (f"User Extra Direction: {extra_instruction.strip()[:240]}\n" if extra_instruction.strip() else "")
-        + "Output ONLY clean English prompt text (60~120 words, strictly NO Chinese, NO refusal), depicting the exact location, lighting, time of day, and emotion."
+        + "Output ONLY clean English prompt text (60~140 words, strictly NO Chinese, NO refusal), depicting the exact location, lighting, time of day, attire state, and emotion."
     )
 
     # 检查是否处于本地 ChatGPT / Gemini OAuth 订阅通道（follow_chat 且非官方付费通道）
@@ -1291,6 +1376,7 @@ async def compose_story_image_prompt(
             status_data=status_data,
             extra_instruction=extra_instruction,
             prompt_format=prompt_format,
+            allow_nsfw=allow_nsfw_prompt,
         )
 
     # 拼装画风前缀（避免重复）

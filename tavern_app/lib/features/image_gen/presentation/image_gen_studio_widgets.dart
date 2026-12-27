@@ -177,6 +177,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
   late bool _autoGenerate;
   late bool _confirmBeforeGenerate;
   late bool _usePortraitReference;
+  late bool _allowNsfwPrompt;
   late int _sdSteps;
   late double _sdCfgScale;
 
@@ -223,6 +224,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
     _autoGenerate = cfg.autoGenerate;
     _confirmBeforeGenerate = cfg.confirmBeforeGenerate;
     _usePortraitReference = cfg.usePortraitReference;
+    _allowNsfwPrompt = cfg.allowNsfwPrompt;
     _sdSteps = cfg.sdSteps.clamp(8, 60);
     _sdCfgScale = cfg.sdCfgScale;
 
@@ -266,6 +268,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
       _autoGenerate = cfg.autoGenerate;
       _confirmBeforeGenerate = cfg.confirmBeforeGenerate;
       _usePortraitReference = cfg.usePortraitReference;
+      _allowNsfwPrompt = cfg.allowNsfwPrompt;
       _sdSteps = cfg.sdSteps.clamp(8, 60);
       _sdCfgScale = cfg.sdCfgScale;
       _customUrlCtrl.text = cfg.customBaseUrl;
@@ -437,6 +440,7 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
         'autoGenerate': _autoGenerate,
         'confirmBeforeGenerate': _confirmBeforeGenerate,
         'usePortraitReference': _usePortraitReference,
+        'allowNsfwPrompt': _allowNsfwPrompt,
         'sdSteps': _sdSteps.clamp(8, 60),
         'sdCfgScale': _sdCfgScale,
       });
@@ -455,18 +459,35 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
         _panelStatusIsError = false;
         _panelStatusMessage = '🎨 剧情生图与提示词配置已保存！';
       });
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('🎨 剧情生图与提示词配置已保存！')),
-      );
+      if (ModalRoute.of(context)?.isCurrent == true) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('🎨 剧情生图与提示词配置已保存！'),
+              duration: Duration(seconds: 3),
+              persist: false,
+            ),
+          );
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _panelStatusIsError = true;
         _panelStatusMessage = '保存生图配置失败：$e';
       });
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text('保存生图配置失败：$e')),
-      );
+      if (ModalRoute.of(context)?.isCurrent == true) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('保存生图配置失败：$e'),
+              duration: const Duration(seconds: 4),
+              persist: false,
+              showCloseIcon: true,
+            ),
+          );
+      }
     }
   }
 
@@ -931,6 +952,28 @@ class _ImageGenSettingsPanelState extends ConsumerState<ImageGenSettingsPanel> {
                 ),
                 subtitle: Text(
                   '仅参考当前立绘的五官、发色与瞳色，场景环境、光影与动作仍严格跟随当前剧情',
+                  style: TextStyle(fontSize: 11.6, color: tokens.secondaryText),
+                ),
+              ),
+              SwitchListTile.adaptive(
+                key: const Key('img_allow_nsfw_prompt_switch'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                value: _allowNsfwPrompt,
+                onChanged: (v) => setState(() {
+                  _userDirty = true;
+                  _allowNsfwPrompt = v;
+                }),
+                title: Text(
+                  '🔥 按剧情上下文自动写入 NSFW 画面元素',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: tokens.primaryText,
+                  ),
+                ),
+                subtitle: Text(
+                  '开启后若当前成年角色剧情含亲密/成人情节，自动如实写入对应英文或 Danbooru 画面词（适配 NSFW 生图模型）；日常剧情仍生成普通画面',
                   style: TextStyle(fontSize: 11.6, color: tokens.secondaryText),
                 ),
               ),
@@ -1474,10 +1517,8 @@ class _StoryIllustrationComposerSheetState
       });
     } catch (e) {
       if (!mounted) return;
+      // 弹窗内已有红框错误展示（_composerError），不再在底层被遮挡的 Scaffold 弹出无法触发计时的 SnackBar
       setState(() => _composerError = '写词失败：$e');
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text('写词失败：$e')),
-      );
     } finally {
       if (mounted) setState(() => _drafting = false);
     }
@@ -1513,21 +1554,23 @@ class _StoryIllustrationComposerSheetState
       if (!mounted) return;
       final messenger = ScaffoldMessenger.maybeOf(context);
       Navigator.of(context).pop();
-      messenger?.showSnackBar(
-        SnackBar(
-          content: Text(
-            res.cost > 0
-                ? '🎨 剧情插画绘制完成！（扣除 ¥${res.cost.toStringAsFixed(2)}，余额 ¥${res.balanceAfter.toStringAsFixed(2)}）'
-                : '🎨 剧情插画绘制完成并已挂在消息下方！',
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            duration: const Duration(seconds: 4),
+            persist: false,
+            content: Text(
+              res.cost > 0
+                  ? '🎨 剧情插画绘制完成！（扣除 ¥${res.cost.toStringAsFixed(2)}，余额 ¥${res.balanceAfter.toStringAsFixed(2)}）'
+                  : '🎨 剧情插画绘制完成并已挂在消息下方！',
+            ),
           ),
-        ),
-      );
+        );
     } catch (e) {
       if (!mounted) return;
+      // 弹窗内已有红框错误展示（_composerError），避免底层路由非当前页面导致 SnackBar 计时器挂起不消失
       setState(() => _composerError = '生图失败：$e');
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text('生图失败：$e')),
-      );
     } finally {
       if (mounted) setState(() => _rendering = false);
     }

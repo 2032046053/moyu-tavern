@@ -190,6 +190,7 @@ class ImageGenConfigModel {
     this.autoGenerate = false,
     this.confirmBeforeGenerate = true,
     this.usePortraitReference = true,
+    this.allowNsfwPrompt = true,
     this.sdSteps = 24,
     this.sdCfgScale = 7.0,
     this.characterAppearances = const <String, String>{},
@@ -217,6 +218,7 @@ class ImageGenConfigModel {
   final bool autoGenerate;
   final bool confirmBeforeGenerate;
   final bool usePortraitReference;
+  final bool allowNsfwPrompt;
   final int sdSteps;
   final double sdCfgScale;
   final Map<String, String> characterAppearances;
@@ -258,6 +260,7 @@ class ImageGenConfigModel {
       autoGenerate: json['autoGenerate'] == true,
       confirmBeforeGenerate: json['confirmBeforeGenerate'] != false,
       usePortraitReference: json['usePortraitReference'] != false,
+      allowNsfwPrompt: json['allowNsfwPrompt'] != false,
       sdSteps: (json['sdSteps'] as num?)?.toInt() ?? 24,
       sdCfgScale: (json['sdCfgScale'] as num?)?.toDouble() ?? 7.0,
       characterAppearances: apps,
@@ -287,6 +290,7 @@ class ImageGenConfigModel {
     bool? autoGenerate,
     bool? confirmBeforeGenerate,
     bool? usePortraitReference,
+    bool? allowNsfwPrompt,
     int? sdSteps,
     double? sdCfgScale,
     Map<String, String>? characterAppearances,
@@ -316,6 +320,7 @@ class ImageGenConfigModel {
       confirmBeforeGenerate:
           confirmBeforeGenerate ?? this.confirmBeforeGenerate,
       usePortraitReference: usePortraitReference ?? this.usePortraitReference,
+      allowNsfwPrompt: allowNsfwPrompt ?? this.allowNsfwPrompt,
       sdSteps: sdSteps ?? this.sdSteps,
       sdCfgScale: sdCfgScale ?? this.sdCfgScale,
       characterAppearances: characterAppearances ?? this.characterAppearances,

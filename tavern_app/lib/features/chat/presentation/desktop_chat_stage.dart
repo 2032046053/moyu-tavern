@@ -594,15 +594,21 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                 }
               } catch (e) {
                 if (mounted) {
-                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                    SnackBar(
-                      content: Text('自动剧情生图未完成：$e'),
-                      action: SnackBarAction(
-                        label: '立即重试',
-                        onPressed: () => unawaited(runAutoDraw(isRetry: true)),
+                  ScaffoldMessenger.maybeOf(context)
+                    ?..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        duration: const Duration(seconds: 5),
+                        persist: false,
+                        showCloseIcon: true,
+                        content: Text('自动剧情生图未完成：$e'),
+                        action: SnackBarAction(
+                          label: '立即重试',
+                          onPressed: () =>
+                              unawaited(runAutoDraw(isRetry: true)),
+                        ),
                       ),
-                    ),
-                  );
+                    );
                 }
               }
             }
@@ -723,6 +729,8 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
           ..hideCurrentSnackBar()
           ..showSnackBar(
             SnackBar(
+              duration: const Duration(seconds: 4),
+              persist: false,
               content: Text(
                 choice.archiveCurrent
                     ? '✨ 已为「${activeChar.name}」开启新聊天，原对话已自动归档'
@@ -911,17 +919,22 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
         }
       } catch (e) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('生图失败：$e'),
-              action: SnackBarAction(
-                label: '立即重试',
-                onPressed: () => unawaited(
-                  triggerIllustrationForMessage(msg, forceDirect: true),
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                duration: const Duration(seconds: 5),
+                persist: false,
+                showCloseIcon: true,
+                content: Text('生图失败：$e'),
+                action: SnackBarAction(
+                  label: '立即重试',
+                  onPressed: () => unawaited(
+                    triggerIllustrationForMessage(msg, forceDirect: true),
+                  ),
                 ),
               ),
-            ),
-          );
+            );
         }
       }
     }
@@ -1038,6 +1051,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
           SnackBar(
             content: const Text('✍️ 已无缝续写并拼接至本段末尾'),
             duration: const Duration(seconds: 5),
+            persist: false,
             action: SnackBarAction(
               label: '撤销续写',
               onPressed: () {
@@ -1964,21 +1978,30 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                                               context.mounted) {
                                                             ScaffoldMessenger.of(
                                                               context,
-                                                            ).showSnackBar(
-                                                              SnackBar(
-                                                                content: const Text(
-                                                                  '📸 已冲印并收入羁绊拍立得相册！',
-                                                                ),
-                                                                action:
-                                                                    SnackBarAction(
-                                                                  label: '去看看',
-                                                                  onPressed: () =>
-                                                                      context.push(
-                                                                    '/memories',
+                                                            )
+                                                              ..hideCurrentSnackBar()
+                                                              ..showSnackBar(
+                                                                SnackBar(
+                                                                  duration:
+                                                                      const Duration(
+                                                                    seconds: 4,
+                                                                  ),
+                                                                  persist: false,
+                                                                  content:
+                                                                      const Text(
+                                                                    '📸 已冲印并收入羁绊拍立得相册！',
+                                                                  ),
+                                                                  action:
+                                                                      SnackBarAction(
+                                                                    label: '去看看',
+                                                                    onPressed: () =>
+                                                                        context
+                                                                            .push(
+                                                                      '/memories',
+                                                                    ),
                                                                   ),
                                                                 ),
-                                                              ),
-                                                            );
+                                                              );
                                                           }
                                                         },
                                                         onCreateQuotePoster:
@@ -2290,18 +2313,26 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                                 if (saved != null &&
                                                     context.mounted) {
                                                   ScaffoldMessenger.of(context)
-                                                      .showSnackBar(
-                                                    SnackBar(
-                                                      content: const Text(
-                                                        '📸 已冲印并收入羁绊拍立得相册！',
+                                                    ..hideCurrentSnackBar()
+                                                    ..showSnackBar(
+                                                      SnackBar(
+                                                        duration:
+                                                            const Duration(
+                                                          seconds: 4,
+                                                        ),
+                                                        persist: false,
+                                                        content: const Text(
+                                                          '📸 已冲印并收入羁绊拍立得相册！',
+                                                        ),
+                                                        action: SnackBarAction(
+                                                          label: '去看看',
+                                                          onPressed: () =>
+                                                              context.push(
+                                                            '/memories',
+                                                          ),
+                                                        ),
                                                       ),
-                                                      action: SnackBarAction(
-                                                        label: '去看看',
-                                                        onPressed: () => context
-                                                            .push('/memories'),
-                                                      ),
-                                                    ),
-                                                  );
+                                                    );
                                                 }
                                               }
                                             : null,

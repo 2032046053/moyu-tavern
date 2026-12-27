@@ -406,6 +406,9 @@ void _showNonBlockingFailureSnackBar(
   _showUpdateSnackBar(
     ctx,
     SnackBar(
+      duration: const Duration(seconds: 5),
+      persist: false,
+      showCloseIcon: true,
       content: Text(message),
       action: release != null
           ? SnackBarAction(

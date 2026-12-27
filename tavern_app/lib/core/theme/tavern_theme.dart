@@ -2046,6 +2046,7 @@ ThemeData buildTavernTheme(
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       elevation: 6,
+      closeIconColor: Colors.white70,
       backgroundColor: tokens.isDark
           ? const Color(0xF01C1E2E)
           : const Color(0xF028202E),
