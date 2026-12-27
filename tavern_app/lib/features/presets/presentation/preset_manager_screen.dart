@@ -2432,6 +2432,137 @@ class _PresetManagerScreenState extends ConsumerState<PresetManagerScreen>
             current.copyWith(sampling: s.copyWith(topK: v.round())),
           ),
         ),
+        Container(
+          key: const Key('preset_thinking_effort_card'),
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          decoration: BoxDecoration(
+            color: tokens.surfaceElevated,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: tokens.glassBorder),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.psychology_rounded,
+                    size: 17,
+                    color: tokens.accent,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '预设默认思考档位 (Reasoning Effort)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: tokens.primaryText,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '可随预设保存默认思考深度；在聊天侧边栏中仍可针对单会话临时覆盖',
+                style: TextStyle(fontSize: 12, color: tokens.secondaryText),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final gear in const [
+                    ('follow', '', '跟随模型默认'),
+                    ('disable', 'none', '关闭思考'),
+                    ('control', 'minimal', '极速'),
+                    ('control', 'low', '低'),
+                    ('control', 'medium', '中'),
+                    ('control', 'high', '高'),
+                    ('control', 'xhigh', '极高'),
+                  ])
+                    ChoiceChip(
+                      key: Key(
+                        'preset_thinking_gear_${gear.$1 == 'control' ? gear.$2 : gear.$1}',
+                      ),
+                      selected: (s.thinkingMode ?? 'follow') == gear.$1 &&
+                          (gear.$1 != 'control' ||
+                              (s.reasoningEffort ?? 'medium') == gear.$2),
+                      label: Text(gear.$3),
+                      onSelected: (_) {
+                        if (gear.$1 == 'follow') {
+                          _updateEditing(
+                            current.copyWith(
+                              sampling: s.copyWith(
+                                thinkingMode: 'follow',
+                                clearReasoningEffort: true,
+                                clearThinkingBudget: true,
+                              ),
+                            ),
+                          );
+                        } else if (gear.$1 == 'disable') {
+                          _updateEditing(
+                            current.copyWith(
+                              sampling: s.copyWith(
+                                thinkingMode: 'disable',
+                                reasoningEffort: 'none',
+                                thinkingBudget: 0,
+                              ),
+                            ),
+                          );
+                        } else {
+                          _updateEditing(
+                            current.copyWith(
+                              sampling: s.copyWith(
+                                thinkingMode: 'control',
+                                reasoningEffort: gear.$2,
+                                clearThinkingBudget: s.thinkingBudget == 0,
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                ],
+              ),
+              if ((s.thinkingMode ?? 'follow') == 'control') ...[
+                const SizedBox(height: 10),
+                Text(
+                  '可选思考 Token 预算（Thinking Budget，适配 Gemini / Claude）',
+                  style: TextStyle(fontSize: 11.8, color: tokens.secondaryText),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final b in const [
+                      (null, '自动随档位'),
+                      (2048, '2K'),
+                      (4096, '4K'),
+                      (8192, '8K'),
+                      (16384, '16K'),
+                      (32768, '32K'),
+                    ])
+                      ChoiceChip(
+                        selected: s.thinkingBudget == b.$1,
+                        label: Text(b.$2),
+                        onSelected: (_) => _updateEditing(
+                          current.copyWith(
+                            sampling: b.$1 == null
+                                ? s.copyWith(clearThinkingBudget: true)
+                                : s.copyWith(thinkingBudget: b.$1),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
         Material(
           color: tokens.surfaceElevated,
           shape: RoundedRectangleBorder(

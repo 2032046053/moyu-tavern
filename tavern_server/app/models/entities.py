@@ -168,6 +168,9 @@ class ChatSession(Base):
     worldlines_json: Mapped[str] = mapped_column(Text, default="{}")
     group_config_json: Mapped[str] = mapped_column(Text, default="{}")
     enable_affinity: Mapped[bool] = mapped_column(Boolean, default=True)
+    thinking_mode: Mapped[str] = mapped_column(String(16), default="follow")  # follow | control | disable
+    reasoning_effort: Mapped[str] = mapped_column(String(16), default="")  # '' | none | minimal | low | medium | high | xhigh
+    thinking_budget: Mapped[int] = mapped_column(Integer, default=-1)  # -1 = 自动随档位, 0 = 关闭, >0 = 显式 Token 预算
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

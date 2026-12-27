@@ -4978,17 +4978,67 @@ def _render_sandbox_host_html(
     }});
 
     // 6. 桌面端 WebView2 离屏合成专属护航：
-    //    (a) 用页面内 #moyu_select_popover 接管所有 <select>，彻底根治点击下拉框时系统原生窗口一闪一闪弹出的顽疾；
-    //    (b) 用页面内 #moyu_dom_tooltip 接管原生 title 属性、并拦截 window.alert / window.open / target=_blank 防止原生弹窗闪现；
+    //    (a) 用页面内 #moyu_select_popover 接管所有 <select>（含 Shadow DOM）及原生 color/date 选择器，彻底根治原生窗口闪现；
+    //    (b) 用页面内 #moyu_dom_tooltip 主动剥离并接管原生 title 属性、关闭 autocomplete/datalist、拦截 alert/confirm/prompt/open/contextmenu；
     //    (c) 接收宿主转发的精确鼠标坐标滚轮事件（修复 webview_windows 把滚轮坐标硬编码为 0,0 导致内层面板无法滚轮滚动的缺陷）；
     //    (d) 接管桌面端垂直/水平滚动条滑块拖拽与轨道点击，确保电脑端所有滚动条 100% 顺滑可控。
     try {{
       window.alert = (msg) => {{ showToast(String(msg ?? ''), 'info'); }};
+      window.confirm = (msg) => {{
+        const text = String(msg ?? '').trim();
+        if (text) showToast('已自动确认：' + text.slice(0, 72), 'info');
+        return true;
+      }};
+      window.prompt = (msg, defaultVal = '') => {{
+        const text = String(msg ?? '').trim();
+        if (text) showToast('已拦截原生输入弹窗：' + text.slice(0, 72), 'info');
+        return defaultVal === undefined || defaultVal === null ? '' : String(defaultVal);
+      }};
       window.open = (url) => {{
         if (url) showToast('已拦截外部弹窗：' + String(url).slice(0, 72), 'info');
         return null;
       }};
     }} catch (_) {{}}
+
+    function _findInComposedPath(ev, selector) {{
+      try {{
+        if (ev && typeof ev.composedPath === 'function') {{
+          for (const node of ev.composedPath()) {{
+            if (node && node.nodeType === 1 && typeof node.matches === 'function' && node.matches(selector)) {{
+              return node;
+            }}
+          }}
+        }}
+      }} catch (_) {{}}
+      return ev && ev.target && ev.target.closest ? ev.target.closest(selector) : null;
+    }}
+
+    function _sanitizeNativePopupAttrs(rootNode) {{
+      if (!rootNode) return;
+      const handleEl = (el) => {{
+        if (!el || el.nodeType !== 1) return;
+        if (el.hasAttribute('title')) {{
+          const t = (el.getAttribute('title') || '').trim();
+          if (t) el.setAttribute('data-moyu-title', t);
+          el.removeAttribute('title');
+        }}
+        const tag = el.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'FORM') {{
+          if (el.getAttribute('autocomplete') !== 'off') {{
+            el.setAttribute('autocomplete', 'off');
+          }}
+          if (el.hasAttribute('list')) {{
+            el.removeAttribute('list');
+          }}
+        }}
+      }};
+      try {{
+        if (rootNode.nodeType === 1) handleEl(rootNode);
+        if (typeof rootNode.querySelectorAll === 'function') {{
+          rootNode.querySelectorAll('[title],input,textarea,form').forEach(handleEl);
+        }}
+      }} catch (_) {{}}
+    }}
 
     let _selectPopoverEl = null;
     let _activeSelectEl = null;
@@ -5002,6 +5052,75 @@ def _render_sandbox_host_html(
     function _closeSelectPopover() {{
       if (_selectPopoverEl) _selectPopoverEl.style.display = 'none';
       _activeSelectEl = null;
+    }}
+    function _positionPopoverNearRect(pop, r, minW = 150) {{
+      pop.style.display = 'block';
+      pop.style.minWidth = Math.max(minW, Math.min(360, Math.round(r.width))) + 'px';
+      const popH = Math.min(260, pop.scrollHeight + 12);
+      const popW = Math.min(360, Math.max(pop.offsetWidth, r.width));
+      let top = r.bottom + 4;
+      if (top + popH > window.innerHeight - 8 && r.top - popH - 4 >= 8) {{
+        top = r.top - popH - 4;
+      }}
+      top = Math.max(8, Math.min(window.innerHeight - popH - 8, top));
+      const left = Math.max(8, Math.min(window.innerWidth - popW - 8, r.left));
+      pop.style.top = Math.round(top) + 'px';
+      pop.style.left = Math.round(left) + 'px';
+    }}
+    function _openColorPopover(inp) {{
+      if (!inp || inp.disabled) return;
+      if (_activeSelectEl === inp && _selectPopoverEl && _selectPopoverEl.style.display === 'block') {{
+        _closeSelectPopover();
+        return;
+      }}
+      const pop = _ensureSelectPopover();
+      pop.innerHTML = '';
+      _activeSelectEl = inp;
+      const palette = ['#fb7299', '#f43f5e', '#f59e0b', '#10b981', '#06b6d4', '#3b82f6', '#8b5cf6', '#ec4899', '#ffffff', '#94a3b8', '#334155', '#0f172a'];
+      const grid = document.createElement('div');
+      grid.style.cssText = 'display:grid;grid-template-columns:repeat(6,1fr);gap:6px;padding:6px;';
+      palette.forEach((hex) => {{
+        const sw = document.createElement('button');
+        sw.type = 'button';
+        sw.style.cssText = 'width:24px;height:24px;border-radius:6px;border:1px solid rgba(255,255,255,0.28);cursor:pointer;background:' + hex + ';';
+        sw.addEventListener('mousedown', (ev) => {{ ev.preventDefault(); ev.stopPropagation(); }});
+        sw.addEventListener('click', (ev) => {{
+          ev.preventDefault();
+          ev.stopPropagation();
+          inp.value = hex;
+          _closeSelectPopover();
+          inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+          inp.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        }});
+        grid.appendChild(sw);
+      }});
+      pop.appendChild(grid);
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:6px;padding:4px 6px 6px;';
+      const hexBox = document.createElement('input');
+      hexBox.type = 'text';
+      hexBox.value = inp.value || '#fb7299';
+      hexBox.autocomplete = 'off';
+      hexBox.style.cssText = 'flex:1;min-width:92px;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:rgba(0,0,0,0.28);color:inherit;font-size:12px;';
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.textContent = '应用';
+      okBtn.style.cssText = 'padding:4px 10px;border-radius:6px;border:none;background:#fb7299;color:#fff;font-size:12px;cursor:pointer;';
+      okBtn.addEventListener('click', (ev) => {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        const v = hexBox.value.trim();
+        if (/^#[0-9a-fA-F]{{6}}$/.test(v)) {{
+          inp.value = v;
+          inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
+          inp.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        }}
+        _closeSelectPopover();
+      }});
+      row.appendChild(hexBox);
+      row.appendChild(okBtn);
+      pop.appendChild(row);
+      _positionPopoverNearRect(pop, inp.getBoundingClientRect(), 188);
     }}
     function _openSelectPopover(sel) {{
       if (!sel || sel.disabled || sel.multiple || (sel.size && sel.size > 1)) return;
@@ -5051,31 +5170,32 @@ def _render_sandbox_host_html(
           appendOption(child);
         }}
       }});
-      const r = sel.getBoundingClientRect();
-      pop.style.display = 'block';
-      pop.style.minWidth = Math.max(150, Math.min(360, Math.round(r.width))) + 'px';
-      const popH = Math.min(260, pop.scrollHeight + 12);
-      const popW = Math.min(360, Math.max(pop.offsetWidth, r.width));
-      let top = r.bottom + 4;
-      if (top + popH > window.innerHeight - 8 && r.top - popH - 4 >= 8) {{
-        top = r.top - popH - 4;
-      }}
-      top = Math.max(8, Math.min(window.innerHeight - popH - 8, top));
-      const left = Math.max(8, Math.min(window.innerWidth - popW - 8, r.left));
-      pop.style.top = Math.round(top) + 'px';
-      pop.style.left = Math.round(left) + 'px';
+      _positionPopoverNearRect(pop, sel.getBoundingClientRect(), 150);
       const selRow = pop.querySelector('.moyu-select-opt.selected');
       if (selRow && selRow.scrollIntoView) {{
         try {{ selRow.scrollIntoView({{ block: 'nearest' }}); }} catch (_) {{}}
       }}
     }}
 
+    const _nativePickerSelector = 'input[type="color"],input[type="date"],input[type="datetime-local"],input[type="time"],input[type="month"],input[type="week"]';
+    document.addEventListener('contextmenu', (e) => {{
+      e.preventDefault();
+    }}, true);
     document.addEventListener('pointerdown', (e) => {{
-      const sel = e.target && e.target.closest ? e.target.closest('select') : null;
+      const sel = _findInComposedPath(e, 'select');
       if (sel && !sel.disabled && !sel.multiple && !(sel.size && sel.size > 1)) {{
         e.preventDefault();
         e.stopPropagation();
         _openSelectPopover(sel);
+        return;
+      }}
+      const picker = _findInComposedPath(e, _nativePickerSelector);
+      if (picker && !picker.disabled) {{
+        e.preventDefault();
+        e.stopPropagation();
+        if (picker.type === 'color') {{
+          _openColorPopover(picker);
+        }}
         return;
       }}
       if (_selectPopoverEl && _selectPopoverEl.style.display === 'block' && !_selectPopoverEl.contains(e.target)) {{
@@ -5083,20 +5203,32 @@ def _render_sandbox_host_html(
       }}
     }}, true);
     document.addEventListener('mousedown', (e) => {{
-      const sel = e.target && e.target.closest ? e.target.closest('select') : null;
-      if (sel && !sel.disabled && !sel.multiple && !(sel.size && sel.size > 1)) {{
-        e.preventDefault();
-        e.stopPropagation();
-      }}
-    }}, true);
-    document.addEventListener('click', (e) => {{
-      const sel = e.target && e.target.closest ? e.target.closest('select') : null;
+      const sel = _findInComposedPath(e, 'select');
       if (sel && !sel.disabled && !sel.multiple && !(sel.size && sel.size > 1)) {{
         e.preventDefault();
         e.stopPropagation();
         return;
       }}
-      const anchor = e.target && e.target.closest ? e.target.closest('a[target="_blank"]') : null;
+      const picker = _findInComposedPath(e, _nativePickerSelector);
+      if (picker && !picker.disabled) {{
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    }}, true);
+    document.addEventListener('click', (e) => {{
+      const sel = _findInComposedPath(e, 'select');
+      if (sel && !sel.disabled && !sel.multiple && !(sel.size && sel.size > 1)) {{
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }}
+      const picker = _findInComposedPath(e, _nativePickerSelector);
+      if (picker && !picker.disabled) {{
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }}
+      const anchor = _findInComposedPath(e, 'a[target="_blank"]');
       if (anchor) {{
         e.preventDefault();
         e.stopPropagation();
@@ -5123,6 +5255,24 @@ def _render_sandbox_host_html(
       clearTimeout(_domTipTimer);
       if (_domTipEl) _domTipEl.style.display = 'none';
     }}
+    _sanitizeNativePopupAttrs(document.body || document.documentElement);
+    try {{
+      let _attrSanitizeQueued = false;
+      const _attrObserver = new MutationObserver(() => {{
+        if (_attrSanitizeQueued) return;
+        _attrSanitizeQueued = true;
+        requestAnimationFrame(() => {{
+          _attrSanitizeQueued = false;
+          _sanitizeNativePopupAttrs(document.body || document.documentElement);
+        }});
+      }});
+      _attrObserver.observe(document.documentElement, {{
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['title', 'list'],
+      }});
+    }} catch (_) {{}}
     document.addEventListener('pointerover', (e) => {{
       let cur = e.target;
       let found = null;

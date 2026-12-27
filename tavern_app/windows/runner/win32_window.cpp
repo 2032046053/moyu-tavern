@@ -42,6 +42,10 @@ constexpr int kBossKeyHotKeyId = 0x4D54;
 constexpr UINT_PTR kTrayMenuRestore = 1001;
 constexpr UINT_PTR kTrayMenuHide = 1002;
 constexpr UINT_PTR kTrayMenuQuit = 1003;
+// Undocumented UXTheme non-client painting messages fired during activation /
+// focus transitions on WS_CAPTION frameless windows.
+constexpr UINT kWmNcUahDrawCaption = 0x00AE;
+constexpr UINT kWmNcUahDrawFrame = 0x00AF;
 
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
@@ -338,6 +342,12 @@ Win32Window::MessageHandler(HWND hwnd,
 
     case WM_NCPAINT: {
       // 禁止系统重绘非客户区，杜绝经典 Win32 标题条与边框残影渗入
+      return 0;
+    }
+
+    case kWmNcUahDrawCaption:
+    case kWmNcUahDrawFrame: {
+      // 彻底拦截 Windows UXTheme 在焦点/激活态切换时偷绘经典原生标题栏与边框
       return 0;
     }
 

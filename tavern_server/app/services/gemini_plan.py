@@ -343,15 +343,26 @@ async def stream(
     if prefill.strip() and (not eff_messages or eff_messages[-1].get("role") != "assistant"):
         eff_messages.append({"role": "assistant", "content": prefill})
     prompt = build_prompt(eff_messages)
+    effective_model = plan.model
+    tm = str(samp.get("thinking_mode") or "follow").strip().lower()
+    re_val = str(samp.get("reasoning_effort") or "").strip().lower()
+    if re_val == "minimal":
+        re_val = "low"
+    if tm == "control" and re_val in ("low", "medium", "high", "xhigh"):
+        low_m = effective_model.lower()
+        for existing in ("-xhigh", "-high", "-medium", "-low"):
+            if low_m.endswith(existing):
+                effective_model = effective_model[: -len(existing)] + "-" + re_val
+                break
     args: List[str] = [
-        "--model", plan.model,
+        "--model", effective_model,
         "--output-format", "stream-json",
         "--input-format", "text",
         "--disable-slash-commands",
     ]
 
     if on_payload is not None:
-        on_payload({"model": plan.model, "prompt": prompt})
+        on_payload({"model": effective_model, "prompt": prompt})
 
     final_usage: Dict[str, Any] = {}
     yielded = False

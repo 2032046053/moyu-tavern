@@ -122,7 +122,10 @@ def run_lightweight_migrations() -> None:
                               "context_compiler_config_json": "TEXT NOT NULL DEFAULT '{}'",
                               "story_state_json": "TEXT NOT NULL DEFAULT '{}'",
                               "worldlines_json": "TEXT NOT NULL DEFAULT '{}'",
-                              "group_config_json": "TEXT NOT NULL DEFAULT '{}'"},
+                              "group_config_json": "TEXT NOT NULL DEFAULT '{}'",
+                              "thinking_mode": "VARCHAR(16) NOT NULL DEFAULT 'follow'",
+                              "reasoning_effort": "VARCHAR(16) NOT NULL DEFAULT ''",
+                              "thinking_budget": "INTEGER NOT NULL DEFAULT -1"},
             "companion_friends": {
                 "last_proactive_at": "DATETIME",
             },

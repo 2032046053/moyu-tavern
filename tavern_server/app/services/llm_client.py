@@ -139,9 +139,9 @@ def prepare_cache_aware_payload(
     reasoning_effort = str(samp.get("reasoning_effort") or "").strip().lower()
     if thinking_mode == "disable":
         payload["reasoning_effort"] = "none"
-    elif thinking_mode == "control" and reasoning_effort in ("none", "minimal", "low", "medium", "high"):
+    elif thinking_mode == "control" and reasoning_effort in ("none", "minimal", "low", "medium", "high", "xhigh"):
         payload["reasoning_effort"] = reasoning_effort
-    elif thinking_mode == "follow" and reasoning_effort in ("minimal", "low", "medium", "high"):
+    elif thinking_mode == "follow" and reasoning_effort in ("minimal", "low", "medium", "high", "xhigh"):
         payload["reasoning_effort"] = reasoning_effort
 
     # 注入预设采样参数包（仅透传有效非默认值，避免部分中转/上游拒绝未知字段）
@@ -320,6 +320,7 @@ async def stream_llm_completion(
 
     client = get_shared_http_client()
     max_connect_attempts = 3
+    thinking_fallback_step = 0
     for attempt in range(max_connect_attempts):
         emitted_any = False
         try:
@@ -400,6 +401,33 @@ async def stream_llm_completion(
                         emitted_any = True
                         yield str(content)
             return
+        except httpx.HTTPStatusError as exc:
+            # 兼容不支持 xhigh / reasoning_effort / thinking_budget 的上游模型或中转站：零输出前平滑降级重试
+            code = exc.response.status_code if exc.response is not None else 0
+            has_thinking_fields = (
+                "reasoning_effort" in payload or "thinking_budget" in payload
+            )
+            if (
+                not emitted_any
+                and not native
+                and code in (400, 422)
+                and has_thinking_fields
+                and thinking_fallback_step < 2
+                and attempt < max_connect_attempts - 1
+            ):
+                thinking_fallback_step += 1
+                if payload.get("reasoning_effort") == "xhigh" and thinking_fallback_step == 1:
+                    payload = {**payload, "reasoning_effort": "high"}
+                else:
+                    payload = {
+                        k: v
+                        for k, v in payload.items()
+                        if k not in ("reasoning_effort", "thinking_budget")
+                    }
+                if on_payload is not None:
+                    on_payload(payload)
+                continue
+            raise
         except (httpx.ConnectError, httpx.ConnectTimeout):
             if emitted_any or attempt >= max_connect_attempts - 1:
                 raise

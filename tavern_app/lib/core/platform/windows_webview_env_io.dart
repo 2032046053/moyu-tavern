@@ -5,7 +5,9 @@ import 'package:flutter/widgets.dart';
 import 'package:webview_windows/webview_windows.dart';
 
 const String kWindowsWebView2Args =
-    '--disable-features=msWebOOUI,msEdgeMiniMenu,msPdfOOUI,CalculateNativeWinOcclusion '
+    '--disable-features=msWebOOUI,msEdgeMiniMenu,msPdfOOUI,'
+    'CalculateNativeWinOcclusion,AutofillServerCommunication,'
+    'msEdgeMouseGestureDefaultEnabled,msEdgeVisualSearch '
     '--disable-background-timer-throttling '
     '--disable-renderer-backgrounding '
     '--autoplay-policy=no-user-gesture-required';

@@ -153,6 +153,9 @@ class ChatSessionState {
     this.directorWhisper = '',
     this.bannedPhrases = const <String>[],
     this.enableAffinity = true,
+    this.thinkingMode = 'follow',
+    this.reasoningEffort = '',
+    this.thinkingBudget = -1,
     this.completedAssistantNonce = 0,
     this.lastCompletedAssistantMessageId,
   });
@@ -189,7 +192,33 @@ class ChatSessionState {
   final String directorWhisper;
   final List<String> bannedPhrases;
   final bool enableAffinity;
+  final String thinkingMode; // follow | control | disable
+  final String reasoningEffort; // '' | none | minimal | low | medium | high | xhigh
+  final int thinkingBudget; // -1 = 自动随档位, 0 = 关闭, >0 = 显式 Token 预算
   final int completedAssistantNonce;
+
+  /// 当前会话生效的思考档位短标签
+  String get thinkingGearLabel {
+    if (thinkingMode == 'disable') return '已关闭';
+    if (thinkingMode == 'control') {
+      final base = switch (reasoningEffort) {
+        'minimal' => '极速',
+        'low' => '低',
+        'medium' => '中',
+        'high' => '高',
+        'xhigh' => '极高',
+        _ => '中',
+      };
+      if (thinkingBudget > 0) {
+        final kLabel = thinkingBudget >= 1024 && thinkingBudget % 1024 == 0
+            ? '${thinkingBudget ~/ 1024}K'
+            : '$thinkingBudget';
+        return '$base | $kLabel';
+      }
+      return base;
+    }
+    return '跟随预设';
+  }
   final String? lastCompletedAssistantMessageId;
 
   /// 当前会话静态区（常驻前缀）总词条数
@@ -238,6 +267,9 @@ class ChatSessionState {
     String? directorWhisper,
     List<String>? bannedPhrases,
     bool? enableAffinity,
+    String? thinkingMode,
+    String? reasoningEffort,
+    int? thinkingBudget,
     int? completedAssistantNonce,
     String? lastCompletedAssistantMessageId,
   }) {
@@ -282,6 +314,9 @@ class ChatSessionState {
       directorWhisper: directorWhisper ?? this.directorWhisper,
       bannedPhrases: bannedPhrases ?? this.bannedPhrases,
       enableAffinity: enableAffinity ?? this.enableAffinity,
+      thinkingMode: thinkingMode ?? this.thinkingMode,
+      reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+      thinkingBudget: thinkingBudget ?? this.thinkingBudget,
       completedAssistantNonce:
           completedAssistantNonce ?? this.completedAssistantNonce,
       lastCompletedAssistantMessageId: lastCompletedAssistantMessageId ??
@@ -1037,6 +1072,12 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
                 state.contextTokensUsed,
         enableAffinity:
             chatObj?['enableAffinity'] as bool? ?? state.enableAffinity,
+        thinkingMode:
+            (chatObj?['thinkingMode'] ?? state.thinkingMode).toString(),
+        reasoningEffort:
+            (chatObj?['reasoningEffort'] ?? state.reasoningEffort).toString(),
+        thinkingBudget: (chatObj?['thinkingBudget'] as num?)?.toInt() ??
+            state.thinkingBudget,
         activeWorldlineName: remoteWorldlineName.isNotEmpty
             ? remoteWorldlineName
             : state.activeWorldlineName,
@@ -2999,6 +3040,56 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         '/api/chats/${state.remoteChatId}/settings',
         {'temperature': clamped},
       ).catchError((_) => const <String, dynamic>{});
+    }
+  }
+
+  /// 调整当前会话的模型思考档位（跟随预设 / 关闭 / 极速 / 低 / 中 / 高 / 极高 + 可选思考预算 Token）
+  Future<void> setThinkingEffort({
+    required String thinkingMode,
+    String reasoningEffort = '',
+    int? thinkingBudget,
+  }) async {
+    final normMode = const {'follow', 'control', 'disable'}.contains(thinkingMode)
+        ? thinkingMode
+        : 'follow';
+    final normEffort = normMode == 'disable'
+        ? 'none'
+        : (normMode == 'control'
+            ? (const {'minimal', 'low', 'medium', 'high', 'xhigh'}
+                    .contains(reasoningEffort)
+                ? reasoningEffort
+                : 'medium')
+            : '');
+    final nextBudget = thinkingBudget ??
+        (normMode == 'disable'
+            ? 0
+            : (normMode == 'follow' ? -1 : state.thinkingBudget));
+    final normBudget =
+        normMode == 'disable' ? 0 : (nextBudget <= 0 ? -1 : nextBudget.clamp(256, 32768));
+
+    state = state.copyWith(
+      thinkingMode: normMode,
+      reasoningEffort: normEffort,
+      thinkingBudget: normBudget,
+    );
+    if (TavernApiClient.instance.hasToken && state.remoteChatId != null) {
+      try {
+        final res = await TavernApiClient.instance.patchJson(
+          '/api/chats/${state.remoteChatId}/settings',
+          {
+            'thinkingMode': normMode,
+            'reasoningEffort': normEffort,
+            'thinkingBudget': normBudget,
+          },
+        );
+        if (!mounted) return;
+        state = state.copyWith(
+          thinkingMode: (res['thinkingMode'] ?? normMode).toString(),
+          reasoningEffort: (res['reasoningEffort'] ?? normEffort).toString(),
+          thinkingBudget:
+              (res['thinkingBudget'] as num?)?.toInt() ?? normBudget,
+        );
+      } catch (_) {}
     }
   }
 

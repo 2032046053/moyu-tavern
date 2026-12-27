@@ -22,8 +22,10 @@ def _resolve_thinking_budget_from_params(params: dict) -> tuple[bool, int | None
     effort = str(params.get("reasoning_effort") or "").strip().lower()
     if effort == "none" and mode == "control":
         return True, 0
-    effort_map = {"minimal": 1024, "low": 2048, "medium": 4096, "high": 8192}
+    effort_map = {"minimal": 1024, "low": 2048, "medium": 4096, "high": 8192, "xhigh": 16384}
     if mode == "control" and effort in effort_map:
+        return False, effort_map[effort]
+    if mode == "follow" and effort in effort_map:
         return False, effort_map[effort]
     return False, None
 

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -206,5 +208,37 @@ void main() {
         tester.view.resetDevicePixelRatio();
       },
     );
+  });
+
+  group('Windows 原生 WebView2 宿主防弹窗闪烁与防失焦不变量回归', () {
+    test('本地 webview_windows 与 win32_window 守护原生宿主窗口绝不随插件点击闪现', () {
+      final pluginCc =
+          File('packages/webview_windows/windows/webview_windows_plugin.cc');
+      final webviewCc = File('packages/webview_windows/windows/webview.cc');
+      final win32Cpp = File('windows/runner/win32_window.cpp');
+
+      expect(pluginCc.existsSync(), isTrue);
+      expect(webviewCc.existsSync(), isTrue);
+      expect(win32Cpp.existsSync(), isTrue);
+
+      final pluginSrc = pluginCc.readAsStringSync();
+      expect(pluginSrc, contains('GetAncestor(flutter_view_hwnd, GA_ROOT)'));
+      expect(pluginSrc, contains('WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN'));
+      expect(pluginSrc, contains('WM_WINDOWPOSCHANGING'));
+      expect(pluginSrc, contains('MA_NOACTIVATE'));
+
+      final webviewSrc = webviewCc.readAsStringSync();
+      expect(webviewSrc, contains('put_AreDefaultScriptDialogsEnabled(FALSE)'));
+      expect(webviewSrc, contains('put_IsGeneralAutofillEnabled(FALSE)'));
+      expect(webviewSrc, contains('put_IsPasswordAutosaveEnabled(FALSE)'));
+      expect(webviewSrc, contains('put_AreBrowserAcceleratorKeysEnabled(FALSE)'));
+      expect(webviewSrc, contains('last_cursor_pos_'));
+
+      final win32Src = win32Cpp.readAsStringSync();
+      expect(win32Src, contains('kWmNcUahDrawCaption'));
+      expect(win32Src, contains('kWmNcUahDrawFrame'));
+      expect(win32Src, contains('0x00AE'));
+      expect(win32Src, contains('0x00AF'));
+    });
   });
 }

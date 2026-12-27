@@ -623,7 +623,10 @@ class _WindowsLive2dWebViewStageState extends State<_WindowsLive2dWebViewStage> 
     if (_failed || !_initialized) {
       return widget.fallback ?? const SizedBox.shrink();
     }
-    Widget view = Webview(_webController);
+    Widget view = Webview(
+      _webController,
+      permissionRequested: (_, __, ___) => WebviewPermissionDecision.deny,
+    );
     if (!widget.interactive) {
       view = IgnorePointer(child: view);
     }

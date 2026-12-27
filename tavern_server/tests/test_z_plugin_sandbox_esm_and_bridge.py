@@ -271,7 +271,14 @@ def test_minified_esm_ny_bagu_and_classic_iife_twintail_sandbox_and_activation()
             "moyu-dragging-scrollbar",
             "window.chrome?.webview?.addEventListener",
             "window.alert =",
+            "window.confirm =",
+            "window.prompt =",
             "window.open =",
+            "_findInComposedPath",
+            "_sanitizeNativePopupAttrs",
+            "_openColorPopover",
+            "contextmenu",
+            "MutationObserver",
         ):
             assert needle in html_doc, f"host.html 缺少桌面端护航能力: {needle}"
 

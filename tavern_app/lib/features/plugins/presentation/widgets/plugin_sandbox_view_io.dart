@@ -341,7 +341,14 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
             duration: const Duration(milliseconds: 140),
             curve: Curves.easeOutCubic,
             child: RepaintBoundary(
-              child: Webview(_ctrl, scaleFactor: dpr),
+              child: Webview(
+                _ctrl,
+                scaleFactor: dpr,
+                permissionRequested: (_, kind, __) =>
+                    kind == WebviewPermissionKind.clipboardRead
+                        ? WebviewPermissionDecision.allow
+                        : WebviewPermissionDecision.deny,
+              ),
             ),
           ),
           if (!_pageLoaded)

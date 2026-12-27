@@ -143,6 +143,9 @@ class UpdateChatSettingsRequest(BaseModel):
     contextLimitTokens: Optional[int] = None  # 0 = 自动跟随当前模型
     presetId: Optional[str] = None
     enableAffinity: Optional[bool] = None
+    thinkingMode: Optional[str] = None  # follow | control | disable
+    reasoningEffort: Optional[str] = None  # '' | none | minimal | low | medium | high | xhigh
+    thinkingBudget: Optional[int] = None  # -1 = 自动随档位, 0 = 关闭, 1..32768 = 显式预算
     disabledLorebookIds: Optional[List[str]] = None
     boundWorldbooks: Optional[List[SessionWorldbookBindingInput]] = None
 
@@ -447,6 +450,82 @@ def _resolve_turn_temperature(
     return 0.85
 
 
+def _normalize_thinking_fields(
+    thinking_mode: Optional[str],
+    reasoning_effort: Optional[str],
+    thinking_budget: Optional[int],
+) -> tuple[str, str, int]:
+    """统一校验会话原生思考档位三元组 (thinking_mode, reasoning_effort, thinking_budget)。"""
+    tm = str(thinking_mode or "follow").strip().lower()
+    if tm not in ("follow", "control", "disable"):
+        tm = "follow"
+    eff = str(reasoning_effort or "").strip().lower()
+    if eff in ("min", "minimum"):
+        eff = "minimal"
+    elif eff in ("max", "maximum", "ultra"):
+        eff = "xhigh"
+    if eff not in ("", "none", "minimal", "low", "medium", "high", "xhigh"):
+        eff = ""
+    try:
+        tb = int(thinking_budget) if thinking_budget is not None else -1
+    except (TypeError, ValueError):
+        tb = -1
+    tb = max(-1, min(32768, tb))
+    if tm == "disable":
+        eff = "none"
+        tb = 0
+    elif tm == "control":
+        if eff in ("", "none"):
+            eff = "medium"
+        if tb == 0:
+            tb = -1
+    else:
+        eff = ""
+        if tb == 0:
+            tb = -1
+    return tm, eff, tb
+
+
+def _apply_session_thinking_override(
+    sampling: Optional[Dict[str, Any]],
+    session: ChatSession,
+) -> Dict[str, Any]:
+    """将会话原生「模型思考档位」应用到最终采样包：
+    - 当会话设为 follow 且未指定自定义 thinkingBudget（-1）时，完全尊重预设与插件规则；
+    - 当会话显式切换为 disable 或 control（或指定 thinkingBudget >= 0）时，立即生效并覆盖默认值。
+    """
+    out = dict(sampling) if isinstance(sampling, dict) else {}
+    tm, eff, tb = _normalize_thinking_fields(
+        getattr(session, "thinking_mode", "follow"),
+        getattr(session, "reasoning_effort", ""),
+        getattr(session, "thinking_budget", -1),
+    )
+    if tm == "disable":
+        out["thinking_mode"] = "disable"
+        out["reasoning_effort"] = "none"
+        out["thinkingBudget"] = 0
+        if isinstance(out.get("extra_body"), dict):
+            eb = dict(out["extra_body"])
+            eb.pop("thinking_budget", None)
+            out["extra_body"] = eb
+        return out
+    if tm == "control":
+        out["thinking_mode"] = "control"
+        out["reasoning_effort"] = eff
+        if tb > 0:
+            out["thinkingBudget"] = tb
+        else:
+            out.pop("thinkingBudget", None)
+        if isinstance(out.get("extra_body"), dict):
+            eb = dict(out["extra_body"])
+            eb.pop("thinking_budget", None)
+            out["extra_body"] = eb
+        return out
+    if tb > 0:
+        out["thinkingBudget"] = tb
+    return out
+
+
 def _summarize_effective_sampling(
     sampling: Optional[Dict[str, Any]],
     effective_temperature: float,
@@ -588,6 +667,7 @@ def _build_turn_prompt(
         user_name=player,
         chat_id=session.id,
     )
+    merged_sampling = _apply_session_thinking_override(merged_sampling, session)
     return _TurnPrompt(
         messages=messages, lore_hits=lore_hits, memory_hits=memory_hits, player_name=player, affinity=affinity,
         sampling=merged_sampling,
@@ -1111,6 +1191,9 @@ def _compute_sync_fingerprint(
         active_worldline_id,
         str(getattr(session, "preset_id", "") or ""),
         str(bool(getattr(session, "enable_affinity", True))),
+        str(getattr(session, "thinking_mode", "follow") or "follow"),
+        str(getattr(session, "reasoning_effort", "") or ""),
+        str(int(getattr(session, "thinking_budget", -1))),
         str(active_task.get("taskId") or "") if active_task else "",
         str(len(str(active_task.get("content") or ""))) if active_task else "",
     ]
@@ -1267,6 +1350,7 @@ def get_or_create_chat_session(
         chat_id=session.id,
         record_logs=False,
     )
+    preview_sampling = _apply_session_thinking_override(preview_sampling, session)
     effective_temp = _resolve_turn_temperature(preview_sampling, session.temperature)
     used_tokens = estimate_messages_tokens(preview_prompt)
     input_limit = _prompt_input_limit(budget, {"sampling": preview_sampling})
@@ -1332,6 +1416,9 @@ def get_or_create_chat_session(
             "autoContextLimit": budget["autoContextLimit"],
             "contextTokensUsed": used_tokens,
             "enableAffinity": bool(getattr(session, "enable_affinity", True)),
+            "thinkingMode": str(getattr(session, "thinking_mode", "follow") or "follow"),
+            "reasoningEffort": str(getattr(session, "reasoning_effort", "") or ""),
+            "thinkingBudget": int(getattr(session, "thinking_budget", -1)),
             "activeWorldlineId": active_wl_id,
             "activeWorldlineName": active_wl_name,
             "updatedAt": session.updated_at.isoformat() if session.updated_at else "",
@@ -2283,6 +2370,30 @@ def update_chat_settings(
         session.temperature = max(0.0, min(2.0, req.temperature))
     if req.enableAffinity is not None:
         session.enable_affinity = bool(req.enableAffinity)
+    if (
+        req.thinkingMode is not None
+        or req.reasoningEffort is not None
+        or req.thinkingBudget is not None
+    ):
+        next_tm = (
+            req.thinkingMode
+            if req.thinkingMode is not None
+            else getattr(session, "thinking_mode", "follow")
+        )
+        next_re = (
+            req.reasoningEffort
+            if req.reasoningEffort is not None
+            else getattr(session, "reasoning_effort", "")
+        )
+        next_tb = (
+            req.thinkingBudget
+            if req.thinkingBudget is not None
+            else getattr(session, "thinking_budget", -1)
+        )
+        tm, eff, tb = _normalize_thinking_fields(next_tm, next_re, next_tb)
+        session.thinking_mode = tm
+        session.reasoning_effort = eff
+        session.thinking_budget = tb
     if req.contextLimitTokens is not None:
         session.context_limit_tokens = (
             0
@@ -2319,6 +2430,9 @@ def update_chat_settings(
         "contextLimitTokens": budget["contextLimitTokens"],
         "autoContextLimit": budget["autoContextLimit"],
         "enableAffinity": bool(getattr(session, "enable_affinity", True)),
+        "thinkingMode": str(getattr(session, "thinking_mode", "follow") or "follow"),
+        "reasoningEffort": str(getattr(session, "reasoning_effort", "") or ""),
+        "thinkingBudget": int(getattr(session, "thinking_budget", -1)),
     }
 
 

@@ -277,6 +277,8 @@ class SessionControlDrawer extends ConsumerWidget {
                   "max=${effSampling['max_tokens']}",
                 if ((effSampling['thinking_mode'] ?? 'follow') != 'follow')
                   "思考=${effSampling['thinking_mode']}${(effSampling['reasoning_effort']?.toString().isNotEmpty ?? false) ? '(${effSampling['reasoning_effort']})' : ''}",
+                if (effSampling['thinkingBudget'] != null)
+                  "思考预算=${effSampling['thinkingBudget']}",
                 if (effSampling['has_prefill'] == true) '尾部预填充已激活',
                 if (effSampling['anti_truncation'] == true) '抗截断已开启',
                 if (((effSampling['regex_count'] as num?)?.toInt() ?? 0) > 0)
@@ -1988,6 +1990,200 @@ class SessionControlDrawer extends ConsumerWidget {
                 max: 1.5,
                 accentColor: character.accentColor,
                 onChanged: sessionNotifier.setTemperature,
+              ),
+
+              const SizedBox(height: 12),
+
+              // 6b. 模型思考档位（原生支持 OpenAI / Gemini / Claude / DeepSeek 与中转站）
+              Container(
+                key: const Key('drawer_thinking_effort_card'),
+                padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+                decoration: BoxDecoration(
+                  color: tokens.surfaceGlass,
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(
+                    color: session.thinkingMode == 'follow'
+                        ? tokens.glassBorder
+                        : character.accentColor.withOpacityCompat(0.45),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.psychology_rounded,
+                          size: 15,
+                          color: character.accentColor,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            '模型思考档位',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.6,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.primaryText,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          key: const Key('drawer_thinking_gear_badge'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: character.accentColor.withOpacityCompat(
+                              session.thinkingMode == 'follow' ? 0.12 : 0.22,
+                            ),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            session.thinkingGearLabel,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: session.thinkingMode == 'follow'
+                                  ? tokens.secondaryText
+                                  : character.accentColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 5,
+                      runSpacing: 5,
+                      children: [
+                        for (final gear in const [
+                          ('follow', '', '跟随预设'),
+                          ('disable', 'none', '关闭'),
+                          ('control', 'minimal', '极速'),
+                          ('control', 'low', '低'),
+                          ('control', 'medium', '中'),
+                          ('control', 'high', '高'),
+                          ('control', 'xhigh', '极高'),
+                        ])
+                          ChoiceChip(
+                            key: Key(
+                              'drawer_thinking_gear_${gear.$1 == 'control' ? gear.$2 : gear.$1}',
+                            ),
+                            label: Text(
+                              gear.$3,
+                              style: TextStyle(
+                                fontSize: 11.4,
+                                fontWeight: (session.thinkingMode == gear.$1 &&
+                                        (gear.$1 != 'control' ||
+                                            session.reasoningEffort == gear.$2))
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: (session.thinkingMode == gear.$1 &&
+                                        (gear.$1 != 'control' ||
+                                            session.reasoningEffort == gear.$2))
+                                    ? tokens.primaryText
+                                    : tokens.secondaryText,
+                              ),
+                            ),
+                            selected: session.thinkingMode == gear.$1 &&
+                                (gear.$1 != 'control' ||
+                                    session.reasoningEffort == gear.$2),
+                            visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 0,
+                            ),
+                            selectedColor:
+                                character.accentColor.withOpacityCompat(0.26),
+                            onSelected: (_) => unawaited(
+                              sessionNotifier.setThinkingEffort(
+                                thinkingMode: gear.$1,
+                                reasoningEffort: gear.$2,
+                                thinkingBudget: gear.$1 == 'control'
+                                    ? session.thinkingBudget
+                                    : (gear.$1 == 'disable' ? 0 : -1),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (session.thinkingMode == 'control') ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        '思考预算 Token（Gemini / Claude 生效，可选）',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Wrap(
+                        spacing: 5,
+                        runSpacing: 5,
+                        children: [
+                          for (final b in const [
+                            (-1, '自动'),
+                            (2048, '2K'),
+                            (4096, '4K'),
+                            (8192, '8K'),
+                            (16384, '16K'),
+                            (32768, '32K'),
+                          ])
+                            ChoiceChip(
+                              key: Key('drawer_thinking_budget_${b.$1}'),
+                              label: Text(
+                                b.$2,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: session.thinkingBudget == b.$1
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: session.thinkingBudget == b.$1
+                                      ? tokens.primaryText
+                                      : tokens.secondaryText,
+                                ),
+                              ),
+                              selected: session.thinkingBudget == b.$1,
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 0,
+                              ),
+                              selectedColor:
+                                  character.accentColor.withOpacityCompat(0.22),
+                              onSelected: (_) => unawaited(
+                                sessionNotifier.setThinkingEffort(
+                                  thinkingMode: 'control',
+                                  reasoningEffort:
+                                      session.reasoningEffort.isNotEmpty
+                                          ? session.reasoningEffort
+                                          : 'medium',
+                                  thinkingBudget: b.$1,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    Text(
+                      '支持 OpenAI / Gemini / Claude / DeepSeek 及中转站；不支持思考参数的模型会自动忽略回退。',
+                      style: TextStyle(
+                        fontSize: 10.6,
+                        height: 1.35,
+                        color: tokens.secondaryText,
+                      ),
+                    ),
+                  ],
+                ),
               ),
 
               const Divider(height: 28),

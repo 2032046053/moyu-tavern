@@ -405,9 +405,9 @@ def normalize_sampling(raw: Any) -> Dict[str, Any]:
     raw_re = str(raw.get("reasoning_effort") or raw.get("reasoningEffort") or "").strip().lower()
     if raw_re in ("min", "minimum"):
         raw_re = "minimal"
-    elif raw_re in ("max", "maximum"):
-        raw_re = "high"
-    if raw_re in ("none", "minimal", "low", "medium", "high"):
+    elif raw_re in ("max", "maximum", "ultra"):
+        raw_re = "xhigh"
+    if raw_re in ("none", "minimal", "low", "medium", "high", "xhigh"):
         base["reasoning_effort"] = raw_re
     raw_prefill = raw.get("assistant_prefill")
     if raw_prefill is None:

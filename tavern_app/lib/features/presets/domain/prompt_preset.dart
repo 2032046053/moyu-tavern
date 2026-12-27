@@ -44,8 +44,11 @@ class PresetSampling {
     bool? squashMidSystem,
     List<Map<String, dynamic>>? regexScripts,
     int? thinkingBudget,
+    bool clearThinkingBudget = false,
     String? thinkingMode,
+    bool clearThinkingMode = false,
     String? reasoningEffort,
+    bool clearReasoningEffort = false,
     String? assistantPrefill,
   }) {
     return PresetSampling(
@@ -58,9 +61,13 @@ class PresetSampling {
       maxTokens: maxTokens ?? this.maxTokens,
       squashMidSystem: squashMidSystem ?? this.squashMidSystem,
       regexScripts: regexScripts ?? this.regexScripts,
-      thinkingBudget: thinkingBudget ?? this.thinkingBudget,
-      thinkingMode: thinkingMode ?? this.thinkingMode,
-      reasoningEffort: reasoningEffort ?? this.reasoningEffort,
+      thinkingBudget:
+          clearThinkingBudget ? null : (thinkingBudget ?? this.thinkingBudget),
+      thinkingMode:
+          clearThinkingMode ? null : (thinkingMode ?? this.thinkingMode),
+      reasoningEffort: clearReasoningEffort
+          ? null
+          : (reasoningEffort ?? this.reasoningEffort),
       assistantPrefill: assistantPrefill ?? this.assistantPrefill,
     );
   }

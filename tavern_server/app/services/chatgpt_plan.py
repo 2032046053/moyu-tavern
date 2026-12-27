@@ -227,7 +227,11 @@ def request_body(model, messages, sampling=None):
     body = {"model": model, "input": items, "store": False, "stream": True}
     mode = str(samp.get("thinking_mode") or "follow").strip().lower()
     effort = str(samp.get("reasoning_effort") or "").strip().lower()
-    if mode == "control" and effort in ("low", "medium", "high"):
+    if effort == "minimal":
+        effort = "low"
+    if mode == "control" and effort in ("low", "medium", "high", "xhigh"):
+        body["reasoning"] = {"effort": effort}
+    elif mode == "follow" and effort in ("low", "medium", "high", "xhigh"):
         body["reasoning"] = {"effort": effort}
     return body
 
