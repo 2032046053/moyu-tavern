@@ -212,7 +212,12 @@ class _CompanionChatScreenState extends ConsumerState<CompanionChatScreen>
             maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
           ),
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+            padding: EdgeInsets.fromLTRB(
+              0,
+              8,
+              0,
+              MediaQuery.viewPaddingOf(ctx).bottom + 12,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [

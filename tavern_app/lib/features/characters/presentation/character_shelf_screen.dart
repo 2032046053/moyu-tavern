@@ -55,207 +55,297 @@ class _CharacterShelfScreenState extends ConsumerState<CharacterShelfScreen> {
 
   void _showCharacterActions(CharacterCardModel card) {
     final tokens = context.tavernTokens;
-    showModalBottomSheet<void>(
+    showTavernAdaptiveModal<void>(
       context: context,
-      backgroundColor: Colors.transparent,
-      builder: (sheetCtx) => Container(
-        decoration: BoxDecoration(
+      desktopMaxWidth: 460,
+      desktopMaxHeightFactor: 0.86,
+      builder: (sheetCtx) {
+        final isCompactSheet = !isTabletOrDesktopLayout(sheetCtx);
+        final media = MediaQuery.of(sheetCtx);
+        final maxSheetHeight = (media.size.height - media.viewPadding.top) * 0.86;
+        final bottomInset =
+            media.padding.bottom > 0 ? media.padding.bottom : media.viewPadding.bottom;
+
+        return Material(
+          key: const Key('character_actions_sheet'),
           color: tokens.surfaceElevated,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 6),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        card.name,
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: tokens.primaryText,
+          shape: RoundedRectangleBorder(
+            borderRadius: isCompactSheet
+                ? const BorderRadius.vertical(top: Radius.circular(22))
+                : BorderRadius.circular(22),
+            side: BorderSide(color: tokens.glassBorder),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: maxSheetHeight.clamp(280.0, 760.0),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isCompactSheet)
+                  Container(
+                    width: 38,
+                    height: 4,
+                    margin: const EdgeInsets.only(top: 10, bottom: 2),
+                    decoration: BoxDecoration(
+                      color: tokens.secondaryText.withOpacityCompat(0.35),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    18,
+                    isCompactSheet ? 8 : 14,
+                    10,
+                    6,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              card.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: tokens.primaryText,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              card.isCustom ? '已导入 / 自建角色书' : '官方自带角色书',
+                              style: TextStyle(
+                                fontSize: 11.8,
+                                color: tokens.secondaryText,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
+                      IconButton(
+                        tooltip: '关闭',
+                        onPressed: () => Navigator.pop(sheetCtx),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 20,
+                          color: tokens.secondaryText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: tokens.glassBorder),
+                Flexible(
+                  child: SingleChildScrollView(
+                    key: const Key('character_actions_scroll_view'),
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          dense: true,
+                          visualDensity: const VisualDensity(vertical: -1),
+                          leading: const Icon(
+                            Icons.add_comment_outlined,
+                            color: Color(0xFF10B981),
+                          ),
+                          title: const Text('开启新聊天（同一张卡重开）'),
+                          subtitle: const Text('自动归档当前对话至历史世界线，从开场白开启全新故事'),
+                          onTap: () {
+                            Navigator.pop(sheetCtx);
+                            context.push(
+                              '/chat/${Uri.encodeComponent(card.id)}?newChat=1',
+                            );
+                          },
+                        ),
+                        ListTile(
+                          dense: true,
+                          visualDensity: const VisualDensity(vertical: -1),
+                          leading: const Icon(
+                            Icons.favorite_rounded,
+                            color: Color(0xFFFB7299),
+                          ),
+                          title: const Text('加为日常伴侣 / 去日常私聊'),
+                          subtitle: const Text('微信式短句日常互动，自动保留并同步酒馆剧情记忆'),
+                          onTap: () async {
+                            Navigator.pop(sheetCtx);
+                            await ref
+                                .read(companionDirectoryProvider.notifier)
+                                .addFriend(card);
+                            if (!mounted) return;
+                            context.push('/companion/${card.id}');
+                          },
+                        ),
+                        ListTile(
+                          dense: true,
+                          visualDensity: const VisualDensity(vertical: -1),
+                          leading: Icon(
+                            Icons.auto_awesome_motion_rounded,
+                            color: tokens.accent,
+                          ),
+                          title: const Text('导入动态立绘 / Live2D'),
+                          subtitle: Text(
+                            card.isCustom
+                                ? '支持循环 WebP / GIF / MP4 与真 Live2D（.moc3）模型'
+                                : '为该角色的聊天背景配置循环 WebP / GIF / MP4 或 Live2D',
+                          ),
+                          onTap: () async {
+                            Navigator.pop(sheetCtx);
+                            if (card.isCustom) {
+                              final imported = await showPortraitImportSheet(
+                                context,
+                                initialUrl: card.portraitAssetOrUrl,
+                                initialType: card.effectivePortraitType,
+                                initialMeta: card.portraitMeta,
+                                title: '为「${card.name}」导入动态立绘 / Live2D',
+                              );
+                              if (imported == null || !mounted) return;
+                              try {
+                                await ref
+                                    .read(characterListProvider.notifier)
+                                    .updateCharacterPortrait(
+                                      card.id,
+                                      portraitUrl: imported.portraitUrl,
+                                      portraitType: imported.portraitType,
+                                      portraitMeta: imported.portraitMeta,
+                                    );
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('已更新「${card.name}」的动态立绘'),
+                                  ),
+                                );
+                              } catch (error) {
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('保存立绘失败：$error')),
+                                );
+                              }
+                            } else {
+                              await showCustomBackgroundSheet(
+                                context,
+                                characterId: card.id,
+                                characterName: card.name,
+                                initialScope:
+                                    CustomBackgroundScope.characterChat,
+                              );
+                            }
+                          },
+                        ),
+                        if (card.isCustom)
+                          ListTile(
+                            dense: true,
+                            visualDensity: const VisualDensity(vertical: -1),
+                            leading: Icon(
+                              Icons.edit_note_rounded,
+                              color: tokens.accent,
+                            ),
+                            title: const Text('二次编辑角色书'),
+                            subtitle: const Text('修改名称、立绘、性格设定、开场白与标签'),
+                            onTap: () {
+                              Navigator.pop(sheetCtx);
+                              context.push('/create-tavern?edit=${card.id}');
+                            },
+                          ),
+                        if (card.isCustom)
+                          for (final format in ['json', 'png'])
+                            ListTile(
+                              dense: true,
+                              visualDensity: const VisualDensity(vertical: -1),
+                              leading: const Icon(Icons.file_download_outlined),
+                              title: Text('导出 ${format.toUpperCase()} 角色卡'),
+                              onTap: () async {
+                                Navigator.pop(sheetCtx);
+                                try {
+                                  final bytes = await TavernApiClient.instance
+                                      .exportCharacterCard(card.id, format);
+                                  await FilePicker.platform.saveFile(
+                                    fileName: 'character-${card.id}.$format',
+                                    bytes: bytes,
+                                  );
+                                } catch (error) {
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('导出失败：$error')),
+                                  );
+                                }
+                              },
+                            ),
+                        if (!card.isCustom)
+                          ListTile(
+                            dense: true,
+                            visualDensity: const VisualDensity(vertical: -1),
+                            leading: const Icon(Icons.file_download_outlined),
+                            title: const Text('导出标准 PNG 角色卡'),
+                            subtitle: const Text(
+                              '封装 SillyTavern V2 元数据，可直接分享或二次导入',
+                            ),
+                            onTap: () async {
+                              Navigator.pop(sheetCtx);
+                              try {
+                                final saved = await CharacterCardPngExporter
+                                    .exportCharacterCardPng(card);
+                                if (!mounted) return;
+                                if (saved != null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('已导出 PNG 角色卡：$saved'),
+                                    ),
+                                  );
+                                }
+                              } catch (error) {
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('导出失败：$error')),
+                                );
+                              }
+                            },
+                          ),
+                      ],
                     ),
-                    Text(
-                      card.isCustom ? '已导入 / 自建角色书' : '官方自带角色书',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: tokens.secondaryText,
+                  ),
+                ),
+                // 底部常驻危险操作区：独立固定在滚动列表下方并避开手机手势/导航栏，杜绝小屏溢出或被系统底栏遮挡
+                Divider(height: 1, color: tokens.glassBorder),
+                Padding(
+                  padding: EdgeInsets.only(bottom: bottomInset + 8, top: 2),
+                  child: ListTile(
+                    key: const Key('character_action_delete_btn'),
+                    dense: true,
+                    leading: const Icon(
+                      Icons.delete_outline_rounded,
+                      color: Colors.redAccent,
+                    ),
+                    title: Text(
+                      card.isCustom ? '删除角色书' : '从我的书架移除',
+                      style: const TextStyle(
+                        color: Colors.redAccent,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                  ],
-                ),
-              ),
-              const Divider(height: 12),
-              ListTile(
-                leading: const Icon(
-                  Icons.add_comment_outlined,
-                  color: Color(0xFF10B981),
-                ),
-                title: const Text('开启新聊天（同一张卡重开）'),
-                subtitle: const Text('自动归档当前对话至历史世界线，从开场白开启全新故事'),
-                onTap: () {
-                  Navigator.pop(sheetCtx);
-                  context.push(
-                    '/chat/${Uri.encodeComponent(card.id)}?newChat=1',
-                  );
-                },
-              ),
-              ListTile(
-                leading: const Icon(
-                  Icons.favorite_rounded,
-                  color: Color(0xFFFB7299),
-                ),
-                title: const Text('加为日常伴侣 / 去日常私聊'),
-                subtitle: const Text('微信式短句日常互动，自动保留并同步酒馆剧情记忆'),
-                onTap: () async {
-                  Navigator.pop(sheetCtx);
-                  await ref
-                      .read(companionDirectoryProvider.notifier)
-                      .addFriend(card);
-                  if (!mounted) return;
-                  context.push('/companion/${card.id}');
-                },
-              ),
-              ListTile(
-                leading: Icon(
-                  Icons.auto_awesome_motion_rounded,
-                  color: tokens.accent,
-                ),
-                title: const Text('导入动态立绘 / Live2D'),
-                subtitle: Text(
-                  card.isCustom
-                      ? '支持循环 WebP / GIF / MP4 与真 Live2D（.moc3）模型'
-                      : '为该角色的聊天背景配置循环 WebP / GIF / MP4 或 Live2D',
-                ),
-                onTap: () async {
-                  Navigator.pop(sheetCtx);
-                  if (card.isCustom) {
-                    final imported = await showPortraitImportSheet(
-                      context,
-                      initialUrl: card.portraitAssetOrUrl,
-                      initialType: card.effectivePortraitType,
-                      initialMeta: card.portraitMeta,
-                      title: '为「${card.name}」导入动态立绘 / Live2D',
-                    );
-                    if (imported == null || !mounted) return;
-                    try {
-                      await ref
-                          .read(characterListProvider.notifier)
-                          .updateCharacterPortrait(
-                            card.id,
-                            portraitUrl: imported.portraitUrl,
-                            portraitType: imported.portraitType,
-                            portraitMeta: imported.portraitMeta,
-                          );
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('已更新「${card.name}」的动态立绘'),
-                        ),
-                      );
-                    } catch (error) {
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('保存立绘失败：$error')),
-                      );
-                    }
-                  } else {
-                    await showCustomBackgroundSheet(
-                      context,
-                      characterId: card.id,
-                      characterName: card.name,
-                      initialScope: CustomBackgroundScope.characterChat,
-                    );
-                  }
-                },
-              ),
-              if (card.isCustom)
-                ListTile(
-                  leading: Icon(Icons.edit_note_rounded, color: tokens.accent),
-                  title: const Text('二次编辑角色书'),
-                  subtitle: const Text('修改名称、立绘、性格设定、开场白与标签'),
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    context.push('/create-tavern?edit=${card.id}');
-                  },
-                ),
-              if (card.isCustom)
-                for (final format in ['json', 'png'])
-                  ListTile(
-                    leading: const Icon(Icons.file_download_outlined),
-                    title: Text('导出 ${format.toUpperCase()} 角色卡'),
-                    onTap: () async {
+                    subtitle: Text(
+                      card.isCustom
+                          ? '彻底移除该角色书及关联会话记录'
+                          : '仅从当前账号书架移除该官方预设角色',
+                    ),
+                    onTap: () {
                       Navigator.pop(sheetCtx);
-                      try {
-                        final bytes = await TavernApiClient.instance
-                            .exportCharacterCard(card.id, format);
-                        await FilePicker.platform.saveFile(
-                          fileName: 'character-${card.id}.$format',
-                          bytes: bytes,
-                        );
-                      } catch (error) {
-                        if (!mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('导出失败：$error')),
-                        );
-                      }
+                      _confirmRemoveCharacter(card);
                     },
                   ),
-              if (!card.isCustom)
-                ListTile(
-                  leading: const Icon(Icons.file_download_outlined),
-                  title: const Text('导出标准 PNG 角色卡'),
-                  subtitle: const Text('封装 SillyTavern V2 元数据，可直接分享或二次导入'),
-                  onTap: () async {
-                    Navigator.pop(sheetCtx);
-                    try {
-                      final saved = await CharacterCardPngExporter
-                          .exportCharacterCardPng(card);
-                      if (!mounted) return;
-                      if (saved != null) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('已导出 PNG 角色卡：$saved')),
-                        );
-                      }
-                    } catch (error) {
-                      if (!mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('导出失败：$error')),
-                      );
-                    }
-                  },
                 ),
-              ListTile(
-                leading: const Icon(
-                  Icons.delete_outline_rounded,
-                  color: Colors.redAccent,
-                ),
-                title: Text(
-                  card.isCustom ? '删除角色书' : '从我的书架移除',
-                  style: const TextStyle(color: Colors.redAccent),
-                ),
-                subtitle: Text(
-                  card.isCustom
-                      ? '彻底移除该角色书及关联会话记录'
-                      : '仅从当前账号书架移除该官方预设角色',
-                ),
-                onTap: () {
-                  Navigator.pop(sheetCtx);
-                  _confirmRemoveCharacter(card);
-                },
-              ),
-              const SizedBox(height: 8),
-            ],
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
