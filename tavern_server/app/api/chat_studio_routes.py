@@ -64,6 +64,7 @@ from .chat_routes import (
     _resolve_turn_temperature,
     _schedule_summary,
     _serialize_message,
+    _settle_stale_generating_placeholders,
     _set_message_memory_hits,
     _set_message_worldbook_hits,
 )
@@ -650,6 +651,7 @@ def _replace_session_messages_from_snapshot(
     session.merged_count = int(memory.get("mergedCount") or 0)
     # 版本在整个会话内单调递增，防止旧页签或后台摘要覆盖新世界线。
     session.memory_version += 1
+    generation_hub.abort_tasks_for_chat(session.id)
     generation_hub.forget_payload(session.id)
     db.execute(update(ChatRequestReceipt).where(
         ChatRequestReceipt.chat_id == session.id
@@ -1185,6 +1187,9 @@ async def trigger_group_chat_turn(
     receipt, replay = _claim_request(db, chat_id, request_key, fingerprint)
     if replay is not None:
         return replay
+
+    generation_hub.abort_tasks_for_chat(chat_id)
+    _settle_stale_generating_placeholders(db, chat_id)
 
     prior_msgs = _load_session_messages(db, chat_id)
     recent_speaker_ids: List[str] = []

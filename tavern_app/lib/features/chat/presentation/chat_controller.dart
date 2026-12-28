@@ -707,6 +707,41 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
   final Map<String, Future<void>> _messageMutationQueues =
       <String, Future<void>>{};
   final Map<String, int> _messageMutationVersions = <String, int>{};
+  final Set<Future<void>> _pendingBackgroundOps = <Future<void>>{};
+  int _activeMutationCount = 0;
+
+  bool get _hasPendingMutations =>
+      _activeMutationCount > 0 || _pendingBackgroundOps.isNotEmpty;
+
+  Future<void> _trackBackgroundOp(Future<void> op) {
+    _activeMutationCount++;
+    late final Future<void> tracked;
+    tracked = op.catchError((_) {}).whenComplete(() {
+      _activeMutationCount = math.max(0, _activeMutationCount - 1);
+      _pendingBackgroundOps.remove(tracked);
+    });
+    _pendingBackgroundOps.add(tracked);
+    return tracked;
+  }
+
+  Future<void> _drainPendingMutations() async {
+    for (var round = 0; round < 6; round++) {
+      final pending = <Future<void>>[
+        ..._messageMutationQueues.values,
+        ..._pendingBackgroundOps,
+      ];
+      if (pending.isEmpty) break;
+      await Future.wait(pending.map((f) => f.catchError((_) {})));
+      if (!_hasPendingMutations) break;
+    }
+  }
+
+  static bool _isEmptyInterruptedAssistantMessage(ChatMessage msg) {
+    if (msg.role != MessageRole.assistant || msg.isStreaming) return false;
+    if (msg.branchCount > 1) return false;
+    final content = msg.content.trim();
+    return content.isEmpty || content == '（已中断生成）';
+  }
 
   Future<void> _enqueueMessageMutation(
     String messageId,
@@ -715,11 +750,20 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     final version = (_messageMutationVersions[messageId] ?? 0) + 1;
     _messageMutationVersions[messageId] = version;
     final previous = _messageMutationQueues[messageId] ?? Future<void>.value();
-    final next = previous.then((_) async {
+    _activeMutationCount++;
+    late final Future<void> next;
+    next = previous.then((_) async {
       if (!mounted) return;
       await task(version);
     });
-    _messageMutationQueues[messageId] = next.catchError((_) {});
+    late final Future<void> queueEntry;
+    queueEntry = next.catchError((_) {}).whenComplete(() {
+      _activeMutationCount = math.max(0, _activeMutationCount - 1);
+      if (identical(_messageMutationQueues[messageId], queueEntry)) {
+        _messageMutationQueues.remove(messageId);
+      }
+    });
+    _messageMutationQueues[messageId] = queueEntry;
     return next;
   }
 
@@ -871,6 +915,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     if (!mounted ||
         _loadingSession ||
         _pollingSyncState ||
+        _hasPendingMutations ||
         state.isGenerating ||
         _isAppBackgrounded ||
         !_requiresRemote ||
@@ -944,6 +989,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     bool force = false,
   }) async {
     if (!mounted || _loadingSession || (!force && state.isGenerating)) return;
+    if (silent && !force && _hasPendingMutations) return;
     if (!_requiresRemote || !TavernApiClient.instance.hasToken) return;
     if (silent &&
         !bypassThrottle &&
@@ -1198,11 +1244,54 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
 
   Future<bool> regenerateLastAssistantMessage() => _generate();
 
-  void _abortTask(String? id) {
-    if (id == null || id.isEmpty || !TavernApiClient.instance.hasToken) return;
-    unawaited(TavernApiClient.instance
-        .postJson('/api/tasks/$id/abort', const {})
-        .catchError((_) => const <String, dynamic>{}));
+  Future<void> _abortTask(String? id) {
+    if (id == null || id.isEmpty || !TavernApiClient.instance.hasToken) {
+      return Future<void>.value();
+    }
+    return _trackBackgroundOp(() async {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        if (!TavernApiClient.instance.hasToken) return;
+        try {
+          await TavernApiClient.instance.postJson('/api/tasks/$id/abort', const {});
+          return;
+        } on ApiException catch (e) {
+          if (e.statusCode == 404) return;
+        } catch (_) {}
+        if (attempt == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+        }
+      }
+    }());
+  }
+
+  /// 若用户在发送请求尚在网络往返时就点击了停止，立即中止并清理服务端已落库的孤儿消息，
+  /// 彻底避免前端看不见的幽灵用户消息残留在数据库里劫持后续生成。
+  Future<void> _cleanupOrphanServerTurn({
+    required bool regenerate,
+    required String? taskId,
+    required Map<String, dynamic> response,
+  }) async {
+    final assistantObj = response['assistantMessage'];
+    final userObj = response['userMessage'];
+    final orphanAiId = assistantObj is Map ? assistantObj['id']?.toString().trim() : null;
+    final orphanUserId =
+        (!regenerate && userObj is Map) ? userObj['id']?.toString().trim() : null;
+    _lastSyncFingerprint = null;
+    if (taskId != null && taskId.isNotEmpty) {
+      await _abortTask(taskId);
+    }
+    if (!TavernApiClient.instance.hasToken) return;
+    final idsToDelete = <String>[
+      if (!regenerate && orphanAiId != null && orphanAiId.isNotEmpty) orphanAiId,
+      if (orphanUserId != null && orphanUserId.isNotEmpty) orphanUserId,
+    ];
+    for (final id in idsToDelete) {
+      try {
+        await TavernApiClient.instance.deleteJson('/api/messages/$id');
+      } on ApiException catch (e) {
+        if (e.statusCode == 404) continue;
+      } catch (_) {}
+    }
   }
 
   Future<bool> _generate({
@@ -1252,6 +1341,9 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       clearStreamError: true,
       clearActiveTask: true,
     );
+    if (chatId != null && _hasPendingMutations) {
+      await _drainPendingMutations();
+    }
     if (!_current(epoch)) return false;
     var content = text ?? '[语音消息 $voiceSeconds"]';
     final activeWhisper = regenerate ? '' : state.directorWhisper.trim();
@@ -1287,6 +1379,10 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     final local = sub.isActive;
     final path = '/api/chats/$chatId/${regenerate ? 'regenerate' : 'messages'}';
     String? taskId;
+    // 追踪本次提交请求及其可能触发的孤儿清理：若请求尚在飞行中被停止且用户秒发下一条，
+    // 下一轮 _drainPendingMutations 会等待孤儿彻底清理后再发出新请求。
+    final submitCompleter = Completer<void>();
+    unawaited(_trackBackgroundOp(submitCompleter.future));
     try {
       final payload = <String, dynamic>{
         if (!regenerate) 'content': content,
@@ -1304,9 +1400,14 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           : await api.postChatRequest(path, payload);
       taskId = res['taskId']?.toString();
       if (!_current(epoch)) {
-        _abortTask(taskId);
+        await _cleanupOrphanServerTurn(
+          regenerate: regenerate,
+          taskId: taskId,
+          response: res,
+        );
         return false;
       }
+      if (!submitCompleter.isCompleted) submitCompleter.complete();
       if (!local && (taskId == null || taskId.isEmpty)) {
         throw const FormatException('缺少任务标识');
       }
@@ -1376,6 +1477,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         retry: started ? _regenerateRetry : retry,
       );
       return started;
+    } finally {
+      if (!submitCompleter.isCompleted) submitCompleter.complete();
     }
   }
 
@@ -2375,6 +2478,12 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     if (!mounted) return;
     final epoch = ++_generationEpoch;
     final activeTaskToAbort = _remoteStreamTaskId ?? state.activeTaskId;
+    final activeStreamingMsgId = _remoteStreamMessageId ??
+        _localStreamMessageId ??
+        state.messages.cast<ChatMessage?>().lastWhere(
+              (m) => m?.isStreaming == true,
+              orElse: () => null,
+            )?.id;
     _clearRemoteStreamTracking();
     if (!state.isGenerating) return;
     _streamSub?.cancel();
@@ -2385,38 +2494,65 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     final localBranchIdx = _localStreamBranchIndex;
     final localPartial = stripPartialLocalStatusForDisplay(_localRawBuffer);
     _isLocalStreaming = false;
+    _localStreamChatId = null;
+    _localStreamMessageId = null;
+    _localRawBuffer = '';
     if (wasLocal) {
       _subscriptions.abortActiveStream();
     }
 
-    final updatedList = _mergeBufferedStreamIntoMessages(markNotStreaming: true);
+    var updatedList = _mergeBufferedStreamIntoMessages(markNotStreaming: true);
+    if (activeStreamingMsgId != null) {
+      updatedList = updatedList.map((m) {
+        if (m.id != activeStreamingMsgId || m.role != MessageRole.assistant) {
+          return m;
+        }
+        final bIdx = m.activeBranchIndex.clamp(0, m.branches.length - 1);
+        if (m.branches[bIdx].trim().isEmpty) {
+          final nextBranches = [...m.branches];
+          nextBranches[bIdx] = '（已中断生成）';
+          return m.copyWith(branches: nextBranches, isStreaming: false);
+        }
+        return m;
+      }).toList();
+    }
     _cancelPendingStreamFlush();
     streamingPatchNotifier.value = null;
+    _lastSyncFingerprint = null;
 
     if (wasLocal &&
         localChatId != null &&
         localMsgId != null &&
         TavernApiClient.instance.hasToken) {
-      TavernApiClient.instance
-          .postJson(
-            '/api/chats/$localChatId/messages/$localMsgId/commit-local',
-            {
-              'branchIndex': localBranchIdx,
-              'rawContent': localPartial,
-              'status': 'aborted',
-            },
-          )
-          .catchError((Object error) {
+      unawaited(
+        _enqueueMessageMutation(localMsgId, (version) async {
+          if (!_isLatestMutation(localMsgId, version)) return;
+          try {
+            await TavernApiClient.instance.postJson(
+              '/api/chats/$localChatId/messages/$localMsgId/commit-local',
+              {
+                'branchIndex': localBranchIdx,
+                'rawContent': localPartial,
+                'status': 'aborted',
+              },
+            );
+            _lastSyncFingerprint = null;
+          } on ApiException catch (e) {
+            if (e.statusCode == 404) return;
             if (_current(epoch)) state = state.copyWith(streamError: _syncError);
-            return const <String, dynamic>{};
-          });
+          } catch (_) {
+            if (_current(epoch)) state = state.copyWith(streamError: _syncError);
+          }
+        }),
+      );
     }
-    _abortTask(activeTaskToAbort);
+    unawaited(_abortTask(activeTaskToAbort));
 
     state = state.copyWith(
       messages: updatedList,
       isGenerating: false,
       clearActiveTask: true,
+      clearStreamError: true,
     );
   }
 
@@ -2452,6 +2588,7 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           '/api/messages/$messageId',
           {'content': trimmed, 'activeBranchIndex': activeIdx},
         );
+        _lastSyncFingerprint = null;
       } catch (_) {
         ok = false;
         if (!_isLatestMutation(messageId, version)) return;
@@ -2851,14 +2988,63 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     final idx = state.messages.indexWhere((m) => m.id == messageId);
     if (idx == -1) return false;
     final removedMsg = state.messages[idx];
-    final updatedList = state.messages.where((m) => m.id != messageId).toList();
+    // 若删除的是用户消息，且紧随其后的下一条是空壳中断 AI 占位，前端与后端联动一并清理
+    ChatMessage? pairedPlaceholder;
+    if (removedMsg.role == MessageRole.user && idx + 1 < state.messages.length) {
+      final candidate = state.messages[idx + 1];
+      if (_isEmptyInterruptedAssistantMessage(candidate)) {
+        pairedPlaceholder = candidate;
+      }
+    }
+    final localRemoveIds = <String>{
+      messageId,
+      if (pairedPlaceholder != null) pairedPlaceholder.id,
+    };
+    if (_pendingLocalCommit != null &&
+        localRemoveIds.contains(_pendingLocalCommit!.messageId)) {
+      _pendingLocalCommit = null;
+    }
+    if (pairedPlaceholder != null) {
+      // 递增关联空壳消息版本号，使尚未发出的 commit-local(aborted) 自动跳过
+      _messageMutationVersions[pairedPlaceholder.id] =
+          (_messageMutationVersions[pairedPlaceholder.id] ?? 0) + 1;
+    }
+    final updatedList =
+        state.messages.where((m) => !localRemoveIds.contains(m.id)).toList();
     state = state.copyWith(messages: updatedList, clearStreamError: true);
 
     if (!TavernApiClient.instance.hasToken) return true;
     var ok = true;
     await _enqueueMessageMutation(messageId, (version) async {
       try {
-        await TavernApiClient.instance.deleteJson('/api/messages/$messageId');
+        final res =
+            await TavernApiClient.instance.deleteJson('/api/messages/$messageId');
+        _lastSyncFingerprint = null;
+        final serverDeleted = (res['deletedMessageIds'] as List?)
+                ?.map((e) => e.toString())
+                .toSet() ??
+            <String>{messageId};
+        if (mounted && serverDeleted.length > 1) {
+          final stillPresent =
+              state.messages.any((m) => serverDeleted.contains(m.id));
+          if (stillPresent) {
+            state = state.copyWith(
+              messages: state.messages
+                  .where((m) => !serverDeleted.contains(m.id))
+                  .toList(),
+            );
+          }
+        }
+        // 兼容旧版服务端未返回联动清理时，补删紧随其后的空壳中断 AI 占位
+        if (pairedPlaceholder != null &&
+            !serverDeleted.contains(pairedPlaceholder.id)) {
+          try {
+            await TavernApiClient.instance
+                .deleteJson('/api/messages/${pairedPlaceholder.id}');
+          } on ApiException catch (e) {
+            if (e.statusCode != 404) rethrow;
+          }
+        }
       } catch (_) {
         ok = false;
         if (!mounted) return;
@@ -2866,6 +3052,13 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
           final restored = [...state.messages];
           final insertAt = idx.clamp(0, restored.length);
           restored.insert(insertAt, removedMsg);
+          if (pairedPlaceholder != null &&
+              !restored.any((m) => m.id == pairedPlaceholder!.id)) {
+            restored.insert(
+              (insertAt + 1).clamp(0, restored.length),
+              pairedPlaceholder,
+            );
+          }
           state = state.copyWith(
             messages: restored,
             streamError: '删除消息同步云端失败，已自动恢复该消息。',
@@ -3770,8 +3963,14 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       clearStreamError: true,
       clearActiveTask: true,
     );
+    if (_hasPendingMutations) {
+      await _drainPendingMutations();
+    }
+    if (!_current(epoch)) return false;
 
     String? taskId;
+    final submitCompleter = Completer<void>();
+    unawaited(_trackBackgroundOp(submitCompleter.future));
     try {
       final res = await TavernApiClient.instance.postChatRequest(
         '/api/chats/$chatId/group/turn',
@@ -3784,9 +3983,14 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
       );
       taskId = res['taskId']?.toString();
       if (!_current(epoch)) {
-        _abortTask(taskId);
+        await _cleanupOrphanServerTurn(
+          regenerate: false,
+          taskId: taskId,
+          response: res,
+        );
         return false;
       }
+      if (!submitCompleter.isCompleted) submitCompleter.complete();
       if (taskId == null || taskId.isEmpty) {
         throw const FormatException('缺少群聊任务标识');
       }
@@ -3855,6 +4059,8 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
         ),
       );
       return false;
+    } finally {
+      if (!submitCompleter.isCompleted) submitCompleter.complete();
     }
   }
 

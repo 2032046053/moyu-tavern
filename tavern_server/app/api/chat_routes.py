@@ -580,6 +580,45 @@ class _TurnPrompt:
     applied_plugins: List[Dict[str, Any]] = None  # type: ignore[assignment]
 
 
+_EMPTY_ABORTED_PLACEHOLDERS = {"", "（已中断生成）"}
+
+
+def _is_empty_interrupted_assistant_row(row: ChatMessageEntity) -> bool:
+    """判断是否为尚未生成有效正文的空壳中断/未完成 AI 占位消息。"""
+    if getattr(row, "role", None) != "assistant":
+        return False
+    status = str(getattr(row, "status", "") or "").strip().lower()
+    if status not in ("aborted", "generating"):
+        return False
+    item = _serialize_message(row)
+    branches = item.get("branches") or [""]
+    active_idx = int(item.get("activeBranchIndex") or 0)
+    active_text = str(branches[active_idx] if 0 <= active_idx < len(branches) else "").strip()
+    return active_text in _EMPTY_ABORTED_PLACEHOLDERS
+
+
+def _settle_stale_generating_placeholders(db: Session, chat_id: str) -> None:
+    """新一轮发言/重生成前，将会话内残留的 generating 状态消息收敛为 aborted，防止陈旧后台任务事后抢写。"""
+    stale_rows = db.scalars(
+        select(ChatMessageEntity).where(
+            ChatMessageEntity.chat_id == chat_id,
+            ChatMessageEntity.status == "generating",
+        )
+    ).all()
+    for row in stale_rows:
+        row.status = "aborted"
+        try:
+            branches = json.loads(row.branches_json or '[""]')
+            if not isinstance(branches, list) or not branches:
+                branches = [""]
+        except Exception:
+            branches = [""]
+        idx = max(0, min(len(branches) - 1, int(row.active_branch_index or 0)))
+        if not str(branches[idx] or "").strip():
+            branches[idx] = "（已中断生成）"
+            row.branches_json = json.dumps(branches, ensure_ascii=False)
+
+
 def _build_turn_prompt(
     db,
     user,
@@ -594,6 +633,8 @@ def _build_turn_prompt(
 ) -> _TurnPrompt:
     history = []
     for row in rows:
+        if _is_empty_interrupted_assistant_row(row):
+            continue
         item = _serialize_message(row)
         text = item["branches"][item["activeBranchIndex"]]
         if group and row.role == "assistant" and item["speakerName"]:
@@ -1378,6 +1419,10 @@ def get_or_create_chat_session(
 
     active_wl_id, active_wl_name = _active_worldline_meta(session)
     active_task = _active_task_summary(session.id, current_user.id)
+    if active_task and not any(item["id"] == active_task["messageId"] for item in returned_msgs):
+        # 活跃任务指向的消息已被删除（如中断后立即删楼），立即清理孤儿任务指针
+        generation_hub.abort_task(active_task["taskId"])
+        active_task = None
     for item in returned_msgs:
         if active_task and item["id"] == active_task["messageId"]:
             item["isStreaming"] = True
@@ -1462,6 +1507,11 @@ def get_chat_sync_state(
     )
     active_wl_id, active_wl_name = _active_worldline_meta(session)
     active_task = _active_task_summary(session.id, current_user.id)
+    if active_task:
+        task_msg = db.get(ChatMessageEntity, active_task["messageId"])
+        if task_msg is None or task_msg.chat_id != session.id:
+            generation_hub.abort_task(active_task["taskId"])
+            active_task = None
     sync_fp = _compute_sync_fingerprint(
         session=session,
         total_messages=total_messages,
@@ -1608,6 +1658,9 @@ def _send_chat_message_sync(
     receipt, replay = _claim_request(db, chat_id, request_key, fingerprint)
     if replay is not None:
         return replay, None, None
+
+    generation_hub.abort_tasks_for_chat(chat_id)
+    _settle_stale_generating_placeholders(db, chat_id)
 
     max_seq = (
         db.scalar(
@@ -1762,6 +1815,7 @@ def _regenerate_last_reply_sync(
     receipt, replay = _claim_request(db, chat_id, request_key, fingerprint)
     if replay is not None:
         return replay, None
+    generation_hub.abort_tasks_for_chat(chat_id)
     target_msg.branches_json = json.dumps(new_branches, ensure_ascii=False)
     target_msg.active_branch_index = new_branch_idx
     target_msg.status = "generating"
@@ -1883,6 +1937,9 @@ def _prepare_local_chat_message_sync(
     if replay is not None:
         return replay
 
+    generation_hub.abort_tasks_for_chat(chat_id)
+    _settle_stale_generating_placeholders(db, chat_id)
+
     max_seq = (
         db.scalar(
             select(func.max(ChatMessageEntity.seq)).where(
@@ -1989,6 +2046,8 @@ def _prepare_local_regenerate_sync(
     if replay is not None:
         return replay
 
+    generation_hub.abort_tasks_for_chat(chat_id)
+
     all_msgs = db.scalars(
         select(ChatMessageEntity)
         .where(ChatMessageEntity.chat_id == chat_id)
@@ -2048,7 +2107,19 @@ def commit_local_chat_reply(
     if not character:
         raise HTTPException(status_code=404, detail="角色不存在")
     msg = db.get(ChatMessageEntity, message_id)
+    req_status_preview = (req.status or "done").strip().lower()
     if not msg or msg.chat_id != chat_id or msg.role != "assistant":
+        if req_status_preview == "aborted":
+            return {
+                "ok": True,
+                "deleted": True,
+                "message": None,
+                "content": "",
+                "statusData": None,
+                "storyStateDiff": [],
+                "inlineImagePrompt": "",
+                "pluginCleanReport": None,
+            }
         raise HTTPException(status_code=404, detail="回复消息不存在")
     character, _ = _reply_speaker(db, current_user, session, character, msg)
 
@@ -2324,15 +2395,47 @@ def delete_message(
     if not session or session.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="无权删除该消息")
 
+    # 删除消息时立即中止该会话受影响的后台流式任务（指向被删消息或其之后楼层的任务），防止旧任务继续落库或污染后续生成
+    for active in list(generation_hub._tasks.values()):
+        if active.chat_id != msg.chat_id or active.finished:
+            continue
+        if active.message_id == msg.id:
+            generation_hub.abort_task(active.task_id)
+            continue
+        active_msg = db.get(ChatMessageEntity, active.message_id)
+        if active_msg is None or active_msg.seq >= msg.seq:
+            generation_hub.abort_task(active.task_id)
     generation_hub.forget_payload(msg.chat_id)
     session.merged_count, session.merged_digest, session.merged_summary = 0, "", ""
     session.memory_version += 1
     session.updated_at = datetime.now(timezone.utc)
     db.execute(update(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == msg.chat_id).values(response_json=""))
     db.execute(delete(ArchivedMemoryBlock).where(ArchivedMemoryBlock.chat_id == msg.chat_id))
+
+    deleted_ids: List[str] = [msg.id]
+    # 若删除的是用户发言，且紧随其后的下一条是尚未生成有效正文的空壳中断/未完成 AI 占位，一并联动清理
+    if msg.role == "user":
+        next_row = db.scalar(
+            select(ChatMessageEntity)
+            .where(
+                ChatMessageEntity.chat_id == msg.chat_id,
+                ChatMessageEntity.seq > msg.seq,
+            )
+            .order_by(ChatMessageEntity.seq.asc())
+            .limit(1)
+        )
+        if next_row is not None and _is_empty_interrupted_assistant_row(next_row):
+            try:
+                next_branches = json.loads(next_row.branches_json or '[""]')
+            except Exception:
+                next_branches = [""]
+            if isinstance(next_branches, list) and len(next_branches) <= 1:
+                deleted_ids.append(next_row.id)
+                db.delete(next_row)
+
     db.delete(msg)
     db.commit()
-    return {"ok": True}
+    return {"ok": True, "deletedMessageIds": deleted_ids}
 
 
 @router.patch("/chats/{chat_id}/settings")
@@ -2741,6 +2844,8 @@ def restore_chat_checkpoint(
         )
         db.add(backup_cp)
 
+    generation_hub.abort_tasks_for_chat(chat_id)
+    generation_hub.forget_payload(chat_id)
     db.execute(delete(ChatMessageEntity).where(ChatMessageEntity.chat_id == chat_id))
     db.execute(delete(ChatRequestReceipt).where(ChatRequestReceipt.chat_id == chat_id))
 

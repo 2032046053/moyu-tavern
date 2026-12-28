@@ -23,8 +23,23 @@ class LocalSubscriptionManager {
 
   String? _agyExe;
   Process? _activeAgyProc;
+  bool _activeAgyViaShell = false;
   bool _streamAborted = false;
   int _streamGeneration = 0;
+
+  void _killAgyProcess(Process? proc, {bool viaShell = false}) {
+    if (proc == null) return;
+    final pid = proc.pid;
+    try {
+      proc.kill();
+    } catch (_) {}
+    if (Platform.isWindows && viaShell && pid > 0) {
+      unawaited(
+        Process.run('taskkill', ['/PID', '$pid', '/T', '/F'])
+            .catchError((_) => ProcessResult(pid, 0, '', '')),
+      );
+    }
+  }
 
   // ChatGPT 无窗口本机桥接状态（复用 MoyuPlan.exe --bridge）
   Process? _bridgeProc;
@@ -380,17 +395,19 @@ class LocalSubscriptionManager {
       '--disable-slash-commands',
     ];
 
+    final useShell = _needsShell(exe);
     final proc = await Process.start(
       exe,
       args,
       workingDirectory: _safeAgyWorkspace().path,
-      runInShell: _needsShell(exe),
+      runInShell: useShell,
     );
     if (_streamAborted || myStreamGen != _streamGeneration) {
-      proc.kill();
+      _killAgyProcess(proc, viaShell: useShell);
       return;
     }
     _activeAgyProc = proc;
+    _activeAgyViaShell = useShell;
 
     final stderrFuture = proc.stderr
         .transform(utf8.decoder)
@@ -457,9 +474,12 @@ class LocalSubscriptionManager {
       }
       normalEof = !_streamAborted && myStreamGen == _streamGeneration;
     } finally {
-      if (_activeAgyProc == proc) _activeAgyProc = null;
+      if (_activeAgyProc == proc) {
+        _activeAgyProc = null;
+        _activeAgyViaShell = false;
+      }
       if (!normalEof) {
-        proc.kill();
+        _killAgyProcess(proc, viaShell: useShell);
       }
     }
 
@@ -636,8 +656,11 @@ class LocalSubscriptionManager {
   void abortActiveStream() {
     _streamAborted = true;
     _streamGeneration++;
-    _activeAgyProc?.kill();
+    final proc = _activeAgyProc;
+    final viaShell = _activeAgyViaShell;
     _activeAgyProc = null;
+    _activeAgyViaShell = false;
+    _killAgyProcess(proc, viaShell: viaShell);
     _activeBridgeHttp?.close();
     _activeBridgeHttp = null;
   }

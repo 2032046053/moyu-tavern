@@ -527,56 +527,120 @@ class TavernApiClient {
   Future<Map<String, dynamic>> getChatSyncState(String chatId) =>
       getJson('/api/chats/$chatId/sync-state');
 
-  /// 订阅后端异步生成任务 SSE 实时流
+  /// 订阅后端异步生成任务 SSE 实时流（取消订阅时立刻关闭底层 HTTP 连接，防止静默等待期泄漏连接或抛出未捕获断流异常）
   Stream<({String event, Map<String, dynamic> data})> subscribeTaskSse(
     String taskId,
-  ) async* {
+  ) {
     final epoch = _sessionEpoch;
     final client = http.Client();
-    try {
-      final req = http.Request(
-        'GET',
-        _uri('/api/tasks/$taskId/stream'),
-      );
-      req.headers['Accept'] = 'text/event-stream';
-      if (hasToken) {
-        req.headers['Authorization'] = 'Bearer $_accessToken';
-      }
+    late final StreamController<({String event, Map<String, dynamic> data})>
+        controller;
+    StreamSubscription<String>? lineSub;
+    Completer<void>? done;
+    var cancelled = false;
 
-      final streamed =
-          await client.send(req).timeout(const Duration(seconds: 25));
-      _checkResponse(streamed, epoch);
-      if (streamed.statusCode >= 400) {
-        throw ApiException(
-          '流式连接失败 (${streamed.statusCode})',
-          statusCode: streamed.statusCode,
-        );
+    void cleanup() {
+      if (cancelled) return;
+      cancelled = true;
+      final sub = lineSub;
+      lineSub = null;
+      if (sub != null) {
+        unawaited(sub.cancel().catchError((_) {}));
       }
-
-      var currentEvent = 'message';
-      await for (final line in streamed.stream
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .timeout(const Duration(seconds: 90))) {
-        _checkSession(epoch);
-        if (line.isEmpty || line.startsWith(':')) continue;
-        if (line.startsWith('event:')) {
-          currentEvent = line.substring(6).trim();
-        } else if (line.startsWith('data:')) {
-          final rawJson = line.substring(5).trim();
-          try {
-            final parsed = jsonDecode(rawJson);
-            if (parsed is Map<String, dynamic>) {
-              yield (event: currentEvent, data: parsed);
-              if (currentEvent == 'done' || currentEvent == 'error') {
-                break;
-              }
-            }
-          } catch (_) {}
-        }
-      }
-    } finally {
       client.close();
+      if (done != null && !done!.isCompleted) {
+        done!.complete();
+      }
     }
+
+    controller = StreamController<({String event, Map<String, dynamic> data})>(
+      onListen: () {
+        unawaited(() async {
+          try {
+            final req = http.Request(
+              'GET',
+              _uri('/api/tasks/$taskId/stream'),
+            );
+            req.headers['Accept'] = 'text/event-stream';
+            if (hasToken) {
+              req.headers['Authorization'] = 'Bearer $_accessToken';
+            }
+
+            final streamed =
+                await client.send(req).timeout(const Duration(seconds: 25));
+            if (cancelled) return;
+            _checkResponse(streamed, epoch);
+            if (streamed.statusCode >= 400) {
+              throw ApiException(
+                '流式连接失败 (${streamed.statusCode})',
+                statusCode: streamed.statusCode,
+              );
+            }
+
+            var currentEvent = 'message';
+            done = Completer<void>();
+            lineSub = streamed.stream
+                .transform(utf8.decoder)
+                .transform(const LineSplitter())
+                .timeout(const Duration(seconds: 90))
+                .listen(
+                  (line) {
+                    if (cancelled || controller.isClosed) return;
+                    try {
+                      _checkSession(epoch);
+                    } catch (e, st) {
+                      if (!controller.isClosed) controller.addError(e, st);
+                      if (done != null && !done!.isCompleted) done!.complete();
+                      return;
+                    }
+                    if (line.isEmpty || line.startsWith(':')) return;
+                    if (line.startsWith('event:')) {
+                      currentEvent = line.substring(6).trim();
+                    } else if (line.startsWith('data:')) {
+                      final rawJson = line.substring(5).trim();
+                      try {
+                        final parsed = jsonDecode(rawJson);
+                        if (parsed is Map<String, dynamic>) {
+                          if (!controller.isClosed) {
+                            controller.add((event: currentEvent, data: parsed));
+                          }
+                          if (currentEvent == 'done' ||
+                              currentEvent == 'error') {
+                            if (done != null && !done!.isCompleted) {
+                              done!.complete();
+                            }
+                          }
+                        }
+                      } catch (_) {}
+                    }
+                  },
+                  onError: (Object err, StackTrace st) {
+                    if (!cancelled && !controller.isClosed) {
+                      controller.addError(err, st);
+                    }
+                    if (done != null && !done!.isCompleted) done!.complete();
+                  },
+                  onDone: () {
+                    if (done != null && !done!.isCompleted) done!.complete();
+                  },
+                  cancelOnError: true,
+                );
+            await done!.future;
+          } catch (err, st) {
+            if (!cancelled && !controller.isClosed) {
+              controller.addError(err, st);
+            }
+          } finally {
+            cleanup();
+            if (!controller.isClosed) {
+              unawaited(controller.close());
+            }
+          }
+        }());
+      },
+      onCancel: cleanup,
+    );
+
+    return controller.stream;
   }
 }

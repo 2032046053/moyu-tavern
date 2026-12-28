@@ -114,6 +114,10 @@ def _usage_count(value: Any) -> Optional[int]:
     return count if count >= 0 else None
 
 
+class _TaskAbortedDuringPersist(Exception):
+    """内部哨兵异常：任务在落库阶段被用户中止，跳过 done 写回与扣费。"""
+
+
 @dataclass
 class GenerationTaskState:
     task_id: str
@@ -191,7 +195,7 @@ class GenerationHub:
         self._prune_completed()
         matched: Optional[GenerationTaskState] = None
         for task in self._tasks.values():
-            if task.chat_id != chat_id or task.finished:
+            if task.chat_id != chat_id or task.finished or task.aborted:
                 continue
             if owner_id is not None and task.owner_id != owner_id:
                 continue
@@ -309,14 +313,51 @@ class GenerationHub:
             loop.call_soon_threadsafe(_schedule)
         return task_state
 
+    def _cancel_bg_task_safely(self, bg_task: Optional[asyncio.Task]) -> None:
+        if bg_task is None or bg_task.done():
+            return
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        task_loop = bg_task.get_loop()
+        if running_loop is task_loop:
+            bg_task.cancel()
+        elif not task_loop.is_closed():
+            task_loop.call_soon_threadsafe(bg_task.cancel)
+
     def abort_task(self, task_id: str) -> bool:
         task_state = self._tasks.get(task_id)
         if not task_state or task_state.finished:
             return False
         task_state.aborted = True
-        if task_state.started and task_state.bg_task and not task_state.bg_task.done():
-            task_state.bg_task.cancel()
+        # worker 尚未进入 try 块前由其入口检查 aborted 后自行转入 CancelledError 清理；
+        # 已启动时再跨线程安全取消协程，确保既能立即打断上游流又不会跳过 aborted 落库。
+        if task_state.started:
+            self._cancel_bg_task_safely(task_state.bg_task)
         return True
+
+    def abort_tasks_for_chat(
+        self,
+        chat_id: str,
+        *,
+        message_id: Optional[str] = None,
+        exclude_task_id: Optional[str] = None,
+    ) -> List[str]:
+        """中止指定会话（或指定消息）上全部未结束的生成任务，防止旧任务继续落库或被同步探针拉回。"""
+        if not chat_id:
+            return []
+        aborted_ids: List[str] = []
+        for task in list(self._tasks.values()):
+            if task.chat_id != chat_id or task.finished:
+                continue
+            if exclude_task_id and task.task_id == exclude_task_id:
+                continue
+            if message_id and task.message_id != message_id:
+                continue
+            if self.abort_task(task.task_id):
+                aborted_ids.append(task.task_id)
+        return aborted_ids
 
     async def subscribe_sse(self, task_id: str) -> AsyncGenerator[str, None]:
         task_state = self.get_task(task_id)
@@ -485,6 +526,8 @@ class GenerationHub:
                 override_usage: Optional[Dict[str, Any]] = None,
                 dedupe_tail_prefix: bool = False,
             ) -> None:
+                if task_state.aborted:
+                    raise asyncio.CancelledError
                 cont_buf = ""
                 deduped_started = False
                 tail_ref = task_state.raw_buffer[-120:] if dedupe_tail_prefix else ""
@@ -501,6 +544,8 @@ class GenerationHub:
                     char_name=char_name,
                     default_location=default_location,
                 ):
+                    if task_state.aborted:
+                        raise asyncio.CancelledError
                     if dedupe_tail_prefix and not deduped_started:
                         cont_buf += raw_delta
                         if len(cont_buf) < 24:
@@ -649,14 +694,21 @@ class GenerationHub:
                     f"*(提示：本次回复被上游模型安全策略提前中断 [{finish_reason}]，可调整表述或切换模型重试)*"
                 ).strip()
 
+            if task_state.aborted:
+                raise asyncio.CancelledError
+
             task_state.display_text = clean_prose
             task_state.status_data = parsed_status
-            # 仅当本任务仍拥有活动分支时，才将最终回复与钱包结算一起提交。
+            # 仅当本任务仍拥有活动分支且未被中止时，才将最终回复与钱包结算一起提交。
             billing_info = None
             story_state_diff: List[Dict[str, Any]] = []
             def _finish_worker_db():
                 nonlocal billing_info, story_state_diff
+                if task_state.aborted:
+                    raise _TaskAbortedDuringPersist()
                 with SessionLocal.begin() as finish_db:
+                    if task_state.aborted:
+                        raise _TaskAbortedDuringPersist()
                     saved = self._persist_message(
                         db=finish_db,
                         message_id=task_state.message_id,
@@ -727,8 +779,13 @@ class GenerationHub:
                             usage_out=usage_out,
                             commit=False,
                         )
+                    if task_state.aborted:
+                        raise _TaskAbortedDuringPersist()
 
-            await asyncio.to_thread(_finish_worker_db)
+            try:
+                await asyncio.to_thread(_finish_worker_db)
+            except _TaskAbortedDuringPersist:
+                raise asyncio.CancelledError
             held = False
             task_state.story_state_diff = list(story_state_diff)
             task_state.inline_image_prompt = inline_image_prompt or ""
@@ -742,6 +799,7 @@ class GenerationHub:
 
             await self._broadcast(task_state, "done", done_payload)
         except asyncio.CancelledError:
+            task_state.aborted = True
             task_state.finished = True
             def _cancel_worker_db():
                 with SessionLocal.begin() as cancel_db:
