@@ -1,4 +1,5 @@
 from datetime import datetime
+import html as _html
 import json
 import hashlib
 import random
@@ -267,9 +268,118 @@ _HTML_NOISE_BLOCK_RE = re.compile(r"<(style|script|svg)\b[^>]*>[\s\S]*?</\1\s*>"
 _TEXTAREA_BLOCK_RE = re.compile(r"<textarea\b[^>]*>([\s\S]*?)</textarea\s*>", re.IGNORECASE)
 _HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 _HTML_WRAPPER_TAG_RE = re.compile(
-    r"</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|textarea|i|b|u|em|strong|small|label|hr|img|p|now_plot|plot|content|story|body_text|main_text|正文)\b[^>]*>",
+    r"</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tfoot|tr|td|th|colgroup|col|caption|button|textarea|center|font|picture|source|marquee|i|b|u|em|strong|small|label|hr|p|now_plot|plot|content|story|body_text|main_text|正文)\b[^>]*>",
     re.IGNORECASE,
 )
+_HTML_IMG_TAG_RE = re.compile(r"<img(?=\s|/|>)[\s\S]*?>", re.IGNORECASE)
+_HTML_BG_IMAGE_TAG_RE = re.compile(
+    r"<(?:div|span|td|section|figure)\b[^>]*\bstyle\s*=\s*([\"'])([^\"']*background(?:-image)?\s*:[^\"']*url\([^)]+\)[^\"']*)\1[^>]*>",
+    re.IGNORECASE,
+)
+_CSS_URL_RE = re.compile(r"url\(\s*[\"']?([^\"')\s]+)[\"']?\s*\)", re.IGNORECASE)
+_IMG_ATTR_RE = re.compile(
+    r"""\b(src|data-src|data-original|data-lazy-src|srcset|alt)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""",
+    re.IGNORECASE,
+)
+_SAFE_DATA_IMG_RE = re.compile(
+    r"^data:image/(?:png|jpeg|jpg|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=\s]+$",
+    re.IGNORECASE,
+)
+_STATUS_BLOCK_CONTAINER_RE = re.compile(
+    r"<(statusblock|status_block)(?:\s[^>]*)?>([\s\S]*?)</\1\s*>",
+    re.IGNORECASE,
+)
+_STATUS_BLOCK_TAG_ONLY_RE = re.compile(r"</?(?:statusblock|status_block)(?:\s[^>]*)?>", re.IGNORECASE)
+
+
+def _sanitize_inline_image_url(raw_url: str) -> str:
+    """仅放行安全的站内/公网图片 URL 与非 SVG base64 data URI，并反转义 HTML 实体（如 Discord CDN 中的 &amp;）。"""
+    u = _html.unescape((raw_url or "").strip())
+    if not u:
+        return ""
+    if u.startswith("//"):
+        u = "https:" + u
+    low = u.lower()
+    if low.startswith(("https://", "http://")):
+        # 避免 Markdown 链接括号/空白截断
+        return u.replace(" ", "%20").replace("(", "%28").replace(")", "%29")[:2048]
+    if u.startswith(("/uploads/", "/official-media/")):
+        return u.replace(" ", "%20")[:512]
+    if _SAFE_DATA_IMG_RE.match(u) and len(u) <= 4_000_000:
+        return re.sub(r"\s+", "", u)
+    return ""
+
+
+def preserve_html_images_as_markdown(text: str) -> str:
+    """在剥离 HTML 外壳标签之前，将所有合法 <img ...> 及内联 CSS 背景立绘无损转换为规范 Markdown 图片语法 ![alt](url)。"""
+    if not text or "<" not in text:
+        return text
+
+    seen_urls: set[str] = set()
+
+    def _replace_img(m: re.Match) -> str:
+        tag = m.group(0)
+        attrs: Dict[str, str] = {}
+        for am in _IMG_ATTR_RE.finditer(tag):
+            k = am.group(1).lower()
+            val = am.group(2) if am.group(2) is not None else (am.group(3) if am.group(3) is not None else (am.group(4) or ""))
+            if k not in attrs or not attrs[k]:
+                attrs[k] = val
+        raw_src = (
+            attrs.get("src")
+            or attrs.get("data-src")
+            or attrs.get("data-original")
+            or attrs.get("data-lazy-src")
+            or ""
+        )
+        if not raw_src and attrs.get("srcset"):
+            first_entry = attrs["srcset"].split(",")[0].strip()
+            raw_src = first_entry.split()[0] if first_entry else ""
+        safe_url = _sanitize_inline_image_url(raw_src)
+        if not safe_url:
+            return ""
+        seen_urls.add(safe_url)
+        raw_alt = _html.unescape(attrs.get("alt") or "").strip()
+        safe_alt = re.sub(r"[\[\]\r\n]+", " ", raw_alt)[:60].strip()
+        return f"\n![{safe_alt}]({safe_url})\n"
+
+    out = _HTML_IMG_TAG_RE.sub(_replace_img, text)
+
+    # 兼容部分角色卡状态栏使用 <div style="background-image: url('https://...')"> 显示立绘
+    def _extract_bg_img(m: re.Match) -> str:
+        style_val = m.group(2) or ""
+        um = _CSS_URL_RE.search(style_val)
+        if not um:
+            return m.group(0)
+        safe_url = _sanitize_inline_image_url(um.group(1))
+        if not safe_url or safe_url in seen_urls:
+            return m.group(0)
+        seen_urls.add(safe_url)
+        return f"{m.group(0)}\n![]({safe_url})\n"
+
+    if "background" in out.lower() and "url(" in out.lower():
+        out = _HTML_BG_IMAGE_TAG_RE.sub(_extract_bg_img, out)
+
+    return out
+
+
+def _unwrap_status_block_containers(text: str) -> str:
+    """当 <StatusBlock>...</StatusBlock> 内部已包含 <details> 状态卡时，剥除多余外层容器标签避免在正文裸露。"""
+    if not text or "status" not in text.lower():
+        return text
+
+    def _unwrap_match(m: re.Match) -> str:
+        inner = m.group(2) or ""
+        if "<details" in inner.lower():
+            return "\n" + inner.strip() + "\n"
+        return m.group(0)
+
+    out = _STATUS_BLOCK_CONTAINER_RE.sub(_unwrap_match, text)
+    # 若存在未闭合的孤立 <StatusBlock> 且其后紧跟 <details>，同样剥离外壳标签
+    if re.search(r"<status_?block(?:\s[^>]*)?>", out, re.IGNORECASE) and "<details" in out.lower():
+        if not re.search(r"</status_?block\s*>", out, re.IGNORECASE):
+            out = _STATUS_BLOCK_TAG_ONLY_RE.sub("", out)
+    return out
 _ANY_HTML_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*\b[^>]*>")
 _BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _EMPTY_FENCE_RE = re.compile(r"(?:^|\n)[ \t]*```(?:html|css|js|javascript)?[ \t]*(?=\n|$)", re.IGNORECASE)
@@ -831,6 +941,7 @@ def _extract_plain_from_match(match, trim_strings=(), template: str = "") -> str
     for t in trim_strings:
         if t:
             text = text.replace(t, "")
+    text = preserve_html_images_as_markdown(text)
     text = _HTML_WRAPPER_TAG_RE.sub("", text)
     return text.strip()
 
@@ -878,6 +989,7 @@ def _render_details_replacement(replacement: str, match, trim_strings, fallback_
     body_clean = _SUMMARY_BLOCK_RE.sub("", body_raw)
     body_clean = _DETAILS_OPEN_RE.sub("", body_clean)
     body_clean = _DETAILS_CLOSE_RE.sub("", body_clean)
+    body_clean = preserve_html_images_as_markdown(body_clean)
     body_clean = _BR_TAG_RE.sub("\n", body_clean)
     body_clean = _HTML_WRAPPER_TAG_RE.sub("", body_clean).strip()
     if not body_clean:
@@ -887,7 +999,8 @@ def _render_details_replacement(replacement: str, match, trim_strings, fallback_
         # 仅保留不含大段原文占位符的轻量旁白，若 side_tpl 含 $1/{{match}} 说明原本是隐藏数据副本，直接丢弃防泄漏
         if not side_tpl.strip() or _PLACEHOLDER_REF_RE.search(side_tpl):
             return ""
-        out = _BR_TAG_RE.sub("\n", _expand_replacement(side_tpl, match, trim_strings))
+        out = preserve_html_images_as_markdown(_expand_replacement(side_tpl, match, trim_strings))
+        out = _BR_TAG_RE.sub("\n", out)
         out = _DETAILS_OPEN_RE.sub("", out)
         out = _DETAILS_CLOSE_RE.sub("", out)
         out = _HTML_WRAPPER_TAG_RE.sub("", out)
@@ -980,10 +1093,12 @@ def strip_web_markup_for_display(text: str) -> str:
         cleaned,
         flags=re.IGNORECASE,
     )
+    cleaned = preserve_html_images_as_markdown(cleaned)
     cleaned = _BR_TAG_RE.sub("\n", cleaned)
     cleaned = _HTML_WRAPPER_TAG_RE.sub("", cleaned)
     cleaned = _EMPTY_FENCE_RE.sub("\n", cleaned)
     cleaned = _flatten_nested_details(cleaned)
+    cleaned = _unwrap_status_block_containers(cleaned)
     # 清理未配对的孤立 </details> 标签，避免页面尾部露出闭合标签
     open_cnt = len(_DETAILS_OPEN_RE.findall(cleaned))
     close_cnt = len(_DETAILS_CLOSE_RE.findall(cleaned))
@@ -1256,12 +1371,38 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                                     "source": "regex_html_card",
                                 }
                             )
+                        # 若该状态栏 HTML 模板内含立绘/图片或折叠状态卡，同步保留可渲染的图片与折叠卡在气泡中，避免图片凭空消失
+                        if rendered_html and (
+                            _HTML_IMG_TAG_RE.search(rendered_html)
+                            or "![" in rendered_html
+                            or _DETAILS_OPEN_RE.search(rendered_html)
+                        ):
+                            inline_body = preserve_html_images_as_markdown(_clean_template_noise(rendered_html))
+                            inline_body = _BR_TAG_RE.sub("\n", inline_body)
+                            inline_body = _HTML_WRAPPER_TAG_RE.sub("", inline_body)
+                            inline_body = _unwrap_status_block_containers(inline_body).strip()
+                            if inline_body:
+                                if _DETAILS_OPEN_RE.search(inline_body):
+                                    return inline_body
+                                card_title = _default_fold_title(script_name, source)
+                                return _protect_block(
+                                    f"\n<details><summary>{card_title}</summary>\n{inline_body}\n</details>\n"
+                                )
                         return ""
 
                     text = pattern.sub(_capture_html_card, text, count=sub_count, timeout=1.5)
                     continue
-                clean_tpl = _BR_TAG_RE.sub("\n", _clean_template_noise(replacement))
-                clean_tpl = _HTML_WRAPPER_TAG_RE.sub("", clean_tpl).strip()
+                cleaned_no_noise = _BR_TAG_RE.sub("\n", _clean_template_noise(replacement))
+                # 若模板内含 <img ...>，先展开 $1/{{match}} 再将图片转为 Markdown 并剥离 HTML 壳，防止 $1 未替换前被清空
+                if _HTML_IMG_TAG_RE.search(cleaned_no_noise):
+                    def _expand_and_keep_img(m: re.Match) -> str:
+                        exp = _expand_replacement(cleaned_no_noise, m, trim_strings)
+                        exp = preserve_html_images_as_markdown(exp)
+                        return _HTML_WRAPPER_TAG_RE.sub("", exp).strip()
+
+                    text = pattern.sub(_expand_and_keep_img, text, count=sub_count, timeout=1.5)
+                    continue
+                clean_tpl = _HTML_WRAPPER_TAG_RE.sub("", cleaned_no_noise).strip()
                 if not clean_tpl and len(replacement) > 120:
                     # 模板因历史旧长度上限被截断导致清空：自动按语义兜底（思考折叠 / 正文保留）
                     if _is_fold_intent(script_name, source, replacement):

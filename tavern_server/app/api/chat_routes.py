@@ -771,21 +771,48 @@ def _build_opening_branches(
     character: Character,
     opening_name: str,
     opening_persona: str,
+    *,
+    user: Optional[User] = None,
 ) -> List[str]:
     """展开主开场白与角色卡多开场白（alternate_greetings）为首楼可切换分支列表。
     若角色卡/场景卡本身未配置开场白，返回空列表而不自动捏造人物迎宾语。
+    同时执行角色卡自带展示层正则（兼容首楼就带立绘状态栏的高级角色卡）。
     """
     from ..engine.card_parser import is_legacy_auto_generated_opening
 
-    branches: List[str] = []
-    raw_main = (character.opening_message or "").strip()
-    if raw_main and not is_legacy_auto_generated_opening(raw_main):
-        main_opening = expand_macros(
-            raw_main,
+    opening_rx = merge_effective_card_and_user_regex_scripts(
+        user,
+        character_id=character.id,
+        raw_card_json=character.raw_card_json or "",
+        layer="display",
+    )
+
+    def _format_opening(raw_text: str) -> str:
+        expanded = expand_macros(
+            raw_text,
             character.name,
             opening_name,
             persona=opening_persona,
         ).strip()
+        if not expanded:
+            return ""
+        if opening_rx:
+            transformed = apply_regex_scripts(
+                expanded,
+                opening_rx,
+                placement=2,
+                for_prompt=False,
+                char_name=character.name,
+                user_name=opening_name,
+                seed_key=f"opening_{character.id}",
+            )
+            return (transformed or expanded).strip()
+        return expanded
+
+    branches: List[str] = []
+    raw_main = (character.opening_message or "").strip()
+    if raw_main and not is_legacy_auto_generated_opening(raw_main):
+        main_opening = _format_opening(raw_main)
         if main_opening:
             branches.append(main_opening)
     try:
@@ -797,12 +824,7 @@ def _build_opening_branches(
             s = str(item or "").strip()
             if not s:
                 continue
-            expanded = expand_macros(
-                s,
-                character.name,
-                opening_name,
-                persona=opening_persona,
-            ).strip()
+            expanded = _format_opening(s)
             if expanded and expanded not in branches:
                 branches.append(expanded)
     return branches
@@ -1209,7 +1231,7 @@ def _get_or_create_session(db: Session, current_user: User, character: Character
 
     opening_name, opening_persona, _ = _player_identity(db, current_user, session)
     opening_branches = _build_opening_branches(
-        character, opening_name, opening_persona
+        character, opening_name, opening_persona, user=current_user
     )
     if opening_branches:
         init_status = (
@@ -1357,7 +1379,7 @@ def get_or_create_chat_session(
             cur_branches = []
         opening_name, opening_persona, _ = _player_identity(db, current_user, session)
         desired_branches = _build_opening_branches(
-            character, opening_name, opening_persona
+            character, opening_name, opening_persona, user=current_user
         )
         if len(desired_branches) > len(cur_branches):
             merged = list(cur_branches) if cur_branches else [desired_branches[0]]
@@ -3032,7 +3054,7 @@ def sync_chat_opening_greetings(
     if not first_msg or first_msg.role != "assistant":
         raise HTTPException(status_code=400, detail="当前会话没有可同步的角色开场白首楼")
     opening_name, opening_persona, _ = _player_identity(db, current_user, session)
-    desired = _build_opening_branches(character, opening_name, opening_persona)
+    desired = _build_opening_branches(character, opening_name, opening_persona, user=current_user)
     first_msg.branches_json = json.dumps(desired, ensure_ascii=False)
     if first_msg.active_branch_index >= len(desired):
         first_msg.active_branch_index = 0

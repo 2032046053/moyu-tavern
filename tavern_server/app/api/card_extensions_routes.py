@@ -11,21 +11,28 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import html
+import ipaddress
 import json
+from pathlib import Path
 import re
+import socket
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlparse
 
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
+import httpx
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import (
     create_plugin_sandbox_token,
+    decode_access_token_claims,
     decode_plugin_sandbox_token,
     get_current_user,
 )
@@ -969,6 +976,29 @@ def get_card_sandbox_host(
 
   window.addEventListener('DOMContentLoaded', () => {{
     renderButtons();
+    // 沙盒内外部图床 <img> 加载失败时自动走服务端安全图床代理兜底（解决 CORS / 防盗链 / 跨境图床加载失败）
+    function attachImgProxyFallback(img) {{
+      if (!img || img.dataset.moyuProxyBound) return;
+      img.dataset.moyuProxyBound = '1';
+      img.addEventListener('error', () => {{
+        if (img.dataset.moyuProxied) return;
+        const orig = img.getAttribute('src') || '';
+        if (!/^https?:\\/\\//i.test(orig)) return;
+        img.dataset.moyuProxied = '1';
+        img.src = '/api/media/card-image-proxy?url=' + encodeURIComponent(orig) + '&chatId=' + encodeURIComponent(INITIAL.chatId || '') + '&stoken=' + encodeURIComponent(STOKEN);
+      }});
+    }}
+    document.querySelectorAll('img').forEach(attachImgProxyFallback);
+    try {{
+      new MutationObserver((muts) => {{
+        muts.forEach(m => m.addedNodes.forEach(n => {{
+          if (n && n.nodeType === 1) {{
+            if (n.tagName === 'IMG') attachImgProxyFallback(n);
+            else if (n.querySelectorAll) n.querySelectorAll('img').forEach(attachImgProxyFallback);
+          }}
+        }}));
+      }}).observe(document.body, {{ childList: true, subtree: true }});
+    }} catch (_) {{}}
     setTimeout(async () => {{
       await eventSource.emit(event_types.APP_READY);
       await eventSource.emit(tavern_events.IFRAME_READY);
@@ -1000,3 +1030,225 @@ def get_card_sandbox_host(
     resp.headers["X-Frame-Options"] = "SAMEORIGIN"
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 角色卡外链立绘/状态栏图床安全代理（防 SSRF + 仅允许真实图片 + 服务端落盘去重缓存）
+# ─────────────────────────────────────────────────────────────────────────────
+
+_ALLOWED_PROXY_IMAGE_MIMES = {
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/webp",
+    "image/gif",
+    "image/avif",
+    "image/bmp",
+}
+_MAX_PROXY_IMAGE_BYTES = 12 * 1024 * 1024
+_MAX_PROXY_CACHE_FILES = 240
+
+
+def _sniff_image_mime(data: bytes) -> Optional[str]:
+    if len(data) < 12:
+        return None
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:2] == b"BM":
+        return "image/bmp"
+    if data[4:8] == b"ftyp" and any(tag in data[8:20] for tag in (b"avif", b"avis", b"mif1")):
+        return "image/avif"
+    return None
+
+
+def _validate_public_image_url(raw_url: str) -> str:
+    """严格 SSRF 防护：仅放行公网 HTTP(S) 图片链接，拒绝回环/内网/链路本地/元数据地址。"""
+    clean = (raw_url or "").strip()
+    if clean.startswith("//"):
+        clean = "https:" + clean
+    if not clean or len(clean) > 2048:
+        raise HTTPException(status_code=400, detail="无效的图片链接")
+    parsed = urlparse(clean)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="仅支持公网 HTTP/HTTPS 图片链接")
+    host = parsed.hostname.strip().lower()
+    if host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal")):
+        raise HTTPException(status_code=403, detail="禁止代理本机或内网地址")
+
+    try:
+        direct_ip = ipaddress.ip_address(host)
+    except ValueError:
+        direct_ip = None
+
+    if direct_ip is not None:
+        if not direct_ip.is_global:
+            raise HTTPException(status_code=403, detail="禁止代理私有或保留 IP 地址")
+        return clean
+
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme.lower() == "https" else 80), type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise HTTPException(status_code=502, detail=f"图片域名解析失败：{host}") from exc
+    if not infos:
+        raise HTTPException(status_code=502, detail=f"图片域名解析失败：{host}")
+    for info in infos:
+        ip_obj = ipaddress.ip_address(info[4][0])
+        if not ip_obj.is_global:
+            raise HTTPException(status_code=403, detail="目标域名解析至非公网地址，已拦截")
+    return clean
+
+
+def _proxy_cache_dir() -> Path:
+    root = Path(get_settings().upload_dir).resolve().parent / "proxy_image_cache"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _prune_proxy_cache(cache_dir: Path) -> None:
+    try:
+        files = sorted(
+            (p for p in cache_dir.iterdir() if p.is_file() and p.suffix == ".bin"),
+            key=lambda p: p.stat().st_mtime,
+        )
+        while len(files) > _MAX_PROXY_CACHE_FILES:
+            victim = files.pop(0)
+            victim.unlink(missing_ok=True)
+            victim.with_suffix(".mime").unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _authorize_image_proxy(
+    db: Session,
+    authorization: Optional[str],
+    token: Optional[str],
+    stoken: Optional[str],
+    chat_id: Optional[str],
+) -> None:
+    # 1) 允许沙盒内自带的 chat 作用域令牌
+    if stoken and chat_id:
+        uid = decode_plugin_sandbox_token(stoken.strip(), _card_sandbox_scope_id(chat_id.strip()))
+        if uid:
+            u = db.get(User, uid)
+            if u is not None and u.is_active:
+                return
+    # 2) 标准登录 Bearer 令牌（Header 或 query token，适配 Web/Android/Windows Image.network）
+    raw_jwt = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_jwt = authorization[7:].strip()
+    elif token:
+        raw_jwt = token.strip()
+    if not raw_jwt:
+        raise HTTPException(status_code=401, detail="缺少图床代理鉴权令牌")
+    claims = decode_access_token_claims(raw_jwt)
+    if not claims:
+        raise HTTPException(status_code=401, detail="鉴权令牌无效或已过期")
+    u = db.get(User, str(claims.get("sub") or ""))
+    if u is None or not u.is_active:
+        raise HTTPException(status_code=401, detail="用户状态异常")
+    if int(claims.get("tv") or 0) != int(getattr(u, "token_version", 0) or 0):
+        raise HTTPException(status_code=401, detail="登录状态已失效")
+
+
+@router.get("/api/media/card-image-proxy")
+async def proxy_card_status_image(
+    url: str = Query(..., min_length=8, max_length=2048),
+    token: Optional[str] = Query(default=None),
+    stoken: Optional[str] = Query(default=None),
+    chatId: Optional[str] = Query(default=None),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    db: Session = Depends(get_db),
+):
+    """安全代理角色卡状态栏 / 正文外链立绘（解决 Flutter Web CORS、防盗链 403 与海外图床直连慢问题）。"""
+    _authorize_image_proxy(db, authorization, token, stoken, chatId)
+    target_url = _validate_public_image_url(url)
+
+    digest = hashlib.sha256(target_url.encode("utf-8")).hexdigest()
+    cache_dir = _proxy_cache_dir()
+    bin_path = cache_dir / f"{digest}.bin"
+    mime_path = cache_dir / f"{digest}.mime"
+    if bin_path.exists() and mime_path.exists():
+        try:
+            cached_mime = mime_path.read_text(encoding="utf-8").strip()
+            cached_bytes = bin_path.read_bytes()
+            if cached_mime in _ALLOWED_PROXY_IMAGE_MIMES and cached_bytes:
+                return Response(
+                    content=cached_bytes,
+                    media_type=cached_mime,
+                    headers={
+                        "Cache-Control": "public, max-age=86400",
+                        "X-Content-Type-Options": "nosniff",
+                        "Access-Control-Allow-Origin": "*",
+                    },
+                )
+        except Exception:
+            pass
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    }
+    cur_url = target_url
+    raw_bytes = bytearray()
+    content_type = ""
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(18.0, connect=8.0), follow_redirects=False) as client:
+        for _hop in range(5):
+            async with client.stream("GET", cur_url, headers=headers) as upstream:
+                if upstream.status_code in (301, 302, 303, 307, 308):
+                    loc = upstream.headers.get("location") or ""
+                    if not loc:
+                        raise HTTPException(status_code=502, detail="上游图床返回空重定向")
+                    cur_url = _validate_public_image_url(urljoin(cur_url, loc))
+                    continue
+                if upstream.status_code >= 400:
+                    raise HTTPException(status_code=502, detail=f"上游图床返回 HTTP {upstream.status_code}")
+                content_type = (upstream.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                if content_type and (
+                    content_type.startswith("text/")
+                    or "svg" in content_type
+                    or "html" in content_type
+                    or "javascript" in content_type
+                ):
+                    raise HTTPException(status_code=415, detail="目标链接不是受支持的安全图片格式")
+                raw_bytes.clear()
+                async for chunk in upstream.aiter_bytes(65536):
+                    raw_bytes.extend(chunk)
+                    if len(raw_bytes) > _MAX_PROXY_IMAGE_BYTES:
+                        raise HTTPException(status_code=413, detail="外链图片体积超过 12MB 上限")
+                break
+        else:
+            raise HTTPException(status_code=502, detail="外链图片重定向次数过多")
+
+    data = bytes(raw_bytes)
+    sniffed = _sniff_image_mime(data)
+    final_mime = sniffed or (content_type if content_type in _ALLOWED_PROXY_IMAGE_MIMES else None)
+    if not final_mime:
+        raise HTTPException(status_code=415, detail="无法验证目标资源为合法图片（PNG/JPG/WebP/GIF/AVIF）")
+    if final_mime == "image/jpg":
+        final_mime = "image/jpeg"
+
+    try:
+        tmp_bin = cache_dir / f"{digest}.tmp"
+        tmp_bin.write_bytes(data)
+        tmp_bin.replace(bin_path)
+        mime_path.write_text(final_mime, encoding="utf-8")
+        _prune_proxy_cache(cache_dir)
+    except Exception:
+        pass
+
+    return Response(
+        content=data,
+        media_type=final_mime,
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )

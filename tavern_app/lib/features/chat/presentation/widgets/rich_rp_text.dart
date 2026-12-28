@@ -1,10 +1,24 @@
 import 'dart:collection';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/layout/tavern_responsive.dart';
+import '../../../../core/network/tavern_api_client.dart';
 import '../../../../core/theme/tavern_theme.dart';
 import 'preset_choice_card.dart';
+
+/// 状态栏或正文中的内嵌图片节点
+@immutable
+class RpInlineImage {
+  const RpInlineImage({
+    required this.url,
+    this.alt = '',
+  });
+
+  final String url;
+  final String alt;
+}
 
 /// 剧情正文分词类型：
 /// - `prose`：普通正文/叙述描写（含 AI 以单星号 `*...*` 包裹的动作/环境叙述，自动剥离外层星号并保留内部对话与重点高亮）
@@ -96,9 +110,164 @@ class RichRpText extends StatelessWidget {
     caseSensitive: false,
   );
   static final RegExp _htmlWrapperTagRe = RegExp(
-    r'</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tr|td|th|button|small|label|hr|img|now_plot|plot|content|story|body_text|main_text|正文)(?=[\s/>])[^>]*>',
+    r'</?(?:div|span|section|article|header|footer|main|aside|nav|figure|figcaption|table|thead|tbody|tfoot|tr|td|th|colgroup|col|caption|button|center|font|picture|source|marquee|small|label|hr|now_plot|plot|content|story|body_text|main_text|正文)(?=[\s/>])[^>]*>',
     caseSensitive: false,
   );
+  static final RegExp _htmlImgTagRe = RegExp(
+    r'<img(?=\s|/|>)[\s\S]*?>',
+    caseSensitive: false,
+  );
+  static final RegExp _htmlImgAttrRe = RegExp(
+    r'''\b(src|data-src|data-original|data-lazy-src|srcset|alt)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))''',
+    caseSensitive: false,
+  );
+  static final RegExp _htmlBgImgTagRe = RegExp(
+    r'''<(?:div|span|td|section|figure)\b[^>]*\bstyle\s*=\s*(["'])([^"']*background(?:-image)?\s*:[^"']*url\([^)]+\)[^"']*)\1[^>]*>''',
+    caseSensitive: false,
+  );
+  static final RegExp _cssUrlRe = RegExp(
+    r'''url\(\s*["']?([^"')\s]+)["']?\s*\)''',
+    caseSensitive: false,
+  );
+  static final RegExp _safeDataImageRe = RegExp(
+    r'^data:image/(?:png|jpeg|jpg|webp|gif|avif|bmp);base64,[A-Za-z0-9+/=\s]+$',
+    caseSensitive: false,
+  );
+  static final RegExp _markdownImageRe = RegExp(
+    r'!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*"|\s+' "'" r"[^']*'" r')?\s*\)',
+  );
+  static final RegExp _statusBlockContainerRe = RegExp(
+    r'<(statusblock|status_block)(?:\s[^>]*)?>([\s\S]*?)</\1\s*>',
+    caseSensitive: false,
+  );
+  static final RegExp _statusBlockTagOnlyRe = RegExp(
+    r'</?(?:statusblock|status_block)(?:\s[^>]*)?>',
+    caseSensitive: false,
+  );
+
+  static String _unescapeHtmlAttr(String raw) {
+    return raw
+        .replaceAll('&amp;', '&')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>');
+  }
+
+  static String _sanitizeInlineImageUrl(String raw) {
+    var u = _unescapeHtmlAttr(raw).trim();
+    if (u.isEmpty) return '';
+    if (u.startsWith('//')) {
+      u = 'https:$u';
+    }
+    final low = u.toLowerCase();
+    if (low.startsWith('https://') || low.startsWith('http://')) {
+      return u
+          .replaceAll(' ', '%20')
+          .replaceAll('(', '%28')
+          .replaceAll(')', '%29');
+    }
+    if (u.startsWith('/uploads/') || u.startsWith('/official-media/')) {
+      return u.replaceAll(' ', '%20');
+    }
+    if (_safeDataImageRe.hasMatch(u) && u.length <= 4000000) {
+      return u.replaceAll(RegExp(r'\s+'), '');
+    }
+    return '';
+  }
+
+  /// 将 HTML `<img ...>` 与内联背景图无损转换为标准 Markdown 图片语法 `![alt](url)`
+  static String normalizeHtmlImagesToMarkdown(String raw) {
+    if (raw.isEmpty || !raw.contains('<')) return raw;
+    final seen = <String>{};
+    var out = raw.replaceAllMapped(_htmlImgTagRe, (m) {
+      final tag = m.group(0) ?? '';
+      final attrs = <String, String>{};
+      for (final am in _htmlImgAttrRe.allMatches(tag)) {
+        final k = (am.group(1) ?? '').toLowerCase();
+        final v = am.group(2) ?? am.group(3) ?? am.group(4) ?? '';
+        if (!attrs.containsKey(k) || attrs[k]!.isEmpty) {
+          attrs[k] = v;
+        }
+      }
+      var rawSrc = attrs['src'] ??
+          attrs['data-src'] ??
+          attrs['data-original'] ??
+          attrs['data-lazy-src'] ??
+          '';
+      if (rawSrc.isEmpty && (attrs['srcset'] ?? '').isNotEmpty) {
+        final first = attrs['srcset']!.split(',').first.trim();
+        rawSrc = first.split(RegExp(r'\s+')).first;
+      }
+      final safeUrl = _sanitizeInlineImageUrl(rawSrc);
+      if (safeUrl.isEmpty) return '';
+      seen.add(safeUrl);
+      final alt = _unescapeHtmlAttr(attrs['alt'] ?? '')
+          .replaceAll(RegExp(r'[\[\]\r\n]+'), ' ')
+          .trim();
+      final clippedAlt = alt.length > 60 ? alt.substring(0, 60) : alt;
+      return '\n![$clippedAlt]($safeUrl)\n';
+    });
+
+    if (out.toLowerCase().contains('background') &&
+        out.toLowerCase().contains('url(')) {
+      out = out.replaceAllMapped(_htmlBgImgTagRe, (m) {
+        final styleVal = m.group(2) ?? '';
+        final um = _cssUrlRe.firstMatch(styleVal);
+        if (um == null) return m.group(0) ?? '';
+        final safeUrl = _sanitizeInlineImageUrl(um.group(1) ?? '');
+        if (safeUrl.isEmpty || seen.contains(safeUrl)) {
+          return m.group(0) ?? '';
+        }
+        seen.add(safeUrl);
+        return '${m.group(0)}\n![]($safeUrl)\n';
+      });
+    }
+    return out;
+  }
+
+  /// 提取文本中的全部合法图片与剩余纯正文（供折叠状态栏图文分栏渲染与单元测试使用）
+  static ({List<RpInlineImage> images, String text}) extractInlineImages(
+    String raw,
+  ) {
+    final normalized = normalizeHtmlImagesToMarkdown(raw);
+    if (!normalized.contains('![')) {
+      return (images: const <RpInlineImage>[], text: normalized.trim());
+    }
+    final images = <RpInlineImage>[];
+    final seenUrls = <String>{};
+    final cleanedText = normalized.replaceAllMapped(_markdownImageRe, (m) {
+      final alt = (m.group(1) ?? '').trim();
+      final safeUrl = _sanitizeInlineImageUrl(m.group(2) ?? '');
+      if (safeUrl.isEmpty) return m.group(0) ?? '';
+      if (seenUrls.add(safeUrl)) {
+        images.add(RpInlineImage(url: safeUrl, alt: alt));
+      }
+      return '';
+    });
+    final compactText =
+        cleanedText.replaceAll(_multiBlankLineRe, '\n\n').trim();
+    return (images: images, text: compactText);
+  }
+
+  static String _unwrapStatusBlockContainers(String text) {
+    if (!text.toLowerCase().contains('status')) return text;
+    var out = text.replaceAllMapped(_statusBlockContainerRe, (m) {
+      final inner = m.group(2) ?? '';
+      if (inner.toLowerCase().contains('<details')) {
+        return '\n${inner.trim()}\n';
+      }
+      return m.group(0) ?? '';
+    });
+    final lower = out.toLowerCase();
+    if ((lower.contains('<statusblock') || lower.contains('<status_block')) &&
+        lower.contains('<details') &&
+        !lower.contains('</statusblock') &&
+        !lower.contains('</status_block')) {
+      out = out.replaceAll(_statusBlockTagOnlyRe, '');
+    }
+    return out;
+  }
   static final RegExp _emptyFenceRe = RegExp(
     r'(?:^|\n)[ \t]*```(?:html|css|js|javascript)?[ \t]*(?=\n|$)',
     caseSensitive: false,
@@ -254,6 +423,7 @@ class RichRpText extends StatelessWidget {
     'table_update',
     'stat',
     'stats',
+    'statusblock',
     'status_block',
     'status_bar',
     'variable',
@@ -575,9 +745,11 @@ class RichRpText extends StatelessWidget {
   }
 
   static String _cleanInnerBlockText(String raw) {
-    return raw
+    return normalizeHtmlImagesToMarkdown(raw)
         .replaceAll(_brTagRe, '\n')
         .replaceAll(_stripSimpleHtmlRe, '')
+        .replaceAll(_htmlWrapperTagRe, '')
+        .replaceAll(_multiBlankLineRe, '\n\n')
         .trim();
   }
 
@@ -617,11 +789,13 @@ class RichRpText extends StatelessWidget {
     if (_styleScriptOpenRe.hasMatch(cleaned)) {
       cleaned = cleaned.replaceAll(_unclosedStyleBlockRe, '');
     }
+    cleaned = normalizeHtmlImagesToMarkdown(cleaned);
     cleaned = cleaned
         .replaceAll(_brTagRe, '\n')
         .replaceAll(_htmlWrapperTagRe, '')
-        .replaceAll(_emptyFenceRe, '\n')
-        .replaceAll(_multiBlankLineRe, '\n\n');
+        .replaceAll(_emptyFenceRe, '\n');
+    cleaned = _unwrapStatusBlockContainers(cleaned);
+    cleaned = cleaned.replaceAll(_multiBlankLineRe, '\n\n');
     // 清理未配对的孤立 </details> 标签
     final openDetails = _openDetailsTagRe.allMatches(cleaned).length;
     final closeDetails = _closeDetailsTagRe.allMatches(cleaned).length;
@@ -884,6 +1058,109 @@ class RichRpText extends StatelessWidget {
     );
   }
 
+  Widget _buildProseBlockWithImages(
+    BuildContext context,
+    String prose, {
+    required bool showStreamingCursor,
+    required TextStyle resolvedProseStyle,
+    required TextStyle resolvedDialogueStyle,
+    required TextStyle resolvedThoughtStyle,
+    bool allowTokenCache = true,
+  }) {
+    if (!prose.contains('![')) {
+      return _buildProseRichText(
+        context,
+        prose,
+        showStreamingCursor: showStreamingCursor,
+        resolvedProseStyle: resolvedProseStyle,
+        resolvedDialogueStyle: resolvedDialogueStyle,
+        resolvedThoughtStyle: resolvedThoughtStyle,
+        allowTokenCache: allowTokenCache,
+      );
+    }
+
+    final matches = _markdownImageRe.allMatches(prose).toList();
+    if (matches.isEmpty) {
+      return _buildProseRichText(
+        context,
+        prose,
+        showStreamingCursor: showStreamingCursor,
+        resolvedProseStyle: resolvedProseStyle,
+        resolvedDialogueStyle: resolvedDialogueStyle,
+        resolvedThoughtStyle: resolvedThoughtStyle,
+        allowTokenCache: allowTokenCache,
+      );
+    }
+
+    final children = <Widget>[];
+    var cursor = 0;
+    for (var i = 0; i < matches.length; i++) {
+      final m = matches[i];
+      if (m.start > cursor) {
+        final chunk = prose.substring(cursor, m.start).trim();
+        if (chunk.isNotEmpty) {
+          children.add(
+            _buildProseRichText(
+              context,
+              chunk,
+              showStreamingCursor: false,
+              resolvedProseStyle: resolvedProseStyle,
+              resolvedDialogueStyle: resolvedDialogueStyle,
+              resolvedThoughtStyle: resolvedThoughtStyle,
+              allowTokenCache: allowTokenCache,
+            ),
+          );
+        }
+      }
+      final safeUrl = _sanitizeInlineImageUrl(m.group(2) ?? '');
+      if (safeUrl.isNotEmpty) {
+        children.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: _RpInlineImageCard(
+              image: RpInlineImage(
+                url: safeUrl,
+                alt: (m.group(1) ?? '').trim(),
+              ),
+              maxHeight: 360,
+            ),
+          ),
+        );
+      }
+      cursor = m.end;
+    }
+    if (cursor < prose.length) {
+      final tail = prose.substring(cursor).trim();
+      if (tail.isNotEmpty) {
+        children.add(
+          _buildProseRichText(
+            context,
+            tail,
+            showStreamingCursor: showStreamingCursor,
+            resolvedProseStyle: resolvedProseStyle,
+            resolvedDialogueStyle: resolvedDialogueStyle,
+            resolvedThoughtStyle: resolvedThoughtStyle,
+            allowTokenCache: allowTokenCache,
+          ),
+        );
+      }
+    }
+
+    if (children.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < children.length; i++) ...[
+          if (i > 0) const SizedBox(height: 6),
+          children[i],
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<int>(
@@ -1010,8 +1287,9 @@ class RichRpText extends StatelessWidget {
           );
         }
 
-        // 用户消息或不含任何标签的纯正文走快速路径，零额外开销
-        if (isUserMessage || !displayText.contains('<')) {
+        // 用户消息或不含任何标签与 Markdown 图片的纯正文走快速路径，零额外开销
+        if (isUserMessage ||
+            (!displayText.contains('<') && !displayText.contains('!['))) {
           return wrapPendingChoiceBadge(
             _buildProseRichText(
               context,
@@ -1096,7 +1374,7 @@ class RichRpText extends StatelessWidget {
                     else
                       KeyedSubtree(
                         key: ValueKey('rp_prose_$i'),
-                        child: _buildProseRichText(
+                        child: _buildProseBlockWithImages(
                           context,
                           segments[i].content,
                           showStreamingCursor: isStreaming &&
@@ -1151,7 +1429,7 @@ class _RpSegment {
   final bool isStreamingPending;
 }
 
-/// 预设 / 角色卡内嵌折叠块卡片（默认收起，避免长思维链、状态表或小剧场刷屏）
+/// 预设 / 角色卡内嵌折叠块卡片（默认收起；支持状态栏自带立绘图文并排展示与点击查看大图）
 class _CollapsibleRpBlock extends StatefulWidget {
   const _CollapsibleRpBlock({
     super.key,
@@ -1173,33 +1451,124 @@ class _CollapsibleRpBlock extends StatefulWidget {
 class _CollapsibleRpBlockState extends State<_CollapsibleRpBlock> {
   bool _expanded = false;
 
+  Widget _buildExpandedContent(
+    TavernThemeTokens tokens,
+    List<RpInlineImage> images,
+    String textBody,
+  ) {
+    final textStyle = TextStyle(
+      fontSize: widget.fontSize,
+      height: 1.55,
+      color: tokens.narrationText,
+    );
+    if (images.isEmpty) {
+      return SelectableText(
+        textBody,
+        style: textStyle,
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final canSideBySide =
+            textBody.isNotEmpty && constraints.maxWidth >= 420;
+        if (canSideBySide) {
+          final portraitW = (constraints.maxWidth * 0.34).clamp(150.0, 224.0);
+          return Row(
+            key: const Key('rp_fold_side_by_side_layout'),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: portraitW,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var idx = 0; idx < images.length; idx++) ...[
+                      if (idx > 0) const SizedBox(height: 8),
+                      _RpInlineImageCard(
+                        image: images[idx],
+                        maxHeight: idx == 0 ? 420 : 220,
+                        fit: BoxFit.contain,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Container(
+                width: 1,
+                constraints: const BoxConstraints(minHeight: 120),
+                margin: const EdgeInsets.symmetric(horizontal: 12),
+                color: tokens.accent.withOpacityCompat(0.24),
+              ),
+              Expanded(
+                child: SelectableText(
+                  textBody,
+                  style: textStyle,
+                ),
+              ),
+            ],
+          );
+        }
+
+        return Column(
+          key: const Key('rp_fold_stacked_layout'),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var idx = 0; idx < images.length; idx++) ...[
+              if (idx > 0) const SizedBox(height: 8),
+              Center(
+                child: _RpInlineImageCard(
+                  image: images[idx],
+                  maxHeight: 340,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ],
+            if (textBody.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              SelectableText(
+                textBody,
+                style: textStyle,
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.tavernTokens;
     final isDesktop = isDesktopTavernLayout(context);
-    return GestureDetector(
-      onTap: () => setState(() => _expanded = !_expanded),
-      child: Container(
-        width: double.infinity,
-        padding: EdgeInsets.symmetric(
-          horizontal: isDesktop ? 13 : 11,
-          vertical: isDesktop ? 9 : 7.5,
+    final extracted = RichRpText.extractInlineImages(widget.body);
+    final hasImages = extracted.images.isNotEmpty;
+
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(
+        horizontal: isDesktop ? 13 : 11,
+        vertical: isDesktop ? 9 : 7.5,
+      ),
+      decoration: BoxDecoration(
+        color: tokens.isDark
+            ? Colors.black.withOpacityCompat(0.24)
+            : tokens.scaffoldBg.withOpacityCompat(0.85),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: tokens.accent.withOpacityCompat(0.24),
+          width: 0.85,
         ),
-        decoration: BoxDecoration(
-          color: tokens.isDark
-              ? Colors.black.withOpacityCompat(0.24)
-              : tokens.scaffoldBg.withOpacityCompat(0.85),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: tokens.accent.withOpacityCompat(0.24),
-            width: 0.85,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Row(
               children: [
                 Icon(
                   Icons.auto_awesome_rounded,
@@ -1219,6 +1588,42 @@ class _CollapsibleRpBlockState extends State<_CollapsibleRpBlock> {
                     ),
                   ),
                 ),
+                if (hasImages) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    key: const Key('rp_fold_has_image_badge'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5.5,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.accent.withOpacityCompat(0.16),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.photo_outlined,
+                          size: 11.5,
+                          color: tokens.accent,
+                        ),
+                        const SizedBox(width: 2.5),
+                        Text(
+                          extracted.images.length > 1
+                              ? '${extracted.images.length}图'
+                              : '立绘',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: tokens.accent,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 6),
                 Text(
                   _expanded
                       ? '收起'
@@ -1239,26 +1644,288 @@ class _CollapsibleRpBlockState extends State<_CollapsibleRpBlock> {
                 ),
               ],
             ),
-            AnimatedCrossFade(
-              duration: const Duration(milliseconds: 200),
-              sizeCurve: Curves.easeOutCubic,
-              crossFadeState: _expanded
-                  ? CrossFadeState.showSecond
-                  : CrossFadeState.showFirst,
-              firstChild: const SizedBox.shrink(),
-              secondChild: Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: SelectableText(
-                  widget.body,
-                  style: TextStyle(
-                    fontSize: widget.fontSize,
-                    height: 1.5,
-                    color: tokens.narrationText,
-                  ),
+          ),
+          AnimatedCrossFade(
+            duration: const Duration(milliseconds: 200),
+            sizeCurve: Curves.easeOutCubic,
+            crossFadeState: _expanded
+                ? CrossFadeState.showSecond
+                : CrossFadeState.showFirst,
+            firstChild: const SizedBox.shrink(),
+            secondChild: _expanded
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: _buildExpandedContent(
+                      tokens,
+                      extracted.images,
+                      extracted.text,
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 状态栏 / 正文内嵌图片渲染卡：
+/// - 支持 data:image/*、站内 /uploads/ 与外部图床 URL；
+/// - 外部图床自动优先走服务端安全图床代理（绕过 Flutter Web CORS / 防盗链 / 跨境直连超时），失败自动回退直连；
+/// - 点击支持全屏双指缩放查看完整立绘。
+class _RpInlineImageCard extends StatefulWidget {
+  const _RpInlineImageCard({
+    required this.image,
+    this.maxHeight = 360,
+    this.fit = BoxFit.contain,
+  });
+
+  final RpInlineImage image;
+  final double maxHeight;
+  final BoxFit fit;
+
+  @override
+  State<_RpInlineImageCard> createState() => _RpInlineImageCardState();
+}
+
+class _RpInlineImageCardState extends State<_RpInlineImageCard> {
+  bool _fallbackToDirect = false;
+  bool _failedAll = false;
+  int _retryNonce = 0;
+
+  bool get _isExternalHttp {
+    final low = widget.image.url.toLowerCase();
+    return low.startsWith('https://') || low.startsWith('http://');
+  }
+
+  bool get _shouldUseProxy =>
+      _isExternalHttp &&
+      !_fallbackToDirect &&
+      TavernApiClient.instance.hasToken &&
+      TavernApiClient.instance.baseUrl.isNotEmpty;
+
+  String _resolvedNetworkUrl() {
+    final raw = widget.image.url;
+    if (raw.startsWith('/uploads/') || raw.startsWith('/official-media/')) {
+      return '${TavernApiClient.instance.baseUrl}$raw';
+    }
+    if (_shouldUseProxy) {
+      final token = TavernApiClient.instance.accessToken ?? '';
+      return '${TavernApiClient.instance.baseUrl}/api/media/card-image-proxy'
+          '?url=${Uri.encodeQueryComponent(raw)}'
+          '&token=${Uri.encodeQueryComponent(token)}'
+          '${_retryNonce > 0 ? '&_r=$_retryNonce' : ''}';
+    }
+    return raw;
+  }
+
+  Uint8List? _tryDecodeDataUri(String dataUri) {
+    final comma = dataUri.indexOf(',');
+    if (comma == -1) return null;
+    try {
+      return base64Decode(dataUri.substring(comma + 1));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _openLightbox(BuildContext context, Widget imageWidget) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withOpacityCompat(0.86),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(12),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            InteractiveViewer(
+              minScale: 0.7,
+              maxScale: 4.5,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: imageWidget,
+              ),
+            ),
+            Positioned(
+              top: 6,
+              right: 6,
+              child: IconButton.filled(
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.black.withOpacityCompat(0.62),
+                  foregroundColor: Colors.white,
                 ),
+                onPressed: () => Navigator.of(ctx).pop(),
+                icon: const Icon(Icons.close_rounded),
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    final rawUrl = widget.image.url;
+
+    if (rawUrl.toLowerCase().startsWith('data:image/')) {
+      final bytes = _tryDecodeDataUri(rawUrl);
+      if (bytes == null || bytes.isEmpty) {
+        return const SizedBox.shrink();
+      }
+      final memImg = Image.memory(
+        bytes,
+        key: Key('rp_inline_img_mem_${rawUrl.hashCode}'),
+        fit: widget.fit,
+        filterQuality: FilterQuality.high,
+        gaplessPlayback: true,
+      );
+      return _wrapFrame(
+        context,
+        tokens,
+        child: memImg,
+        onTap: () => _openLightbox(
+          context,
+          Image.memory(bytes, fit: BoxFit.contain),
+        ),
+      );
+    }
+
+    if (_failedAll) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: tokens.surfaceElevated.withOpacityCompat(0.70),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: tokens.glassBorder),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.broken_image_outlined,
+              size: 15,
+              color: tokens.secondaryText,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                widget.image.alt.isNotEmpty
+                    ? '图片加载失败（${widget.image.alt}）'
+                    : '外链状态栏图片暂时无法加载',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: tokens.secondaryText),
+              ),
+            ),
+            const SizedBox(width: 6),
+            TextButton(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              onPressed: () => setState(() {
+                _failedAll = false;
+                _fallbackToDirect = false;
+                _retryNonce++;
+              }),
+              child: const Text('重试', style: TextStyle(fontSize: 11.5)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final targetUrl = _resolvedNetworkUrl();
+    final netImg = Image.network(
+      targetUrl,
+      key: ValueKey('rp_inline_net_${targetUrl}_$_retryNonce'),
+      fit: widget.fit,
+      filterQuality: FilterQuality.high,
+      gaplessPlayback: true,
+      loadingBuilder: (context, child, progress) {
+        if (progress == null) return child;
+        return Container(
+          height: 180,
+          width: double.infinity,
+          alignment: Alignment.center,
+          color: tokens.isDark
+              ? Colors.white.withOpacityCompat(0.04)
+              : Colors.black.withOpacityCompat(0.04),
+          child: SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              value: progress.expectedTotalBytes != null &&
+                      progress.expectedTotalBytes! > 0
+                  ? progress.cumulativeBytesLoaded /
+                      progress.expectedTotalBytes!
+                  : null,
+              color: tokens.accent,
+            ),
+          ),
+        );
+      },
+      errorBuilder: (_, __, ___) {
+        if (_shouldUseProxy) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_fallbackToDirect) {
+              setState(() => _fallbackToDirect = true);
+            }
+          });
+          return const SizedBox(height: 80);
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_failedAll) {
+            setState(() => _failedAll = true);
+          }
+        });
+        return const SizedBox(height: 36);
+      },
+    );
+
+    return _wrapFrame(
+      context,
+      tokens,
+      child: netImg,
+      onTap: () => _openLightbox(
+        context,
+        Image.network(targetUrl, fit: BoxFit.contain),
+      ),
+    );
+  }
+
+  Widget _wrapFrame(
+    BuildContext context,
+    TavernThemeTokens tokens, {
+    required Widget child,
+    required VoidCallback onTap,
+  }) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: widget.maxHeight),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              decoration: BoxDecoration(
+                color: tokens.isDark
+                    ? Colors.white.withOpacityCompat(0.05)
+                    : Colors.black.withOpacityCompat(0.03),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: tokens.accent.withOpacityCompat(0.22),
+                  width: 0.8,
+                ),
+              ),
+              child: child,
+            ),
+          ),
         ),
       ),
     );
