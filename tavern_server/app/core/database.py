@@ -92,6 +92,7 @@ def run_lightweight_migrations() -> None:
                 "last_client_platform": "VARCHAR(24) NOT NULL DEFAULT ''",
                 "daily_spend_limit": "FLOAT NOT NULL DEFAULT 0.0",
                 "discount_rate": "FLOAT NOT NULL DEFAULT 1.0",
+                "regex_scripts_json": "TEXT NOT NULL DEFAULT '[]'",
             },
             "official_models": {
                 "cost_input_per_m": "FLOAT NOT NULL DEFAULT 0.0",
@@ -121,6 +122,7 @@ def run_lightweight_migrations() -> None:
                               "voice_override_json": "TEXT NOT NULL DEFAULT '{}'",
                               "context_compiler_config_json": "TEXT NOT NULL DEFAULT '{}'",
                               "story_state_json": "TEXT NOT NULL DEFAULT '{}'",
+                              "mvu_state_json": "TEXT NOT NULL DEFAULT '{}'",
                               "worldlines_json": "TEXT NOT NULL DEFAULT '{}'",
                               "group_config_json": "TEXT NOT NULL DEFAULT '{}'",
                               "thinking_mode": "VARCHAR(16) NOT NULL DEFAULT 'follow'",

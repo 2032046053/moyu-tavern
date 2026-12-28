@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -557,36 +558,69 @@ Future<void> showChatNovelExportDialog({
                   ],
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '自动清洗思维链（<think> / <思考>）',
-                        style: TextStyle(
-                            fontSize: 13, color: tokens.primaryText),
+                if (format == NovelExportFormat.sillyTavernJsonl)
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: tokens.accent.withOpacityCompat(
+                        tokens.isDark ? 0.14 : 0.08,
+                      ),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: tokens.accent.withOpacityCompat(0.32),
                       ),
                     ),
-                    Switch.adaptive(
-                      value: stripThoughts,
-                      onChanged: (v) => setState(() => stripThoughts = v),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.sync_alt_rounded,
+                            size: 16, color: tokens.accent),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '无损保留全部分支滑动 (swipes)、思维链与时间戳，可直接导入 SillyTavern 或本酒馆继续游玩。',
+                            style: TextStyle(
+                              fontSize: 12.2,
+                              height: 1.45,
+                              color: tokens.primaryText,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '自动清洗状态栏隐藏标签',
-                        style: TextStyle(
-                            fontSize: 13, color: tokens.primaryText),
+                  )
+                else ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '自动清洗思维链（<think> / <思考>）',
+                          style: TextStyle(
+                              fontSize: 13, color: tokens.primaryText),
+                        ),
                       ),
-                    ),
-                    Switch.adaptive(
-                      value: stripStatus,
-                      onChanged: (v) => setState(() => stripStatus = v),
-                    ),
-                  ],
-                ),
+                      Switch.adaptive(
+                        value: stripThoughts,
+                        onChanged: (v) => setState(() => stripThoughts = v),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '自动清洗状态栏隐藏标签',
+                          style: TextStyle(
+                              fontSize: 13, color: tokens.primaryText),
+                        ),
+                      ),
+                      Switch.adaptive(
+                        value: stripStatus,
+                        onChanged: (v) => setState(() => stripStatus = v),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -615,8 +649,12 @@ Future<void> showChatNovelExportDialog({
                         if (ctx.mounted) {
                           Navigator.of(ctx).pop();
                           if (saved != null) {
+                            final label =
+                                format == NovelExportFormat.sillyTavernJsonl
+                                    ? '已导出 SillyTavern 聊天存档'
+                                    : '已导出轻小说';
                             ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('已导出轻小说：$saved')),
+                              SnackBar(content: Text('$label：$saved')),
                             );
                           }
                         }
@@ -638,6 +676,326 @@ Future<void> showChatNovelExportDialog({
     ),
   );
   titleCtrl.dispose();
+}
+
+/// 弹窗 2B：导入 SillyTavern `.jsonl` / JSON 聊天记录（默认新建世界线，零损保留全部分支）
+Future<bool> showImportChatJsonlDialog({
+  required BuildContext context,
+  required String characterName,
+  required Future<({bool ok, int importedCount, int swipeCount, String message})>
+      Function({
+    required String content,
+    required String mode,
+    required String worldlineName,
+    required String filename,
+  }) onImport,
+}) async {
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (_) => _ImportChatJsonlDialog(
+      characterName: characterName,
+      onImport: onImport,
+    ),
+  );
+  return result == true;
+}
+
+class _ImportChatJsonlDialog extends StatefulWidget {
+  const _ImportChatJsonlDialog({
+    required this.characterName,
+    required this.onImport,
+  });
+
+  final String characterName;
+  final Future<({bool ok, int importedCount, int swipeCount, String message})>
+      Function({
+    required String content,
+    required String mode,
+    required String worldlineName,
+    required String filename,
+  }) onImport;
+
+  @override
+  State<_ImportChatJsonlDialog> createState() => _ImportChatJsonlDialogState();
+}
+
+class _ImportChatJsonlDialogState extends State<_ImportChatJsonlDialog> {
+  final TextEditingController _rawCtrl = TextEditingController();
+  final TextEditingController _nameCtrl = TextEditingController();
+  String _selectedMode = 'new_worldline';
+  String _pickedFileName = '';
+  JsonlImportPreview? _preview;
+  bool _importing = false;
+  String? _errorMsg;
+
+  @override
+  void dispose() {
+    _rawCtrl.dispose();
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  void _updateRaw(String text, {String? fileName}) {
+    final parsed = ChatNovelExporter.previewJsonlStats(text);
+    setState(() {
+      if (fileName != null) _pickedFileName = fileName;
+      _preview = parsed;
+      _errorMsg = text.trim().isNotEmpty && parsed == null
+          ? '未识别到有效对话楼层，请确认为 SillyTavern .jsonl 或标准 JSON 聊天记录'
+          : null;
+    });
+  }
+
+  Future<void> _pickFile() async {
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['jsonl', 'json', 'txt'],
+        withData: true,
+      );
+      if (picked == null || picked.files.isEmpty || !mounted) return;
+      final file = picked.files.first;
+      final bytes = file.bytes;
+      if (bytes == null || bytes.isEmpty) {
+        setState(() => _errorMsg = '读取文件内容失败，请重试');
+        return;
+      }
+      final text = utf8.decode(bytes, allowMalformed: true);
+      _rawCtrl.text = text;
+      _updateRaw(text, fileName: file.name);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMsg = '选择文件失败：$e');
+      }
+    }
+  }
+
+  Future<void> _confirmImport() async {
+    if (_importing || _preview == null) return;
+    setState(() {
+      _importing = true;
+      _errorMsg = null;
+    });
+    final res = await widget.onImport(
+      content: _rawCtrl.text,
+      mode: _selectedMode,
+      worldlineName: _nameCtrl.text.trim(),
+      filename: _pickedFileName,
+    );
+    if (!mounted) return;
+    if (res.ok) {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      Navigator.of(context).pop(true);
+      messenger?.showSnackBar(SnackBar(content: Text(res.message)));
+    } else {
+      setState(() {
+        _importing = false;
+        _errorMsg = res.message;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tavernTokens;
+    return AlertDialog(
+      key: const Key('import_chat_jsonl_dialog'),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: Row(
+        children: [
+          Icon(Icons.file_upload_outlined, color: tokens.accent, size: 22),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              '导入 SillyTavern 聊天记录 (.jsonl)',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 10,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  FilledButton.tonalIcon(
+                    key: const Key('import_jsonl_pick_file_btn'),
+                    onPressed: _importing ? null : _pickFile,
+                    icon: const Icon(Icons.folder_open_rounded, size: 17),
+                    label: const Text('选择 .jsonl / .json 文件'),
+                  ),
+                  Text(
+                    _pickedFileName.isEmpty
+                        ? '支持酒馆原版 .jsonl（含全部分支）'
+                        : _pickedFileName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('import_jsonl_text_field'),
+                controller: _rawCtrl,
+                minLines: 3,
+                maxLines: 5,
+                onChanged: (v) => _updateRaw(v),
+                decoration: const InputDecoration(
+                  labelText: '或直接粘贴 .jsonl / JSON 聊天内容',
+                  hintText:
+                      '{"user_name":"旅人","character_name":"..."}\n{"name":"...","is_user":false,"mes":"..."}',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+              ),
+              if (_preview != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  key: const Key('import_jsonl_preview_card'),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF10B981).withOpacityCompat(
+                      tokens.isDark ? 0.14 : 0.10,
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFF10B981).withOpacityCompat(0.35),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '已解析 ${_preview!.turnCount} 幕对话 | 共 ${_preview!.swipeCount} 个分支'
+                        '${_preview!.characterName.isNotEmpty ? ' | 原角色：${_preview!.characterName}' : ''}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: tokens.primaryText,
+                        ),
+                      ),
+                      if (_preview!.firstSnippet.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          '首幕：${_preview!.firstSnippet}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.8,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      ],
+                      if (_preview!.lastSnippet.isNotEmpty &&
+                          _preview!.turnCount > 1) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          '末幕：${_preview!.lastSnippet}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.8,
+                            color: tokens.secondaryText,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+              if (_errorMsg != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _errorMsg!,
+                  style: TextStyle(
+                    fontSize: 12.2,
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              Text(
+                '导入方式',
+                style: TextStyle(
+                  fontSize: 12.8,
+                  fontWeight: FontWeight.w700,
+                  color: tokens.primaryText,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  ChoiceChip(
+                    label: const Text('新建世界线（推荐）',
+                        style: TextStyle(fontSize: 12)),
+                    selected: _selectedMode == 'new_worldline',
+                    onSelected: (_) =>
+                        setState(() => _selectedMode = 'new_worldline'),
+                  ),
+                  ChoiceChip(
+                    label:
+                        const Text('追加到当前末尾', style: TextStyle(fontSize: 12)),
+                    selected: _selectedMode == 'append',
+                    onSelected: (_) =>
+                        setState(() => _selectedMode = 'append'),
+                  ),
+                  ChoiceChip(
+                    label: const Text('替换当前（自动备份）',
+                        style: TextStyle(fontSize: 12)),
+                    selected: _selectedMode == 'replace',
+                    onSelected: (_) =>
+                        setState(() => _selectedMode = 'replace'),
+                  ),
+                ],
+              ),
+              if (_selectedMode == 'new_worldline') ...[
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _nameCtrl,
+                  maxLength: 40,
+                  decoration: InputDecoration(
+                    labelText: '新世界线名称（留空自动命名）',
+                    hintText: '例如：SillyTavern 迁移存档 - ${widget.characterName}',
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                    counterText: '',
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _importing ? null : () => Navigator.of(context).pop(false),
+          child: const Text('取消'),
+        ),
+        FilledButton.icon(
+          key: const Key('import_jsonl_confirm_btn'),
+          onPressed: (_importing || _preview == null) ? null : _confirmImport,
+          icon: const Icon(Icons.check_rounded, size: 18),
+          label: Text(_importing ? '正在导入…' : '确认导入'),
+        ),
+      ],
+    );
+  }
 }
 
 /// 弹窗 3：Galgame「剧情存档点 / 多世界线分支」（云同步 + 读档自动留底备份）

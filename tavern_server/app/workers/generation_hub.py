@@ -130,6 +130,8 @@ class GenerationTaskState:
     status_data: Optional[Dict[str, Any]] = None
     billing: Optional[Dict[str, Any]] = None
     story_state_diff: List[Dict[str, Any]] = field(default_factory=list)
+    mvu_diff: List[Dict[str, Any]] = field(default_factory=list)
+    card_html_widgets: List[Dict[str, str]] = field(default_factory=list)
     inline_image_prompt: str = ""
     plugin_clean_report: Optional[Dict[str, Any]] = None
     finished: bool = False
@@ -212,6 +214,10 @@ class GenerationHub:
             payload["aborted"] = True
         if task_state.story_state_diff:
             payload["storyStateDiff"] = list(task_state.story_state_diff)
+        if task_state.mvu_diff:
+            payload["mvuDiff"] = list(task_state.mvu_diff)
+        if task_state.card_html_widgets:
+            payload["cardHtmlWidgets"] = list(task_state.card_html_widgets)
         if task_state.inline_image_prompt:
             payload["inlineImagePrompt"] = task_state.inline_image_prompt
         if task_state.plugin_clean_report:
@@ -243,6 +249,8 @@ class GenerationHub:
             "statusData": task_state.status_data,
             "billing": task_state.billing,
             "storyStateDiff": list(task_state.story_state_diff),
+            "mvuDiff": list(task_state.mvu_diff),
+            "cardHtmlWidgets": list(task_state.card_html_widgets),
             "inlineImagePrompt": task_state.inline_image_prompt,
             "pluginCleanReport": task_state.plugin_clean_report,
             "error": task_state.error,
@@ -465,9 +473,21 @@ class GenerationHub:
                             init_db, user_id, task_state.task_id, model_snapshot, prompt_messages,
                             int((sampling or {}).get("max_tokens") or 2048),
                         )
-                    return snap, did_hold
+                    init_mvu_raw = "{}"
+                    init_card_raw = ""
+                    init_emb_raw = "[]"
+                    if chat_id:
+                        from ..models.entities import Character as _CharEnt
+                        sess_row = init_db.get(ChatSession, chat_id)
+                        if sess_row is not None:
+                            init_mvu_raw = getattr(sess_row, "mvu_state_json", "{}") or "{}"
+                            char_row = init_db.get(_CharEnt, sess_row.character_id)
+                            if char_row is not None:
+                                init_card_raw = char_row.raw_card_json or ""
+                                init_emb_raw = char_row.embedded_lorebook_json or "[]"
+                    return snap, did_hold, init_mvu_raw, init_card_raw, init_emb_raw
 
-            user_snapshot, held = await asyncio.to_thread(_init_worker_db)
+            user_snapshot, held, init_mvu_raw, init_card_raw, init_emb_raw = await asyncio.to_thread(_init_worker_db)
 
             usage_out: Dict[str, Any] = {}
             prev_len = 0
@@ -637,6 +657,12 @@ class GenerationHub:
                     except Exception:
                         pass
 
+            from ..engine.card_extensions import (
+                apply_mvu_turn_update,
+                extract_and_apply_mvu_updates,
+                extract_mvu_init_var,
+                normalize_mvu_state,
+            )
             from ..engine.macro_and_status import (
                 extract_inline_image_prompt,
                 normalize_choice_blocks_for_display,
@@ -647,8 +673,21 @@ class GenerationHub:
                 normalize_story_state,
             )
 
+            try:
+                emb_entries_list = json.loads(init_emb_raw or "[]")
+                if not isinstance(emb_entries_list, list):
+                    emb_entries_list = []
+            except Exception:
+                emb_entries_list = []
+            card_mvu_init = extract_mvu_init_var(init_card_raw, embedded_entries=emb_entries_list)
+            base_mvu_state = normalize_mvu_state(init_mvu_raw, init_data=card_mvu_init)
+
             stripped_raw, story_state_patch = extract_story_state_tag(task_state.raw_buffer)
             stripped_raw, inline_image_prompt = extract_inline_image_prompt(stripped_raw)
+            stripped_raw, next_mvu_stat_data, mvu_diff, mvu_analysis = extract_and_apply_mvu_updates(
+                stripped_raw,
+                base_mvu_state.get("stat_data") if base_mvu_state.get("enabled", True) else {},
+            )
             clean_prose, parsed_status = extract_clean_reply_and_status(
                 stripped_raw,
                 default_location=default_location,
@@ -656,6 +695,7 @@ class GenerationHub:
             )
             if not enable_status_bar:
                 parsed_status = None
+            captured_html_widgets: List[Dict[str, str]] = []
             if regex_scripts:
                 cleaned = apply_regex_scripts(
                     clean_prose,
@@ -663,6 +703,7 @@ class GenerationHub:
                     char_name=char_name,
                     user_name=user_name,
                     seed_key=task_state.message_id,
+                    captured_widgets_out=captured_html_widgets,
                 )
                 clean_prose = cleaned or clean_prose
             else:
@@ -748,6 +789,42 @@ class GenerationHub:
                                             meta_obj = {}
                                         meta_obj["storyStateDiff"] = diff
                                         msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
+                    if mvu_diff or captured_html_widgets or mvu_analysis:
+                        chat_sess = finish_db.get(ChatSession, chat_id)
+                        if chat_sess is not None:
+                            cur_mvu = normalize_mvu_state(
+                                getattr(chat_sess, "mvu_state_json", "{}"),
+                                init_data=card_mvu_init,
+                            )
+                            if cur_mvu.get("enabled", True):
+                                latest_w = captured_html_widgets[-1] if captured_html_widgets else {}
+                                next_mvu, mvu_changed = apply_mvu_turn_update(
+                                    cur_mvu,
+                                    next_stat_data=next_mvu_stat_data if mvu_diff else cur_mvu.get("stat_data", {}),
+                                    diff=mvu_diff,
+                                    analysis=mvu_analysis,
+                                    html_widget=str(latest_w.get("html") or ""),
+                                    html_title=str(latest_w.get("title") or ""),
+                                    message_id=task_state.message_id,
+                                )
+                                if mvu_changed:
+                                    chat_sess.mvu_state_json = json.dumps(next_mvu, ensure_ascii=False)
+                        msg_ent = finish_db.get(ChatMessageEntity, task_state.message_id)
+                        if msg_ent is not None:
+                            try:
+                                meta_obj = json.loads(getattr(msg_ent, "meta_json", "") or "{}")
+                                if not isinstance(meta_obj, dict):
+                                    meta_obj = {}
+                            except Exception:
+                                meta_obj = {}
+                            if mvu_diff:
+                                meta_obj["mvuDiff"] = mvu_diff
+                                meta_obj["mvuStateSnapshot"] = next_mvu_stat_data
+                            if mvu_analysis:
+                                meta_obj["mvuAnalysis"] = mvu_analysis
+                            if captured_html_widgets:
+                                meta_obj["cardHtmlWidgets"] = captured_html_widgets[-4:]
+                            msg_ent.meta_json = json.dumps(meta_obj, ensure_ascii=False)
                     if inline_image_prompt or plugin_clean_report:
                         msg_ent = finish_db.get(ChatMessageEntity, task_state.message_id)
                         if msg_ent is not None:
@@ -788,6 +865,8 @@ class GenerationHub:
                 raise asyncio.CancelledError
             held = False
             task_state.story_state_diff = list(story_state_diff)
+            task_state.mvu_diff = list(mvu_diff)
+            task_state.card_html_widgets = list(captured_html_widgets[-4:])
             task_state.inline_image_prompt = inline_image_prompt or ""
             task_state.plugin_clean_report = plugin_clean_report
             task_state.billing = billing_info

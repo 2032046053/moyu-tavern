@@ -264,6 +264,7 @@ def build_tavern_messages(
     director_whisper: str = "",
     banned_phrases: Optional[List[str]] = None,
     inline_image_prompt_protocol: str = "",
+    mvu_state_json: str = "",
 ) -> List[Dict[str, str]]:
     """基于预设编排管道（Prompt Orchestration Pipeline）与 KV-Cache 静态前缀保护组装最终 messages：
     1. 遍历 preset.prompts：
@@ -368,10 +369,42 @@ def build_tavern_messages(
         for e in prompts
         if e.get("enabled", True) and not e.get("is_slot", False)
     ).lower()
-    preset_defines_own_status = any(
+    from .card_extensions import (
+        card_defines_custom_status_protocol,
+        expand_mvu_variable_macros,
+        extract_card_depth_prompt,
+        format_mvu_state_for_prompt,
+    )
+    card_defines_own_status = card_defines_custom_status_protocol(
+        raw_card_json,
+        embedded_entries=candidate_lore_entries,
+    )
+    preset_defines_own_status = card_defines_own_status or any(
         tok in non_slot_enabled_text
         for tok in ("<status", "summary_format", "单行status", "status_format", "</status>")
     )
+
+    # 兼容 SillyTavern 角色卡自带 data.extensions.depth_prompt（角色深度提示词），按设定深度注入动态流
+    card_depth_prompt = extract_card_depth_prompt(raw_card_json)
+    if card_depth_prompt is not None:
+        dp_text = expand_macros(
+            card_depth_prompt["prompt"],
+            char_name,
+            user_name,
+            persona=user_persona,
+            dynamic=True,
+            **macro_context,
+        )
+        dp_text = expand_mvu_variable_macros(dp_text, mvu_state_json)
+        if dp_text.strip():
+            depth_injections.append(
+                (
+                    int(card_depth_prompt["depth"]),
+                    -10,
+                    str(card_depth_prompt["role"] or "system"),
+                    dp_text.strip(),
+                )
+            )
 
     seen_history_slot = False
     rendered_static_lore = False
@@ -437,6 +470,10 @@ def build_tavern_messages(
 
         if not text.strip():
             continue
+
+        # 动态区/深度注入/后置提示中展开角色卡 MVU 变量宏（静态前缀区绝不注入动态 stat_data，确保 KV-Cache 稳定）
+        if mvu_state_json and (seen_history_slot or inj_pos == 1):
+            text = expand_mvu_variable_macros(text, mvu_state_json)
 
         if inj_pos == 1:
             depth_injections.append((inj_depth, idx, role, text.strip()))
@@ -620,6 +657,10 @@ def build_tavern_messages(
     clean_img_proto = str(inline_image_prompt_protocol or "").strip()
     if clean_img_proto:
         insert_before_trailing_prefill(messages, {"role": "system", "content": clean_img_proto})
+    # 角色卡 MVU 动态变量快照注入（严格放在末尾动态区，绝不改动 messages[0] 静态前缀，100% 保护 KV-Cache）
+    mvu_block = format_mvu_state_for_prompt(mvu_state_json)
+    if mvu_block:
+        insert_before_trailing_prefill(messages, {"role": "system", "content": mvu_block})
     history_ids = {id(m) for m in selected_history}
     prefix_ids = {id(m) for m in prefix_messages}
     if input_limit is not None:

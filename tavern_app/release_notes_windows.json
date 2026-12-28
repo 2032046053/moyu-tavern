@@ -1,13 +1,13 @@
 {
   "notifyAuto": true,
-  "title": "墨屿酒馆 Windows 桌面端 - 根治插件点击闪出原生窗口与新增模型思考档位",
-  "summary": "本次更新从 Win32 主窗口与 WebView2 宿主底层彻底根治点击第三方插件时 Windows 原生窗口闪现的问题，同时上线原生「模型思考档位」调节功能。",
+  "title": "墨屿酒馆 Windows 桌面端 - 进阶角色卡「正则+脚本+MVU状态栏」全解析、正则工坊与 .jsonl 迁移",
+  "summary": "本次更新全面兼容 SillyTavern 进阶角色卡随卡携带的正则、酒馆助手脚本、MVU 动态变量与原版 HTML 状态栏面板，并新增独立「正则工坊」与 .jsonl 聊天记录双向无损导入/导出。",
   "added": [
-    "酒馆原生「模型思考档位」调节：在聊天右侧控制抽屉与预设编排器中随时切换 7 档思考深度（跟随预设 / 自动 / 关闭 / 极简 / 低 / 中 / 高 / 极高）与可选 2K~32K 思考 Token 预算，全平台同步且自动兼容 OpenAI、Gemini、Claude 与本机订阅节点。",
-    "WebView2 沙盒全类型原生弹窗接管：新增 confirm / prompt、Shadow DOM 下拉框、取色器/日期选择器页面内替代及主动清除原生 tooltip 与自动填充弹层。"
+    "进阶角色卡全扩展解析与 MVU 动态状态栏：导入 PNG / JSON / CHARX 角色卡自动提取世界书、卡内正则、tavern_helper 脚本按钮、depth_prompt 与 [InitVar] 初始变量；每轮自动解析 <UpdateVariable>（<JSONPatch> / _.set / _.add / _.unset）与 <状态栏> 并支持原生精美分组状态面板 + WebView2 隔离原版前端沙盒双视图。",
+    "独立「正则工坊」(Regex Workshop)：统一管理全局、单角色及「角色卡自带」正则，支持 ST 正则 JSON 导入导出、展示层/提示词层分离与双通道实时测试，并在卡内扩展面板支持一键同步历史旧卡正则。",
+    "SillyTavern .jsonl 聊天存档无损双向迁移：在聊天工具菜单或世界线树中一键导入原版酒馆 .jsonl / JSON 聊天记录（默认新建世界线零覆盖、保留全部分支 swipes），导出弹窗同步新增无损 .jsonl 格式。"
   ],
   "optimized": [
-    "从底层根治点击插件时 Windows 原生窗口反复闪现：重构本地 webview_windows 宿主为挂载在主窗口内的 0×0 裁切子容器（解决点击导致主窗口反复失焦激活的根因），在 Win32 无边框窗口层拦截 WM_NCUAHDRAWCAPTION / WM_NCUAHDRAWFRAME，并在 WebView2 C++ 层关闭默认脚本弹窗、自动填充、浏览器快捷键与未授权原生权限气泡。",
-    "修复 WebView2 原生滚轮坐标硬编码 (0,0) 与首次点击未同步鼠标位置的问题，提升桌面端插件交互跟手度与稳定性。"
+    "KV-Cache 静态前缀保护与世界线状态快照：MVU 动态变量与深度提示词仅注入对话动态区，展示层正则不污染模型历史，切换世界线分支时自动保存并还原独立的 MVU 状态数据。"
   ]
 }

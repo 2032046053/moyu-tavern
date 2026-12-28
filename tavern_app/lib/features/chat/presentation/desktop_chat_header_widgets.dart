@@ -39,6 +39,9 @@ class _DesktopChatHeaderBar extends StatelessWidget {
     this.onOpenPhonePeek,
     this.onOpenImpersonate,
     this.onStartNewChat,
+    this.onOpenCardStatusHud,
+    this.onOpenRegexWorkshop,
+    this.onImportJsonl,
     this.compactChrome = false,
   });
 
@@ -78,6 +81,9 @@ class _DesktopChatHeaderBar extends StatelessWidget {
   final VoidCallback? onOpenPhonePeek;
   final VoidCallback? onOpenImpersonate;
   final VoidCallback? onStartNewChat;
+  final VoidCallback? onOpenCardStatusHud;
+  final VoidCallback? onOpenRegexWorkshop;
+  final VoidCallback? onImportJsonl;
   final bool compactChrome;
 
   @override
@@ -511,6 +517,15 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                     case 'gift_drawer':
                       onOpenGiftDrawer?.call();
                       break;
+                    case 'card_status_hud':
+                      onOpenCardStatusHud?.call();
+                      break;
+                    case 'regex_workshop':
+                      onOpenRegexWorkshop?.call();
+                      break;
+                    case 'import_jsonl':
+                      onImportJsonl?.call();
+                      break;
                     case 'export_novel':
                       onExportNovel();
                       break;
@@ -704,11 +719,35 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                       thickness: 0.7,
                       color: tokens.glassBorder.withOpacityCompat(0.55),
                     ),
+                    if (onOpenCardStatusHud != null)
+                      buildToolItem(
+                        value: 'card_status_hud',
+                        icon: Icons.dashboard_customize_rounded,
+                        label: '角色状态栏与卡内扩展',
+                        badge: 'HUD',
+                        tint: const Color(0xFFFB7299),
+                      ),
+                    if (onOpenRegexWorkshop != null)
+                      buildToolItem(
+                        value: 'regex_workshop',
+                        icon: Icons.find_replace_rounded,
+                        label: '正则工坊（展示/提示词分离）',
+                        badge: 'Regex',
+                        tint: const Color(0xFF06B6D4),
+                      ),
+                    if (onImportJsonl != null)
+                      buildToolItem(
+                        value: 'import_jsonl',
+                        icon: Icons.file_upload_outlined,
+                        label: '导入 SillyTavern 聊天记录',
+                        badge: '.jsonl',
+                        tint: const Color(0xFF38BDF8),
+                      ),
                     buildToolItem(
                       value: 'export_novel',
                       icon: Icons.auto_stories_rounded,
-                      label: '导出轻小说电子书',
-                      badge: 'HTML/MD',
+                      label: '导出轻小说 / .jsonl 存档',
+                      badge: 'JSONL',
                     ),
                     buildToolItem(
                       value: 'export_png',

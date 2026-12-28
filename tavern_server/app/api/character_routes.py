@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, defer
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import get_current_user
+from ..engine.card_extensions import extract_card_bundle
 from ..engine.card_parser import (
     embed_chara_into_png,
     extract_charx_card,
@@ -19,6 +20,7 @@ from ..engine.card_parser import (
     normalize_lorebook_entries_list,
 )
 from ..engine.session_worldbooks import ensure_character_companion_worldbook
+from ..engine.user_regex import import_card_regex_scripts_for_user
 from ..models.entities import (
     ArchivedMemoryBlock,
     Character,
@@ -363,12 +365,26 @@ def create_custom_character(
         is_official=False,
     )
     db.add(new_char)
+    db.flush()
+    card_bundle = extract_card_bundle(new_char.raw_card_json, embedded_entries=emb_entries)
+    imported_regex_count = 0
+    if card_bundle["regexScripts"]:
+        imported_regex_count, _ = import_card_regex_scripts_for_user(
+            current_user, new_char.id, card_bundle["regexScripts"]
+        )
     db.commit()
     db.refresh(new_char)
+    bundle_summary = dict(card_bundle["summary"])
     return {
         "character": serialize_character(new_char, current_user.id),
         "worldbook": _serialize_companion_worldbook(companion_wb),
         "importedWorldbookEntries": len(emb_entries),
+        "importedRegexCount": imported_regex_count or bundle_summary.get("regexCount", 0),
+        "importedScriptCount": bundle_summary.get("scriptCount", 0),
+        "hasMvu": bool(bundle_summary.get("hasMvu")),
+        "hasFrontendStatusBar": bool(bundle_summary.get("hasFrontendStatusBar")),
+        "scriptButtons": bundle_summary.get("scriptButtons") or [],
+        "cardBundle": bundle_summary,
     }
 
 
@@ -473,12 +489,26 @@ async def import_character_card_file(
         is_official=False,
     )
     db.add(new_char)
+    db.flush()
+    card_bundle = extract_card_bundle(new_char.raw_card_json, embedded_entries=embedded_entries)
+    imported_regex_count = 0
+    if card_bundle["regexScripts"]:
+        imported_regex_count, _ = import_card_regex_scripts_for_user(
+            current_user, new_char.id, card_bundle["regexScripts"]
+        )
     db.commit()
     db.refresh(new_char)
+    bundle_summary = dict(card_bundle["summary"])
     return {
         "character": serialize_character(new_char, current_user.id),
         "worldbook": _serialize_companion_worldbook(companion_wb),
         "importedWorldbookEntries": len(embedded_entries),
+        "importedRegexCount": imported_regex_count or bundle_summary.get("regexCount", 0),
+        "importedScriptCount": bundle_summary.get("scriptCount", 0),
+        "hasMvu": bool(bundle_summary.get("hasMvu")),
+        "hasFrontendStatusBar": bool(bundle_summary.get("hasFrontendStatusBar")),
+        "scriptButtons": bundle_summary.get("scriptButtons") or [],
+        "cardBundle": bundle_summary,
     }
 
 

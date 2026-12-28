@@ -401,14 +401,13 @@ class _CreateTavernScreenState extends ConsumerState<CreateTavernScreen> {
                                       Navigator.pop(sheetCtx);
                                       if (!mounted) return;
                                       final created = imported.character;
-                                      final wbMsg = imported.hasCompanionWorldbook
-                                          ? '并同步导入配套世界书《${imported.worldbookTitle}》（${imported.worldbookEntries} 条设定，已自动绑定）'
-                                          : '已同步至酒馆书架';
                                       ScaffoldMessenger.of(context)
                                           .showSnackBar(
                                         SnackBar(
                                           content: Text(
-                                            '已成功导入角色卡「${created.name}」，$wbMsg',
+                                            imported.buildImportSummary(
+                                              created.name,
+                                            ),
                                           ),
                                         ),
                                       );

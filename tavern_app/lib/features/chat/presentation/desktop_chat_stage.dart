@@ -36,6 +36,7 @@ import '../domain/chat_message.dart';
 import '../domain/chat_studio_models.dart';
 import 'chat_controller.dart';
 import 'chat_scroll_anchor.dart';
+import 'widgets/card_status_hud_sheet.dart';
 import 'widgets/character_voice_sheet.dart';
 import 'widgets/chat_chronicle_and_gifts_sheets.dart';
 import 'widgets/chat_delights_sheets.dart';
@@ -43,6 +44,7 @@ import 'widgets/chat_input_bar.dart';
 import 'widgets/chat_rp_tools_sheets.dart';
 import 'widgets/cinematic_reveal_widgets.dart';
 import 'widgets/context_compiler_and_state_sheets.dart';
+import 'widgets/regex_workshop_sheet.dart';
 import 'widgets/galgame_theater_stage.dart';
 import 'widgets/message_item.dart';
 import 'widgets/session_control_drawer.dart';
@@ -116,6 +118,23 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
   final ValueNotifier<String?> _externalInputSeed = ValueNotifier<String?>(null);
   bool _autoNewChatTriggered = false;
   Timer? _crossDeviceSyncTimer;
+  CardStatusBundle? _cardStatusBundle;
+  String _loadedCardStatusChatId = '';
+  bool _cardHudCollapsed = false;
+
+  Future<void> _refreshCardStatus(String? chatId, {bool force = false}) async {
+    final cleanId = (chatId ?? '').trim();
+    if (cleanId.isEmpty) return;
+    if (!force &&
+        _loadedCardStatusChatId == cleanId &&
+        _cardStatusBundle != null) {
+      return;
+    }
+    _loadedCardStatusChatId = cleanId;
+    final fetched = await fetchChatCardStatus(cleanId);
+    if (!mounted || fetched == null) return;
+    setState(() => _cardStatusBundle = fetched);
+  }
 
   bool get _isWidgetTest =>
       WidgetsBinding.instance.runtimeType.toString().contains('TestWidgets');
@@ -316,6 +335,9 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
   void didUpdateWidget(covariant DesktopChatStage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.character.id != widget.character.id) {
+      _cardStatusBundle = null;
+      _loadedCardStatusChatId = '';
+      _cardHudCollapsed = false;
       _scrollAnchor.resetForCharacterSwitch();
       _selectedGroupMentionIds.clear();
       _closeSearchBar();
@@ -476,6 +498,12 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
     };
     final allCharacters = ref.watch(characterListProvider);
     final session = ref.watch(chatSessionProvider(activeChar.id));
+    if ((session.remoteChatId ?? '').isNotEmpty &&
+        _loadedCardStatusChatId != session.remoteChatId) {
+      Future.microtask(() {
+        if (mounted) unawaited(_refreshCardStatus(session.remoteChatId));
+      });
+    }
     final controller = ref.read(chatSessionProvider(activeChar.id).notifier);
     final voiceCtrl = ref.read(characterVoiceProvider.notifier);
 
@@ -483,6 +511,10 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
     // 同时在用户上翻查阅旧消息期间统计底部新消息数，不强行拉走阅读视口。
     ref.listen<ChatSessionState>(chatSessionProvider(activeChar.id),
         (prev, next) {
+      if ((next.remoteChatId ?? '').isNotEmpty &&
+          next.remoteChatId != _loadedCardStatusChatId) {
+        unawaited(_refreshCardStatus(next.remoteChatId));
+      }
       if (_scrollAnchor.observeMessages(next.messages) && mounted) {
         setState(() {});
       }
@@ -519,6 +551,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
           next.completedAssistantNonce != prev.completedAssistantNonce) {
         final remoteChatId = next.remoteChatId ?? '';
         if (remoteChatId.isNotEmpty) {
+          unawaited(_refreshCardStatus(remoteChatId, force: true));
           final targetId = next.lastCompletedAssistantMessageId;
           ChatMessage? targetMsg;
           if (targetId != null && targetId.isNotEmpty) {
@@ -750,6 +783,25 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
       return ok;
     }
 
+    Future<bool> openImportJsonlDialog() {
+      return showImportChatJsonlDialog(
+        context: context,
+        characterName: activeChar.name,
+        onImport: ({
+          required String content,
+          required String mode,
+          required String worldlineName,
+          required String filename,
+        }) =>
+            controller.importChatJsonl(
+          content: content,
+          mode: mode,
+          worldlineName: worldlineName,
+          filename: filename,
+        ),
+      );
+    }
+
     openWorldlineTree = ({String? forkMessageId, int? forkFloor}) {
       showWorldlineTreeDialog(
         context: context,
@@ -777,6 +829,7 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
         onMergeNodeToActive: controller.mergeWorldlineNode,
         onDeleteWorldline: controller.deleteWorldline,
         onStartNewChat: openStartNewChatDialog,
+        onImportJsonl: openImportJsonlDialog,
       );
     };
 
@@ -1747,6 +1800,84 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                             }
                                           },
                                         ),
+                                        onOpenCardStatusHud: () async {
+                                          CardStatusBundle? bundle =
+                                              _cardStatusBundle;
+                                          final cid =
+                                              (session.remoteChatId ?? '').trim();
+                                          if (bundle == null && cid.isNotEmpty) {
+                                            bundle =
+                                                await fetchChatCardStatus(cid);
+                                            if (mounted && bundle != null) {
+                                              setState(() =>
+                                                  _cardStatusBundle = bundle);
+                                            }
+                                          }
+                                          if (!context.mounted) return;
+                                          final resolved = bundle ??
+                                              CardStatusBundle(
+                                                chatId: cid,
+                                                characterId: activeChar.id,
+                                                characterName: activeChar.name,
+                                                worldbookCount:
+                                                    activeChar.lorebookCount,
+                                              );
+                                          await showCardStatusHudDialog(
+                                            context: context,
+                                            initialBundle: resolved,
+                                            accentColor: activeChar.accentColor,
+                                            userName:
+                                                currentUser?.nickname ?? '旅人',
+                                            onBundleUpdated: (updated) {
+                                              if (mounted) {
+                                                setState(() =>
+                                                    _cardStatusBundle = updated);
+                                              }
+                                            },
+                                            onSlashCommand: (cmd) =>
+                                                dispatchPluginSandboxSlashCommand(
+                                              cmd,
+                                              isGenerating: session.isGenerating,
+                                              onSend: (text) async {
+                                                final ok = await controller
+                                                    .sendUserMessage(text);
+                                                if (ok) {
+                                                  _scrollAnchor
+                                                      .scrollOnSendIfFollowing();
+                                                }
+                                                return ok;
+                                              },
+                                              onSetInput: (text) =>
+                                                  _externalInputSeed.value =
+                                                      text,
+                                              onEcho: (text) {
+                                                if (!context.mounted) return;
+                                                ScaffoldMessenger.of(context)
+                                                    .showSnackBar(
+                                                  SnackBar(content: Text(text)),
+                                                );
+                                              },
+                                              onContinue:
+                                                  continueLatestAssistant,
+                                              onStartNewChat: () => unawaited(
+                                                openStartNewChatDialog(),
+                                              ),
+                                              onRegenerate: controller
+                                                  .regenerateLastAssistantMessage,
+                                            ),
+                                          );
+                                        },
+                                        onOpenRegexWorkshop: () =>
+                                            showRegexWorkshopDialog(
+                                          context: context,
+                                          characterId: activeChar.id,
+                                          characterName: activeChar.name,
+                                          userName:
+                                              currentUser?.nickname ?? '旅人',
+                                          accentColor: activeChar.accentColor,
+                                        ),
+                                        onImportJsonl: () =>
+                                            unawaited(openImportJsonlDialog()),
                                         onExportNovel: () =>
                                             showChatNovelExportDialog(
                                           context: context,
@@ -2720,6 +2851,108 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                                           ),
                                         ),
                                       ],
+                                    ),
+                                  ),
+                                ),
+
+                              // 角色卡自带状态栏 / MVU / 脚本快捷胶囊条（仅自带扩展或状态栏的角色卡显示，可一键收起）
+                              if (_cardStatusBundle != null &&
+                                  _cardStatusBundle!.hasCardHud)
+                                CardStatusQuickBar(
+                                  bundle: _cardStatusBundle!,
+                                  accentColor: activeChar.accentColor,
+                                  collapsed: _cardHudCollapsed,
+                                  onToggleCollapsed: () => setState(
+                                    () =>
+                                        _cardHudCollapsed = !_cardHudCollapsed,
+                                  ),
+                                  onOpenStatusPanel: () => unawaited(
+                                    showCardStatusHudDialog(
+                                      context: context,
+                                      initialBundle: _cardStatusBundle!,
+                                      accentColor: activeChar.accentColor,
+                                      userName: currentUser?.nickname ?? '旅人',
+                                      onBundleUpdated: (updated) {
+                                        if (mounted) {
+                                          setState(() =>
+                                              _cardStatusBundle = updated);
+                                        }
+                                      },
+                                      onSlashCommand: (cmd) =>
+                                          dispatchPluginSandboxSlashCommand(
+                                        cmd,
+                                        isGenerating: session.isGenerating,
+                                        onSend: (text) async {
+                                          final ok = await controller
+                                              .sendUserMessage(text);
+                                          if (ok) {
+                                            _scrollAnchor
+                                                .scrollOnSendIfFollowing();
+                                          }
+                                          return ok;
+                                        },
+                                        onSetInput: (text) =>
+                                            _externalInputSeed.value = text,
+                                        onEcho: (text) {
+                                          if (!context.mounted) return;
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            SnackBar(content: Text(text)),
+                                          );
+                                        },
+                                        onContinue: continueLatestAssistant,
+                                        onStartNewChat: () => unawaited(
+                                          openStartNewChatDialog(),
+                                        ),
+                                        onRegenerate: controller
+                                            .regenerateLastAssistantMessage,
+                                      ),
+                                    ),
+                                  ),
+                                  onOpenScriptButton: (btn) => unawaited(
+                                    showCardStatusHudDialog(
+                                      context: context,
+                                      initialBundle: _cardStatusBundle!,
+                                      accentColor: activeChar.accentColor,
+                                      userName: currentUser?.nickname ?? '旅人',
+                                      initialTabIndex: 1,
+                                      initialScriptId: btn.scriptId,
+                                      initialButtonName: btn.name,
+                                      onBundleUpdated: (updated) {
+                                        if (mounted) {
+                                          setState(() =>
+                                              _cardStatusBundle = updated);
+                                        }
+                                      },
+                                      onSlashCommand: (cmd) =>
+                                          dispatchPluginSandboxSlashCommand(
+                                        cmd,
+                                        isGenerating: session.isGenerating,
+                                        onSend: (text) async {
+                                          final ok = await controller
+                                              .sendUserMessage(text);
+                                          if (ok) {
+                                            _scrollAnchor
+                                                .scrollOnSendIfFollowing();
+                                          }
+                                          return ok;
+                                        },
+                                        onSetInput: (text) =>
+                                            _externalInputSeed.value = text,
+                                        onEcho: (text) {
+                                          if (!context.mounted) return;
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(
+                                            SnackBar(content: Text(text)),
+                                          );
+                                        },
+                                        onContinue: continueLatestAssistant,
+                                        onStartNewChat: () => unawaited(
+                                          openStartNewChatDialog(),
+                                        ),
+                                        onRegenerate: controller
+                                            .regenerateLastAssistantMessage,
+                                      ),
                                     ),
                                   ),
                                 ),

@@ -11,7 +11,7 @@ import '../../worldbook/presentation/worldbook_controller.dart';
 import '../domain/character.dart';
 import '../domain/portrait_media.dart';
 
-/// 角色卡导入结果（同步携带后端自动入库的配套世界书信息）
+/// 角色卡导入结果（同步携带后端自动入库的配套世界书、角色正则、脚本与 MVU 状态栏摘要）
 @immutable
 class CharacterCardImportResult {
   const CharacterCardImportResult({
@@ -19,15 +19,54 @@ class CharacterCardImportResult {
     this.worldbookId,
     this.worldbookTitle,
     this.worldbookEntries = 0,
+    this.importedRegexCount = 0,
+    this.importedScriptCount = 0,
+    this.hasMvu = false,
+    this.hasFrontendStatusBar = false,
+    this.scriptButtons = const <String>[],
   });
 
   final CharacterCardModel character;
   final String? worldbookId;
   final String? worldbookTitle;
   final int worldbookEntries;
+  final int importedRegexCount;
+  final int importedScriptCount;
+  final bool hasMvu;
+  final bool hasFrontendStatusBar;
+  final List<String> scriptButtons;
 
   bool get hasCompanionWorldbook =>
       worldbookEntries > 0 && (worldbookTitle?.trim().isNotEmpty ?? false);
+
+  bool get hasBundledExtensions =>
+      hasCompanionWorldbook ||
+      importedRegexCount > 0 ||
+      importedScriptCount > 0 ||
+      hasMvu ||
+      hasFrontendStatusBar;
+
+  String buildImportSummary(String characterName) {
+    final parts = <String>[];
+    if (hasCompanionWorldbook) {
+      parts.add('配套世界书《$worldbookTitle》（$worldbookEntries 条）');
+    } else if (worldbookEntries > 0) {
+      parts.add('世界书 $worldbookEntries 条');
+    }
+    if (importedRegexCount > 0) {
+      parts.add('角色正则 $importedRegexCount 条');
+    }
+    if (importedScriptCount > 0) {
+      parts.add('卡内脚本 $importedScriptCount 个');
+    }
+    if (hasMvu || hasFrontendStatusBar) {
+      parts.add('状态栏/变量引擎已就绪');
+    }
+    if (parts.isEmpty) {
+      return '已成功导入角色卡「$characterName」，已同步至酒馆书架';
+    }
+    return '已成功导入角色卡「$characterName」：${parts.join(' | ')}';
+  }
 }
 
 Color parseHexColor(String hex, {Color fallback = const Color(0xFFFB7299)}) {
@@ -279,11 +318,24 @@ class CharacterListNotifier extends Notifier<List<CharacterCardModel>> {
     if (wbEntries > 0 || rawWb is Map<String, dynamic>) {
       await ref.read(worldbookLibraryProvider.notifier).syncFromServer();
     }
+    final rawButtons = res['scriptButtons'];
+    final buttonNames = rawButtons is List
+        ? rawButtons
+            .whereType<Map>()
+            .map((e) => (e['name'] ?? '').toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList()
+        : const <String>[];
     return CharacterCardImportResult(
       character: created,
       worldbookId: wbId,
       worldbookTitle: wbTitle,
       worldbookEntries: wbEntries,
+      importedRegexCount: (res['importedRegexCount'] as num?)?.toInt() ?? 0,
+      importedScriptCount: (res['importedScriptCount'] as num?)?.toInt() ?? 0,
+      hasMvu: res['hasMvu'] == true,
+      hasFrontendStatusBar: res['hasFrontendStatusBar'] == true,
+      scriptButtons: buttonNames,
     );
   }
 

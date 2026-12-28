@@ -7,12 +7,33 @@ import '../domain/chat_message.dart';
 enum NovelExportFormat {
   html('html', '精装轻小说电子书 (.html)', 'text/html; charset=utf-8'),
   markdown('md', 'Markdown 章节排版 (.md)', 'text/markdown; charset=utf-8'),
-  txt('txt', '纯净 TXT 阅读版 (.txt)', 'text/plain; charset=utf-8');
+  txt('txt', '纯净 TXT 阅读版 (.txt)', 'text/plain; charset=utf-8'),
+  sillyTavernJsonl(
+    'jsonl',
+    'SillyTavern 聊天存档 (.jsonl)',
+    'application/x-ndjson; charset=utf-8',
+  );
 
   const NovelExportFormat(this.ext, this.label, this.mimeType);
   final String ext;
   final String label;
   final String mimeType;
+}
+
+class JsonlImportPreview {
+  const JsonlImportPreview({
+    required this.turnCount,
+    required this.swipeCount,
+    this.characterName = '',
+    this.firstSnippet = '',
+    this.lastSnippet = '',
+  });
+
+  final int turnCount;
+  final int swipeCount;
+  final String characterName;
+  final String firstSnippet;
+  final String lastSnippet;
 }
 
 /// 轻小说电子书导出引擎：支持清洗思维链与系统标签，一键生成 MD / TXT / 羊皮纸+暗夜双主题单文件 HTML 电子书。
@@ -236,6 +257,160 @@ class ChatNovelExporter {
 </html>''';
   }
 
+  static String buildSillyTavernJsonl({
+    required String characterName,
+    required String userName,
+    required List<ChatMessage> messages,
+  }) {
+    final now = DateTime.now().toUtc();
+    final headerDate =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}@${now.hour.toString().padLeft(2, '0')}h${now.minute.toString().padLeft(2, '0')}m${now.second.toString().padLeft(2, '0')}s';
+    final lines = <String>[
+      jsonEncode(<String, dynamic>{
+        'user_name': userName.isEmpty ? '旅人' : userName,
+        'character_name': characterName.isEmpty ? '角色' : characterName,
+        'create_date': headerDate,
+        'chat_metadata': <String, dynamic>{
+          'moyu_tavern_export': true,
+          'exported_at': now.toIso8601String(),
+        },
+      }),
+    ];
+    for (final msg in messages) {
+      final isUser = msg.role == MessageRole.user;
+      final swipes = msg.branches.isEmpty ? <String>[msg.content] : msg.branches;
+      final swipeId = msg.activeBranchIndex.clamp(0, swipes.length - 1);
+      final rawSpeaker = (msg.speakerName ?? '').trim();
+      final speaker = isUser
+          ? (userName.isEmpty ? '旅人' : userName)
+          : (rawSpeaker.isNotEmpty
+              ? rawSpeaker
+              : (characterName.isEmpty ? '角色' : characterName));
+      final row = <String, dynamic>{
+        'name': speaker,
+        'is_user': isUser,
+        'is_system': false,
+        'send_date': msg.createdAt.toUtc().toIso8601String(),
+        'mes': swipes[swipeId],
+        'extra': <String, dynamic>{},
+      };
+      if (!isUser || swipes.length > 1) {
+        row['swipes'] = swipes;
+        row['swipe_id'] = swipeId;
+      }
+      lines.add(jsonEncode(row));
+    }
+    return '${lines.join('\n')}\n';
+  }
+
+  /// 纯本地极速预检 SillyTavern `.jsonl` / JSON 聊天记录条数与多分支数（零网络开销）
+  static JsonlImportPreview? previewJsonlStats(String raw) {
+    final trimmed = raw.replaceFirst('\ufeff', '').trim();
+    if (trimmed.isEmpty) return null;
+    final records = <Map<String, dynamic>>[];
+
+    dynamic whole;
+    if (trimmed.startsWith('[') ||
+        (trimmed.startsWith('{') && !trimmed.contains('\n'))) {
+      try {
+        whole = jsonDecode(trimmed);
+      } catch (_) {}
+    } else if (trimmed.startsWith('{')) {
+      final firstLine = trimmed.split('\n').first.trim();
+      try {
+        jsonDecode(firstLine);
+      } catch (_) {
+        try {
+          whole = jsonDecode(trimmed);
+        } catch (_) {}
+      }
+    }
+
+    if (whole is List) {
+      for (final item in whole) {
+        if (item is Map) records.add(Map<String, dynamic>.from(item));
+      }
+    } else if (whole is Map) {
+      final m = Map<String, dynamic>.from(whole);
+      if (m['messages'] is List) {
+        for (final item in (m['messages'] as List)) {
+          if (item is Map) records.add(Map<String, dynamic>.from(item));
+        }
+      } else if (m['chat'] is List) {
+        for (final item in (m['chat'] as List)) {
+          if (item is Map) records.add(Map<String, dynamic>.from(item));
+        }
+      } else {
+        records.add(m);
+      }
+    } else {
+      for (final rawLine in trimmed.split('\n')) {
+        final line = rawLine.trim();
+        if (line.isEmpty) continue;
+        try {
+          final obj = jsonDecode(line);
+          if (obj is Map) records.add(Map<String, dynamic>.from(obj));
+        } catch (_) {}
+      }
+    }
+
+    var turns = 0;
+    var swipes = 0;
+    var charName = '';
+    var firstSnippet = '';
+    var lastSnippet = '';
+
+    for (final rec in records) {
+      final hasMes = rec.containsKey('mes') ||
+          rec.containsKey('content') ||
+          rec.containsKey('swipes') ||
+          rec.containsKey('branches');
+      if (!hasMes &&
+          (rec.containsKey('character_name') ||
+              rec.containsKey('user_name') ||
+              rec.containsKey('chat_metadata'))) {
+        if (charName.isEmpty && rec['character_name'] != null) {
+          charName = rec['character_name'].toString().trim();
+        }
+        continue;
+      }
+      if (rec['is_system'] == true) continue;
+      final rawRole = (rec['role'] ?? '').toString().toLowerCase();
+      if (rawRole == 'system') continue;
+
+      final mes = (rec['mes'] ?? rec['content'] ?? '').toString();
+      final sw = rec['swipes'] is List
+          ? (rec['swipes'] as List)
+          : (rec['branches'] is List ? (rec['branches'] as List) : null);
+      final branchCount = (sw != null && sw.isNotEmpty) ? sw.length : 1;
+      final previewText =
+          (mes.isNotEmpty ? mes : (sw != null && sw.isNotEmpty ? sw.first.toString() : ''))
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .trim();
+      if (previewText.isEmpty) continue;
+
+      turns++;
+      swipes += branchCount;
+      if (firstSnippet.isEmpty) {
+        firstSnippet = previewText.length > 60
+            ? '${previewText.substring(0, 60)}…'
+            : previewText;
+      }
+      lastSnippet = previewText.length > 60
+          ? '${previewText.substring(0, 60)}…'
+          : previewText;
+    }
+
+    if (turns == 0) return null;
+    return JsonlImportPreview(
+      turnCount: turns,
+      swipeCount: swipes,
+      characterName: charName,
+      firstSnippet: firstSnippet,
+      lastSnippet: lastSnippet,
+    );
+  }
+
   static Future<String?> exportNovel({
     required NovelExportFormat format,
     required String bookTitle,
@@ -269,6 +444,11 @@ class ChatNovelExporter {
           messages: messages,
           stripThoughts: stripThoughts,
           stripStatusTags: stripStatusTags,
+        ),
+      NovelExportFormat.sillyTavernJsonl => buildSillyTavernJsonl(
+          characterName: characterName,
+          userName: userName,
+          messages: messages,
         ),
     };
     final safe = bookTitle.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();

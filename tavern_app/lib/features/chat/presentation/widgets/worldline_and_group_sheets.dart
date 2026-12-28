@@ -20,6 +20,7 @@ class _WorldlineDialog extends StatefulWidget {
     required this.onMergeNodeToActive,
     required this.onDeleteWorldline,
     this.onStartNewChat,
+    this.onImportJsonl,
   });
 
   final String characterName;
@@ -42,6 +43,7 @@ class _WorldlineDialog extends StatefulWidget {
   final Future<List<WorldlineNodeModel>> Function(String worldlineId)
       onDeleteWorldline;
   final Future<bool> Function()? onStartNewChat;
+  final Future<bool> Function()? onImportJsonl;
 
   @override
   State<_WorldlineDialog> createState() => _WorldlineDialogState();
@@ -319,6 +321,35 @@ class _WorldlineDialogState extends State<_WorldlineDialog>
                               : Theme.of(context).textTheme.titleLarge,
                         ),
                       ),
+                      if (widget.onImportJsonl != null) ...[
+                        const SizedBox(width: 6),
+                        OutlinedButton.icon(
+                          key: const Key('worldline_import_jsonl_btn'),
+                          onPressed: _busy
+                              ? null
+                              : () async {
+                                  final ok = await widget.onImportJsonl!();
+                                  if (ok && mounted) {
+                                    await _refresh();
+                                  }
+                                },
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 6,
+                            ),
+                          ),
+                          icon: const Icon(
+                            Icons.file_upload_outlined,
+                            size: 15,
+                          ),
+                          label: Text(
+                            narrow ? '导入' : '导入 .jsonl',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
                       if (widget.onStartNewChat != null) ...[
                         const SizedBox(width: 8),
                         FilledButton.tonalIcon(
@@ -1202,6 +1233,7 @@ Future<void> showWorldlineTreeDialog({
   required Future<List<WorldlineNodeModel>> Function(String worldlineId)
       onDeleteWorldline,
   Future<bool> Function()? onStartNewChat,
+  Future<bool> Function()? onImportJsonl,
 }) {
   return showDialog<void>(
     context: context,
@@ -1217,6 +1249,7 @@ Future<void> showWorldlineTreeDialog({
       onMergeNodeToActive: onMergeNodeToActive,
       onDeleteWorldline: onDeleteWorldline,
       onStartNewChat: onStartNewChat,
+      onImportJsonl: onImportJsonl,
     ),
   );
 }

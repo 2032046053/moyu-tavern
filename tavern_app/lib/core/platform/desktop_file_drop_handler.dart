@@ -194,11 +194,8 @@ class _DesktopFileDropObserverState
           .read(characterListProvider.notifier)
           .importCharacterCardFileWithResult(bytes, filename: fileName);
       final name = imported.character.name;
-      final wbNote = imported.hasCompanionWorldbook
-          ? '，并同步导入配套世界书《${imported.worldbookTitle}》（${imported.worldbookEntries} 条设定）'
-          : '至酒馆大厅！';
       messenger?.showSnackBar(
-        SnackBar(content: Text('已成功导入角色卡「$name」$wbNote')),
+        SnackBar(content: Text(imported.buildImportSummary(name))),
       );
     } catch (e) {
       messenger?.showSnackBar(

@@ -18,6 +18,12 @@ from ..core.security import (
     decode_access_token_claims,
     get_current_user,
 )
+from ..engine.card_extensions import (
+    apply_mvu_turn_update,
+    extract_and_apply_mvu_updates,
+    extract_mvu_init_var,
+    normalize_mvu_state,
+)
 from ..engine.macro_and_status import (
     apply_regex_scripts,
     expand_macros,
@@ -55,6 +61,11 @@ from ..engine.story_studio import (
     normalize_compiler_config,
     normalize_group_config,
     normalize_worldlines_store,
+)
+from ..engine.user_regex import (
+    apply_user_prompt_regexes_to_messages,
+    collect_user_regex_scripts,
+    merge_effective_card_and_user_regex_scripts,
 )
 from ..models.entities import (
     ArchivedMemoryBlock,
@@ -303,6 +314,8 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
     worldbook_hits: List[Dict[str, Any]] = []
     memory_hits: List[Dict[str, Any]] = []
     story_state_diff: List[Dict[str, Any]] = []
+    mvu_diff: List[Dict[str, Any]] = []
+    card_html_widgets: List[Dict[str, str]] = []
     illustrations: List[Dict[str, Any]] = []
     inline_image_prompt = ""
     plugin_clean_report: Optional[Dict[str, Any]] = None
@@ -321,6 +334,10 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
                     memory_hits = meta_obj["memoryHits"]
                 if isinstance(meta_obj.get("storyStateDiff"), list):
                     story_state_diff = meta_obj["storyStateDiff"]
+                if isinstance(meta_obj.get("mvuDiff"), list):
+                    mvu_diff = meta_obj["mvuDiff"]
+                if isinstance(meta_obj.get("cardHtmlWidgets"), list):
+                    card_html_widgets = meta_obj["cardHtmlWidgets"]
                 if isinstance(meta_obj.get("illustrations"), list):
                     illustrations = meta_obj["illustrations"]
                 inline_image_prompt = str(meta_obj.get("inlineImagePrompt") or "")
@@ -334,6 +351,8 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
             worldbook_hits = []
             memory_hits = []
             story_state_diff = []
+            mvu_diff = []
+            card_html_widgets = []
             illustrations = []
             inline_image_prompt = ""
             plugin_clean_report = None
@@ -350,6 +369,8 @@ def _serialize_message(m: ChatMessageEntity) -> Dict[str, Any]:
         "worldbookHits": worldbook_hits,
         "memoryHits": memory_hits,
         "storyStateDiff": story_state_diff,
+        "mvuDiff": mvu_diff,
+        "cardHtmlWidgets": card_html_widgets,
         "illustrations": illustrations,
         "inlineImagePrompt": inline_image_prompt,
         "pluginCleanReport": plugin_clean_report,
@@ -661,6 +682,20 @@ def _build_turn_prompt(
         )
         if appearance:
             inline_img_proto = f"{inline_img_proto}\n角色固定外貌锚点（务必保持一致）：{appearance}"
+    # 若角色卡携带 MVU [InitVar] 且会话尚未初始化 mvu_state_json，自动就地初始化用于本轮动态上下文
+    effective_mvu_json = getattr(session, "mvu_state_json", "{}") or "{}"
+    if effective_mvu_json.strip() in ("", "{}"):
+        try:
+            emb_list = json.loads(getattr(character, "embedded_lorebook_json", "[]") or "[]")
+            if not isinstance(emb_list, list):
+                emb_list = []
+        except Exception:
+            emb_list = []
+        init_mvu = extract_mvu_init_var(character.raw_card_json or "", embedded_entries=emb_list)
+        if init_mvu:
+            norm_mvu = normalize_mvu_state({}, init_data=init_mvu)
+            effective_mvu_json = json.dumps(norm_mvu, ensure_ascii=False)
+            session.mvu_state_json = effective_mvu_json
     messages = _bounded_messages(
         budget, preset,
         **_macro_times(rows),
@@ -691,6 +726,7 @@ def _build_turn_prompt(
         director_whisper=director_whisper,
         banned_phrases=banned_phrases,
         inline_image_prompt_protocol=inline_img_proto,
+        mvu_state_json=effective_mvu_json,
     )
     if summary and not any(h.get("source") == "rolling_summary" for h in memory_hits):
         memory_hits.append({
@@ -708,6 +744,17 @@ def _build_turn_prompt(
         user_name=player,
         chat_id=session.id,
     )
+    # 用户独立正则工坊：仅对提示词层规则执行（自动跳过展示层 markdownOnly 与 messages[0] 静态前缀，100% 保护 KV-Cache）
+    user_prompt_rx = collect_user_regex_scripts(
+        user, character_id=character.id, layer="prompt"
+    )
+    if user_prompt_rx:
+        messages = apply_user_prompt_regexes_to_messages(
+            messages,
+            user_prompt_rx,
+            char_name=character.name,
+            user_name=player,
+        )
     merged_sampling = _apply_session_thinking_override(merged_sampling, session)
     return _TurnPrompt(
         messages=messages, lore_hits=lore_hits, memory_hits=memory_hits, player_name=player, affinity=affinity,
@@ -1741,7 +1788,12 @@ def _send_chat_message_sync(
         enable_status_bar=character.enable_status_bar,
         fallback_affinity=turn.affinity,
         official_model_id=official_model.id if official_model is not None else None,
-        extra_regex_scripts=extract_card_regex_scripts(character.raw_card_json),
+        extra_regex_scripts=merge_effective_card_and_user_regex_scripts(
+            current_user,
+            character_id=character.id,
+            raw_card_json=character.raw_card_json,
+            layer="display",
+        ),
         user_name=turn.player_name,
     )
     summary_args = (chat_id, current_user.id) if turn.needs_summary else None
@@ -1845,7 +1897,12 @@ def _regenerate_last_reply_sync(
         enable_status_bar=character.enable_status_bar,
         fallback_affinity=turn.affinity,
         official_model_id=official_model.id if official_model is not None else None,
-        extra_regex_scripts=extract_card_regex_scripts(character.raw_card_json),
+        extra_regex_scripts=merge_effective_card_and_user_regex_scripts(
+            current_user,
+            character_id=character.id,
+            raw_card_json=character.raw_card_json,
+            layer="display",
+        ),
         user_name=turn.player_name,
     )
     return response, gen_kwargs
@@ -2136,10 +2193,16 @@ def commit_local_chat_reply(
     player_name, _, _ = _player_identity(db, current_user, session)
     sampling = preset_dict.get("sampling") if isinstance(preset_dict, dict) else None
     plugin_rx, plugin_ny_bagu = collect_user_plugin_postprocessors(db, current_user.id)
+    merged_display_rx = merge_effective_card_and_user_regex_scripts(
+        current_user,
+        character_id=character.id,
+        raw_card_json=character.raw_card_json,
+        layer="display",
+    )
     regex_scripts = [
         *((sampling or {}).get("regex_scripts") or ()),
         *plugin_rx,
-        *(extract_card_regex_scripts(character.raw_card_json) or ()),
+        *merged_display_rx,
     ]
 
     req_status = (req.status or "done").strip().lower()
@@ -2148,6 +2211,8 @@ def commit_local_chat_reply(
 
     parsed_status: Optional[Dict[str, Any]] = None
     story_state_diff: List[Dict[str, Any]] = []
+    mvu_diff: List[Dict[str, Any]] = []
+    captured_html_widgets: List[Dict[str, str]] = []
     inline_image_prompt = ""
     plugin_clean_report: Optional[Dict[str, Any]] = None
     ny_stats_increments: List[Dict[str, Any]] = []
@@ -2161,8 +2226,21 @@ def commit_local_chat_reply(
             normalize_story_state,
         )
 
+        try:
+            emb_list = json.loads(getattr(character, "embedded_lorebook_json", "[]") or "[]")
+            if not isinstance(emb_list, list):
+                emb_list = []
+        except Exception:
+            emb_list = []
+        card_mvu_init = extract_mvu_init_var(character.raw_card_json or "", embedded_entries=emb_list)
+        cur_mvu = normalize_mvu_state(getattr(session, "mvu_state_json", "{}"), init_data=card_mvu_init)
+
         stripped_raw, state_patch = extract_story_state_tag(raw_content)
         stripped_raw, inline_image_prompt = extract_inline_image_prompt(stripped_raw)
+        stripped_raw, next_mvu_stat_data, mvu_diff, mvu_analysis = extract_and_apply_mvu_updates(
+            stripped_raw,
+            cur_mvu.get("stat_data") if cur_mvu.get("enabled", True) else {},
+        )
         clean_prose, parsed_status = extract_clean_reply_and_status(
             stripped_raw,
             default_location=character.initial_location,
@@ -2177,6 +2255,7 @@ def commit_local_chat_reply(
                 char_name=character.name,
                 user_name=player_name,
                 seed_key=message_id,
+                captured_widgets_out=captured_html_widgets,
             )
             clean_prose = cleaned or clean_prose
         else:
@@ -2186,6 +2265,34 @@ def commit_local_chat_reply(
             plugin_ny_bagu,
             seed_key=message_id,
         )
+        if mvu_diff or captured_html_widgets or mvu_analysis:
+            if cur_mvu.get("enabled", True):
+                latest_w = captured_html_widgets[-1] if captured_html_widgets else {}
+                next_mvu, mvu_changed = apply_mvu_turn_update(
+                    cur_mvu,
+                    next_stat_data=next_mvu_stat_data if mvu_diff else cur_mvu.get("stat_data", {}),
+                    diff=mvu_diff,
+                    analysis=mvu_analysis,
+                    html_widget=str(latest_w.get("html") or ""),
+                    html_title=str(latest_w.get("title") or ""),
+                    message_id=msg.id,
+                )
+                if mvu_changed:
+                    session.mvu_state_json = json.dumps(next_mvu, ensure_ascii=False)
+            try:
+                meta_obj = json.loads(getattr(msg, "meta_json", "") or "{}")
+                if not isinstance(meta_obj, dict):
+                    meta_obj = {}
+            except Exception:
+                meta_obj = {}
+            if mvu_diff:
+                meta_obj["mvuDiff"] = mvu_diff
+                meta_obj["mvuStateSnapshot"] = next_mvu_stat_data
+            if mvu_analysis:
+                meta_obj["mvuAnalysis"] = mvu_analysis
+            if captured_html_widgets:
+                meta_obj["cardHtmlWidgets"] = captured_html_widgets[-4:]
+            msg.meta_json = json.dumps(meta_obj, ensure_ascii=False)
         if state_patch:
             cur_st = normalize_story_state(
                 getattr(session, "story_state_json", "{}"),
@@ -2264,6 +2371,8 @@ def commit_local_chat_reply(
         "content": clean_prose,
         "statusData": parsed_status,
         "storyStateDiff": story_state_diff,
+        "mvuDiff": mvu_diff,
+        "cardHtmlWidgets": captured_html_widgets[-4:],
         "inlineImagePrompt": inline_image_prompt,
         "pluginCleanReport": plugin_clean_report,
     }

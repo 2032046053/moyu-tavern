@@ -4,7 +4,7 @@ import hashlib
 import random
 import regex
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .ny_bagu_engine import (
     SeededShuffleBagPicker,
@@ -1062,7 +1062,8 @@ def _expand_replacement(template: str, match, trim_strings=()) -> str:
 def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: bool = False,
                         streaming: bool = False, depth: Optional[int] = None,
                         char_name: str = "", user_name: str = "",
-                        seed_key: str = "") -> str:
+                        seed_key: str = "",
+                        captured_widgets_out: Optional[List[Dict[str, str]]] = None) -> str:
     """对文本应用预设或角色卡自带的 SillyTavern 正则脚本。
 
     - for_prompt=False：用于保存/展示回复，跳过 promptOnly 脚本；
@@ -1180,8 +1181,41 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                     text, count=sub_count, timeout=1.5,
                 )
             elif _is_web_frontend_template(replacement):
-                # 类型 3：整页 iframe / JS 美化模板（如 正文美化.html）
-                if _is_fold_intent(script_name, source, replacement):
+                # 类型 3：整页 iframe / JS / 卡片前端状态栏模板（如 正文美化.html / 角色卡状态栏）
+                if captured_widgets_out is not None and not streaming:
+                    def _capture_web_tpl(m: re.Match) -> str:
+                        rendered_html = _expand_replacement(replacement, m, trim_strings).strip()
+                        if rendered_html and len(rendered_html) >= 40:
+                            captured_widgets_out.append(
+                                {
+                                    "title": (script_name or "角色前端状态栏")[:80],
+                                    "html": rendered_html[:160000],
+                                    "source": "regex_web_template",
+                                }
+                            )
+                        if _is_fold_intent(script_name, source, replacement):
+                            fallback_title = _default_fold_title(script_name, source)
+                            plain_inner = _extract_plain_from_match(m, trim_strings, replacement)
+                            return (
+                                _protect_block(
+                                    f"\n<details><summary>{fallback_title}</summary>\n{plain_inner}\n</details>\n"
+                                )
+                                if plain_inner
+                                else ""
+                            )
+                        # 若该正则专用于渲染状态栏/面板，剥离冗余原始标签保持气泡正文整洁
+                        if re.search(
+                            r"(状态栏|状态面板|主角状态|角色状态|面板|status|statusbar|panel|hud|stat_data|dashboard)",
+                            f"{script_name} {source}",
+                            re.IGNORECASE,
+                        ):
+                            return ""
+                        return _extract_plain_from_match(m, trim_strings, replacement)
+
+                    if _is_fold_intent(script_name, source, replacement):
+                        should_hide_unclosed = True
+                    text = pattern.sub(_capture_web_tpl, text, count=sub_count, timeout=1.5)
+                elif _is_fold_intent(script_name, source, replacement):
                     should_hide_unclosed = True
                     fallback_title = _default_fold_title(script_name, source)
                     text = pattern.sub(
@@ -1198,7 +1232,34 @@ def apply_regex_scripts(text: str, scripts, *, placement: int = 2, for_prompt: b
                         text, count=sub_count, timeout=1.5,
                     )
             elif re.search(r"<(?:style|script|svg|div|span|section|table|textarea)\b|<!--", replacement, re.IGNORECASE):
-                # 类型 4：纯 HTML + CSS 小组件（先在模板内部剥离样式，绝不跨界吞正文）
+                # 类型 4：纯 HTML + CSS 小组件（若属于卡片状态栏/面板则先捕获完整前端片段，再在正文安全剥离）
+                is_status_html_card = (
+                    captured_widgets_out is not None
+                    and not streaming
+                    and len(replacement) >= 90
+                    and bool(
+                        re.search(
+                            r"(状态栏|状态面板|主角状态|角色状态|面板|仪表|着装|生理|status|statusbar|panel|hud|card|dashboard)",
+                            f"{script_name} {source} {replacement[:400]}",
+                            re.IGNORECASE,
+                        )
+                    )
+                )
+                if is_status_html_card and captured_widgets_out is not None:
+                    def _capture_html_card(m: re.Match) -> str:
+                        rendered_html = _expand_replacement(replacement, m, trim_strings).strip()
+                        if rendered_html:
+                            captured_widgets_out.append(
+                                {
+                                    "title": (script_name or "角色状态栏")[:80],
+                                    "html": rendered_html[:160000],
+                                    "source": "regex_html_card",
+                                }
+                            )
+                        return ""
+
+                    text = pattern.sub(_capture_html_card, text, count=sub_count, timeout=1.5)
+                    continue
                 clean_tpl = _BR_TAG_RE.sub("\n", _clean_template_noise(replacement))
                 clean_tpl = _HTML_WRAPPER_TAG_RE.sub("", clean_tpl).strip()
                 if not clean_tpl and len(replacement) > 120:
@@ -1309,7 +1370,27 @@ def strip_partial_blocks_for_display(streaming_text: str) -> str:
     cleaned = _STATUS_TAG_RE.sub("", cleaned)
     cleaned = _STATUS_FENCE_RE.sub("", cleaned)
     cleaned = _IMG_PROMPT_TAG_RE.sub("", cleaned)
-    for marker in ("<status>", "```status", "<img_prompt>"):
+    # 同时隐藏 MVU 变量协议与多段式自定义状态栏标签，防止流式吐字期间闪烁原始补丁 XML
+    cleaned = re.sub(
+        r"<(UpdateVariable|JSONPatch|VariableEdit|Analysis|状态栏|角色状态栏|主角状态|statusbar|status_panel|statuspanel)\b[^>]*>[\s\S]*?</\1\s*>",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    for marker in (
+        "<status>",
+        "```status",
+        "<img_prompt>",
+        "<updatevariable",
+        "<jsonpatch",
+        "<variableedit",
+        "<analysis",
+        "<状态栏",
+        "<角色状态栏",
+        "<主角状态",
+        "<statusbar",
+        "<status_panel",
+    ):
         idx = cleaned.lower().find(marker)
         if idx != -1:
             cleaned = cleaned[:idx]

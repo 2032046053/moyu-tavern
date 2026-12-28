@@ -249,11 +249,8 @@ class _DesktopTavernShellState extends ConsumerState<DesktopTavernShell> {
       final created = imported.character;
       setState(() => _spotlightCharId = created.id);
       widget.onSelectTab(0);
-      final wbNote = imported.hasCompanionWorldbook
-          ? '，并同步导入配套世界书《${imported.worldbookTitle}》（${imported.worldbookEntries} 条设定）'
-          : '并同步至云端书架';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已导入角色卡「${created.name}」$wbNote')),
+        SnackBar(content: Text(imported.buildImportSummary(created.name))),
       );
     } catch (error) {
       if (!mounted) return;

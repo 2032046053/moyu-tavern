@@ -2983,6 +2983,110 @@ class ChatSessionController extends StateNotifier<ChatSessionState> {
     return true;
   }
 
+  /// 导入 SillyTavern `.jsonl` / JSON 聊天记录（支持新建世界线 / 追加 / 自动备份替换三种安全模式）
+  Future<({bool ok, int importedCount, int swipeCount, String message})>
+      importChatJsonl({
+    required String content,
+    String mode = 'new_worldline',
+    String worldlineName = '',
+    String filename = '',
+  }) async {
+    if (!mounted) {
+      return (ok: false, importedCount: 0, swipeCount: 0, message: '会话已关闭');
+    }
+    if (state.isGenerating) {
+      return (
+        ok: false,
+        importedCount: 0,
+        swipeCount: 0,
+        message: '请先等待或停止当前生成后再导入记录'
+      );
+    }
+
+    if (_requiresRemote &&
+        TavernApiClient.instance.hasToken &&
+        (state.remoteChatId == null || state.remoteChatId!.isEmpty)) {
+      await _loadRemoteSession();
+      if (!mounted) {
+        return (ok: false, importedCount: 0, swipeCount: 0, message: '会话已关闭');
+      }
+    }
+
+    final chatId = state.remoteChatId;
+    if (!TavernApiClient.instance.hasToken ||
+        chatId == null ||
+        chatId.isEmpty) {
+      return (
+        ok: false,
+        importedCount: 0,
+        swipeCount: 0,
+        message: '请先登录酒馆账号后再导入云端聊天存档'
+      );
+    }
+
+    try {
+      final res = await TavernApiClient.instance.postJson(
+        '/api/chats/$chatId/import-jsonl',
+        <String, dynamic>{
+          'content': content,
+          'mode': mode,
+          'worldlineName': worldlineName.trim(),
+          'filename': filename.trim(),
+        },
+      );
+      if (!mounted) {
+        return (ok: false, importedCount: 0, swipeCount: 0, message: '会话已关闭');
+      }
+      final rawMsgs = res['messages'];
+      if (rawMsgs is! List) {
+        return (ok: false, importedCount: 0, swipeCount: 0, message: '导入响应格式异常');
+      }
+      final parsed = rawMsgs
+          .whereType<Map>()
+          .map((e) => _parseServerMessage(Map<String, dynamic>.from(e)))
+          .toList();
+      String? activeWlName;
+      final rawWls = res['worldlines'];
+      if (rawWls is List) {
+        for (final item in rawWls.whereType<Map>()) {
+          if (item['isActive'] == true) {
+            activeWlName = item['name']?.toString();
+            break;
+          }
+        }
+      }
+      streamingPatchNotifier.value = null;
+      state = state.copyWith(
+        messages: parsed,
+        activeWorldlineName: activeWlName ?? state.activeWorldlineName,
+        contextTokensUsed:
+            (res['contextTokensUsed'] as num?)?.toInt() ?? state.contextTokensUsed,
+        hasMoreHistory: false,
+        isLoadingMore: false,
+        oldestSeq: 0,
+        totalMessages: parsed.length,
+        isGenerating: false,
+        clearActiveTask: true,
+        clearStreamError: true,
+      );
+      final importedCount = (res['importedCount'] as num?)?.toInt() ?? parsed.length;
+      final swipeCount = (res['swipeCount'] as num?)?.toInt() ?? importedCount;
+      return (
+        ok: true,
+        importedCount: importedCount,
+        swipeCount: swipeCount,
+        message: '已成功导入 $importedCount 幕对话（含 $swipeCount 个分支）'
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        importedCount: 0,
+        swipeCount: 0,
+        message: '导入聊天记录失败：$e'
+      );
+    }
+  }
+
   Future<bool> deleteMessage(String messageId) async {
     if (!mounted || state.isGenerating) return false;
     final idx = state.messages.indexWhere((m) => m.id == messageId);

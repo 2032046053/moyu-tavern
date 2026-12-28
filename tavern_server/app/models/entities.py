@@ -59,6 +59,8 @@ class User(Base):
     last_client_platform: Mapped[str] = mapped_column(String(24), default="")
     daily_spend_limit: Mapped[float] = mapped_column(Float, default=0.0)  # 0 = 不限，>0 为每日消费上限(元)
     discount_rate: Mapped[float] = mapped_column(Float, default=1.0)  # 1.0 = 原价，0.8 = 8 折
+    # 用户独立正则工坊（SillyTavern 兼容正则列表，支持全局/单角色与展示层/提示词层分离）
+    regex_scripts_json: Mapped[str] = mapped_column(Text, default="[]")
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
@@ -165,6 +167,7 @@ class ChatSession(Base):
     preset_id: Mapped[str] = mapped_column(String(48), default="")  # "" = 使用默认官方预设
     context_compiler_config_json: Mapped[str] = mapped_column(Text, default="{}")
     story_state_json: Mapped[str] = mapped_column(Text, default="{}")
+    mvu_state_json: Mapped[str] = mapped_column(Text, default="{}")
     worldlines_json: Mapped[str] = mapped_column(Text, default="{}")
     group_config_json: Mapped[str] = mapped_column(Text, default="{}")
     enable_affinity: Mapped[bool] = mapped_column(Boolean, default=True)

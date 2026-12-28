@@ -6,9 +6,10 @@
 """
 from datetime import datetime, timezone
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 import uuid
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
@@ -37,6 +38,11 @@ from ..engine.story_studio import (
     rollback_story_state,
     select_group_speakers,
 )
+from ..engine.st_chat_jsonl import (
+    parse_sillytavern_jsonl,
+    serialize_sillytavern_jsonl,
+)
+from ..engine.user_regex import collect_user_regex_scripts
 from ..models.entities import (
     ArchivedMemoryBlock,
     Character,
@@ -129,6 +135,7 @@ def _snapshot_rows(rows: List[ChatMessageEntity]) -> List[Dict[str, Any]]:
 def _snapshot_memory(session: ChatSession) -> Dict[str, Any]:
     return {
         "storyStateJson": session.story_state_json,
+        "mvuStateJson": getattr(session, "mvu_state_json", "{}") or "{}",
         "memoryNote": session.memory_note,
         "mergedSummary": session.merged_summary,
         "mergedDigest": session.merged_digest,
@@ -645,6 +652,7 @@ def _replace_session_messages_from_snapshot(
     # 旧版本只保存了消息。缺少快照时从角色初始状态开始，避免带入离开前的剧情。
     memory = node.get("snapshotMemory") or {}
     session.story_state_json = memory.get("storyStateJson") or "{}"
+    session.mvu_state_json = memory.get("mvuStateJson") or "{}"
     session.memory_note = memory.get("memoryNote") or ""
     session.merged_summary = memory.get("mergedSummary") or ""
     session.merged_digest = memory.get("mergedDigest") or ""
@@ -1316,10 +1324,200 @@ async def trigger_group_chat_turn(
         enable_status_bar=speaker_char.enable_status_bar,
         fallback_affinity=turn.affinity,
         official_model_id=official_model.id if official_model is not None else None,
-        extra_regex_scripts=extract_card_regex_scripts(speaker_char.raw_card_json),
+        extra_regex_scripts=[
+            *collect_user_regex_scripts(
+                current_user, character_id=speaker_char.id, layer="display"
+            ),
+            *(extract_card_regex_scripts(speaker_char.raw_card_json) or ()),
+        ],
         user_name=turn.player_name,
     )
 
     if turn.needs_summary:
         _schedule_summary(chat_id, current_user.id)
     return response
+
+
+class ImportChatJsonlRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=12_000_000)
+    mode: Literal["new_worldline", "append", "replace"] = "new_worldline"
+    worldlineName: str = Field(default="", max_length=80)
+    filename: str = Field(default="", max_length=160)
+
+
+@router.get("/chats/{chat_id}/export-jsonl")
+def export_chat_sillytavern_jsonl(
+    chat_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """无损导出标准 SillyTavern `.jsonl` 聊天记录（完整保留多分支 swipes 与时间线）。"""
+    session, character = _get_owned_session(db, current_user, chat_id)
+    rows = _load_session_messages(db, chat_id)
+    player_name, _, _ = _player_identity(db, current_user, session)
+    serialized = [_serialize_message(m) for m in rows]
+    body = serialize_sillytavern_jsonl(
+        character_name=character.name,
+        user_name=player_name,
+        messages=serialized,
+    )
+    return Response(
+        body,
+        media_type="application/x-ndjson; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="moyu-chat-{chat_id}.jsonl"'
+        },
+    )
+
+
+@router.post("/chats/{chat_id}/import-jsonl")
+def import_chat_sillytavern_jsonl(
+    chat_id: str,
+    req: ImportChatJsonlRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """无损导入 SillyTavern `.jsonl` / JSON 聊天记录：
+    - new_worldline（推荐默认）：自动保留当前对话世界线，为导入内容创建独立新世界线并切换过去；
+    - append：追加到当前对话末尾并保留全部分支；
+    - replace：先自动备份当前对话至历史世界线，再用导入记录替换当前对话。
+    """
+    try:
+        parsed = parse_sillytavern_jsonl(req.content)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    session = _lock_worldline_session(db, current_user, chat_id)
+    rows = _load_session_messages(db, chat_id)
+    store = _ensure_worldline_store(session, rows)
+    imported_snaps: List[Dict[str, Any]] = parsed["messages"]
+
+    clean_file_stem = (
+        (req.filename or "")
+        .strip()
+        .rsplit("/", 1)[-1]
+        .rsplit("\\", 1)[-1]
+    )
+    for ext in (".jsonl", ".json", ".txt"):
+        if clean_file_stem.lower().endswith(ext):
+            clean_file_stem = clean_file_stem[: -len(ext)]
+            break
+    default_title = (
+        req.worldlineName.strip()
+        or (f"导入 · {clean_file_stem[:28]}" if clean_file_stem else "")
+        or (
+            f"导入 · {parsed['characterName'][:24]}"
+            if parsed.get("characterName")
+            else "SillyTavern 导入存档"
+        )
+    )
+
+    created_worldline_id: Optional[str] = None
+    if req.mode == "new_worldline":
+        new_id = f"wl_{uuid.uuid4().hex[:10]}"
+        new_node = {
+            "id": new_id,
+            "name": default_title,
+            "tag": "ST导入",
+            "summary": f"从 SillyTavern 导入 {parsed['importedCount']} 幕（共 {parsed['swipeCount']} 个分支）",
+            "parentWorldlineId": None,
+            "forkFromMessageId": None,
+            "forkFromSeq": len(imported_snaps),
+            "colorHex": "#38BDF8",
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "messageCount": len(imported_snaps),
+            "snapshotMessages": imported_snaps,
+            "snapshotMemory": {},
+        }
+        store["worldlines"].append(new_node)
+        store["activeWorldlineId"] = new_id
+        rebuilt_msgs = _replace_session_messages_from_snapshot(db, session, new_node)
+        created_worldline_id = new_id
+    elif req.mode == "append":
+        next_seq = (rows[-1].seq if rows else 0) + 1
+        rebuilt_msgs = list(rows)
+        for item in imported_snaps:
+            branches = item.get("branches") or [""]
+            ent = ChatMessageEntity(
+                chat_id=session.id,
+                seq=next_seq,
+                role="user" if item.get("role") == "user" else "assistant",
+                branches_json=json.dumps([str(b) for b in branches], ensure_ascii=False),
+                active_branch_index=max(
+                    0, min(len(branches) - 1, int(item.get("activeBranchIndex") or 0))
+                ),
+                status="done",
+                status_data_json="",
+                meta_json=str(item.get("metaJson") or "{}"),
+            )
+            db.add(ent)
+            rebuilt_msgs.append(ent)
+            next_seq += 1
+        db.flush()
+        for ent in rebuilt_msgs[len(rows) :]:
+            db.refresh(ent)
+        active_node = next(
+            w for w in store["worldlines"] if w["id"] == store["activeWorldlineId"]
+        )
+        active_node["snapshotMessages"] = _snapshot_rows(rebuilt_msgs)
+        active_node["messageCount"] = len(rebuilt_msgs)
+        created_worldline_id = active_node["id"]
+    else:
+        # replace：若当前会话已有对话，先自动留存安全备份世界线，绝不丢历史进度
+        if rows:
+            backup_id = f"wl_{uuid.uuid4().hex[:10]}"
+            backup_node = {
+                "id": backup_id,
+                "name": f"导入前自动备份 ({len(rows)}幕)",
+                "tag": "自动备份",
+                "summary": "覆盖导入 SillyTavern 聊天记录前自动保留的旧世界线",
+                "parentWorldlineId": None,
+                "forkFromMessageId": None,
+                "forkFromSeq": len(rows),
+                "colorHex": "#F59E0B",
+                "createdAt": datetime.now(timezone.utc).isoformat(),
+                "messageCount": len(rows),
+                "snapshotMessages": _snapshot_rows(rows),
+                "snapshotMemory": _snapshot_memory(session),
+            }
+            store["worldlines"].append(backup_node)
+        active_node = next(
+            w for w in store["worldlines"] if w["id"] == store["activeWorldlineId"]
+        )
+        if req.worldlineName.strip():
+            active_node["name"] = req.worldlineName.strip()
+        active_node["snapshotMessages"] = imported_snaps
+        active_node["snapshotMemory"] = {}
+        active_node["messageCount"] = len(imported_snaps)
+        rebuilt_msgs = _replace_session_messages_from_snapshot(db, session, active_node)
+        created_worldline_id = active_node["id"]
+
+    session.worldlines_json = json.dumps(store, ensure_ascii=False)
+    session.updated_at = datetime.now(timezone.utc)
+    db.commit()
+
+    serialized = [_serialize_message(m) for m in rebuilt_msgs]
+    tree = build_worldline_tree(
+        store["worldlines"], store["activeWorldlineId"], len(rebuilt_msgs)
+    )
+    used_tokens = estimate_messages_tokens(
+        [
+            {
+                "role": m["role"],
+                "content": m["branches"][m["activeBranchIndex"]],
+            }
+            for m in serialized[-40:]
+        ]
+    )
+    return {
+        "ok": True,
+        "mode": req.mode,
+        "importedCount": parsed["importedCount"],
+        "swipeCount": parsed["swipeCount"],
+        "skippedLines": parsed["skippedLines"],
+        "activeWorldlineId": store["activeWorldlineId"],
+        "createdWorldlineId": created_worldline_id,
+        "worldlines": tree,
+        "messages": serialized,
+        "contextTokensUsed": used_tokens,
+    }

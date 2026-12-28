@@ -16,6 +16,7 @@ from .api.admin_routes import (
 )
 from .api.auth_routes import router as auth_router
 from .api.android_update_routes import router as android_update_router
+from .api.card_extensions_routes import router as card_extensions_router
 from .api.character_routes import router as character_router
 from .api.chat_routes import router as chat_router
 from .api.chat_studio_routes import router as chat_studio_router
@@ -29,6 +30,7 @@ from .api.play_modes_routes import router as play_modes_router
 from .api.plugin_routes import router as plugin_router
 from .api.portrait_routes import router as portrait_router
 from .api.preset_routes import router as preset_router
+from .api.regex_routes import router as regex_router
 from .api.tts_routes import router as tts_router
 from .api.wallet_routes import router as wallet_router
 from .api.worldbook_routes import router as worldbook_router
@@ -517,6 +519,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth_router)
     app.include_router(android_update_router)
+    app.include_router(card_extensions_router)
     app.include_router(character_router)
     app.include_router(font_router)
     app.include_router(portrait_router)
@@ -531,6 +534,7 @@ def create_app() -> FastAPI:
     app.include_router(image_gen_router)
     app.include_router(mystery_router)
     app.include_router(preset_router)
+    app.include_router(regex_router)
     app.include_router(tts_router)
     app.include_router(wallet_router)
     app.include_router(admin_router)
