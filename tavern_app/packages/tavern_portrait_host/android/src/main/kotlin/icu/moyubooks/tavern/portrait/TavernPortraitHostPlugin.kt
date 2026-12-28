@@ -734,6 +734,14 @@ private class TavernPluginSandboxWebView(
                 }
                 result.success(true)
             }
+            "postHostMessage" -> {
+                val payload = call.argument<String>("payload")?.trim().orEmpty()
+                if (payload.isNotEmpty()) {
+                    val js = "window.__MOYU_HANDLE_HOST_MSG__ && window.__MOYU_HANDLE_HOST_MSG__(${JSONObject.quote(payload)});"
+                    webView.evaluateJavascript(js, null)
+                }
+                result.success(true)
+            }
             else -> result.notImplemented()
         }
     }

@@ -10,13 +10,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
+import hashlib
 import html
 import json
 import mimetypes
 from pathlib import Path
 import re
 import shutil
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote, urljoin
 import uuid
@@ -24,12 +27,12 @@ import uuid
 from fastapi import APIRouter, Cookie, Depends, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
-from ..core.database import get_db
+from ..core.database import SessionLocal, get_db
 from ..core.security import (
     create_plugin_sandbox_token,
     decode_plugin_sandbox_token,
@@ -73,7 +76,10 @@ from ..models.entities import (
     UserWorldbookDownload,
     WorldbookPackage,
 )
-from ..services.llm_client import resolve_llm_credentials
+from ..services import chatgpt_plan, gemini_plan
+from ..services.llm_client import resolve_llm_credentials, stream_llm_completion
+from ..services.wallet_holds import release_hold, reserve
+from ..workers.generation_hub import OfficialModelSnapshot, generation_hub
 
 router = APIRouter(prefix="/api/plugins", tags=["plugins"])
 
@@ -160,6 +166,220 @@ class SandboxStateSyncRequest(BaseModel):
     logMessage: Optional[str] = None
     logLevel: str = "info"
     logStage: str = "sandbox"
+
+
+class SandboxGenerateRawRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    messages: Optional[List[Dict[str, Any]]] = None
+    prompt: Optional[Any] = None
+    systemPrompt: Optional[str] = None
+    system_prompt: Optional[str] = None
+    prefill: Optional[str] = None
+    temperature: Optional[float] = None
+    maxTokens: Optional[int] = None
+    max_tokens: Optional[int] = None
+    responseLength: Optional[int] = None
+    response_length: Optional[int] = None
+    topP: Optional[float] = None
+    top_p: Optional[float] = None
+    jsonSchema: Optional[Dict[str, Any]] = None
+    json_schema: Optional[Dict[str, Any]] = None
+    responseFormat: Optional[Dict[str, Any]] = None
+    response_format: Optional[Dict[str, Any]] = None
+    characterId: str = ""
+    includeHistory: bool = False
+    stripThinking: bool = True
+    model: Optional[str] = None
+
+
+_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>[\s\S]*?</think>\s*", re.IGNORECASE)
+_UNCLOSED_THINK_RE = re.compile(r"<think\b[^>]*>[\s\S]*$", re.IGNORECASE)
+
+
+def _strip_thinking_tags(raw: str) -> str:
+    """与 SillyTavern 原生 generateRaw 保持一致：剥离推理链 <think> 标签，仅保留纯模型正文。"""
+    text = str(raw or "")
+    if not text or "<think" not in text.lower():
+        return text
+    cleaned = _THINK_BLOCK_RE.sub("", text)
+    if "<think" in cleaned.lower():
+        before = _UNCLOSED_THINK_RE.sub("", cleaned).strip()
+        if before:
+            cleaned = before
+    return cleaned.strip() if cleaned.strip() else text.strip()
+
+
+def _resolve_sandbox_main_connection(
+    db: Session,
+    user: User,
+) -> tuple[str, str, Optional[OfficialModelSnapshot]]:
+    """解析用户当前酒馆主连接（与主聊天路由保持一致，支持服务端订阅 / 官方模型 / 自定义接口）。"""
+    cg = chatgpt_plan.for_user(user)
+    if cg:
+        return "chatgpt_plan", str(getattr(cg, "model", "") or "ChatGPT 订阅"), None
+    gm = gemini_plan.for_user(user)
+    if gm:
+        return "gemini_plan", str(getattr(gm, "model", "") or "Gemini 订阅"), None
+    if (user.llm_channel_mode or "").strip().lower() == "official" and user.official_model_id:
+        om = db.get(OfficialModel, user.official_model_id)
+        if om is not None and bool(getattr(om, "is_enabled", True)):
+            snap = OfficialModelSnapshot.from_model(om)
+            if snap.has_api_key:
+                return "official", (om.display_name or om.model_name or "官方模型"), snap
+    base_url, api_key, custom_model = resolve_llm_credentials(user)
+    if api_key and base_url:
+        return "custom", (custom_model or "自定义模型"), None
+    return "none", (custom_model or "未配置模型"), None
+
+
+def _coerce_message_content(raw_content: Any) -> str:
+    if isinstance(raw_content, str):
+        return raw_content
+    if isinstance(raw_content, list):
+        parts: List[str] = []
+        for item in raw_content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                txt = item.get("text") or item.get("content")
+                if isinstance(txt, str) and txt:
+                    parts.append(txt)
+        return "\n".join(parts)
+    if raw_content is None:
+        return ""
+    return str(raw_content)
+
+
+def _normalize_sandbox_generate_messages(
+    req: SandboxGenerateRawRequest,
+    db: Session,
+    user: User,
+) -> List[Dict[str, str]]:
+    """将 SillyTavern generateRaw / generateQuietPrompt / OpenAI messages 统一规整为标准对话列表。"""
+    parsed: List[Dict[str, str]] = []
+
+    raw_list: Optional[List[Any]] = None
+    if isinstance(req.messages, list) and req.messages:
+        raw_list = req.messages
+    elif isinstance(req.prompt, list) and req.prompt:
+        raw_list = req.prompt
+
+    if raw_list is not None:
+        for item in raw_list:
+            if isinstance(item, str):
+                txt = item.strip()
+                if txt:
+                    parsed.append({"role": "user", "content": txt})
+                continue
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "user").strip().lower()
+            if role not in ("system", "user", "assistant"):
+                role = "system" if role == "developer" else "user"
+            content = _coerce_message_content(item.get("content")).strip()
+            if content:
+                parsed.append({"role": role, "content": content})
+
+    if isinstance(req.prompt, str) and req.prompt.strip():
+        prompt_text = req.prompt.strip()
+        if not parsed or parsed[-1].get("content") != prompt_text:
+            parsed.append({"role": "user", "content": prompt_text})
+
+    # 若调用方请求包含当前会话上下文（例如 generateQuietPrompt），自动插入当前角色设定与近期历史
+    if req.includeHistory and req.characterId.strip():
+        ch = db.get(Character, req.characterId.strip())
+        if ch is not None and (ch.is_official or ch.owner_id == user.id):
+            sess = db.scalar(
+                select(ChatSession).where(
+                    ChatSession.user_id == user.id,
+                    ChatSession.character_id == ch.id,
+                )
+            )
+            history_msgs: List[Dict[str, str]] = []
+            if sess is not None:
+                rows = db.scalars(
+                    select(ChatMessageEntity)
+                    .where(ChatMessageEntity.chat_id == sess.id)
+                    .order_by(ChatMessageEntity.seq.desc())
+                    .limit(18)
+                ).all()
+                for row in reversed(rows):
+                    try:
+                        branches = json.loads(row.branches_json or '[""]')
+                        if not isinstance(branches, list) or not branches:
+                            branches = [""]
+                        idx = max(0, min(int(row.active_branch_index or 0), len(branches) - 1))
+                        txt = str(branches[idx] or "").strip()
+                    except Exception:
+                        txt = ""
+                    if not txt or txt == "（已中断生成）":
+                        continue
+                    history_msgs.append(
+                        {
+                            "role": "user" if row.role == "user" else "assistant",
+                            "content": txt[:4000],
+                        }
+                    )
+            if history_msgs:
+                sys_head = [m for m in parsed if m["role"] == "system"]
+                non_sys = [m for m in parsed if m["role"] != "system"]
+                parsed = [*sys_head, *history_msgs, *non_sys]
+
+    sys_prompt = str(req.systemPrompt or req.system_prompt or "").strip()
+    if sys_prompt:
+        if not parsed or parsed[0].get("role") != "system" or parsed[0].get("content") != sys_prompt:
+            parsed.insert(0, {"role": "system", "content": sys_prompt})
+
+    schema_obj = req.jsonSchema or req.json_schema
+    if not schema_obj and isinstance(req.responseFormat or req.response_format, dict):
+        rf = req.responseFormat or req.response_format or {}
+        if isinstance(rf.get("json_schema"), dict):
+            schema_obj = rf["json_schema"]
+    if isinstance(schema_obj, dict) and schema_obj:
+        try:
+            schema_hint = (
+                "请严格只输出符合以下 JSON Schema 的合法 JSON，不要附带额外解释：\n"
+                + json.dumps(schema_obj, ensure_ascii=False)[:8000]
+            )
+            if parsed and parsed[0]["role"] == "system":
+                if "JSON Schema" not in parsed[0]["content"]:
+                    parsed[0]["content"] = f"{parsed[0]['content']}\n\n{schema_hint}"
+            else:
+                parsed.insert(0, {"role": "system", "content": schema_hint})
+        except Exception:
+            pass
+
+    if not parsed:
+        raise HTTPException(status_code=400, detail="缺少有效的提示词内容")
+
+    # 保护总字符规模上限（240k 字符，兼顾长世界绘卷与安全防滥用）
+    max_total_chars = 240_000
+    total_chars = sum(len(m["content"]) for m in parsed)
+    if total_chars > max_total_chars:
+        kept: List[Dict[str, str]] = []
+        remaining = max_total_chars
+        # 优先保留首条 system 与末尾最近消息
+        if parsed[0]["role"] == "system":
+            head_txt = parsed[0]["content"][: min(len(parsed[0]["content"]), 40_000)]
+            kept.append({"role": "system", "content": head_txt})
+            remaining -= len(head_txt)
+            tail_pool = parsed[1:]
+        else:
+            tail_pool = parsed
+        tail_kept: List[Dict[str, str]] = []
+        for item in reversed(tail_pool):
+            if remaining <= 0:
+                break
+            c = item["content"]
+            if len(c) > remaining:
+                c = c[-remaining:]
+            tail_kept.append({"role": item["role"], "content": c})
+            remaining -= len(c)
+        tail_kept.reverse()
+        parsed = [*kept, *tail_kept]
+
+    return parsed
 
 
 def _plugins_root_dir() -> Path:
@@ -507,12 +727,8 @@ def _query_shared_library(
 
 
 def _resolve_active_model_label(db: Session, user: User) -> str:
-    if (user.llm_channel_mode or "").strip().lower() == "official" and user.official_model_id:
-        om = db.get(OfficialModel, user.official_model_id)
-        if om is not None:
-            return om.display_name or om.model_name
-    _, _, custom_model = resolve_llm_credentials(user)
-    return custom_model or "未配置模型"
+    _, label, _ = _resolve_sandbox_main_connection(db, user)
+    return label or "未配置模型"
 
 
 def _list_plugin_files(plugin: UserPlugin) -> List[str]:
@@ -1877,8 +2093,9 @@ def _build_sandbox_state_payload(
     *,
     for_host_boot: bool = False,
 ) -> Dict[str, Any]:
-    active_model = _resolve_active_model_label(db, user)
+    conn_channel, active_model, _ = _resolve_sandbox_main_connection(db, user)
     char_name = ""
+    character_card: Optional[Dict[str, Any]] = None
     active_preset_id = (getattr(user, "default_preset_id", "") or "").strip() or "preset_default"
     recent_chat: List[Dict[str, Any]] = []
     bound_wb_ids: List[str] = []
@@ -1886,6 +2103,17 @@ def _build_sandbox_state_payload(
         ch = db.get(Character, character_id)
         if ch is not None and (ch.is_official or ch.owner_id == user.id):
             char_name = ch.name
+            character_card = {
+                "id": ch.id,
+                "name": ch.name or "",
+                "title": ch.title or "",
+                "tagline": ch.tagline or "",
+                "description": (ch.system_persona or "")[:12000],
+                "personality": (ch.tagline or ch.title or "")[:2000],
+                "scenario": (ch.initial_location or "")[:1000],
+                "first_mes": (ch.opening_message or "")[:6000],
+                "avatar": (getattr(ch, "avatar_url", "") or "")[:512],
+            }
             sess = db.scalar(
                 select(ChatSession).where(
                     ChatSession.user_id == user.id,
@@ -2007,6 +2235,14 @@ def _build_sandbox_state_payload(
     wb_names = [wb.title for wb in user_wbs]
     bound_wb_names = [wb_by_id[wid].title for wid in bound_wb_ids if wid in wb_by_id]
 
+    meta_bucket = settings_obj.get("__chatMetadata")
+    meta_key = character_id or "_global"
+    chat_metadata = (
+        dict(meta_bucket[meta_key])
+        if isinstance(meta_bucket, dict) and isinstance(meta_bucket.get(meta_key), dict)
+        else {}
+    )
+
     return {
         "pluginId": plugin.id,
         "slug": plugin.slug,
@@ -2016,15 +2252,19 @@ def _build_sandbox_state_payload(
         "scriptKind": str(manifest_obj.get("scriptKind") or ""),
         "scriptButtons": manifest_obj.get("scriptButtons") if isinstance(manifest_obj.get("scriptButtons"), list) else [],
         "activeModel": active_model,
+        "mainConnectionReady": conn_channel != "none",
+        "mainConnectionChannel": conn_channel,
         "userName": user.nickname or "旅人",
         "characterId": character_id,
         "characterName": char_name,
+        "characterCard": character_card,
         "activePresetId": active_preset_id,
         "activePresetName": active_preset_name,
         "presets": preset_summaries,
         "worldbookNames": wb_names,
         "boundWorldbookNames": bound_wb_names,
         "settings": settings_obj,
+        "chatMetadata": chat_metadata,
         "hooks": hooks_obj,
         "chat": recent_chat,
     }
@@ -2601,6 +2841,65 @@ def _render_sandbox_host_html(
               isUpToDate: true,
               message: '请在墨屿酒馆插件中心点击检查更新',
             }}), {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }}));
+          }}
+          if (
+            cleanPathOnly === '/api/backends/chat-completions/generate' ||
+            cleanPathOnly === 'api/backends/chat-completions/generate' ||
+            cleanPathOnly === '/api/backends/text-completions/generate' ||
+            cleanPathOnly === 'api/backends/text-completions/generate'
+          ) {{
+            return (async () => {{
+              try {{
+                const rawBody = init && typeof init.body === 'string' ? init.body : '{{}}';
+                let bodyObj = {{}};
+                try {{ bodyObj = JSON.parse(rawBody || '{{}}'); }} catch (_) {{}}
+                const runner = window.__MOYU_ST_RUNTIME__?.stContext?.generateRaw;
+                if (typeof runner !== 'function') {{
+                  return new Response(JSON.stringify({{ error: {{ message: '沙盒主连接尚未就绪' }} }}), {{
+                    status: 503,
+                    headers: {{ 'Content-Type': 'application/json' }},
+                  }});
+                }}
+                const content = await runner({{
+                  messages: Array.isArray(bodyObj.messages) ? bodyObj.messages : undefined,
+                  prompt: bodyObj.prompt,
+                  systemPrompt: bodyObj.system_prompt || bodyObj.systemPrompt || undefined,
+                  temperature: bodyObj.temperature,
+                  maxTokens: bodyObj.max_tokens || bodyObj.maxTokens || bodyObj.max_new_tokens,
+                  topP: bodyObj.top_p ?? bodyObj.topP,
+                  jsonSchema: bodyObj.json_schema || bodyObj.jsonSchema,
+                  responseFormat: bodyObj.response_format || bodyObj.responseFormat,
+                }});
+                const modelName = window.__MOYU_ST_RUNTIME__?.oai_settings?.openai_model || 'moyu-main';
+                return new Response(JSON.stringify({{
+                  id: 'moyu-raw-' + Date.now(),
+                  object: 'chat.completion',
+                  model: modelName,
+                  choices: [{{
+                    index: 0,
+                    message: {{ role: 'assistant', content: String(content ?? '') }},
+                    text: String(content ?? ''),
+                    finish_reason: 'stop',
+                  }}],
+                }}), {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }});
+              }} catch (err) {{
+                const msg = err && err.message ? String(err.message) : String(err || '酒馆主连接调用失败');
+                return new Response(JSON.stringify({{ error: {{ message: msg }} }}), {{
+                  status: 502,
+                  headers: {{ 'Content-Type': 'application/json' }},
+                }});
+              }}
+            }})();
+          }}
+          if (
+            cleanPathOnly === '/api/chats/save' ||
+            cleanPathOnly === '/api/settings/save' ||
+            cleanPathOnly === '/api/characters/merge-attributes'
+          ) {{
+            return Promise.resolve(new Response(JSON.stringify({{ ok: true }}), {{
+              status: 200,
+              headers: {{ 'Content-Type': 'application/json' }},
+            }}));
           }}
           let rewrittenUrl = '';
           if (urlStr.startsWith('api/plugins/sandbox/')) {{
@@ -4034,21 +4333,331 @@ def _render_sandbox_host_html(
       }},
     }};
 
+    const _hostLocalLlm = {{ active: false, modelName: '' }};
+    const _pendingHostLlmReqs = new Map();
+    const _chatMetaKey = INITIAL.characterId || '_global';
+    const chatMetadataObj = Object.assign({{}}, INITIAL.chatMetadata || {{}});
+    const liveChatList = Array.isArray(INITIAL.chat) ? [...INITIAL.chat] : [];
+    function _buildStCharacterEntry(card, fallbackName) {{
+      const name = String(card?.name || fallbackName || '').trim();
+      if (!name) return null;
+      const desc = String(card?.description || '');
+      const pers = String(card?.personality || '');
+      const scen = String(card?.scenario || '');
+      const firstMes = String(card?.first_mes || '');
+      return {{
+        name,
+        avatar: String(card?.avatar || ''),
+        description: desc,
+        personality: pers,
+        scenario: scen,
+        first_mes: firstMes,
+        mes_example: '',
+        data: {{
+          name,
+          description: desc,
+          personality: pers,
+          scenario: scen,
+          first_mes: firstMes,
+          mes_example: '',
+          extensions: {{}},
+        }},
+      }};
+    }}
+    const _initCharEntry = _buildStCharacterEntry(INITIAL.characterCard, INITIAL.characterName);
+    const liveCharacters = _initCharEntry ? [_initCharEntry] : [];
+
+    function _syncChatMetadataToExtensionSettings() {{
+      if (!extension_settings.__chatMetadata || typeof extension_settings.__chatMetadata !== 'object') {{
+        extension_settings.__chatMetadata = {{}};
+      }}
+      extension_settings.__chatMetadata[_chatMetaKey] = Object.assign({{}}, chatMetadataObj);
+    }}
+    function saveMetadataDebounced() {{
+      _syncChatMetadataToExtensionSettings();
+      saveSettingsDebounced();
+    }}
+    async function saveMetadata() {{
+      _syncChatMetadataToExtensionSettings();
+      flushMergedSettingsAndDirectives('chat_metadata', '已保存会话元数据');
+    }}
+
+    function _extractTextFromContent(raw) {{
+      if (typeof raw === 'string') return raw;
+      if (Array.isArray(raw)) {{
+        return raw.map(item => (typeof item === 'string' ? item : String(item?.text || item?.content || ''))).filter(Boolean).join('\\n');
+      }}
+      return raw == null ? '' : String(raw);
+    }}
+
+    function _expandOrderedPrompts(orderedPrompts, userInput, maxHistory) {{
+      const out = [];
+      const limit = Number.isFinite(Number(maxHistory)) && Number(maxHistory) > 0 ? Number(maxHistory) : 20;
+      for (const item of orderedPrompts) {{
+        if (typeof item === 'string') {{
+          const key = item.trim().toLowerCase();
+          if (key === 'chat_history') {{
+            const slice = liveChatList.slice(-limit);
+            for (const m of slice) {{
+              const txt = String(m?.mes || '').trim();
+              if (!txt || txt === '（已中断生成）') continue;
+              out.push({{ role: m.is_system ? 'system' : (m.is_user ? 'user' : 'assistant'), content: txt }});
+            }}
+          }} else if (key === 'char_description' || key === 'char_personality' || key === 'scenario') {{
+            const c0 = liveCharacters[0];
+            if (c0) {{
+              const val = key === 'char_description' ? c0.description : (key === 'char_personality' ? c0.personality : c0.scenario);
+              if (val) out.push({{ role: 'system', content: val }});
+            }}
+          }} else if (key === 'user_input') {{
+            const u = String(userInput || '').trim();
+            if (u) out.push({{ role: 'user', content: u }});
+          }} else if (item.trim()) {{
+            out.push({{ role: 'system', content: item.trim() }});
+          }}
+        }} else if (item && typeof item === 'object') {{
+          const roleRaw = String(item.role || 'user').toLowerCase();
+          const role = (roleRaw === 'system' || roleRaw === 'user' || roleRaw === 'assistant') ? roleRaw : 'user';
+          const content = _extractTextFromContent(item.content ?? item.prompt ?? item.text).trim();
+          if (content) out.push({{ role, content }});
+        }}
+      }}
+      return out;
+    }}
+
+    function _normalizeGenerateArgs(firstArg, legacyArgs, isQuiet) {{
+      let opts = {{}};
+      if (firstArg && typeof firstArg === 'object' && !Array.isArray(firstArg)) {{
+        opts = Object.assign({{}}, firstArg);
+      }} else if (Array.isArray(firstArg)) {{
+        opts = {{ prompt: firstArg }};
+      }} else if (typeof firstArg === 'string') {{
+        if (isQuiet) {{
+          opts = {{
+            quietPrompt: firstArg,
+            quietToLoud: legacyArgs[0],
+            skipWIAN: legacyArgs[1],
+            quietImage: legacyArgs[2],
+            quietName: legacyArgs[3],
+            responseLength: legacyArgs[4],
+          }};
+        }} else {{
+          opts = {{
+            prompt: firstArg,
+            api: legacyArgs[0],
+            instructOverride: legacyArgs[1],
+            quietToLoud: legacyArgs[2],
+            systemPrompt: legacyArgs[3],
+            responseLength: legacyArgs[4],
+          }};
+        }}
+      }}
+
+      let messages = [];
+      if (Array.isArray(opts.messages) && opts.messages.length) {{
+        messages = opts.messages
+          .map(m => m && typeof m === 'object' ? ({{ role: String(m.role || 'user'), content: _extractTextFromContent(m.content).trim() }}) : null)
+          .filter(m => m && m.content);
+      }} else if (Array.isArray(opts.ordered_prompts) && opts.ordered_prompts.length) {{
+        messages = _expandOrderedPrompts(opts.ordered_prompts, opts.user_input, opts.max_chat_history);
+      }} else if (Array.isArray(opts.prompt) && opts.prompt.length) {{
+        messages = opts.prompt
+          .map(m => typeof m === 'string'
+            ? ({{ role: 'user', content: m.trim() }})
+            : (m && typeof m === 'object' ? ({{ role: String(m.role || 'user'), content: _extractTextFromContent(m.content).trim() }}) : null))
+          .filter(m => m && m.content);
+      }}
+
+      if (Array.isArray(opts.injects) && opts.injects.length) {{
+        for (const inj of opts.injects) {{
+          const content = _extractTextFromContent(inj?.content).trim();
+          if (!content) continue;
+          const role = ['system', 'user', 'assistant'].includes(String(inj?.role || '').toLowerCase())
+            ? String(inj.role).toLowerCase()
+            : 'system';
+          messages.push({{ role, content }});
+        }}
+      }}
+
+      const textPrompt = isQuiet
+        ? String(opts.quietPrompt ?? opts.quiet_prompt ?? opts.prompt ?? opts.user_input ?? '').trim()
+        : (typeof opts.prompt === 'string' ? opts.prompt.trim() : String(opts.user_input ?? '').trim());
+      if (textPrompt && (!messages.length || messages[messages.length - 1].content !== textPrompt)) {{
+        messages.push({{ role: 'user', content: textPrompt }});
+      }}
+
+      const sysPrompt = String(opts.systemPrompt ?? opts.system_prompt ?? '').trim();
+      if (sysPrompt && (!messages.length || messages[0].role !== 'system' || messages[0].content !== sysPrompt)) {{
+        messages.unshift({{ role: 'system', content: sysPrompt }});
+      }}
+
+      const maxTokensRaw = opts.maxTokens ?? opts.max_tokens ?? opts.responseLength ?? opts.response_length ?? opts.overrides?.max_tokens;
+      const maxTokens = (maxTokensRaw !== undefined && maxTokensRaw !== null && Number.isFinite(Number(maxTokensRaw)) && Number(maxTokensRaw) > 0)
+        ? Math.floor(Number(maxTokensRaw))
+        : undefined;
+      const tempRaw = opts.temperature ?? opts.overrides?.temperature;
+      const temperature = (tempRaw !== undefined && tempRaw !== null && Number.isFinite(Number(tempRaw)))
+        ? Number(tempRaw)
+        : undefined;
+      const topPRaw = opts.topP ?? opts.top_p ?? opts.overrides?.top_p;
+      const topP = (topPRaw !== undefined && topPRaw !== null && Number.isFinite(Number(topPRaw)))
+        ? Number(topPRaw)
+        : undefined;
+      const prefill = String(opts.prefill ?? '').trim() || undefined;
+      const jsonSchema = opts.jsonSchema || opts.json_schema || undefined;
+      const responseFormat = opts.responseFormat || opts.response_format || undefined;
+      const includeHistory = Boolean(isQuiet || opts.includeHistory || opts.include_history);
+
+      return {{
+        messages,
+        prompt: messages.length ? undefined : textPrompt,
+        systemPrompt: sysPrompt || undefined,
+        prefill,
+        temperature,
+        maxTokens,
+        topP,
+        jsonSchema,
+        responseFormat,
+        characterId: INITIAL.characterId || '',
+        includeHistory,
+        stripThinking: opts.stripThinking !== false && opts.removeReasoning !== false,
+      }};
+    }}
+
+    function _callHostLocalLlm(payload) {{
+      return new Promise((resolve, reject) => {{
+        const requestId = 'raw_' + Date.now() + '_' + Math.random().toString(16).slice(2, 8);
+        const timer = setTimeout(() => {{
+          _pendingHostLlmReqs.delete(requestId);
+          reject(new Error('本机订阅主连接响应超时（120秒）'));
+        }}, 120000);
+        _pendingHostLlmReqs.set(requestId, {{ resolve, reject, timer }});
+        notifyParent('llm_generate_raw', {{
+          requestId,
+          messages: payload.messages,
+          temperature: payload.temperature,
+          maxTokens: payload.maxTokens,
+          prefill: payload.prefill,
+          stripThinking: payload.stripThinking !== false,
+        }});
+      }});
+    }}
+
+    async function runTavernGenerateRaw(firstArg, ...legacyArgs) {{
+      const payload = _normalizeGenerateArgs(firstArg, legacyArgs, false);
+      if ((!payload.messages || !payload.messages.length) && !payload.prompt) {{
+        throw new Error('generateRaw 缺少有效的提示词内容');
+      }}
+      if (_hostLocalLlm.active) {{
+        const hostMsgs = [...(payload.messages || [])];
+        if (payload.jsonSchema && typeof payload.jsonSchema === 'object') {{
+          try {{
+            hostMsgs.unshift({{
+              role: 'system',
+              content: '请严格只输出符合以下 JSON Schema 的合法 JSON：\\n' + JSON.stringify(payload.jsonSchema).slice(0, 8000),
+            }});
+          }} catch (_) {{}}
+        }}
+        if (payload.prefill) {{
+          hostMsgs.push({{ role: 'assistant', content: payload.prefill }});
+        }}
+        const hostRes = await _callHostLocalLlm(Object.assign({{}}, payload, {{ messages: hostMsgs }}));
+        if (hostRes && !hostRes.fallbackToServer) {{
+          return String(hostRes.content ?? '');
+        }}
+      }}
+      const resp = await _origFetch('./generate-raw?stoken=' + encodeURIComponent(STOKEN), {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
+        body: JSON.stringify(payload),
+      }});
+      const data = await resp.json().catch(() => ({{}}));
+      if (!resp.ok) {{
+        const errMsg = String(data?.detail || data?.error?.message || ('酒馆主连接请求失败 (HTTP ' + resp.status + ')'));
+        throw new Error(errMsg);
+      }}
+      return String(data?.content ?? '');
+    }}
+
+    async function runTavernGenerateQuietPrompt(firstArg, ...legacyArgs) {{
+      const payload = _normalizeGenerateArgs(firstArg, legacyArgs, true);
+      if ((!payload.messages || !payload.messages.length) && !payload.prompt) {{
+        throw new Error('generateQuietPrompt 缺少有效的提示词内容');
+      }}
+      if (_hostLocalLlm.active) {{
+        const histMsgs = liveChatList.slice(-18)
+          .map(m => ({{ role: m.is_system ? 'system' : (m.is_user ? 'user' : 'assistant'), content: String(m?.mes || '').trim() }}))
+          .filter(m => m.content && m.content !== '（已中断生成）');
+        const sysHead = (payload.messages || []).filter(m => m.role === 'system');
+        const nonSys = (payload.messages || []).filter(m => m.role !== 'system');
+        const merged = [...sysHead, ...histMsgs, ...nonSys];
+        const hostRes = await _callHostLocalLlm(Object.assign({{}}, payload, {{ messages: merged }}));
+        if (hostRes && !hostRes.fallbackToServer) {{
+          return String(hostRes.content ?? '');
+        }}
+      }}
+      const resp = await _origFetch('./generate-raw?stoken=' + encodeURIComponent(STOKEN), {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
+        body: JSON.stringify(payload),
+      }});
+      const data = await resp.json().catch(() => ({{}}));
+      if (!resp.ok) {{
+        const errMsg = String(data?.detail || data?.error?.message || ('酒馆静默生成请求失败 (HTTP ' + resp.status + ')'));
+        throw new Error(errMsg);
+      }}
+      return String(data?.content ?? '');
+    }}
+
+    async function runTavernHelperGenerate(cfg = {{}}) {{
+      const opts = (cfg && typeof cfg === 'object') ? Object.assign({{}}, cfg) : {{ user_input: String(cfg || '') }};
+      return await runTavernGenerateQuietPrompt(opts);
+    }}
+
+    const ConnectionManagerRequestService = {{
+      isRequestProfileAvailable: () => Boolean(_hostLocalLlm.active || INITIAL.mainConnectionReady),
+      sendRequest: async (profileId, prompt, maxTokens = 2048, custom = {{}}, overridePayload = {{}}) => {{
+        const content = await runTavernGenerateRaw({{
+          prompt,
+          maxTokens: maxTokens || overridePayload?.max_tokens || 2048,
+          temperature: overridePayload?.temperature,
+          topP: overridePayload?.top_p,
+          systemPrompt: custom?.systemPrompt || custom?.system_prompt,
+          jsonSchema: overridePayload?.json_schema || custom?.jsonSchema,
+          responseFormat: overridePayload?.response_format,
+        }});
+        return {{ content, reasoning: '' }};
+      }},
+    }};
+
     const stContext = {{
       eventSource,
       event_types,
       extensionSettings: extension_settings,
       saveSettingsDebounced,
+      saveMetadata,
+      saveMetadataDebounced,
+      updateChatMetadata: (patch) => {{
+        if (patch && typeof patch === 'object') Object.assign(chatMetadataObj, patch);
+        saveMetadataDebounced();
+      }},
+      saveChat: saveMetadata,
+      saveChatDebounced: saveMetadataDebounced,
+      saveChatConditional: saveMetadata,
+      reloadCurrentChat: async () => await window.MoyuPluginBridge.refreshContext(),
+      generateRaw: runTavernGenerateRaw,
+      generateQuietPrompt: runTavernGenerateQuietPrompt,
+      ConnectionManagerRequestService,
       oai_settings,
-      chat: INITIAL.chat || [],
-      characters: INITIAL.characterName ? [{{ name: INITIAL.characterName, avatar: '' }}] : [],
-      characterId: INITIAL.characterName ? 0 : undefined,
+      chat: liveChatList,
+      characters: liveCharacters,
+      characterId: liveCharacters.length ? 0 : undefined,
       name1: INITIAL.userName || '旅人',
       name2: INITIAL.characterName || '',
       chatId: INITIAL.characterId || '',
-      chatMetadata: {{}},
+      chatMetadata: chatMetadataObj,
       mainApi: 'openai',
-      onlineStatus: 'online',
+      onlineStatus: (_hostLocalLlm.active || INITIAL.mainConnectionReady) ? 'online' : 'offline',
       getPresetManager: () => presetManagerShim,
       getCurrentChatId: () => INITIAL.characterId || '',
       getRequestHeaders: () => ({{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }}),
@@ -4199,7 +4808,7 @@ def _render_sandbox_host_html(
           delete extension_settings.__localStorage[key];
         }} else {{
           const sVal = String(val);
-          if (sVal.length > 120000 || prevVal === sVal) return;
+          if (sVal.length > 350000 || prevVal === sVal) return;
           extension_settings.__localStorage[key] = sVal;
         }}
         clearTimeout(_lsSyncTimer);
@@ -4270,6 +4879,11 @@ def _render_sandbox_host_html(
     }};
 
     window.TavernHelper = {{
+      generateRaw: runTavernGenerateRaw,
+      generate: runTavernHelperGenerate,
+      generateQuietPrompt: runTavernGenerateQuietPrompt,
+      saveMetadata,
+      saveMetadataDebounced,
       getPresetNames: () => presetState.list.map(p => p.name),
       getLoadedPresetName: () => presetState.activeName,
       getPreset: (name = 'in_use') => {{
@@ -4646,6 +5260,11 @@ def _render_sandbox_host_html(
       getTavernRegexes: window.TavernHelper.getTavernRegexes,
       replaceTavernRegexes: window.TavernHelper.replaceTavernRegexes,
       updateTavernRegexesWith: window.TavernHelper.updateTavernRegexesWith,
+      generateRaw: runTavernGenerateRaw,
+      generateQuietPrompt: runTavernGenerateQuietPrompt,
+      ConnectionManagerRequestService,
+      saveMetadata,
+      saveMetadataDebounced,
       errorCatched: window.TavernHelper.errorCatched,
     }});
 
@@ -4722,10 +5341,21 @@ def _render_sandbox_host_html(
         const q = INITIAL.characterId ? ('&characterId=' + encodeURIComponent(INITIAL.characterId)) : '';
         const resp = await fetch('./state?stoken=' + encodeURIComponent(STOKEN) + q);
         const fresh = await resp.json();
-        syncModelDom(fresh.activeModel);
+        syncModelDom(_hostLocalLlm.active && _hostLocalLlm.modelName ? _hostLocalLlm.modelName : fresh.activeModel);
         stContext.name1 = fresh.userName || stContext.name1;
         stContext.name2 = fresh.characterName || stContext.name2;
-        stContext.chat = fresh.chat || [];
+        stContext.onlineStatus = (_hostLocalLlm.active || fresh.mainConnectionReady) ? 'online' : 'offline';
+        const nextChat = Array.isArray(fresh.chat) ? fresh.chat : [];
+        // 就地更新数组，确保通过 ES Module `import {{ chat }} from 'script.js'` 持有的引用始终同步最新消息
+        liveChatList.splice(0, liveChatList.length, ...nextChat);
+        const nextCharEntry = _buildStCharacterEntry(fresh.characterCard, fresh.characterName);
+        if (nextCharEntry) {{
+          liveCharacters.splice(0, liveCharacters.length, nextCharEntry);
+          stContext.characterId = 0;
+        }}
+        if (fresh.chatMetadata && typeof fresh.chatMetadata === 'object') {{
+          Object.assign(chatMetadataObj, fresh.chatMetadata);
+        }}
         if (fresh.settings) _syncServerStatsIntoSandbox(fresh.settings);
         if (Array.isArray(fresh.presets)) {{
           presetState.list = fresh.presets;
@@ -5480,10 +6110,39 @@ def _render_sandbox_host_html(
           toggleScriptFloatingPanel();
           return;
         }}
+        if (data.type === 'local_llm_status') {{
+          _hostLocalLlm.active = Boolean(data.active);
+          _hostLocalLlm.modelName = String(data.modelName || '').trim();
+          stContext.onlineStatus = (_hostLocalLlm.active || INITIAL.mainConnectionReady) ? 'online' : 'offline';
+          if (_hostLocalLlm.active && _hostLocalLlm.modelName) {{
+            syncModelDom(_hostLocalLlm.modelName);
+          }} else if (!_hostLocalLlm.active) {{
+            syncModelDom(INITIAL.activeModel);
+          }}
+          return;
+        }}
+        if (data.type === 'llm_generate_raw_result') {{
+          const reqId = String(data.requestId || '');
+          const pending = _pendingHostLlmReqs.get(reqId);
+          if (pending) {{
+            _pendingHostLlmReqs.delete(reqId);
+            clearTimeout(pending.timer);
+            if (data.fallbackToServer) {{
+              pending.resolve({{ fallbackToServer: true }});
+            }} else if (data.ok) {{
+              pending.resolve({{ ok: true, content: String(data.content ?? '') }});
+            }} else {{
+              pending.reject(new Error(String(data.error || '本机订阅主连接生成失败')));
+            }}
+          }}
+          return;
+        }}
         if (data.type === 'refresh_context' || data.type === 'chat_updated' || data.type === 'preset_changed') {{
           window.MoyuPluginBridge.refreshContext().then(() => {{
             if (data.type === 'chat_updated') {{
-              eventSource.emit(event_types.MESSAGE_RECEIVED, Math.max(0, (stContext.chat || []).length - 1));
+              const lastIdx = Math.max(0, (stContext.chat || []).length - 1);
+              eventSource.emit(event_types.MESSAGE_RECEIVED, lastIdx);
+              eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, lastIdx);
               eventSource.emit(event_types.GENERATION_ENDED);
             }} else if (data.type === 'preset_changed') {{
               eventSource.emit(event_types.PRESET_CHANGED, presetState.activeName);
@@ -5492,6 +6151,7 @@ def _render_sandbox_host_html(
         }}
       }} catch (_) {{}}
     }}
+    window.__MOYU_HANDLE_HOST_MSG__ = _handleHostBridgeMessage;
     window.addEventListener('message', (ev) => _handleHostBridgeMessage(ev.data));
     try {{
       window.chrome?.webview?.addEventListener && window.chrome.webview.addEventListener('message', (ev) => _handleHostBridgeMessage(ev.data));
@@ -5547,18 +6207,21 @@ export const is_send_press = false;
 export const streamingProcessor = null;
 export const system_message_types = { GENERIC: 'generic', NARRATOR: 'narrator' };
 export const getCurrentChatId = rt.stContext.getCurrentChatId;
-export const reloadCurrentChat = async () => {};
-export const saveChatConditional = async () => {};
-export const saveChatDebounced = async () => {};
-export const saveChat = async () => {};
+export const reloadCurrentChat = (...args) => rt.stContext.reloadCurrentChat(...args);
+export const saveChatConditional = (...args) => rt.stContext.saveChatConditional(...args);
+export const saveChatDebounced = (...args) => rt.stContext.saveChatDebounced(...args);
+export const saveChat = (...args) => rt.stContext.saveChat(...args);
+export const saveMetadata = (...args) => rt.stContext.saveMetadata(...args);
+export const saveMetadataDebounced = (...args) => rt.stContext.saveMetadataDebounced(...args);
 export const addOneMessage = () => {};
 export const updateMessageBlock = () => {};
 export const printMessages = async () => {};
 export const messageFormatting = (s) => String(s || '');
 export const sendMessageAsUser = async (text) => rt.stContext.executeSlashCommandsWithOptions('/send ' + String(text || ''));
 export const Generate = async () => {};
-export const generateQuietPrompt = async () => '';
-export const generateRaw = async () => '';
+export const generateQuietPrompt = (...args) => rt.stContext.generateQuietPrompt(...args);
+export const generateRaw = (...args) => rt.stContext.generateRaw(...args);
+export const ConnectionManagerRequestService = rt.stContext.ConnectionManagerRequestService;
 export const callPopup = rt.stContext.callGenericPopup;
 export const getSlideToggleOptions = () => ({ duration: 150 });
 export const setActiveCharacter = () => {};
@@ -5575,7 +6238,9 @@ export const extension_types = extensionTypes;
 export const getContext = () => rt.stContext;
 export const renderExtensionTemplateAsync = rt.stContext.renderExtensionTemplateAsync;
 export const renderExtensionTemplate = rt.stContext.renderExtensionTemplateAsync;
-export const saveMetadataDebounced = rt.saveSettingsDebounced;
+export const saveMetadataDebounced = (...args) => rt.stContext.saveMetadataDebounced(...args);
+export const saveMetadata = (...args) => rt.stContext.saveMetadata(...args);
+export const ConnectionManagerRequestService = rt.stContext.ConnectionManagerRequestService;
 export const writeExtensionField = async () => {};
 export const loadExtensionSettings = async () => rt.extension_settings;
 export const getExtensionDirectory = (name) => 'scripts/extensions/third-party/' + String(name || '');
@@ -5775,6 +6440,13 @@ export const setLocalVariable = (k, v) => { _local[k] = v; };
 export const getGlobalVariable = (k) => _global[k];
 export const setGlobalVariable = (k, v) => { _global[k] = v; };
 export default _local;
+"""
+
+_VIRTUAL_CONNECTION_MANAGER_JS = """const rt = window.__MOYU_ST_RUNTIME__;
+export const ConnectionManagerRequestService = rt.stContext.ConnectionManagerRequestService;
+export const generateRaw = (...args) => rt.stContext.generateRaw(...args);
+export const generateQuietPrompt = (...args) => rt.stContext.generateQuietPrompt(...args);
+export default { ConnectionManagerRequestService, generateRaw, generateQuietPrompt };
 """
 
 _VIRTUAL_EMPTY_JS = (
@@ -6374,6 +7046,182 @@ def sandbox_patch_chat_messages(
     return {"ok": True, "updated": updated_count}
 
 
+@router.post("/sandbox/{plugin_id}/generate-raw")
+async def sandbox_generate_raw(
+    plugin_id: str,
+    req: SandboxGenerateRawRequest,
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+):
+    """沙盒「酒馆主连接」免 CORS 代理接口：支持 generateRaw / generateQuietPrompt / ConnectionManager。"""
+    with SessionLocal() as db:
+        plugin, user, _ = _require_sandbox_plugin(
+            db,
+            plugin_id,
+            stoken_query=stoken,
+            stoken_header=x_plugin_sandbox_token,
+            stoken_cookie=moyu_plg_stoken,
+        )
+        prompt_messages = _normalize_sandbox_generate_messages(req, db, user)
+        conn_channel, model_label, model_snapshot = _resolve_sandbox_main_connection(db, user)
+        if conn_channel == "none":
+            plugin.logs_json = append_plugin_log_entry(
+                plugin.logs_json,
+                level="error",
+                stage="generate_raw",
+                message="沙盒调用酒馆主连接失败：当前尚未配置可用的云端模型或 API Key",
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=400,
+                detail="当前酒馆主连接尚未配置可用的云端模型或 API Key，请先在「模型与语音」中启用官方模型或填写自定义接口；若你使用桌面端本机订阅，请确认本机订阅已连接。",
+            )
+
+        temperature_raw = req.temperature if req.temperature is not None else 0.7
+        temperature = max(0.0, min(2.0, float(temperature_raw)))
+        max_tokens_raw = (
+            req.maxTokens
+            or req.max_tokens
+            or req.responseLength
+            or req.response_length
+            or 2048
+        )
+        max_tokens = max(64, min(16384, int(max_tokens_raw)))
+        sampling: Dict[str, Any] = {"max_tokens": max_tokens}
+        top_p_raw = req.topP if req.topP is not None else req.top_p
+        if top_p_raw is not None:
+            top_p = float(top_p_raw)
+            if 0.0 < top_p < 1.0:
+                sampling["top_p"] = top_p
+        if req.prefill and str(req.prefill).strip():
+            sampling["assistant_prefill"] = str(req.prefill).strip()
+
+        user_id = user.id
+        user_snapshot = SimpleNamespace(
+            id=user.id,
+            custom_llm_base_url=getattr(user, "custom_llm_base_url", "") or "",
+            custom_llm_api_key=getattr(user, "custom_llm_api_key", "") or "",
+            custom_llm_model=getattr(user, "custom_llm_model", "") or "",
+        )
+        request_id = f"plgraw_{uuid.uuid4().hex[:16]}"
+        held = False
+        if model_snapshot is not None:
+            try:
+                held = reserve(
+                    db,
+                    user_id,
+                    request_id,
+                    model_snapshot,
+                    prompt_messages,
+                    max_tokens,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=402, detail=str(exc))
+
+    usage_out: Dict[str, Any] = {}
+    chunks: List[str] = []
+
+    async def _run_upstream(target_model: Optional[OfficialModelSnapshot]) -> None:
+        async with asyncio.timeout(120.0):
+            async for delta in stream_llm_completion(
+                messages=prompt_messages,
+                temperature=temperature,
+                sampling=sampling,
+                user=user_snapshot,
+                official_model=target_model,
+                usage_out=usage_out,
+            ):
+                if delta:
+                    chunks.append(delta)
+
+    active_target = model_snapshot
+    try:
+        try:
+            await _run_upstream(active_target)
+        except Exception:
+            if not chunks and active_target is not None and active_target.has_fallback:
+                usage_out.clear()
+                active_target = active_target.to_fallback_snapshot()
+                await _run_upstream(active_target)
+            else:
+                raise
+    except Exception as exc:
+        if held:
+            def _release_on_err() -> None:
+                with SessionLocal() as rel_db:
+                    release_hold(rel_db, user_id, request_id, record=True)
+                    rel_db.commit()
+            await asyncio.to_thread(_release_on_err)
+        err_text = str(exc).strip() or exc.__class__.__name__
+        def _log_err() -> None:
+            with SessionLocal() as log_db:
+                plg = log_db.get(UserPlugin, plugin_id)
+                if plg is not None:
+                    plg.logs_json = append_plugin_log_entry(
+                        plg.logs_json,
+                        level="error",
+                        stage="generate_raw",
+                        message=f"沙盒酒馆主连接调用失败（{model_label}）：{err_text[:240]}",
+                    )
+                    log_db.commit()
+        await asyncio.to_thread(_log_err)
+        raise HTTPException(status_code=502, detail=f"酒馆主连接调用失败：{err_text[:300]}")
+
+    raw_text = "".join(chunks)
+    if usage_out.get("is_demo"):
+        if held:
+            def _release_demo() -> None:
+                with SessionLocal() as rel_db:
+                    release_hold(rel_db, user_id, request_id, record=True)
+                    rel_db.commit()
+            await asyncio.to_thread(_release_demo)
+        raise HTTPException(
+            status_code=400,
+            detail="当前酒馆主连接尚未配置真实 API Key，无法执行插件主连接生成。",
+        )
+
+    final_content = _strip_thinking_tags(raw_text) if req.stripThinking else raw_text
+
+    def _settle_and_log() -> Optional[Dict[str, Any]]:
+        billing_info: Optional[Dict[str, Any]] = None
+        with SessionLocal.begin() as settle_db:
+            if active_target is not None:
+                fresh_user = settle_db.get(User, user_id)
+                if fresh_user is not None:
+                    billing_info = generation_hub.charge_official_usage(
+                        request_id=request_id,
+                        held=held,
+                        db=settle_db,
+                        user=fresh_user,
+                        official_model=active_target,
+                        prompt_messages=prompt_messages,
+                        raw_completion=raw_text,
+                        usage_out=usage_out,
+                        commit=False,
+                    )
+            plg = settle_db.get(UserPlugin, plugin_id)
+            if plg is not None:
+                plg.logs_json = append_plugin_log_entry(
+                    plg.logs_json,
+                    level="info",
+                    stage="generate_raw",
+                    message=f"沙盒通过酒馆主连接（{model_label}）生成成功，输出 {len(final_content)} 字",
+                )
+        return billing_info
+
+    billing_info = await asyncio.to_thread(_settle_and_log)
+    return {
+        "ok": True,
+        "content": final_content,
+        "rawContent": raw_text,
+        "model": model_label,
+        "channel": conn_channel,
+        "usage": usage_out,
+        "billing": billing_info,
+    }
+
+
 @router.get("/sandbox/{plugin_id}/host.html")
 def serve_plugin_sandbox_host(
     plugin_id: str,
@@ -6424,6 +7272,7 @@ def serve_virtual_st_script_js(
     stoken: Optional[str] = Query(default=None),
     x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
     moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    if_none_match: Optional[str] = Header(default=None, alias="If-None-Match"),
     db: Session = Depends(get_db),
 ):
     _require_sandbox_plugin(
@@ -6433,10 +7282,16 @@ def serve_virtual_st_script_js(
         stoken_header=x_plugin_sandbox_token,
         stoken_cookie=moyu_plg_stoken,
     )
+    etag = f'W/"st-script-{hashlib.sha1(_VIRTUAL_SCRIPT_JS.encode("utf-8")).hexdigest()[:12]}"'
+    if if_none_match and if_none_match.strip() == etag:
+        return Response(
+            status_code=304,
+            headers={"ETag": etag, "Cache-Control": "private, no-cache"},
+        )
     return Response(
         content=_VIRTUAL_SCRIPT_JS,
         media_type="application/javascript; charset=utf-8",
-        headers={"Cache-Control": "private, max-age=3600"},
+        headers={"ETag": etag, "Cache-Control": "private, no-cache"},
     )
 
 
@@ -6540,9 +7395,11 @@ def serve_sandbox_scripts_and_assets(
         "variables.js": _VIRTUAL_VARIABLES_JS,
         "extensions/regex/engine.js": _VIRTUAL_REGEX_ENGINE_JS,
         "regex/engine.js": _VIRTUAL_REGEX_ENGINE_JS,
+        "extensions/shared.js": _VIRTUAL_CONNECTION_MANAGER_JS,
+        "extensions/connection-manager/index.js": _VIRTUAL_CONNECTION_MANAGER_JS,
         "constants.js": _VIRTUAL_EMPTY_JS,
         "st-echo.js": _VIRTUAL_EMPTY_JS,
-        "custom-request.js": _VIRTUAL_EMPTY_JS,
+        "custom-request.js": _VIRTUAL_CONNECTION_MANAGER_JS,
         "textgen-settings.js": _VIRTUAL_EMPTY_JS,
         "power-user.js": _VIRTUAL_EMPTY_JS,
         "chats.js": _VIRTUAL_SCRIPT_JS,

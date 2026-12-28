@@ -9,9 +9,49 @@ import 'package:flutter/services.dart';
 import 'package:tavern_portrait_host/tavern_portrait_host.dart';
 import 'package:webview_windows/webview_windows.dart';
 
+import '../../../../core/platform/local_subscription_service.dart';
 import '../../../../core/platform/windows_webview_env.dart';
 import 'plugin_sandbox_view.dart'
     show PluginFloatingBallMeta, isSameSandboxTargetUrl;
+
+final RegExp _sandboxThinkBlockRe =
+    RegExp(r'<think\b[^>]*>[\s\S]*?</think>\s*', caseSensitive: false);
+final RegExp _sandboxUnclosedThinkRe =
+    RegExp(r'<think\b[^>]*>[\s\S]*$', caseSensitive: false);
+
+String _stripSandboxThinking(String raw) {
+  if (raw.isEmpty || !raw.toLowerCase().contains('<think')) return raw;
+  var cleaned = raw.replaceAll(_sandboxThinkBlockRe, '');
+  if (cleaned.toLowerCase().contains('<think')) {
+    final before = cleaned.replaceAll(_sandboxUnclosedThinkRe, '').trim();
+    if (before.isNotEmpty) cleaned = before;
+  }
+  return cleaned.trim().isNotEmpty ? cleaned.trim() : raw.trim();
+}
+
+@visibleForTesting
+String stripPluginSandboxThinkingForTest(String raw) =>
+    _stripSandboxThinking(raw);
+
+@visibleForTesting
+void dispatchSandboxBridgeMessageForTest(
+  dynamic raw, {
+  VoidCallback? onStateSynced,
+  ValueChanged<String>? onSlashCommand,
+  VoidCallback? onChatMutated,
+  VoidCallback? onPresetChanged,
+  ValueChanged<PluginFloatingBallMeta>? onFloatingBallMeta,
+  ValueChanged<Map<String, dynamic>>? onLocalLlmGenerateRaw,
+}) =>
+    _dispatchSandboxBridgeMessage(
+      raw,
+      onStateSynced: onStateSynced,
+      onSlashCommand: onSlashCommand,
+      onChatMutated: onChatMutated,
+      onPresetChanged: onPresetChanged,
+      onFloatingBallMeta: onFloatingBallMeta,
+      onLocalLlmGenerateRaw: onLocalLlmGenerateRaw,
+    );
 
 void _dispatchSandboxBridgeMessage(
   dynamic raw, {
@@ -20,6 +60,7 @@ void _dispatchSandboxBridgeMessage(
   VoidCallback? onChatMutated,
   VoidCallback? onPresetChanged,
   ValueChanged<PluginFloatingBallMeta>? onFloatingBallMeta,
+  ValueChanged<Map<String, dynamic>>? onLocalLlmGenerateRaw,
 }) {
   try {
     final parsed = raw is String ? jsonDecode(raw) : raw;
@@ -52,6 +93,11 @@ void _dispatchSandboxBridgeMessage(
           if (meta.pluginId.isNotEmpty) {
             onFloatingBallMeta(meta);
           }
+        }
+        break;
+      case 'llm_generate_raw':
+        if (payload is Map && onLocalLlmGenerateRaw != null) {
+          onLocalLlmGenerateRaw(Map<String, dynamic>.from(payload));
         }
         break;
       default:
@@ -87,6 +133,8 @@ Widget buildPluginSandboxView({
   if (Platform.isAndroid) {
     return _AndroidPluginSandboxView(
       sandboxUrl: sandboxUrl,
+      chatRevision: chatRevision,
+      activePresetId: activePresetId,
       onStateSynced: onStateSynced,
       onSlashCommand: onSlashCommand,
       onChatMutated: onChatMutated,
@@ -155,7 +203,94 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
   @override
   void initState() {
     super.initState();
+    LocalSubscriptionManager.instance.stateNotifier
+        .addListener(_syncLocalLlmStatusToSandbox);
     _init();
+  }
+
+  void _postHostMap(Map<String, dynamic> data) {
+    if (!_nativeCreated || !_ready || _disposed) return;
+    final payload = jsonEncode(<String, dynamic>{
+      'source': 'moyu_host',
+      ...data,
+    });
+    unawaited(_ctrl.postWebMessage(payload).catchError((_) {}));
+  }
+
+  void _syncLocalLlmStatusToSandbox() {
+    if (!_nativeCreated || !_ready || _disposed) return;
+    final st = LocalSubscriptionManager.instance.state;
+    _postHostMap(<String, dynamic>{
+      'type': 'local_llm_status',
+      'active': st.isActive,
+      'modelName': st.activeModelName,
+    });
+  }
+
+  Future<void> _handleLocalLlmGenerateRaw(Map<String, dynamic> payload) async {
+    final requestId = (payload['requestId'] ?? '').toString().trim();
+    if (requestId.isEmpty || _disposed) return;
+    final st = LocalSubscriptionManager.instance.state;
+    if (!st.isActive) {
+      _postHostMap(<String, dynamic>{
+        'type': 'llm_generate_raw_result',
+        'requestId': requestId,
+        'fallbackToServer': true,
+      });
+      return;
+    }
+    final rawMsgs = payload['messages'];
+    final messages = <Map<String, String>>[];
+    if (rawMsgs is List) {
+      for (final item in rawMsgs) {
+        if (item is Map) {
+          final role = (item['role'] ?? 'user').toString().trim();
+          final content = (item['content'] ?? '').toString().trim();
+          if (content.isNotEmpty) {
+            messages.add(<String, String>{
+              'role': role.isEmpty ? 'user' : role,
+              'content': content,
+            });
+          }
+        }
+      }
+    }
+    if (messages.isEmpty) {
+      _postHostMap(<String, dynamic>{
+        'type': 'llm_generate_raw_result',
+        'requestId': requestId,
+        'ok': false,
+        'error': '缺少有效的提示词内容',
+      });
+      return;
+    }
+    final stripThinking = payload['stripThinking'] != false;
+    try {
+      final buf = StringBuffer();
+      await for (final ev
+          in LocalSubscriptionManager.instance.streamCompletion(messages)) {
+        if (_disposed) return;
+        final delta = ev.textDelta ?? '';
+        if (delta.isNotEmpty) buf.write(delta);
+        if (ev.done) break;
+      }
+      final rawOut = buf.toString();
+      final content = stripThinking ? _stripSandboxThinking(rawOut) : rawOut;
+      _postHostMap(<String, dynamic>{
+        'type': 'llm_generate_raw_result',
+        'requestId': requestId,
+        'ok': true,
+        'content': content,
+        'model': st.activeModelName,
+      });
+    } catch (e) {
+      _postHostMap(<String, dynamic>{
+        'type': 'llm_generate_raw_result',
+        'requestId': requestId,
+        'ok': false,
+        'error': '本机订阅主连接调用失败：$e',
+      });
+    }
   }
 
   void _scheduleStateSynced() {
@@ -220,13 +355,18 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
           onChatMutated: widget.onChatMutated,
           onPresetChanged: widget.onPresetChanged,
           onFloatingBallMeta: widget.onFloatingBallMeta,
+          onLocalLlmGenerateRaw: (req) =>
+              unawaited(_handleLocalLlmGenerateRaw(req)),
         );
       });
       _loadingSub = _ctrl.loadingState.listen((st) {
         if (!mounted || _disposed) return;
-        if (st == LoadingState.navigationCompleted && !_pageLoaded) {
-          _revealTimer?.cancel();
-          setState(() => _pageLoaded = true);
+        if (st == LoadingState.navigationCompleted) {
+          if (!_pageLoaded) {
+            _revealTimer?.cancel();
+            setState(() => _pageLoaded = true);
+          }
+          _syncLocalLlmStatusToSandbox();
         }
       });
       if (mounted && !_disposed) {
@@ -281,6 +421,8 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
   @override
   void dispose() {
     _disposed = true;
+    LocalSubscriptionManager.instance.stateNotifier
+        .removeListener(_syncLocalLlmStatusToSandbox);
     _syncDebounce?.cancel();
     _revealTimer?.cancel();
     _disposeNative();
@@ -368,6 +510,8 @@ class _WindowsPluginSandboxViewState extends State<_WindowsPluginSandboxView> {
 class _AndroidPluginSandboxView extends StatefulWidget {
   const _AndroidPluginSandboxView({
     required this.sandboxUrl,
+    this.chatRevision = 0,
+    this.activePresetId = '',
     this.onStateSynced,
     this.onSlashCommand,
     this.onChatMutated,
@@ -376,6 +520,8 @@ class _AndroidPluginSandboxView extends StatefulWidget {
   });
 
   final String sandboxUrl;
+  final int chatRevision;
+  final String activePresetId;
   final VoidCallback? onStateSynced;
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onChatMutated;
@@ -398,11 +544,34 @@ class _AndroidPluginSandboxViewState extends State<_AndroidPluginSandboxView> {
     });
   }
 
+  void _postHostEvent(String type) {
+    final ch = _channel;
+    if (ch == null) return;
+    final payload = jsonEncode(<String, dynamic>{
+      'source': 'moyu_host',
+      'type': type,
+    });
+    unawaited(
+      ch.invokeMethod('postHostMessage', <String, dynamic>{
+        'payload': payload,
+      }).catchError((_) {}),
+    );
+  }
+
   @override
   void didUpdateWidget(covariant _AndroidPluginSandboxView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!isSameSandboxTargetUrl(oldWidget.sandboxUrl, widget.sandboxUrl)) {
       _channel?.invokeMethod('loadUrl', {'url': widget.sandboxUrl});
+      return;
+    }
+    if (oldWidget.chatRevision != widget.chatRevision &&
+        widget.chatRevision > 0) {
+      _postHostEvent('chat_updated');
+    }
+    if (oldWidget.activePresetId != widget.activePresetId &&
+        widget.activePresetId.isNotEmpty) {
+      _postHostEvent('preset_changed');
     }
   }
 
