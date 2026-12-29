@@ -94,6 +94,7 @@ def run_lightweight_migrations() -> None:
                 "discount_rate": "FLOAT NOT NULL DEFAULT 1.0",
                 "regex_scripts_json": "TEXT NOT NULL DEFAULT '[]'",
                 "memory_aux_config_json": "TEXT NOT NULL DEFAULT '{}'",
+                "memory_template_presets_json": "TEXT NOT NULL DEFAULT '[]'",
             },
             "official_models": {
                 "cost_input_per_m": "FLOAT NOT NULL DEFAULT 0.0",

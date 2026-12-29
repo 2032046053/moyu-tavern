@@ -38,7 +38,12 @@ from ..core.security import (
     decode_plugin_sandbox_token,
     get_current_user,
 )
+from ..engine.acu_sheets import (
+    apply_acu_row_mutation,
+    validate_acu_sheets_ddl,
+)
 from ..engine.memory_vault import (
+    append_memory_runtime_log,
     clean_story_text_for_extraction,
     format_memory_entries_for_prompt,
     normalize_memory_db_config,
@@ -86,6 +91,7 @@ from ..models.entities import (
 from ..services import chatgpt_plan, gemini_plan
 from ..services.memory_service import (
     get_active_worldline_id,
+    get_effective_session_acu_sheets,
     load_session_memory_entries,
     set_messages_hidden_by_ids,
     set_messages_hidden_state,
@@ -165,6 +171,15 @@ class SandboxHideRangeRequest(BaseModel):
     end: int = Field(default=0, ge=0)
     unhide: bool = False
     messageIds: Optional[List[str]] = None
+
+
+class SandboxAcuRowRequest(BaseModel):
+    characterId: str = Field(min_length=1, max_length=64)
+    op: str = Field(default="insert")  # insert | update | delete
+    tableName: str = Field(min_length=1, max_length=120)
+    rowIndex: Optional[int] = Field(default=None, ge=1)
+    data: Optional[Any] = None
+    skipNotify: bool = False
 
 
 class InstallPluginTemplateRequest(BaseModel):
@@ -2284,6 +2299,7 @@ def _build_sandbox_state_payload(
     recent_chat: List[Dict[str, Any]] = []
     bound_wb_ids: List[str] = []
     session_max_context = 128000
+    acu_tables: Dict[str, Any] = {}
     if character_id:
         ch = db.get(Character, character_id)
         if ch is not None and (ch.is_official or ch.owner_id == user.id):
@@ -2308,6 +2324,8 @@ def _build_sandbox_state_payload(
             if sess is not None:
                 if int(getattr(sess, "context_limit_tokens", 0) or 0) > 0:
                     session_max_context = int(sess.context_limit_tokens)
+                mdb_for_acu = normalize_memory_db_config(getattr(sess, "memory_db_json", "{}"))
+                acu_tables = get_effective_session_acu_sheets(mdb_for_acu)
                 if (sess.preset_id or "").strip():
                     active_preset_id = sess.preset_id.strip()
                 try:
@@ -2462,6 +2480,7 @@ def _build_sandbox_state_payload(
         "hooks": hooks_obj,
         "chat": recent_chat,
         "maxContext": session_max_context,
+        "acuTables": acu_tables,
     }
 
 
@@ -2589,6 +2608,7 @@ def _render_sandbox_host_html(
     stoken: str,
     theme: str,
     floating: bool = False,
+    docked: bool = False,
 ) -> str:
     is_light = theme.strip().lower() == "light"
     safe_title = html.escape(plugin.name)
@@ -2601,32 +2621,63 @@ def _render_sandbox_host_html(
         else ""
     )
     use_es_module = True
-    if entry_js_rel:
-        base_dir = _plugin_storage_path(plugin)
+    js_tags_list: List[str] = []
+    manifest_obj = {}
+    try:
+        manifest_obj = json.loads(plugin.manifest_json or "{}")
+    except Exception:
+        manifest_obj = {}
+    bundle_scripts = manifest_obj.get("bundleScripts") if isinstance(manifest_obj, dict) else None
+    base_dir = _plugin_storage_path(plugin)
+
+    def _file_is_esm(file_path: Path) -> bool:
+        try:
+            st = file_path.stat()
+            cache_key = (str(file_path), int(st.st_mtime_ns), int(st.st_size))
+            cached_esm = _ESM_DETECTION_CACHE.get(cache_key)
+            if cached_esm is not None:
+                return cached_esm
+            sample_js = file_path.read_text(encoding="utf-8-sig", errors="ignore")[: 2 * 1024 * 1024]
+            is_esm = bool(_ES_MODULE_SYNTAX_RE.search(sample_js))
+            if len(_ESM_DETECTION_CACHE) >= 128:
+                _ESM_DETECTION_CACHE.clear()
+            _ESM_DETECTION_CACHE[cache_key] = is_esm
+            return is_esm
+        except Exception:
+            return True
+
+    # 多脚本酒馆助手组合包（如 Aphrodite 角色监控·计算 + 状态栏）：若全部子脚本均为经典非 ESM 脚本，
+    # 直接按序以独立经典 <script> 加载（配合服务端 __MOYU_SAFE_WIN__ IIFE 隔离局部作用域与防父页面逃逸），
+    # 避免强行用 ESM 严格模式加载非严格脚本。
+    if isinstance(bundle_scripts, list) and len(bundle_scripts) > 1 and base_dir is not None:
+        resolved_subs: List[tuple[str, bool]] = []
+        all_found = True
+        for sub in bundle_scripts:
+            rel = str((sub or {}).get("file") or "").lstrip("/") if isinstance(sub, dict) else ""
+            if not rel:
+                all_found = False
+                break
+            sub_path = (base_dir / rel).resolve()
+            if not sub_path.is_relative_to(base_dir.resolve()) or not sub_path.is_file():
+                all_found = False
+                break
+            resolved_subs.append((rel, _file_is_esm(sub_path)))
+        if all_found and resolved_subs and all(not is_esm for _, is_esm in resolved_subs):
+            for rel, _ in resolved_subs:
+                js_tags_list.append(
+                    f'<script src="./scripts/extensions/third-party/{safe_slug}/{quote(rel, safe="/-_.")}"></script>'
+                )
+
+    if not js_tags_list and entry_js_rel:
         if base_dir is not None:
             entry_file = (base_dir / entry_js_rel).resolve()
             if entry_file.is_relative_to(base_dir.resolve()) and entry_file.is_file():
-                try:
-                    st = entry_file.stat()
-                    cache_key = (str(entry_file), int(st.st_mtime_ns), int(st.st_size))
-                    cached_esm = _ESM_DETECTION_CACHE.get(cache_key)
-                    if cached_esm is not None:
-                        use_es_module = cached_esm
-                    else:
-                        # 完整扫描入口 JS（上限 2MB），兼容 Rollup/esbuild 压缩的无空格 ESM `import{...}from"..."` 以及文件后段的 import/export
-                        sample_js = entry_file.read_text(encoding="utf-8-sig", errors="ignore")[: 2 * 1024 * 1024]
-                        use_es_module = bool(_ES_MODULE_SYNTAX_RE.search(sample_js))
-                        if len(_ESM_DETECTION_CACHE) >= 128:
-                            _ESM_DETECTION_CACHE.clear()
-                        _ESM_DETECTION_CACHE[cache_key] = use_es_module
-                except Exception:
-                    use_es_module = True
-    script_type_attr = ' type="module"' if use_es_module else ""
-    js_tag = (
-        f'<script{script_type_attr} src="./scripts/extensions/third-party/{safe_slug}/{quote(entry_js_rel, safe="/-_.")}"></script>'
-        if entry_js_rel
-        else ""
-    )
+                use_es_module = _file_is_esm(entry_file)
+        script_type_attr = ' type="module"' if use_es_module else ""
+        js_tags_list.append(
+            f'<script{script_type_attr} src="./scripts/extensions/third-party/{safe_slug}/{quote(entry_js_rel, safe="/-_.")}"></script>'
+        )
+    js_tag = "\n  ".join(js_tags_list)
     state_json = json.dumps(initial_state, ensure_ascii=False).replace("</", "<\\/")
     token_json = json.dumps(stoken)
 
@@ -2634,9 +2685,10 @@ def _render_sandbox_host_html(
     fg_color = "#1f2430" if is_light else "#e8ecf5"
     panel_bg = "#ffffff" if is_light else "#1a1f2e"
     border_color = "rgba(31,36,48,0.12)" if is_light else "rgba(255,255,255,0.12)"
-    banner_display = "none" if floating else "flex"
-    body_pad = "10px" if floating else "14px"
+    banner_display = "none" if (floating or docked) else "flex"
+    body_pad = "6px" if docked else ("10px" if floating else "14px")
     is_floating_js = "true" if floating else "false"
+    is_docked_js = "true" if docked else "false"
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -2809,6 +2861,38 @@ def _render_sandbox_host_html(
       background: #10b981;
       color: #052e16;
       font-size: 12.2px;
+      font-weight: 700;
+      cursor: pointer;
+    }}
+    #moyu_docked_reopen_card {{
+      display: none;
+      margin: 28px auto;
+      max-width: 280px;
+      padding: 18px 16px;
+      border-radius: 14px;
+      background: {panel_bg};
+      border: 1px solid {border_color};
+      text-align: center;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, {"0.10" if is_light else "0.28"});
+    }}
+    #moyu_docked_reopen_card .title {{
+      font-size: 13.5px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }}
+    #moyu_docked_reopen_card .desc {{
+      font-size: 12px;
+      opacity: 0.72;
+      margin-bottom: 12px;
+      line-height: 1.45;
+    }}
+    #moyu_docked_reopen_card button {{
+      border: none;
+      border-radius: 10px;
+      padding: 7px 16px;
+      background: #fb7299;
+      color: #fff;
+      font-size: 12.5px;
       font-weight: 700;
       cursor: pointer;
     }}
@@ -2987,6 +3071,11 @@ def _render_sandbox_host_html(
 
   <div id="moyu_script_buttons_bar"></div>
   <div id="moyu_float_helper"></div>
+  <div id="moyu_docked_reopen_card">
+    <div class="title">状态栏面板已收起</div>
+    <div class="desc">点击下方按钮可随时重新展开当前插件的状态栏面板</div>
+    <button type="button" id="moyu_docked_reopen_btn">重新展开状态栏</button>
+  </div>
   <div id="top-bar"></div>
   <div id="top-settings-holder"></div>
   <div id="extensionsMenu"></div>
@@ -5045,8 +5134,42 @@ def _render_sandbox_host_html(
       }},
     }};
 
-    // 4. 酒馆助手 (TavernHelper / JS-Slash-Runner) 完整沙盒兼容桥（支持双马尾插件 / 泉此方 / Izumi 等全生态脚本）
-    window.__MOYU_HOST_WINDOW__ = window;
+    // 4. 酒馆助手 (TavernHelper / JS-Slash-Runner) 完整沙盒兼容桥（支持双马尾插件 / 泉此方 / Izumi / Aphrodite 等全生态脚本）
+    //    构建隔离窗口代理 __MOYU_SAFE_WIN__：将 window.parent / current.parent / window.top / frameElement 安全锁死在沙盒 iframe 内，
+    //    彻底阻止第三方脚本在同源网页版下通过 parent 链逃逸并把悬浮面板挂载到外层 Flutter 页面遮挡界面！
+    const _MOYU_BOUND_WIN_FNS = new Set([
+      'fetch', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
+      'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'matchMedia',
+      'addEventListener', 'removeEventListener', 'dispatchEvent', 'postMessage',
+      'atob', 'btoa', 'scrollTo', 'scrollBy', 'scroll', 'alert', 'confirm', 'prompt',
+      'open', 'close', 'focus', 'blur', 'queueMicrotask', 'structuredClone', 'getSelection',
+    ]);
+    let _moyuSafeWin = window;
+    try {{
+      _moyuSafeWin = new Proxy(window, {{
+        get(target, prop) {{
+          if (prop === 'parent' || prop === 'top' || prop === 'window' || prop === 'self' || prop === 'globalThis') {{
+            return _moyuSafeWin;
+          }}
+          if (prop === 'frameElement') return null;
+          const val = Reflect.get(target, prop);
+          if (typeof val === 'function' && _MOYU_BOUND_WIN_FNS.has(String(prop))) {{
+            return val.bind(target);
+          }}
+          return val;
+        }},
+        set(target, prop, value) {{
+          return Reflect.set(target, prop, value);
+        }},
+        has(target, prop) {{
+          return prop in target;
+        }},
+      }});
+    }} catch (_) {{
+      _moyuSafeWin = window;
+    }}
+    window.__MOYU_SAFE_WIN__ = _moyuSafeWin;
+    window.__MOYU_HOST_WINDOW__ = _moyuSafeWin;
     const scriptId = INITIAL.scriptId || INITIAL.pluginId || PLUGIN_SLUG;
     const scriptName = INITIAL.pluginName || PLUGIN_SLUG;
     let scriptButtonsState = Array.isArray(INITIAL.scriptButtons) ? INITIAL.scriptButtons.map(b => ({{ name: String(b.name || ''), visible: b.visible !== false }})).filter(b => b.name) : [];
@@ -5590,6 +5713,160 @@ def _render_sandbox_host_html(
       errorCatched: window.TavernHelper.errorCatched,
     }});
 
+    // 4.4 跨脚本共享全局对象原语（initializeGlobal / waitGlobalInitialized）与原生奶·数据库 AutoCardUpdaterAPI
+    const _moyuGlobalRegistry = Object.create(null);
+    const _moyuGlobalWaiters = Object.create(null);
+    function initializeGlobal(name, value) {{
+      const key = String(name || '').trim();
+      if (!key) return value;
+      _moyuGlobalRegistry[key] = value;
+      try {{ window[key] = value; }} catch (_) {{}}
+      const waiters = _moyuGlobalWaiters[key];
+      if (Array.isArray(waiters) && waiters.length) {{
+        delete _moyuGlobalWaiters[key];
+        for (const resolveFn of waiters) {{
+          try {{ resolveFn(value); }} catch (_) {{}}
+        }}
+      }}
+      return value;
+    }}
+    function waitGlobalInitialized(name, timeoutMs = 15000) {{
+      const key = String(name || '').trim();
+      if (!key) return Promise.resolve(null);
+      if (Object.prototype.hasOwnProperty.call(_moyuGlobalRegistry, key)) {{
+        return Promise.resolve(_moyuGlobalRegistry[key]);
+      }}
+      if (window[key] !== undefined) {{
+        return Promise.resolve(window[key]);
+      }}
+      return new Promise((resolve) => {{
+        const timer = setTimeout(() => resolve(window[key] ?? _moyuGlobalRegistry[key] ?? null), Math.max(500, Number(timeoutMs) || 15000));
+        const wrapped = (val) => {{
+          clearTimeout(timer);
+          resolve(val);
+        }};
+        if (!_moyuGlobalWaiters[key]) _moyuGlobalWaiters[key] = [];
+        _moyuGlobalWaiters[key].push(wrapped);
+      }});
+    }}
+    window.initializeGlobal = initializeGlobal;
+    window.waitGlobalInitialized = waitGlobalInitialized;
+    window.TavernHelper.initializeGlobal = initializeGlobal;
+    window.TavernHelper.waitGlobalInitialized = waitGlobalInitialized;
+
+    let _acuTablesCache = (INITIAL.acuTables && typeof INITIAL.acuTables === 'object')
+      ? JSON.parse(JSON.stringify(INITIAL.acuTables))
+      : {{ mate: {{ type: 'chatSheets', version: 2 }} }};
+    const _acuUpdateCallbacks = new Set();
+    const _acuFillStartCallbacks = new Set();
+
+    function _cloneAcuTables() {{
+      try {{
+        return JSON.parse(JSON.stringify(_acuTablesCache || {{}}));
+      }} catch (_) {{
+        return {{ mate: {{ type: 'chatSheets', version: 2 }} }};
+      }}
+    }}
+
+    function _emitAcuTableUpdated() {{
+      const snap = _cloneAcuTables();
+      for (const cb of Array.from(_acuUpdateCallbacks)) {{
+        try {{
+          Promise.resolve(cb(snap)).catch(() => {{}});
+        }} catch (_) {{}}
+      }}
+    }}
+
+    function _emitAcuFillStart() {{
+      for (const cb of Array.from(_acuFillStartCallbacks)) {{
+        try {{
+          Promise.resolve(cb()).catch(() => {{}});
+        }} catch (_) {{}}
+      }}
+    }}
+
+    async function _acuMutateRow(op, payload) {{
+      const opts = payload && typeof payload === 'object' ? payload : {{}};
+      const tableName = String(opts.tableName || opts.sheetName || opts.table || '').trim();
+      if (!tableName || !INITIAL.characterId) {{
+        return op === 'insert' ? -1 : false;
+      }}
+      try {{
+        const resp = await fetch('./acu/row?stoken=' + encodeURIComponent(STOKEN), {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json', 'X-Plugin-Sandbox-Token': STOKEN }},
+          body: JSON.stringify({{
+            characterId: INITIAL.characterId,
+            op,
+            tableName,
+            rowIndex: opts.rowIndex !== undefined && opts.rowIndex !== null ? Number(opts.rowIndex) : undefined,
+            data: opts.data,
+            skipNotify: Boolean(opts.skipNotify),
+          }}),
+        }});
+        const json = await resp.json().catch(() => ({{}}));
+        if (!resp.ok || !json.ok) {{
+          return op === 'insert' ? -1 : false;
+        }}
+        if (json.tableData && typeof json.tableData === 'object') {{
+          _acuTablesCache = json.tableData;
+        }}
+        if (!opts.skipNotify) {{
+          _emitAcuTableUpdated();
+        }}
+        notifyParent('acu_table_mutated', {{ tableName, op, rowIndex: json.rowIndex }});
+        return op === 'insert' ? Number(json.rowIndex || 1) : true;
+      }} catch (_) {{
+        return op === 'insert' ? -1 : false;
+      }}
+    }}
+
+    async function _refreshAcuTablesFromServer(emitUpdate = true) {{
+      if (!INITIAL.characterId) return _cloneAcuTables();
+      try {{
+        const resp = await fetch('./acu/tables?characterId=' + encodeURIComponent(INITIAL.characterId) + '&stoken=' + encodeURIComponent(STOKEN));
+        if (resp.ok) {{
+          const json = await resp.json().catch(() => ({{}}));
+          if (json && json.tables && typeof json.tables === 'object') {{
+            _acuTablesCache = json.tables;
+            if (emitUpdate) _emitAcuTableUpdated();
+          }}
+        }}
+      }} catch (_) {{}}
+      return _cloneAcuTables();
+    }}
+
+    window.AutoCardUpdaterAPI = {{
+      version: '2.2.1-moyu',
+      exportTableAsJson: () => _cloneAcuTables(),
+      getTableData: () => _cloneAcuTables(),
+      refreshTables: () => _refreshAcuTablesFromServer(true),
+      insertRow: async (arg1, arg2) => {{
+        const opts = (typeof arg1 === 'string') ? {{ tableName: arg1, data: arg2 }} : (arg1 || {{}});
+        return await _acuMutateRow('insert', opts);
+      }},
+      updateRow: async (arg1, arg2, arg3) => {{
+        const opts = (typeof arg1 === 'string') ? {{ tableName: arg1, rowIndex: arg2, data: arg3 }} : (arg1 || {{}});
+        return await _acuMutateRow('update', opts);
+      }},
+      deleteRow: async (arg1, arg2) => {{
+        const opts = (typeof arg1 === 'string') ? {{ tableName: arg1, rowIndex: arg2 }} : (arg1 || {{}});
+        return await _acuMutateRow('delete', opts);
+      }},
+      registerTableUpdateCallback: (cb) => {{
+        if (typeof cb === 'function') _acuUpdateCallbacks.add(cb);
+      }},
+      unregisterTableUpdateCallback: (cb) => {{
+        if (typeof cb === 'function') _acuUpdateCallbacks.delete(cb);
+      }},
+      registerTableFillStartCallback: (cb) => {{
+        if (typeof cb === 'function') _acuFillStartCallbacks.add(cb);
+      }},
+      unregisterTableFillStartCallback: (cb) => {{
+        if (typeof cb === 'function') _acuFillStartCallbacks.delete(cb);
+      }},
+    }};
+
     window.SillyTavern = {{ getContext: () => stContext }};
     window.__MOYU_ST_RUNTIME__ = {{
       stContext,
@@ -5684,6 +5961,10 @@ def _render_sandbox_host_html(
           presetState.activeId = fresh.activePresetId || presetState.activeId;
           presetState.activeName = fresh.activePresetName || presetState.activeName;
         }}
+        if (fresh.acuTables && typeof fresh.acuTables === 'object') {{
+          _acuTablesCache = fresh.acuTables;
+          _emitAcuTableUpdated();
+        }}
         await eventSource.emit(event_types.SETTINGS_UPDATED, fresh);
         return fresh;
       }},
@@ -5708,12 +5989,101 @@ def _render_sandbox_host_html(
     //    - 在聊天室浮窗模式（floating=1）下自动一键展开脚本面板并隐去沙盒内重复的悬浮球，消除「打开浮窗还得再点一次球」的割裂体验；
     //    - 对已扫描节点使用 WeakSet 缓存，杜绝每次 DOM 变动触发全页 getComputedStyle 重排卡顿。
     const IS_FLOATING_MODE = {is_floating_js};
+    const IS_DOCKED_MODE = {is_docked_js};
     const _detectedFloats = new WeakSet();
     const _inspectedBodyNodes = new WeakSet();
     let _primaryFloatTrigger = null;
     let _primaryHiddenModal = null;
     let _lastBallMetaSig = '';
     let _autoOpenedFloatPanel = false;
+    let _autoClickedScriptStatusBtn = false;
+    let _everSawDockedMainPanel = false;
+    let _delayedScriptBtnTimer = null;
+
+    function _isFullScreenOverlayModal(el, cs, r) {{
+      try {{
+        if (!el || el.nodeType !== 1) return false;
+        if (el.dataset.moyuDockedPanel === '1') return false;
+        const cls = String(el.className || '').toLowerCase();
+        if (cls.includes('modal') || cls.includes('backdrop') || cls.includes('overlay') || cls.includes('dialog')) {{
+          return true;
+        }}
+        if (el.querySelector && el.querySelector('.crm-mask, .modal-backdrop, [class*="backdrop"]')) {{
+          return true;
+        }}
+        const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+        if (vw > 0 && vh > 0 && cs.left === '0px' && cs.top === '0px' && cs.right === '0px' && cs.bottom === '0px' && r.width >= vw - 4 && r.height >= vh - 4) {{
+          // 本身已通过 inset: 0 铺满的顶层弹窗（如设置/商店/任务）不覆盖其内部定位
+          return true;
+        }}
+      }} catch (_) {{}}
+      return false;
+    }}
+
+    function _fitDockedPanelToViewport(el) {{
+      if (!IS_DOCKED_MODE || !el || el.nodeType !== 1) return false;
+      try {{
+        const cs = getComputedStyle(el);
+        if (cs.position !== 'fixed' || cs.display === 'none' || cs.visibility === 'hidden') return false;
+        if (el.dataset.moyuLiftedBall === '1') return false;
+        const r = el.getBoundingClientRect();
+        // 仅对展开后的主体面板（非小悬浮球/小型提示条、非全屏子模态弹窗）进行停靠栏全屏贴合
+        if (r.width <= 180 && r.height <= 120) return false;
+        if (_isFullScreenOverlayModal(el, cs, r)) return false;
+        el.dataset.moyuDockedPanel = '1';
+        el.style.setProperty('left', '0', 'important');
+        el.style.setProperty('top', '0', 'important');
+        el.style.setProperty('right', '0', 'important');
+        el.style.setProperty('bottom', '0', 'important');
+        el.style.setProperty('width', '100%', 'important');
+        el.style.setProperty('height', '100%', 'important');
+        el.style.setProperty('max-width', '100%', 'important');
+        el.style.setProperty('max-height', '100%', 'important');
+        el.style.setProperty('transform', 'none', 'important');
+        el.style.setProperty('margin', '0', 'important');
+        el.style.setProperty('border-radius', '0', 'important');
+        if (cs.overflowY === 'visible') {{
+          el.style.setProperty('overflow-y', 'auto', 'important');
+        }}
+        // 停靠状态下隐藏浮窗右下角拖拽缩放手柄，视觉更贴合边栏
+        if (el.querySelectorAll) {{
+          el.querySelectorAll('.crm-resize').forEach((h) => {{
+            h.style.display = 'none';
+          }});
+        }}
+        return true;
+      }} catch (_) {{
+        return false;
+      }}
+    }}
+
+    function _findPreferredScriptStatusButton() {{
+      const btns = Array.from(document.querySelectorAll('#moyu_script_buttons_bar button'));
+      if (!btns.length) return null;
+      const keywords = ['状态栏', '状态', '面板', '主角', '监控', 'hud', 'status'];
+      for (const kw of keywords) {{
+        const hit = btns.find((b) => String(b.textContent || '').toLowerCase().includes(kw));
+        if (hit) return hit;
+      }}
+      return btns[0];
+    }}
+
+    const _reopenBtn = document.getElementById('moyu_docked_reopen_btn');
+    if (_reopenBtn) {{
+      _reopenBtn.onclick = () => {{
+        const card = document.getElementById('moyu_docked_reopen_card');
+        if (card) card.style.display = 'none';
+        const statusBtn = _findPreferredScriptStatusButton();
+        if (statusBtn && typeof statusBtn.click === 'function') {{
+          statusBtn.click();
+        }} else {{
+          toggleScriptFloatingPanel();
+        }}
+        setTimeout(inspectFloatingWidgets, 180);
+        setTimeout(inspectFloatingWidgets, 480);
+      }};
+    }}
 
     function _extractFloatBallVisual(el) {{
       let iconUrl = '';
@@ -5800,24 +6170,39 @@ def _render_sandbox_host_html(
       const bodyChildren = Array.from(document.body.children).filter(el => {{
         if (!el || el.nodeType !== 1) return false;
         const id = el.id || '';
-        return !['moyu_script_buttons_bar','moyu_float_helper','moyu_select_popover','moyu_dom_tooltip','top-bar','top-settings-holder','extensionsMenu','extensions_settings','extensions_settings2','qr--bar','nonQRFormItems','send_form','form_sheld','sheld','chat','right-nav-panel','left-nav-panel','moyu_toast_stack','moyu_hidden_st_inputs'].includes(id)
+        return !['moyu_script_buttons_bar','moyu_float_helper','moyu_docked_reopen_card','moyu_select_popover','moyu_dom_tooltip','top-bar','top-settings-holder','extensionsMenu','extensions_settings','extensions_settings2','qr--bar','nonQRFormItems','send_form','form_sheld','sheld','chat','right-nav-panel','left-nav-panel','moyu_toast_stack','moyu_hidden_st_inputs'].includes(id)
           && !el.classList.contains('moyu-sandbox-banner')
           && !el.classList.contains('moyu-popup-backdrop')
           && el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE' && el.tagName !== 'LINK';
       }});
 
+      let hasVisibleDockedMainPanel = false;
       for (const el of bodyChildren) {{
+        const cs = getComputedStyle(el);
+        if (IS_DOCKED_MODE && cs.position === 'fixed' && cs.display !== 'none' && cs.visibility !== 'hidden') {{
+          const dr = el.getBoundingClientRect();
+          if (dr.width > 180 || dr.height > 120) {{
+            if (_fitDockedPanelToViewport(el)) {{
+              hasVisibleDockedMainPanel = true;
+              _everSawDockedMainPanel = true;
+            }}
+          }}
+        }}
         if (_inspectedBodyNodes.has(el)) continue;
         _inspectedBodyNodes.add(el);
-        const cs = getComputedStyle(el);
         if (cs.position === 'fixed') {{
           // 约束过宽/过高的浮窗，确保完整落在当前沙盒视口内可滚可点
-          el.style.maxWidth = 'calc(100vw - 16px)';
-          el.style.maxHeight = 'calc(100vh - 16px)';
+          el.style.maxWidth = IS_DOCKED_MODE ? '100%' : 'calc(100vw - 16px)';
+          el.style.maxHeight = IS_DOCKED_MODE ? '100%' : 'calc(100vh - 16px)';
           const r = el.getBoundingClientRect();
           if (r.width > 0 && r.height > 0 && r.width <= 180 && r.height <= 110) {{
             if (!_primaryFloatTrigger || !_lastBallMetaSig) {{
               _primaryFloatTrigger = el;
+            }}
+          }} else if (IS_DOCKED_MODE && cs.display !== 'none') {{
+            if (_fitDockedPanelToViewport(el)) {{
+              hasVisibleDockedMainPanel = true;
+              _everSawDockedMainPanel = true;
             }}
           }}
           if (cs.display === 'none') {{
@@ -5832,10 +6217,15 @@ def _render_sandbox_host_html(
         }}
       }}
 
+      if (hasVisibleDockedMainPanel && _delayedScriptBtnTimer) {{
+        clearTimeout(_delayedScriptBtnTimer);
+        _delayedScriptBtnTimer = null;
+      }}
+
       if (_primaryFloatTrigger) {{
         const visual = _extractFloatBallVisual(_primaryFloatTrigger);
         const sig = visual.iconUrl.slice(0, 120) + '|' + visual.label + '|' + visual.bgColor;
-        if (sig !== _lastBallMetaSig) {{
+        if (!IS_DOCKED_MODE && sig !== _lastBallMetaSig) {{
           _lastBallMetaSig = sig;
           notifyParent('floating_ball_meta', {{
             pluginId: INITIAL.pluginId,
@@ -5845,8 +6235,8 @@ def _render_sandbox_host_html(
             hasTrigger: true,
           }});
         }}
-        // 聊天室悬浮窗模式（floating=1）：悬浮球已抬升至外层聊天窗口，直接自动展开脚本面板并隐去沙盒内重复悬浮球
-        if (IS_FLOATING_MODE && !_autoOpenedFloatPanel) {{
+        // 聊天室悬浮窗 / 右侧停靠栏模式：自动展开脚本面板并隐去沙盒内重复悬浮球
+        if ((IS_FLOATING_MODE || IS_DOCKED_MODE) && !_autoOpenedFloatPanel) {{
           _autoOpenedFloatPanel = true;
           setTimeout(() => {{
             _fireFloatingTrigger(_primaryFloatTrigger);
@@ -5855,19 +6245,66 @@ def _render_sandbox_host_html(
               _primaryFloatTrigger.style.opacity = '0';
               _primaryFloatTrigger.style.pointerEvents = 'none';
             }}
+            if (IS_DOCKED_MODE) {{
+              setTimeout(inspectFloatingWidgets, 180);
+              setTimeout(inspectFloatingWidgets, 520);
+            }}
           }}, 120);
         }}
-      }} else if (IS_FLOATING_MODE && _primaryHiddenModal && !_autoOpenedFloatPanel) {{
+      }} else if ((IS_FLOATING_MODE || IS_DOCKED_MODE) && _primaryHiddenModal && !_autoOpenedFloatPanel) {{
         const settingsEmptyNow = !document.getElementById('extensions_settings')?.children.length
           && !document.getElementById('extensions_settings2')?.children.length;
         if (settingsEmptyNow) {{
           _autoOpenedFloatPanel = true;
           _primaryHiddenModal.style.display = 'block';
+          if (IS_DOCKED_MODE) {{
+            if (_fitDockedPanelToViewport(_primaryHiddenModal)) {{
+              hasVisibleDockedMainPanel = true;
+              _everSawDockedMainPanel = true;
+            }}
+          }}
+        }}
+      }} else if (IS_DOCKED_MODE && !hasVisibleDockedMainPanel && !_everSawDockedMainPanel && !_autoClickedScriptStatusBtn && !_delayedScriptBtnTimer) {{
+        // 等待脚本自身 $(() => init()) 完成挂载后再判定是否需要代点一次脚本「状态栏」按钮，避免把刚自启动的面板反手关掉
+        const statusBtn = _findPreferredScriptStatusButton();
+        const settingsEmptyNow = !document.getElementById('extensions_settings')?.children.length
+          && !document.getElementById('extensions_settings2')?.children.length;
+        if (statusBtn && settingsEmptyNow) {{
+          _delayedScriptBtnTimer = setTimeout(() => {{
+            _delayedScriptBtnTimer = null;
+            if (_everSawDockedMainPanel) return;
+            const stillNoPanel = !Array.from(document.body.children).some((node) => {{
+              if (!node || node.nodeType !== 1) return false;
+              const nid = node.id || '';
+              if (['moyu_script_buttons_bar','moyu_float_helper','moyu_docked_reopen_card','moyu_select_popover','moyu_dom_tooltip','moyu_toast_stack'].includes(nid)) return false;
+              const ncs = getComputedStyle(node);
+              if (ncs.position !== 'fixed' || ncs.display === 'none' || ncs.visibility === 'hidden') return false;
+              const nr = node.getBoundingClientRect();
+              return nr.width > 180 || nr.height > 120;
+            }});
+            const stillEmptySettings = !document.getElementById('extensions_settings')?.children.length
+              && !document.getElementById('extensions_settings2')?.children.length;
+            if (stillNoPanel && stillEmptySettings) {{
+              _autoClickedScriptStatusBtn = true;
+              try {{ statusBtn.click(); }} catch (_) {{}}
+              setTimeout(inspectFloatingWidgets, 220);
+              setTimeout(inspectFloatingWidgets, 650);
+            }}
+          }}, 950);
         }}
       }}
 
       const settingsEmpty = !document.getElementById('extensions_settings')?.children.length
         && !document.getElementById('extensions_settings2')?.children.length;
+      const reopenCard = document.getElementById('moyu_docked_reopen_card');
+      if (IS_DOCKED_MODE && reopenCard) {{
+        const canReopen = Boolean(_findPreferredScriptStatusButton() || _primaryFloatTrigger || _primaryHiddenModal);
+        if (_everSawDockedMainPanel && !hasVisibleDockedMainPanel && settingsEmpty && canReopen) {{
+          reopenCard.style.display = 'block';
+        }} else {{
+          reopenCard.style.display = 'none';
+        }}
+      }}
       if (settingsEmpty && (_primaryFloatTrigger || _primaryHiddenModal) && !helper.dataset.mounted) {{
         helper.dataset.mounted = '1';
         const tip = document.createElement('span');
@@ -5913,6 +6350,11 @@ def _render_sandbox_host_html(
     }}
     const _mo = new MutationObserver(scheduleDomInspect);
     _mo.observe(document.body, {{ childList: true, subtree: false }});
+    if (IS_DOCKED_MODE) {{
+      window.addEventListener('resize', () => {{
+        document.querySelectorAll('[data-moyu-docked-panel="1"]').forEach((node) => _fitDockedPanelToViewport(node));
+      }});
+    }}
     for (const cid of ['extensions_settings', 'extensions_settings2']) {{
       const el = document.getElementById(cid);
       if (el) _mo.observe(el, {{ childList: true, subtree: false }});
@@ -6459,6 +6901,14 @@ def _render_sandbox_host_html(
           }}
           return;
         }}
+        if (data.type === 'acu_fill_start') {{
+          _emitAcuFillStart();
+          return;
+        }}
+        if (data.type === 'acu_tables_updated') {{
+          _refreshAcuTablesFromServer(true).catch(() => {{}});
+          return;
+        }}
         if (data.type === 'refresh_context' || data.type === 'chat_updated' || data.type === 'preset_changed') {{
           window.MoyuPluginBridge.refreshContext().then(() => {{
             if (data.type === 'chat_updated') {{
@@ -6598,7 +7048,7 @@ export const getCharacterCardFields = () => {
     version: '1.0',
   };
 };
-export const getChatTranscript = () => (rt.stContext.chat || []).map(m => `${m.name || ''}: ${m.mes || ''}`).join('\n');
+export const getChatTranscript = () => (rt.stContext.chat || []).map(m => `${m.name || ''}: ${m.mes || ''}`).join('\\n');
 export const appendMediaToMessage = () => {};
 export const hideChatMessageRange = async (start, end, unhide = false) => rt.stContext.hideChatMessageRange(start, end, unhide);
 export const unhideChatMessageRange = async (start, end) => rt.stContext.hideChatMessageRange(start, end, true);
@@ -7479,6 +7929,104 @@ def sandbox_hide_chat_message_range(
     return {"ok": True, **res}
 
 
+@router.get("/sandbox/{plugin_id}/acu/tables")
+def sandbox_get_acu_tables(
+    plugin_id: str,
+    characterId: str = Query(min_length=1, max_length=64),
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    """为沙盒内酒馆助手脚本（如 Aphrodite 角色监控）提供奶·数据库 ACU chatSheets v2 实时读取。"""
+    _plugin, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    sess = db.scalar(
+        select(ChatSession).where(
+            ChatSession.user_id == user.id,
+            ChatSession.character_id == characterId.strip(),
+        )
+    )
+    if sess is None:
+        return {"ok": True, "tables": {"mate": {"type": "chatSheets", "version": 2}}}
+    cfg = normalize_memory_db_config(getattr(sess, "memory_db_json", "{}"))
+    tables = get_effective_session_acu_sheets(cfg)
+    return {
+        "ok": True,
+        "tables": tables,
+        "templateName": cfg.get("acuTemplateName") or "",
+        "ddlStatus": validate_acu_sheets_ddl(tables),
+    }
+
+
+@router.post("/sandbox/{plugin_id}/acu/row")
+def sandbox_mutate_acu_row(
+    plugin_id: str,
+    req: SandboxAcuRowRequest,
+    stoken: Optional[str] = Query(default=None),
+    x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
+    moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
+    db: Session = Depends(get_db),
+):
+    """允许沙盒脚本通过 `AutoCardUpdaterAPI.insertRow/updateRow/deleteRow` 读写当前会话的奶·数据库表格（含 SQLite DDL 约束校验）。"""
+    plugin, user, _ = _require_sandbox_plugin(
+        db,
+        plugin_id,
+        stoken_query=stoken,
+        stoken_header=x_plugin_sandbox_token,
+        stoken_cookie=moyu_plg_stoken,
+    )
+    sess = db.scalar(
+        select(ChatSession).where(
+            ChatSession.user_id == user.id,
+            ChatSession.character_id == req.characterId.strip(),
+        )
+    )
+    if sess is None:
+        raise HTTPException(status_code=404, detail="当前角色暂无会话")
+    cfg = normalize_memory_db_config(getattr(sess, "memory_db_json", "{}"))
+    tables = get_effective_session_acu_sheets(cfg)
+    res = apply_acu_row_mutation(
+        tables,
+        table_name=req.tableName,
+        op=req.op,
+        row_index=req.rowIndex,
+        data=req.data,
+        enforce_sqlite=(cfg.get("storageEngine") == "sqlite"),
+    )
+    if not res["ok"]:
+        append_memory_runtime_log(
+            cfg,
+            level="warn",
+            stage="acu_script",
+            message=f"脚本「{plugin.name}」写表 {req.tableName}({req.op}) 被拒：{res['error']}",
+        )
+        sess.memory_db_json = json.dumps(cfg, ensure_ascii=False)
+        db.commit()
+        return {"ok": False, "rowIndex": -1, "error": res["error"]}
+
+    cfg["acuSheets"] = res["sheets"]
+    append_memory_runtime_log(
+        cfg,
+        level="info",
+        stage="acu_script",
+        message=f"脚本「{plugin.name}」写入表「{res['tableName']}」({req.op} 行#{res['rowIndex']})",
+    )
+    sess.memory_db_json = json.dumps(cfg, ensure_ascii=False)
+    sess.memory_version += 1
+    db.commit()
+    return {
+        "ok": True,
+        "rowIndex": res["rowIndex"],
+        "tableData": res["sheets"],
+    }
+
+
 @router.patch("/sandbox/{plugin_id}/chat/messages")
 def sandbox_patch_chat_messages(
     plugin_id: str,
@@ -7754,6 +8302,7 @@ def serve_plugin_sandbox_host(
     characterId: str = Query(default=""),
     theme: str = Query(default="dark"),
     floating: int = Query(default=0),
+    docked: int = Query(default=0),
     stoken: Optional[str] = Query(default=None),
     x_plugin_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
     moyu_plg_stoken: Optional[str] = Cookie(default=None, alias=_SANDBOX_COOKIE_NAME),
@@ -7779,6 +8328,7 @@ def serve_plugin_sandbox_host(
         stoken=resolved_token,
         theme=theme,
         floating=bool(floating),
+        docked=bool(docked),
     )
     resp = HTMLResponse(content=html_body, headers={"Cache-Control": "no-store"})
     resp.set_cookie(
@@ -7880,6 +8430,19 @@ def serve_sandbox_scripts_and_assets(
                     )
                     rewritten = _PARENT_HOST_PROP_RE.sub("window.__MOYU_HOST_WINDOW__", rewritten)
                     rewritten = _BARE_PARENT_ST_RE.sub(r"window.__MOYU_HOST_WINDOW__.\1", rewritten)
+                    # 对经典非 ES Module 脚本（含酒馆助手单/多脚本）套一层 __MOYU_SAFE_WIN__ 隔离作用域：
+                    # 1) 阻断类似 `let cur = window; cur = cur.parent` 在同源网页版逃逸到外层 Flutter 页面；
+                    # 2) 多脚本组合包中各子脚本互不污染顶层 const/function 命名空间。
+                    if not _ES_MODULE_SYNTAX_RE.search(rewritten):
+                        rewritten = (
+                            "(function(window,self,globalThis,top,parent){\n"
+                            + rewritten
+                            + "\n})(window.__MOYU_SAFE_WIN__||window,"
+                            + "window.__MOYU_SAFE_WIN__||window,"
+                            + "window.__MOYU_SAFE_WIN__||window,"
+                            + "window.__MOYU_SAFE_WIN__||window,"
+                            + "window.__MOYU_SAFE_WIN__||window);\n"
+                        )
                     raw_bytes = rewritten.encode("utf-8")
                 except Exception:
                     pass

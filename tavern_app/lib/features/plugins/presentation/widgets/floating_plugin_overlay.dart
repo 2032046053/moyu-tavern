@@ -264,6 +264,8 @@ class FloatingPluginOverlay extends ConsumerStatefulWidget {
     this.onSlashCommand,
     this.onChatMutated,
     this.onPresetChanged,
+    this.onDockToRightSidebar,
+    this.rightDockedPluginIds = const <String>{},
   });
 
   final String characterId;
@@ -275,6 +277,10 @@ class FloatingPluginOverlay extends ConsumerStatefulWidget {
   final ValueChanged<String>? onSlashCommand;
   final VoidCallback? onChatMutated;
   final VoidCallback? onPresetChanged;
+  /// 一键将当前插件状态栏停靠至右侧控制边栏（与工具箱切换）
+  final ValueChanged<TavernPluginModel>? onDockToRightSidebar;
+  /// 当前已收纳在右侧常驻状态栏里的插件 ID 集合（避免同插件双开预热与冗余悬浮药丸遮挡）
+  final Set<String> rightDockedPluginIds;
 
   @override
   ConsumerState<FloatingPluginOverlay> createState() =>
@@ -496,6 +502,12 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
     final tokens = context.tavernTokens;
     final isDesktop = isDesktopTavernLayout(context);
 
+    final dockedIds = widget.rightDockedPluginIds;
+    if (dockedIds.isNotEmpty && !floatState.expanded) {
+      // 已被右侧状态栏接管的插件，不重复保留第二个静默预热沙盒实例
+      _warmedPluginIds.removeWhere(dockedIds.contains);
+    }
+
     final activePlugin = sandboxPlugins.firstWhere(
       (p) => p.id == floatState.activePluginId,
       orElse: () => sandboxPlugins.first,
@@ -503,14 +515,20 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
 
     if (floatState.expanded) {
       _ensureWarmed(activePlugin.id);
-    } else {
+    } else if (!dockedIds.contains(activePlugin.id)) {
       _maybeScheduleIdlePrewarm(activePlugin.id);
     }
 
     final liftedOrbPlugins = sandboxPlugins.where((p) {
+      if (dockedIds.contains(p.id)) return false;
       final meta = floatState.ballMetaFor(p.id);
       return meta != null && meta.hasVisualIcon;
     }).toList();
+
+    final hasOtherUndockedPlugins =
+        sandboxPlugins.any((p) => !dockedIds.contains(p.id));
+    final showDefaultFloatingPill =
+        !floatState.expanded && (dockedIds.isEmpty || hasOtherUndockedPlugins);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -568,7 +586,7 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
         return Stack(
           children: [
             // 1A. 主可拖拽悬浮胶囊（首次出生避让侧栏，拖拽后全窗口任意位置自由停靠，零重建拖拽）
-            if (!floatState.expanded)
+            if (showDefaultFloatingPill)
               Positioned.fill(
                 child: Align(
                   alignment: Alignment.topLeft,
@@ -971,28 +989,51 @@ class _FloatingPluginOverlayState extends ConsumerState<FloatingPluginOverlay> {
                                         ),
                                       ),
                                     ),
-                                    IconButton(
-                                      tooltip: '刷新当前脚本浮窗',
-                                      visualDensity: VisualDensity.compact,
-                                      padding: EdgeInsets.zero,
-                                      constraints: const BoxConstraints(
-                                        minWidth: 30,
-                                        minHeight: 30,
+                                      IconButton(
+                                        tooltip: '刷新当前脚本浮窗',
+                                        visualDensity: VisualDensity.compact,
+                                        padding: EdgeInsets.zero,
+                                        constraints: const BoxConstraints(
+                                          minWidth: 30,
+                                          minHeight: 30,
+                                        ),
+                                        icon: const Icon(
+                                          Icons.refresh_rounded,
+                                          size: 16,
+                                        ),
+                                        onPressed: () {
+                                          setState(() {
+                                            _reloadNonceByPlugin[activePlugin.id] =
+                                                (_reloadNonceByPlugin[
+                                                        activePlugin.id] ??
+                                                    0) +
+                                                1;
+                                          });
+                                        },
                                       ),
-                                      icon: const Icon(
-                                        Icons.refresh_rounded,
-                                        size: 16,
-                                      ),
-                                      onPressed: () {
-                                        setState(() {
-                                          _reloadNonceByPlugin[activePlugin.id] =
-                                              (_reloadNonceByPlugin[
-                                                      activePlugin.id] ??
-                                                  0) +
-                                              1;
-                                        });
-                                      },
-                                    ),
+                                      if (widget.onDockToRightSidebar != null)
+                                        IconButton(
+                                          key: const Key(
+                                            'floating_plugin_dock_right_btn',
+                                          ),
+                                          tooltip: '停靠到右侧状态栏',
+                                          visualDensity: VisualDensity.compact,
+                                          padding: EdgeInsets.zero,
+                                          constraints: const BoxConstraints(
+                                            minWidth: 30,
+                                            minHeight: 30,
+                                          ),
+                                          icon: const Icon(
+                                            Icons.view_sidebar_outlined,
+                                            size: 16,
+                                          ),
+                                          onPressed: () {
+                                            floatCtrl.minimize();
+                                            widget.onDockToRightSidebar!(
+                                              activePlugin,
+                                            );
+                                          },
+                                        ),
                                     IconButton(
                                       tooltip: '完整规则与日志',
                                       visualDensity: VisualDensity.compact,

@@ -63,6 +63,8 @@ class User(Base):
     regex_scripts_json: Mapped[str] = mapped_column(Text, default="[]")
     # 记忆工坊与 AI 语义世界书辅助模型配置（填表/召回模型、Embedding/Rerank、新对话默认召回模式）
     memory_aux_config_json: Mapped[str] = mapped_column(Text, default="{}")
+    # 用户保存的奶·数据库 II（ACU chatSheets v2）个人表格模板预设库
+    memory_template_presets_json: Mapped[str] = mapped_column(Text, default="[]")
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 

@@ -344,27 +344,77 @@ def normalize_custom_tables(raw_tables: Any) -> List[Dict[str, Any]]:
 def default_memory_db_config(default_recall_mode: str = "hybrid") -> Dict[str, Any]:
     mode = default_recall_mode if default_recall_mode in RECALL_MODES else "hybrid"
     return {
+        # ── 奶·数据库 II 仪表盘核心开关 ──
+        "masterEnabled": True,  # 启用数据库接管总开关（关闭时暂停填表与注入但保留全部配置）
+        "autoExtract": False,  # 自动更新表格与纪要
+        "silentMode": False,  # 静默模式（不再弹窗提示，异常仅写入运行日志）
+        "showStatusHud": True,  # 状态悬浮提示/桌宠反馈
+        "showRealWorkDetail": False,  # 显示真实工作内容（具体填表名/召回进度）
+        "zeroTkMode": False,  # 0TK 占用模式（开启后纪要与状态表尽量零占用原文上下文）
+        "streamFill": True,  # 开启辅助模型流式输出
+        "plotAdvanceEnabled": True,  # 启用剧情推进（记忆召回）
+        # ── 填表模式与存储引擎 ──
         "recallMode": mode,
-        "autoExtract": False,
+        "storageEngine": "json",  # json | sqlite（导入带 DDL 模板如 Aphrodite 自动切 sqlite）
         "extractInterval": 2,  # 每 N 轮 AI 回复提取一次
         "skipLatestTurns": 1,  # 跳过最新 N 轮防重 Roll
         "batchTurns": 3,  # 单批最多合并提取轮数
+        "contextDepth": 6,  # 填表时参考的上下文楼层深度
         "recallTopK": 20,
         "classicKeepRecent": 15,
         "hybridMinScore": 0.18,
         "hybridMmrLambda": 0.78,
         "crossfireThreshold": 200,
         "crossfireRecentKeep": 50,
-        "compactContextEnabled": False,  # 紧凑上下文（0TK 压缩）模式
+        # ── 上下文压缩与导演插件协同 ──
+        "compactContextEnabled": False,  # 紧凑上下文压缩模式
         "compactKeepRecentMessages": 10,  # 紧凑模式保留最近完整正文消息条数
         "reservePluginTokens": 0,  # 为导演/沙盒插件预留上下文 Token 空间
+        # ── 剧情推进与数据隔离 ──
+        "plotAdvancePrompt": "",  # 可选：自定义剧情推进/节奏规划指导词
+        "plotAdvanceDepth": 2,
+        "isolationTag": "",  # 数据隔离标识（如 Aphrodite -> [ACU-Aphrodite]）
+        # ── 数据与表格存储 ──
         "macroSummary": "",
         "lastExtractedSeq": 0,
         "extractTagsInclude": [],  # 可选：仅提取包裹标签内正文（如 ["content", "maintext"]）
         "extractTagsExclude": [],  # 可选：额外排除标签
         "customTables": default_custom_tables(),
+        "acuTemplateName": "",  # 当前加载的奶·数据库模板名
+        "acuSheets": {},  # 完整 ACU chatSheets v2 字典（含 mate + sheet_*）
+        "runtimeLogs": [],  # 最近 80 条运行日志 [{ts, level, stage, message}]
         "lastRecallMeta": {},
     }
+
+
+def append_memory_runtime_log(
+    config: Dict[str, Any],
+    *,
+    level: str = "info",
+    stage: str = "system",
+    message: str = "",
+) -> None:
+    """向会话记忆库运行日志追加一条记录（最多保留最近 80 条，供仪表盘与高级工具展示）。"""
+    from datetime import datetime, timezone
+
+    msg = str(message or "").strip()[:500]
+    if not msg:
+        return
+    lv = str(level or "info").strip().lower()
+    if lv not in ("info", "warn", "error"):
+        lv = "info"
+    logs = config.get("runtimeLogs")
+    if not isinstance(logs, list):
+        logs = []
+    logs.append(
+        {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "level": lv,
+            "stage": str(stage or "system")[:32],
+            "message": msg,
+        }
+    )
+    config["runtimeLogs"] = logs[-80:]
 
 
 def normalize_memory_db_config(
@@ -372,16 +422,29 @@ def normalize_memory_db_config(
     *,
     default_recall_mode: str = "hybrid",
 ) -> Dict[str, Any]:
+    from .acu_sheets import is_acu_chat_sheets_json, normalize_acu_chat_sheets
+
     data = _safe_json_loads(raw, {})
     base = default_memory_db_config(default_recall_mode=default_recall_mode)
     if not data:
         return base
+    base["masterEnabled"] = data.get("masterEnabled") is not False
+    base["autoExtract"] = bool(data.get("autoExtract", False))
+    base["silentMode"] = bool(data.get("silentMode", False))
+    base["showStatusHud"] = data.get("showStatusHud") is not False
+    base["showRealWorkDetail"] = bool(data.get("showRealWorkDetail", False))
+    base["zeroTkMode"] = bool(data.get("zeroTkMode", False))
+    base["streamFill"] = data.get("streamFill") is not False
+    base["plotAdvanceEnabled"] = data.get("plotAdvanceEnabled") is not False
+
     mode = str(data.get("recallMode") or base["recallMode"]).strip().lower()
     base["recallMode"] = mode if mode in RECALL_MODES else base["recallMode"]
-    base["autoExtract"] = bool(data.get("autoExtract", False))
+    eng = str(data.get("storageEngine") or "json").strip().lower()
+    base["storageEngine"] = eng if eng in ("json", "sqlite") else "json"
     base["extractInterval"] = _clamp_int(data.get("extractInterval"), 2, 1, 20)
     base["skipLatestTurns"] = _clamp_int(data.get("skipLatestTurns"), 1, 0, 5)
     base["batchTurns"] = _clamp_int(data.get("batchTurns"), 3, 1, 10)
+    base["contextDepth"] = _clamp_int(data.get("contextDepth"), 6, 1, 40)
     base["recallTopK"] = _clamp_int(data.get("recallTopK"), 20, 5, 40)
     base["classicKeepRecent"] = _clamp_int(data.get("classicKeepRecent"), 15, 5, 40)
     base["hybridMinScore"] = round(_clamp_float(data.get("hybridMinScore"), 0.18, 0.0, 0.9), 3)
@@ -389,10 +452,14 @@ def normalize_memory_db_config(
     base["crossfireThreshold"] = _clamp_int(data.get("crossfireThreshold"), 200, 30, 1000)
     base["crossfireRecentKeep"] = _clamp_int(data.get("crossfireRecentKeep"), 50, 10, 120)
     base["compactContextEnabled"] = bool(data.get("compactContextEnabled", False))
-    base["compactKeepRecentMessages"] = _clamp_int(data.get("compactKeepRecentMessages"), 10, 2, 60)
+    base["compactKeepRecentMessages"] = _clamp_int(data.get("compactKeepRecentMessages"), 10, 0, 60)
     base["reservePluginTokens"] = _clamp_int(data.get("reservePluginTokens"), 0, 0, 64000)
+    base["plotAdvancePrompt"] = str(data.get("plotAdvancePrompt") or "").strip()[:4000]
+    base["plotAdvanceDepth"] = _clamp_int(data.get("plotAdvanceDepth"), 2, 0, 10)
+    base["isolationTag"] = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff]", "", str(data.get("isolationTag") or "").strip())[:32]
     base["macroSummary"] = str(data.get("macroSummary") or "").strip()[:8000]
     base["lastExtractedSeq"] = _clamp_int(data.get("lastExtractedSeq"), 0, 0, 10000000)
+    base["acuTemplateName"] = str(data.get("acuTemplateName") or "").strip()[:120]
 
     for tag_key in ("extractTagsInclude", "extractTagsExclude"):
         raw_tags = data.get(tag_key)
@@ -405,6 +472,23 @@ def normalize_memory_db_config(
                 if str(t or "").strip()
             ]
     base["customTables"] = normalize_custom_tables(data.get("customTables"))
+    raw_acu = data.get("acuSheets")
+    if isinstance(raw_acu, dict) and is_acu_chat_sheets_json(raw_acu):
+        base["acuSheets"] = normalize_acu_chat_sheets(raw_acu)
+    raw_logs = data.get("runtimeLogs")
+    if isinstance(raw_logs, list):
+        clean_logs = []
+        for item in raw_logs[-80:]:
+            if isinstance(item, dict) and item.get("message"):
+                clean_logs.append(
+                    {
+                        "ts": str(item.get("ts") or "")[:40],
+                        "level": str(item.get("level") or "info")[:12],
+                        "stage": str(item.get("stage") or "system")[:32],
+                        "message": str(item.get("message") or "")[:500],
+                    }
+                )
+        base["runtimeLogs"] = clean_logs
     if isinstance(data.get("lastRecallMeta"), dict):
         base["lastRecallMeta"] = copy.deepcopy(data["lastRecallMeta"])
     return base

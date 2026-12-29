@@ -840,3 +840,109 @@ def test_12_sandbox_hide_range_by_exact_message_ids_and_aux_model_choices(client
     assert "savedModels" in aux_get.json()
     assert "officialModels" in aux_get.json()
 
+
+def test_13_all_sandbox_virtual_js_and_host_html_valid_syntax(client: TestClient, tmp_path):
+    """永久防线：验证沙盒全部虚拟 ES 模块、虚拟库与宿主页面内联脚本均无 JS SyntaxError（如未转义换行）。"""
+    import re
+    import shutil
+    import subprocess
+    from app.api import plugin_routes
+
+    assert ".join('\\n')" in plugin_routes._VIRTUAL_SCRIPT_JS
+    assert ".join('\n')" not in plugin_routes._VIRTUAL_SCRIPT_JS
+
+    node_bin = shutil.which("node")
+    # 1. 校验所有 _VIRTUAL_*_JS 常量
+    for name in sorted(dir(plugin_routes)):
+        if not (name.startswith("_VIRTUAL_") and name.endswith("_JS")):
+            continue
+        code = getattr(plugin_routes, name)
+        assert isinstance(code, str) and code.strip()
+        if node_bin:
+            f = tmp_path / f"{name}.mjs"
+            f.write_text(code, encoding="utf-8")
+            proc = subprocess.run([node_bin, "--check", str(f)], capture_output=True, text=True)
+            assert proc.returncode == 0, f"{name} JS syntax error:\n{proc.stderr}"
+
+    # 2. 校验宿主页面在常规与悬浮两种模式下产出的所有 <script> 块
+    fake_plugin = UserPlugin(
+        id="plg_syntax_guard",
+        user_id="u_guard",
+        slug="syntax-guard",
+        name="Syntax Guard",
+        version="1.0.0",
+        runtime_type="sillytavern_js",
+        author="Tester",
+        description="",
+        manifest_json="{}",
+        settings_json="{}",
+        hooks_json="{}",
+        is_enabled=True,
+        entry_js="index.js",
+        entry_css="",
+        storage_dir="",
+    )
+    for floating, docked in ((False, False), (True, False), (True, True)):
+        html = plugin_routes._render_sandbox_host_html(
+            plugin=fake_plugin,
+            initial_state={
+                "pluginId": "plg_syntax_guard",
+                "characterId": "c1",
+                "activeModel": "gpt-4o",
+                "chat": [],
+                "maxContext": 128000,
+                "presets": [],
+                "worldbooks": [],
+                "settings": {},
+                "extensionSettings": {},
+                "chatMetadata": {},
+                "hooks": {},
+            },
+            stoken="tok_guard",
+            theme="dark",
+            floating=floating,
+            docked=docked,
+        )
+        if docked:
+            assert "const IS_DOCKED_MODE = true;" in html
+        scripts = [
+            (m.group(1), m.group(2))
+            for m in re.finditer(r"<script([^>]*)>([\s\S]*?)</script>", html, re.I)
+            if m.group(2).strip()
+        ]
+        assert scripts, f"floating={floating}, docked={docked} should emit sandbox scripts"
+        if node_bin:
+            for idx, (attrs, body) in enumerate(scripts):
+                ext = ".mjs" if "module" in attrs.lower() else ".js"
+                f = tmp_path / f"host_fl{int(floating)}_dk{int(docked)}_{idx}{ext}"
+                f.write_text(body, encoding="utf-8")
+                proc = subprocess.run([node_bin, "--check", str(f)], capture_output=True, text=True)
+                assert proc.returncode == 0, f"host script floating={floating} docked={docked} #{idx} syntax error:\n{proc.stderr}"
+
+    # 3. 验证通过真实沙盒 HTTP 路由拉取 /script.js 与 docked=1 host.html 均通过 Node V8 解析
+    headers, user_id = _register_and_headers(client, "jsguard")
+    with SessionLocal() as db:
+        plg = UserPlugin(
+            user_id=user_id,
+            slug="js-guard-http",
+            name="JS Guard HTTP",
+            runtime_type="sillytavern_js",
+            is_enabled=True,
+        )
+        db.add(plg)
+        db.commit()
+        pid = plg.id
+    stoken = create_plugin_sandbox_token(user_id=user_id, plugin_id=pid)
+    resp = client.get(f"/api/plugins/sandbox/{pid}/script.js?stoken={stoken}")
+    assert resp.status_code == 200
+    assert ".join('\\n')" in resp.text
+    if node_bin:
+        f = tmp_path / "http_script.mjs"
+        f.write_text(resp.text, encoding="utf-8")
+        proc = subprocess.run([node_bin, "--check", str(f)], capture_output=True, text=True)
+        assert proc.returncode == 0, f"HTTP /script.js syntax error:\n{proc.stderr}"
+    docked_resp = client.get(f"/api/plugins/sandbox/{pid}/host.html?floating=1&docked=1&stoken={stoken}")
+    assert docked_resp.status_code == 200
+    assert "const IS_DOCKED_MODE = true;" in docked_resp.text
+
+

@@ -13,6 +13,15 @@ from sqlalchemy.orm import Session
 
 from ..core.database import get_db
 from ..core.security import get_current_user
+from ..engine.acu_sheets import (
+    apply_acu_row_mutation,
+    execute_sql_statements_on_sheets,
+    is_acu_chat_sheets_json,
+    iter_sheets,
+    normalize_acu_chat_sheets,
+    summarize_acu_sheets,
+    validate_acu_sheets_ddl,
+)
 from ..engine.agent_worldbook import (
     build_entry_composite_key,
     filter_agent_candidates,
@@ -23,6 +32,7 @@ from ..engine.agent_worldbook import (
 from ..engine.memory_vault import (
     RECALL_MODES,
     RECALL_MODE_META,
+    append_memory_runtime_log,
     export_memory_checkpoint,
     mask_memory_aux_config,
     merge_memory_aux_config,
@@ -45,13 +55,20 @@ from ..services.memory_service import (
     backfill_memory_for_mode,
     build_vector_embeddings_for_session,
     compress_chat_context_for_plugins,
+    delete_user_template_preset,
     extract_memory_for_range,
     fetch_external_embeddings,
+    fetch_external_embeddings_detailed,
     fetch_external_rerank,
+    fetch_external_rerank_detailed,
+    fill_acu_sheets_sql_async,
     get_active_worldline_id,
+    get_effective_session_acu_sheets,
     load_session_memory_entries,
+    load_user_template_presets,
     resolve_aux_llm_target,
     run_aux_llm_completion,
+    save_user_template_preset,
     set_messages_hidden_state,
 )
 from .chat_routes import _collect_candidate_lore_entries
@@ -124,6 +141,7 @@ class MemoryAuxConfigUpdateRequest(BaseModel):
 
 class MemoryAuxTestRequest(BaseModel):
     target: str = Field(default="extract")  # extract | recall | embedding | rerank
+    override: Optional[Dict[str, Any]] = None  # 可选：测试当前界面尚未保存的草稿配置（留空 apiKey 自动继承已保存密钥）
 
 
 @router.get("/memory/aux-config")
@@ -186,31 +204,76 @@ async def test_memory_aux_config(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """连通测试辅助模型与 Embedding/Rerank：支持测试未保存草稿、无需先拨开开关，且统一返回 HTTP 200 清晰诊断结果（避免 502 被 Cloudflare/客户端误判为酒馆服务器波动）。"""
     target = (req.target or "extract").strip().lower()
-    cfg = normalize_memory_aux_config(getattr(current_user, "memory_aux_config_json", "{}"))
+    raw_saved = getattr(current_user, "memory_aux_config_json", "{}")
+    if isinstance(req.override, dict) and req.override:
+        cfg = merge_memory_aux_config(raw_saved, req.override)
+    else:
+        cfg = normalize_memory_aux_config(raw_saved)
 
     if target == "embedding":
-        vecs = await fetch_external_embeddings(["墨屿酒馆记忆系统连通测试"], cfg["embedding"], timeout_sec=15.0)
+        vecs, err_detail, endpoint = await fetch_external_embeddings_detailed(
+            ["墨屿酒馆记忆系统连通测试"],
+            cfg["embedding"],
+            timeout_sec=20.0,
+            ignore_enabled=True,
+        )
         if not vecs:
-            raise HTTPException(status_code=400, detail="Embedding 接口测试失败，请检查地址、API Key 和模型名并确认已开启开关")
-        return {"ok": True, "target": "embedding", "dimensions": len(vecs[0]), "message": f"Embedding 连通成功（维度 {len(vecs[0])}）"}
+            return {
+                "ok": False,
+                "target": "embedding",
+                "endpoint": endpoint,
+                "message": f"Embedding 连通失败：{err_detail or '请检查地址、API Key 与模型名'}",
+            }
+        hint = "" if cfg["embedding"].get("enabled") else "（提示：记得开启上方「启用外部 Embedding」并保存）"
+        return {
+            "ok": True,
+            "target": "embedding",
+            "endpoint": endpoint,
+            "dimensions": len(vecs[0]),
+            "message": f"Embedding 连通成功（维度 {len(vecs[0])}）{hint}",
+        }
 
     if target == "rerank":
-        rr = await fetch_external_rerank(
+        rr, err_detail, endpoint = await fetch_external_rerank_detailed(
             "银色钥匙与钟楼秘密",
             ["我们在钟楼顶层发现了刻着月亮纹章的银钥匙。", "今天晚饭吃了草莓蛋糕。"],
             cfg["rerank"],
             top_n=2,
-            timeout_sec=15.0,
+            timeout_sec=20.0,
+            ignore_enabled=True,
         )
         if not rr:
-            raise HTTPException(status_code=400, detail="Rerank 接口测试失败，请检查地址、API Key 和模型名并确认已开启开关")
-        return {"ok": True, "target": "rerank", "topIndex": rr[0][0], "topScore": rr[0][1], "message": f"Rerank 连通成功（Top1 得分 {rr[0][1]}）"}
+            return {
+                "ok": False,
+                "target": "rerank",
+                "endpoint": endpoint,
+                "message": f"Rerank 连通失败：{err_detail or '请检查地址、API Key 与模型名'}",
+            }
+        hint = "" if cfg["rerank"].get("enabled") else "（提示：记得开启上方「启用外部 Rerank」并保存）"
+        return {
+            "ok": True,
+            "target": "rerank",
+            "endpoint": endpoint,
+            "topIndex": rr[0][0],
+            "topScore": rr[0][1],
+            "message": f"Rerank 连通成功（Top1 得分 {rr[0][1]}）{hint}",
+        }
 
     purpose = "recall" if target in ("recall", "agent") else "extract"
-    user_snap, model_snap, label = resolve_aux_llm_target(db, current_user, purpose=purpose)
+    user_snap, model_snap, label = resolve_aux_llm_target(
+        db,
+        current_user,
+        purpose=purpose,
+        aux_override=cfg,
+    )
     if user_snap is None:
-        raise HTTPException(status_code=400, detail="尚未配置可用的辅助模型或主连接密钥")
+        return {
+            "ok": False,
+            "target": purpose,
+            "message": "尚未配置可用的辅助模型或主连接 API Key，请先填写或选择一个模型",
+        }
     try:
         raw, _ = await run_aux_llm_completion(
             user_id=current_user.id,
@@ -222,23 +285,46 @@ async def test_memory_aux_config(
             ],
             temperature=0.0,
             max_tokens=32,
-            timeout_sec=20.0,
+            timeout_sec=25.0,
         )
-        return {"ok": True, "target": purpose, "model": label, "reply": raw[:80], "message": f"{label} 连通成功"}
+        return {
+            "ok": True,
+            "target": purpose,
+            "model": label,
+            "reply": raw[:80],
+            "message": f"{label} 连通成功",
+        }
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"{label} 调用失败：{exc}") from exc
+        err_text = str(exc or type(exc).__name__).strip()
+        if "cloudflare" in err_text.lower() or "<html" in err_text.lower():
+            err_text = "目标模型上游接口/反代返回了错误页面或临时不可用，请检查中转站地址与节点"
+        return {
+            "ok": False,
+            "target": purpose,
+            "model": label,
+            "message": f"{label} 调用失败：{err_text[:220]}",
+        }
 
 
 # ─────────────────────── 2. 会话级结构化记忆工坊 & 上下文压缩 ───────────────────────
 
 
 class MemoryVaultConfigUpdateRequest(BaseModel):
-    recallMode: Optional[str] = None
-    setAsDefault: bool = False
+    masterEnabled: Optional[bool] = None
     autoExtract: Optional[bool] = None
+    silentMode: Optional[bool] = None
+    showStatusHud: Optional[bool] = None
+    showRealWorkDetail: Optional[bool] = None
+    zeroTkMode: Optional[bool] = None
+    streamFill: Optional[bool] = None
+    plotAdvanceEnabled: Optional[bool] = None
+    recallMode: Optional[str] = None
+    storageEngine: Optional[str] = None
+    setAsDefault: bool = False
     extractInterval: Optional[int] = Field(default=None, ge=1, le=20)
     skipLatestTurns: Optional[int] = Field(default=None, ge=0, le=5)
     batchTurns: Optional[int] = Field(default=None, ge=1, le=10)
+    contextDepth: Optional[int] = Field(default=None, ge=1, le=40)
     recallTopK: Optional[int] = Field(default=None, ge=5, le=40)
     classicKeepRecent: Optional[int] = Field(default=None, ge=5, le=40)
     hybridMinScore: Optional[float] = Field(default=None, ge=0.0, le=0.9)
@@ -246,11 +332,57 @@ class MemoryVaultConfigUpdateRequest(BaseModel):
     crossfireThreshold: Optional[int] = Field(default=None, ge=30, le=1000)
     crossfireRecentKeep: Optional[int] = Field(default=None, ge=10, le=120)
     compactContextEnabled: Optional[bool] = None
-    compactKeepRecentMessages: Optional[int] = Field(default=None, ge=2, le=60)
+    compactKeepRecentMessages: Optional[int] = Field(default=None, ge=0, le=60)
     reservePluginTokens: Optional[int] = Field(default=None, ge=0, le=64000)
+    plotAdvancePrompt: Optional[str] = None
+    plotAdvanceDepth: Optional[int] = Field(default=None, ge=0, le=10)
+    isolationTag: Optional[str] = None
     macroSummary: Optional[str] = None
     extractTagsInclude: Optional[List[str]] = None
     extractTagsExclude: Optional[List[str]] = None
+
+
+class AcuTemplateImportRequest(BaseModel):
+    name: str = Field(default="", max_length=120)
+    description: str = Field(default="", max_length=300)
+    template: Dict[str, Any]
+    savePreset: bool = True
+    applyToChatId: Optional[str] = None
+    keepExistingRows: bool = False
+    autoSwitchSqlite: bool = True
+
+
+class ApplyTemplatePresetRequest(BaseModel):
+    presetId: str = Field(min_length=1, max_length=64)
+    keepExistingRows: bool = False
+    autoSwitchSqlite: bool = True
+
+
+class AcuSheetRowMutationRequest(BaseModel):
+    op: str = Field(default="insert")  # insert | update | delete
+    rowIndex: Optional[int] = Field(default=None, ge=1)
+    data: Optional[Any] = None
+    enforceSqlite: bool = True
+
+
+class AcuSheetUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=80)
+    content: Optional[List[List[Any]]] = None
+    sourceData: Optional[Dict[str, Any]] = None
+    updateConfig: Optional[Dict[str, Any]] = None
+    exportConfig: Optional[Dict[str, Any]] = None
+
+
+class AcuSqlFillRequest(BaseModel):
+    initOnly: bool = False
+    targetUids: Optional[List[str]] = None
+    recentMessagesCount: Optional[int] = Field(default=None, ge=1, le=40)
+    ignoreFrequency: bool = True
+
+
+class AcuSqlConsoleRequest(BaseModel):
+    sql: str = Field(min_length=1, max_length=12000)
+    allowWrite: bool = False
 
 
 class MemoryEntryCreateRequest(BaseModel):
@@ -327,6 +459,75 @@ def get_chat_memory_vault(
     missing_embeddings = sum(1 for e in entries if not e["hasEmbedding"])
     unarchived_count = sum(1 for e in entries if not e["archivedInMacro"])
     msg_stats = _session_message_stats(db, session.id)
+
+    acu_sheets = config.get("acuSheets") if isinstance(config.get("acuSheets"), dict) else {}
+    effective_acu = get_effective_session_acu_sheets(config)
+    ddl_status = validate_acu_sheets_ddl(acu_sheets) if iter_sheets(acu_sheets) else validate_acu_sheets_ddl(effective_acu)
+    acu_summary = summarize_acu_sheets(effective_acu)
+    runtime_logs = config.get("runtimeLogs") if isinstance(config.get("runtimeLogs"), list) else []
+    error_log_count = sum(1 for x in runtime_logs if isinstance(x, dict) and x.get("level") == "error")
+
+    user_snap, _model_snap, aux_label = resolve_aux_llm_target(db, current_user, purpose="extract")
+    need_vec = config["recallMode"] in ("vector", "crossfire")
+    emb_ready = bool(aux.get("embedding", {}).get("enabled") and aux.get("embedding", {}).get("apiKey"))
+    user_presets = [
+        {
+            "id": p["id"],
+            "name": p["name"],
+            "description": p.get("description", ""),
+            "tableCount": p.get("tableCount", 0),
+            "ddlReady": bool(p.get("ddlReady", False)),
+            "scriptManagedTables": p.get("scriptManagedTables", 0),
+            "hiddenTables": p.get("hiddenTables", 0),
+            "updatedAt": p.get("updatedAt", ""),
+        }
+        for p in load_user_template_presets(current_user)
+    ]
+
+    dashboard = {
+        "api": {
+            "ready": user_snap is not None,
+            "badge": "已配置" if user_snap is not None else "未配置",
+            "detail": f"当前填表通道：{aux_label}" if user_snap is not None else "尚未配置主连接或独立辅助模型 API",
+        },
+        "tableUpdate": {
+            "ready": bool(config.get("masterEnabled", True)),
+            "badge": f"已加载 {len(acu_summary)} 张表" if iter_sheets(acu_sheets) else f"原生 {len(acu_summary)} 表",
+            "detail": f"模板：{config.get('acuTemplateName') or '原生默认多维表'} · 已提取至楼层 #{config.get('lastExtractedSeq', 0)} · 总消息 {msg_stats['totalMessages']} 条",
+        },
+        "sqlMode": {
+            "ready": bool(ddl_status.get("ready")),
+            "badge": (
+                f"SQLite 已就绪 ({ddl_status['validDdlTables']}/{ddl_status['totalTables']})"
+                if config.get("storageEngine") == "sqlite" and ddl_status.get("ready")
+                else ("SQLite 模式" if config.get("storageEngine") == "sqlite" else "JSON 模式")
+            ),
+            "detail": (
+                f"全部 {ddl_status['validDdlTables']} 张带 DDL 模板校验通过（含 {ddl_status['scriptManagedTables']} 张脚本派生表、{ddl_status['hiddenTables']} 张隐身表）"
+                if ddl_status.get("ready")
+                else ("当前使用轻量 JSON 表格模式，导入含 DDL 的奶·数据库模板后自动支持 SQLite 约束校验")
+            ),
+        },
+        "vector": {
+            "ready": (not need_vec) or emb_ready,
+            "badge": ("已启用" if emb_ready else "本地回退") if need_vec else "未启用",
+            "detail": (
+                "已接入外部 Embedding 语义检索"
+                if (need_vec and emb_ready)
+                else ("当前召回模式用不到外部向量服务，零配置即可运行" if not need_vec else "未配置外部 Embedding，自动使用本地语义模型/混合算法回退")
+            ),
+        },
+        "runtimeLogs": {
+            "ready": error_log_count == 0,
+            "badge": "无报错" if error_log_count == 0 else f"{error_log_count} 条报错",
+            "detail": (
+                f"本次会话共记录 {len(runtime_logs)} 条运行日志，无 Error 级别异常。"
+                if error_log_count == 0
+                else f"记录到 {error_log_count} 条 Error 级别日志，请前往「高级工具」查看详情。"
+            ),
+        },
+    }
+
     return {
         "chatId": session.id,
         "characterId": character.id,
@@ -336,6 +537,13 @@ def get_chat_memory_vault(
         "recallModes": RECALL_MODE_META,
         "config": config,
         "entries": entries,
+        "acuSheets": effective_acu,
+        "acuSheetsSummary": acu_summary,
+        "hasCustomAcuTemplate": bool(iter_sheets(acu_sheets)),
+        "ddlStatus": ddl_status,
+        "dashboard": dashboard,
+        "runtimeLogs": list(reversed(runtime_logs)),
+        "templatePresets": user_presets,
         "stats": {
             **msg_stats,
             "entryCount": len(entries),
@@ -992,3 +1200,447 @@ def clear_agent_worldbook_skills(
     session.agent_worldbook_json = json.dumps({**cfg, "skillOverrides": overrides}, ensure_ascii=False)
     db.commit()
     return {"ok": True, "cleared": len(target_keys)}
+
+
+# ─────────────────────── 4. 奶·数据库 II（ACU chatSheets v2）模板预设、SQL 模式与可视化表管理 ───────────────────────
+
+
+def _apply_sheets_template_to_session(
+    db: Session,
+    user: User,
+    session: ChatSession,
+    *,
+    template_name: str,
+    sheets: Dict[str, Any],
+    keep_existing_rows: bool = False,
+    auto_switch_sqlite: bool = True,
+) -> Dict[str, Any]:
+    aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    norm = normalize_acu_chat_sheets(sheets)
+    if not norm or not iter_sheets(norm):
+        raise HTTPException(status_code=400, detail="导入失败：未检测到有效的奶·数据库表格（sheet_*）")
+
+    if keep_existing_rows and isinstance(config.get("acuSheets"), dict):
+        old_sheets = config["acuSheets"]
+        for uid, sh in iter_sheets(norm):
+            old_sh = old_sheets.get(uid)
+            if isinstance(old_sh, dict):
+                old_content = old_sh.get("content") or []
+                new_content = sh.get("content") or []
+                if len(old_content) >= 2 and len(new_content) == 1 and old_content[0] == new_content[0]:
+                    norm[uid]["content"] = old_content
+
+    ddl_status = validate_acu_sheets_ddl(norm)
+    config["acuSheets"] = norm
+    config["acuTemplateName"] = str(template_name or "导入模板").strip()[:120] or "导入模板"
+    if auto_switch_sqlite and ddl_status.get("ddlTables", 0) > 0:
+        config["storageEngine"] = "sqlite"
+    append_memory_runtime_log(
+        config,
+        level="info",
+        stage="template_import",
+        message=f"已载入数据库模板「{config['acuTemplateName']}」（共 {ddl_status['totalTables']} 张表，SQLite DDL 校验 {ddl_status['validDdlTables']}/{ddl_status['ddlTables']} 通过）",
+    )
+    session.memory_db_json = json.dumps(config, ensure_ascii=False)
+    session.memory_version += 1
+    db.commit()
+    return {
+        "templateName": config["acuTemplateName"],
+        "storageEngine": config["storageEngine"],
+        "ddlStatus": ddl_status,
+        "acuSheets": norm,
+        "acuSheetsSummary": summarize_acu_sheets(norm),
+    }
+
+
+@router.get("/memory/templates")
+def list_memory_template_presets(
+    current_user: User = Depends(get_current_user),
+):
+    """列出用户保存的个人奶·数据库 II 模板预设。"""
+    presets = load_user_template_presets(current_user)
+    return {
+        "presets": [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "description": p.get("description", ""),
+                "tableCount": p.get("tableCount", 0),
+                "ddlReady": bool(p.get("ddlReady", False)),
+                "scriptManagedTables": p.get("scriptManagedTables", 0),
+                "hiddenTables": p.get("hiddenTables", 0),
+                "updatedAt": p.get("updatedAt", ""),
+            }
+            for p in presets
+        ]
+    }
+
+
+@router.post("/memory/templates/import")
+def import_memory_template_preset(
+    req: AcuTemplateImportRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """导入一份标准 ACU `chatSheets` v2 模板 JSON（如 Aphrodite_数据库模版），可选保存预设库并直接应用到当前对话。"""
+    if not is_acu_chat_sheets_json(req.template):
+        raise HTTPException(
+            status_code=400,
+            detail="文件格式不符合奶·数据库 chatSheets 模板规范（缺少 mate.type=chatSheets 或 sheet_* 定义）",
+        )
+    norm = normalize_acu_chat_sheets(req.template)
+    if not norm or not iter_sheets(norm):
+        raise HTTPException(status_code=400, detail="模板内没有找到可解析的表格")
+
+    tpl_name = str(req.name or "").strip() or f"导入模板({len(iter_sheets(norm))}表)"
+    saved_preset = None
+    if req.savePreset:
+        saved_preset = save_user_template_preset(
+            db,
+            current_user,
+            name=tpl_name,
+            sheets=norm,
+            description=req.description,
+        )
+
+    applied_info = None
+    if req.applyToChatId:
+        session, _ = _owned_session(db, current_user, req.applyToChatId)
+        applied_info = _apply_sheets_template_to_session(
+            db,
+            current_user,
+            session,
+            template_name=tpl_name,
+            sheets=norm,
+            keep_existing_rows=req.keepExistingRows,
+            auto_switch_sqlite=req.autoSwitchSqlite,
+        )
+
+    ddl_status = validate_acu_sheets_ddl(norm)
+    return {
+        "ok": True,
+        "preset": (
+            {
+                "id": saved_preset["id"],
+                "name": saved_preset["name"],
+                "tableCount": saved_preset["tableCount"],
+                "ddlReady": saved_preset["ddlReady"],
+                "scriptManagedTables": saved_preset["scriptManagedTables"],
+                "hiddenTables": saved_preset["hiddenTables"],
+            }
+            if saved_preset
+            else None
+        ),
+        "ddlStatus": ddl_status,
+        "applied": applied_info,
+        "message": f"成功导入模板「{tpl_name}」，共 {ddl_status['totalTables']} 张表（SQLite DDL 校验通过 {ddl_status['validDdlTables']} 张）",
+    }
+
+
+@router.delete("/memory/templates/{preset_id}")
+def delete_memory_template_preset_route(
+    preset_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ok = delete_user_template_preset(db, current_user, preset_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="模板预设不存在")
+    return {"ok": True}
+
+
+@router.post("/chats/{chat_id}/memory-vault/sheets/apply-preset")
+def apply_template_preset_to_chat(
+    chat_id: str,
+    req: ApplyTemplatePresetRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    session, _ = _owned_session(db, current_user, chat_id)
+    presets = load_user_template_presets(current_user)
+    target = next((p for p in presets if str(p.get("id") or "") == req.presetId), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="模板预设不存在")
+    res = _apply_sheets_template_to_session(
+        db,
+        current_user,
+        session,
+        template_name=str(target.get("name") or "模板预设"),
+        sheets=target["sheets"],
+        keep_existing_rows=req.keepExistingRows,
+        auto_switch_sqlite=req.autoSwitchSqlite,
+    )
+    return {"ok": True, **res}
+
+
+@router.post("/chats/{chat_id}/memory-vault/sheets/import")
+def import_acu_sheets_to_chat(
+    chat_id: str,
+    req: AcuTemplateImportRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """直接向指定对话导入 ACU `chatSheets` v2 模板或完整数据快照（可选同时保存至个人预设库）。"""
+    session, _ = _owned_session(db, current_user, chat_id)
+    if not is_acu_chat_sheets_json(req.template):
+        raise HTTPException(
+            status_code=400,
+            detail="文件格式不符合奶·数据库 chatSheets 模板规范",
+        )
+    tpl_name = str(req.name or "").strip() or f"导入模板({len(iter_sheets(normalize_acu_chat_sheets(req.template)))}表)"
+    saved_preset = None
+    if req.savePreset:
+        saved_preset = save_user_template_preset(
+            db,
+            current_user,
+            name=tpl_name,
+            sheets=req.template,
+            description=req.description,
+        )
+    res = _apply_sheets_template_to_session(
+        db,
+        current_user,
+        session,
+        template_name=tpl_name,
+        sheets=req.template,
+        keep_existing_rows=req.keepExistingRows,
+        auto_switch_sqlite=req.autoSwitchSqlite,
+    )
+    return {
+        "ok": True,
+        "presetId": saved_preset["id"] if saved_preset else "",
+        **res,
+    }
+
+
+@router.get("/chats/{chat_id}/memory-vault/sheets/export")
+def export_chat_acu_sheets(
+    chat_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """导出当前对话的标准 ACU `chatSheets` v2 JSON（与奶·数据库 II 无损互导）。"""
+    session, character = _owned_session(db, current_user, chat_id)
+    aux = normalize_memory_aux_config(getattr(current_user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    effective = get_effective_session_acu_sheets(config)
+    return {
+        "ok": True,
+        "templateName": config.get("acuTemplateName") or f"{character.name}_数据库",
+        "sheets": effective,
+    }
+
+
+@router.put("/chats/{chat_id}/memory-vault/sheets/{sheet_key}")
+def update_chat_acu_sheet(
+    chat_id: str,
+    sheet_key: str,
+    req: AcuSheetUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """编辑单张 ACU 表的单元格数据、列定义、sourceData（note/initNode/updateNode/ddl）或 update/exportConfig。"""
+    session, _ = _owned_session(db, current_user, chat_id)
+    aux = normalize_memory_aux_config(getattr(current_user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    sheets = get_effective_session_acu_sheets(config)
+    if sheet_key not in sheets or not sheet_key.startswith("sheet_"):
+        raise HTTPException(status_code=404, detail=f"表格不存在：{sheet_key}")
+
+    sh = dict(sheets[sheet_key])
+    if req.name is not None and req.name.strip():
+        sh["name"] = req.name.strip()[:80]
+    if req.content is not None:
+        sh["content"] = req.content
+    if isinstance(req.sourceData, dict):
+        merged_sd = dict(sh.get("sourceData") or {})
+        merged_sd.update(req.sourceData)
+        sh["sourceData"] = merged_sd
+    if isinstance(req.updateConfig, dict):
+        merged_uc = dict(sh.get("updateConfig") or {})
+        merged_uc.update(req.updateConfig)
+        sh["updateConfig"] = merged_uc
+    if isinstance(req.exportConfig, dict):
+        merged_ec = dict(sh.get("exportConfig") or {})
+        merged_ec.update(req.exportConfig)
+        sh["exportConfig"] = merged_ec
+
+    sheets[sheet_key] = sh
+    norm = normalize_acu_chat_sheets(sheets)
+    config["acuSheets"] = norm
+    append_memory_runtime_log(
+        config,
+        level="info",
+        stage="sheet_edit",
+        message=f"手动更新了表格「{norm[sheet_key]['name']}」（当前共 {max(0, len(norm[sheet_key]['content']) - 1)} 行）",
+    )
+    session.memory_db_json = json.dumps(config, ensure_ascii=False)
+    session.memory_version += 1
+    db.commit()
+    return {
+        "ok": True,
+        "sheet": norm[sheet_key],
+        "ddlStatus": validate_acu_sheets_ddl(norm),
+        "acuSheetsSummary": summarize_acu_sheets(norm),
+    }
+
+
+@router.post("/chats/{chat_id}/memory-vault/sheets/{sheet_key}/rows")
+def mutate_chat_acu_sheet_row(
+    chat_id: str,
+    sheet_key: str,
+    req: AcuSheetRowMutationRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """对单张 ACU 表执行增/改/删行（实时走 SQLite DDL 约束校验）。"""
+    session, _ = _owned_session(db, current_user, chat_id)
+    aux = normalize_memory_aux_config(getattr(current_user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    sheets = get_effective_session_acu_sheets(config)
+    enforce = bool(req.enforceSqlite and config.get("storageEngine") == "sqlite")
+    res = apply_acu_row_mutation(
+        sheets,
+        table_name=sheet_key,
+        op=req.op,
+        row_index=req.rowIndex,
+        data=req.data,
+        enforce_sqlite=enforce,
+    )
+    if not res["ok"]:
+        raise HTTPException(status_code=400, detail=res["error"] or "行操作失败")
+    config["acuSheets"] = res["sheets"]
+    append_memory_runtime_log(
+        config,
+        level="info",
+        stage="row_edit",
+        message=f"表「{res['tableName']}」执行 {req.op}（行号 {res['rowIndex']}）成功",
+    )
+    session.memory_db_json = json.dumps(config, ensure_ascii=False)
+    session.memory_version += 1
+    db.commit()
+    return {
+        "ok": True,
+        "rowIndex": res["rowIndex"],
+        "sheet": res["sheets"][res["tableUid"]],
+        "acuSheetsSummary": summarize_acu_sheets(res["sheets"]),
+    }
+
+
+@router.post("/chats/{chat_id}/memory-vault/sheets/sql-fill")
+async def trigger_acu_sql_fill_route(
+    chat_id: str,
+    req: AcuSqlFillRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """手动触发 SQLite SQL 模式填表（支持一键初始化全部空表、定向填表或按最近 N 条消息填表）。"""
+    session, character = _owned_session(db, current_user, chat_id)
+    recent_msgs = None
+    if req.recentMessagesCount is not None:
+        rows = list(
+            db.scalars(
+                select(ChatMessageEntity)
+                .where(ChatMessageEntity.chat_id == session.id, ChatMessageEntity.status == "done")
+                .order_by(ChatMessageEntity.seq.desc())
+                .limit(req.recentMessagesCount)
+            ).all()
+        )
+        rows.reverse()
+        recent_msgs = []
+        for r in rows:
+            try:
+                br = json.loads(r.branches_json or '[""]')
+                idx = max(0, min(int(r.active_branch_index or 0), len(br) - 1)) if isinstance(br, list) and br else 0
+                txt = str(br[idx] or "").strip() if isinstance(br, list) and br else ""
+            except Exception:
+                txt = ""
+            if txt:
+                recent_msgs.append({"seq": int(r.seq or 0), "role": r.role, "content": txt})
+
+    res = await fill_acu_sheets_sql_async(
+        db,
+        current_user,
+        session,
+        character,
+        recent_messages=recent_msgs,
+        init_only=req.initOnly,
+        target_uids=req.targetUids,
+        use_llm=True,
+        ignore_frequency=req.ignoreFrequency,
+    )
+    return res
+
+
+@router.post("/chats/{chat_id}/memory-vault/sql")
+def execute_chat_sql_console_route(
+    chat_id: str,
+    req: AcuSqlConsoleRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """高级工具 · SQLite 调试控制台（支持只读 SELECT 与受控 INSERT/UPDATE/DELETE 回写）。"""
+    session, _ = _owned_session(db, current_user, chat_id)
+    aux = normalize_memory_aux_config(getattr(current_user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    sheets = get_effective_session_acu_sheets(config)
+    res = execute_sql_statements_on_sheets(
+        sheets,
+        req.sql,
+        allow_write=req.allowWrite,
+        writable_uids=None,  # 调试控制台由用户显式勾选 allowWrite 后允许全表调试
+    )
+    if req.allowWrite and res["changedTables"]:
+        config["acuSheets"] = res["sheets"]
+        append_memory_runtime_log(
+            config,
+            level="info" if res["failed"] == 0 else "warn",
+            stage="sql_console",
+            message=f"SQL 控制台执行 {res['executed']} 句（更新表：{', '.join(res['changedTables'])}）",
+        )
+        session.memory_db_json = json.dumps(config, ensure_ascii=False)
+        session.memory_version += 1
+        db.commit()
+    return {
+        "ok": res["ok"],
+        "executed": res["executed"],
+        "failed": res["failed"],
+        "errors": res["errors"],
+        "selectResults": res["selectResults"],
+        "changedTables": res["changedTables"],
+        "acuSheetsSummary": summarize_acu_sheets(res["sheets"]),
+    }
+
+
+@router.post("/chats/{chat_id}/memory-vault/logs/clear")
+def clear_chat_memory_runtime_logs(
+    chat_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    session, _ = _owned_session(db, current_user, chat_id)
+    aux = normalize_memory_aux_config(getattr(current_user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    config["runtimeLogs"] = []
+    session.memory_db_json = json.dumps(config, ensure_ascii=False)
+    db.commit()
+    return {"ok": True}

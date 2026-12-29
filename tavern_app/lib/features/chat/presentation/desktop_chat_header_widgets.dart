@@ -105,12 +105,16 @@ class _DesktopChatHeaderBar extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, headerBox) {
           final barW = headerBox.maxWidth;
-          final compactPills = barW < (isTouchTablet ? 700 : 640);
-          final ultraCompact = barW < (isTouchTablet ? 560 : 520);
+          final compactPills = barW < (isTouchTablet ? 760 : 760);
+          final ultraCompact = barW < (isTouchTablet ? 560 : 540);
           final showHeaderNewChatBtn =
-              onStartNewChat != null && barW >= (isTouchTablet ? 640 : 560);
+              onStartNewChat != null && barW >= (isTouchTablet ? 640 : 580);
           final modelMaxW =
-              ultraCompact ? 96.0 : (compactPills ? 116.0 : 168.0);
+              ultraCompact ? 94.0 : (compactPills ? 116.0 : 162.0);
+          final readableHeaderAccent = readableRightDockAccent(
+            character.accentColor,
+            tokens.isDark,
+          );
 
           return Row(
             crossAxisAlignment: CrossAxisAlignment.center,
@@ -814,22 +818,41 @@ class _DesktopChatHeaderBar extends StatelessWidget {
                       : tokens.primaryText,
                 ),
               ),
-              const SizedBox(width: 2),
-              IconButton(
-                key: const Key('desktop_chat_inspector_btn'),
-                tooltip: showInspector ? '收起右侧控制台' : '展开右侧会话与世界书控制台',
-                visualDensity: VisualDensity.compact,
-                constraints: BoxConstraints.tightFor(
-                  width: btnExtent,
-                  height: btnExtent,
-                ),
-                padding: EdgeInsets.zero,
-                onPressed: onToggleInspector,
-                icon: Icon(
-                  Icons.tune_rounded,
-                  size: isTouchTablet ? 20 : 18.5,
-                  color:
-                      showInspector ? character.accentColor : tokens.primaryText,
+              const SizedBox(width: 4),
+              Tooltip(
+                message: showInspector ? '收起右侧控制台' : '展开右侧会话与世界书控制台',
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    key: const Key('desktop_chat_inspector_btn'),
+                    onTap: onToggleInspector,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      width: btnExtent,
+                      height: btnExtent,
+                      decoration: BoxDecoration(
+                        color: showInspector
+                            ? readableHeaderAccent.withOpacityCompat(
+                                tokens.isDark ? 0.22 : 0.14,
+                              )
+                            : tokens.surfaceGlass.withOpacityCompat(0.55),
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: showInspector
+                              ? readableHeaderAccent.withOpacityCompat(0.48)
+                              : tokens.glassBorder,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        Icons.tune_rounded,
+                        size: isTouchTablet ? 19 : 17.5,
+                        color: showInspector
+                            ? readableHeaderAccent
+                            : tokens.primaryText,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ],

@@ -15,8 +15,23 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from ..core.database import SessionLocal
+from ..engine.acu_sheets import (
+    apply_acu_row_mutation,
+    build_acu_sql_fill_prompt,
+    build_default_acu_sheets_from_custom_tables,
+    execute_sql_statements_on_sheets,
+    extract_sql_from_llm,
+    format_acu_sheets_for_prompt,
+    get_llm_writable_sheet_uids,
+    is_acu_chat_sheets_json,
+    iter_sheets,
+    normalize_acu_chat_sheets,
+    summarize_acu_sheets,
+    validate_acu_sheets_ddl,
+)
 from ..engine.memory_vault import (
     RECALL_MODE_META,
+    append_memory_runtime_log,
     apply_table_updates,
     build_extraction_prompt,
     build_llm_logic_recall_prompt,
@@ -95,11 +110,17 @@ def resolve_aux_llm_target(
     db: Session,
     user: User,
     purpose: str = "extract",
+    aux_override: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[SimpleNamespace], Optional[OfficialModelSnapshot], str]:
     """解析用户记忆辅助模型 / 召回模型的独立连接目标。
     返回 (user_snapshot, official_model_snapshot, display_label)。若均不可用则返回 (None, None, "")。
+    注意：独立模式（custom / saved / official）会将 snapshot.id 置空以避免被主连接 ChatGPT/Gemini 订阅误劫持或报冲突。
     """
-    aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    aux = (
+        normalize_memory_aux_config(aux_override)
+        if isinstance(aux_override, dict)
+        else normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    )
     slot_key = "recallModel" if purpose in ("recall", "agent") else "extractModel"
     slot = aux.get(slot_key, {})
     mode = str(slot.get("channelMode") or "follow")
@@ -113,7 +134,7 @@ def resolve_aux_llm_target(
         model_name = str(slot.get("model") or "").strip()
         if base_url and api_key and model_name:
             snap = SimpleNamespace(
-                id=user.id,
+                id="",
                 custom_llm_base_url=base_url,
                 custom_llm_api_key=api_key,
                 custom_llm_model=model_name,
@@ -128,7 +149,7 @@ def resolve_aux_llm_target(
             if matched and str(matched.get("baseUrl") or "").strip() and str(matched.get("apiKey") or "").strip():
                 model_name = str(matched.get("model") or "").strip()
                 snap = SimpleNamespace(
-                    id=user.id,
+                    id="",
                     custom_llm_base_url=str(matched.get("baseUrl") or "").strip().rstrip("/"),
                     custom_llm_api_key=str(matched.get("apiKey") or "").strip(),
                     custom_llm_model=model_name,
@@ -142,7 +163,7 @@ def resolve_aux_llm_target(
             om = db.get(OfficialModel, om_id)
             if om is not None and om.is_enabled and (om.api_key or "").strip():
                 snap = SimpleNamespace(
-                    id=user.id,
+                    id="",
                     custom_llm_base_url="",
                     custom_llm_api_key="",
                     custom_llm_model="",
@@ -155,7 +176,7 @@ def resolve_aux_llm_target(
         om = db.get(OfficialModel, user.official_model_id)
         if om is not None and om.is_enabled and (om.api_key or "").strip():
             snap = SimpleNamespace(
-                id=user.id,
+                id="",
                 custom_llm_base_url="",
                 custom_llm_api_key="",
                 custom_llm_model="",
@@ -176,7 +197,7 @@ def resolve_aux_llm_target(
     base_url, api_key, model_name = resolve_llm_credentials(user)
     if (api_key or "").strip():
         snap = SimpleNamespace(
-            id=user.id,
+            id="",
             custom_llm_base_url=base_url,
             custom_llm_api_key=api_key,
             custom_llm_model=model_name,
@@ -247,29 +268,112 @@ async def run_aux_llm_completion(
                 logger.warning("释放记忆辅助模型预扣失败: %s", request_id)
 
 
-async def fetch_external_embeddings(
+def resolve_embedding_endpoint_url(raw_url: str) -> str:
+    """智能规范化 Embedding URL：支持纯域名、/v1 根路径与完整 /embeddings 路径。"""
+    u = str(raw_url or "").strip().rstrip("/")
+    if not u:
+        return ""
+    low = u.lower()
+    if low.endswith("/embeddings") or low.endswith("/embed"):
+        return u
+    if low.endswith("/v1") or low.endswith("/v2") or low.endswith("/openai"):
+        return f"{u}/embeddings"
+    # 纯域名或无版本号路径（如 https://api.siliconflow.cn）自动补 /v1/embeddings
+    from urllib.parse import urlparse
+
+    parsed = urlparse(u)
+    if not parsed.path or parsed.path == "/":
+        return f"{u}/v1/embeddings"
+    return f"{u}/embeddings"
+
+
+def resolve_rerank_endpoint_url(raw_url: str) -> str:
+    """智能规范化 Rerank URL：支持纯域名、/v1 /v2 根路径与完整 /rerank 路径。"""
+    u = str(raw_url or "").strip().rstrip("/")
+    if not u:
+        return ""
+    low = u.lower()
+    if low.endswith("/rerank") or low.endswith("/reranker"):
+        return u
+    if low.endswith("/v1") or low.endswith("/v2") or low.endswith("/openai"):
+        return f"{u}/rerank"
+    from urllib.parse import urlparse
+
+    parsed = urlparse(u)
+    if not parsed.path or parsed.path == "/":
+        return f"{u}/v1/rerank"
+    return f"{u}/rerank"
+
+
+def _extract_upstream_http_error(resp: httpx.Response) -> str:
+    """提取上游向量/重排/模型接口的真实错误详情，避免把 HTML/Cloudflare 页面原样吐给客户端导致网关误判。"""
+    code = int(resp.status_code)
+    text_preview = ""
+    try:
+        j = resp.json()
+        if isinstance(j, dict):
+            err = j.get("error")
+            if isinstance(err, dict):
+                text_preview = str(err.get("message") or err.get("detail") or err.get("code") or "")
+            elif isinstance(err, str):
+                text_preview = err
+            if not text_preview:
+                text_preview = str(j.get("message") or j.get("detail") or j.get("msg") or "")
+    except Exception:
+        raw_t = (resp.text or "").strip()
+        if "<html" in raw_t.lower() or "<!doctype" in raw_t.lower():
+            text_preview = "上游服务端返回了错误页面（可能是接口地址有误、服务临时维护或被上游防火墙拦截）"
+        else:
+            text_preview = raw_t[:180]
+    text_preview = text_preview.strip()[:220]
+    hint_map = {
+        401: "API Key 无效或已过期",
+        403: "API Key 无权限或触发上游访问限制",
+        404: "接口路径或模型名不存在，请检查 URL 与模型名称",
+        429: "上游请求限流或账户余额不足",
+    }
+    hint = hint_map.get(code, "")
+    parts = [f"上游返回 HTTP {code}"]
+    if hint:
+        parts.append(hint)
+    if text_preview and "cloudflare" not in text_preview.lower():
+        parts.append(text_preview)
+    elif text_preview:
+        parts.append("目标反代网关临时不可用")
+    return "：".join(parts)
+
+
+async def fetch_external_embeddings_detailed(
     texts: Sequence[str],
     emb_cfg: Dict[str, Any],
     *,
     timeout_sec: float = 25.0,
-) -> Optional[List[List[float]]]:
-    """调用 OpenAI / SiliconFlow 兼容 /v1/embeddings 接口生成句向量。"""
-    if not texts or not emb_cfg.get("enabled"):
-        return None
-    url = str(emb_cfg.get("baseUrl") or "").strip()
+    ignore_enabled: bool = False,
+) -> Tuple[Optional[List[List[float]]], str, str]:
+    """调用 OpenAI / SiliconFlow / 中转站兼容 Embeddings 接口，返回 `(vectors, error_detail, endpoint_url)`。"""
+    if not texts:
+        return None, "待编码文本为空", ""
+    if not ignore_enabled and not emb_cfg.get("enabled"):
+        return None, "尚未开启外部 Embedding 开关", ""
+    url = resolve_embedding_endpoint_url(str(emb_cfg.get("baseUrl") or ""))
     api_key = str(emb_cfg.get("apiKey") or "").strip()
     model = str(emb_cfg.get("model") or "").strip()
-    if not url or not api_key or not model:
-        return None
-    if not url.endswith("/embeddings"):
-        url = url.rstrip("/") + "/embeddings"
+    if not url:
+        return None, "请先填写 Embedding 接口地址（如 https://api.siliconflow.cn/v1/embeddings）", ""
+    if not api_key:
+        return None, "请先填写 Embedding API Key", url
+    if not model:
+        return None, "请先填写 Embedding 模型名（如 Qwen/Qwen3-Embedding-8B）", url
+
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "MoyuTavern-MemoryClient/2.2",
     }
     vectors: List[List[float]] = []
     try:
-        async with httpx.AsyncClient(timeout=timeout_sec) as client:
+        async with httpx.AsyncClient(timeout=timeout_sec, follow_redirects=True) as client:
             for offset in range(0, len(texts), 16):
                 batch = [str(t or "")[:2000] for t in texts[offset : offset + 16]]
                 resp = await client.post(
@@ -277,47 +381,79 @@ async def fetch_external_embeddings(
                     headers=headers,
                     json={"model": model, "input": batch},
                 )
-                resp.raise_for_status()
-                body = resp.json()
+                if resp.status_code >= 400:
+                    return None, _extract_upstream_http_error(resp), url
+                try:
+                    body = resp.json()
+                except Exception:
+                    return None, "上游接口未返回合法 JSON（请确认 URL 指向 /v1/embeddings 而非网页地址）", url
                 data = body.get("data") if isinstance(body, dict) else None
                 if not isinstance(data, list) or len(data) != len(batch):
-                    return None
+                    return None, "上游返回结构不含有效的 data[].embedding 字段", url
                 data_sorted = sorted(data, key=lambda x: int(x.get("index", 0)))
                 for item in data_sorted:
                     emb = item.get("embedding")
                     if not isinstance(emb, list) or not emb:
-                        return None
+                        return None, "上游返回的 embedding 向量为空或非数组", url
                     vectors.append([float(v) for v in emb])
-        return vectors
+        return vectors, "", url
+    except httpx.TimeoutException:
+        return None, f"连接上游 Embedding 服务超时（>{int(timeout_sec)}s），请检查网络或更换节点：{url}", url
+    except httpx.ConnectError as exc:
+        return None, f"无法连接到目标 Embedding 主机（DNS/TLS/网络不通）：{type(exc).__name__}", url
     except Exception as exc:
-        logger.warning("外部 Embedding 调用失败：%s", type(exc).__name__)
-        return None
+        logger.warning("外部 Embedding 调用失败：%s", exc)
+        return None, f"Embedding 请求异常：{type(exc).__name__}", url
 
 
-async def fetch_external_rerank(
+async def fetch_external_embeddings(
+    texts: Sequence[str],
+    emb_cfg: Dict[str, Any],
+    *,
+    timeout_sec: float = 25.0,
+) -> Optional[List[List[float]]]:
+    """调用 OpenAI / SiliconFlow 兼容 /v1/embeddings 接口生成句向量。"""
+    vecs, _err, _url = await fetch_external_embeddings_detailed(
+        texts,
+        emb_cfg,
+        timeout_sec=timeout_sec,
+        ignore_enabled=False,
+    )
+    return vecs
+
+
+async def fetch_external_rerank_detailed(
     query: str,
     documents: Sequence[str],
     rerank_cfg: Dict[str, Any],
     *,
     top_n: int = 30,
     timeout_sec: float = 25.0,
-) -> Optional[List[Tuple[int, float]]]:
-    """调用 SiliconFlow / Cohere / Jina 兼容 /v1/rerank 接口对候选纪要重排序。"""
-    if not query or not documents or not rerank_cfg.get("enabled"):
-        return None
-    url = str(rerank_cfg.get("baseUrl") or "").strip()
+    ignore_enabled: bool = False,
+) -> Tuple[Optional[List[Tuple[int, float]]], str, str]:
+    """调用 SiliconFlow / Cohere / Jina / 中转站兼容 Rerank 接口，返回 `(ranked, error_detail, endpoint_url)`。"""
+    if not query or not documents:
+        return None, "重排查询或候选文档为空", ""
+    if not ignore_enabled and not rerank_cfg.get("enabled"):
+        return None, "尚未开启外部 Rerank 开关", ""
+    url = resolve_rerank_endpoint_url(str(rerank_cfg.get("baseUrl") or ""))
     api_key = str(rerank_cfg.get("apiKey") or "").strip()
     model = str(rerank_cfg.get("model") or "").strip()
-    if not url or not api_key or not model:
-        return None
-    if not url.endswith("/rerank"):
-        url = url.rstrip("/") + "/rerank"
+    if not url:
+        return None, "请先填写 Rerank 接口地址（如 https://api.siliconflow.cn/v1/rerank）", ""
+    if not api_key:
+        return None, "请先填写 Rerank API Key", url
+    if not model:
+        return None, "请先填写 Rerank 模型名（如 Qwen/Qwen3-Reranker-8B）", url
+
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "MoyuTavern-MemoryClient/2.2",
     }
     try:
-        async with httpx.AsyncClient(timeout=timeout_sec) as client:
+        async with httpx.AsyncClient(timeout=timeout_sec, follow_redirects=True) as client:
             resp = await client.post(
                 url,
                 headers=headers,
@@ -329,11 +465,17 @@ async def fetch_external_rerank(
                     "return_documents": False,
                 },
             )
-            resp.raise_for_status()
-            body = resp.json()
-            results = body.get("results") if isinstance(body, dict) else None
+            if resp.status_code >= 400:
+                return None, _extract_upstream_http_error(resp), url
+            try:
+                body = resp.json()
+            except Exception:
+                return None, "上游 Rerank 接口未返回合法 JSON（请检查 URL 路径）", url
+            results = None
+            if isinstance(body, dict):
+                results = body.get("results") if isinstance(body.get("results"), list) else body.get("data")
             if not isinstance(results, list):
-                return None
+                return None, "上游返回结构不含有效的 results / data 排序列表", url
             ranked: List[Tuple[int, float]] = []
             for item in results:
                 if not isinstance(item, dict):
@@ -343,10 +485,36 @@ async def fetch_external_rerank(
                 if 0 <= idx < len(documents):
                     ranked.append((idx, round(score, 4)))
             ranked.sort(key=lambda x: x[1], reverse=True)
-            return ranked
+            if not ranked:
+                return None, "上游 Rerank 返回排序列表为空", url
+            return ranked, "", url
+    except httpx.TimeoutException:
+        return None, f"连接上游 Rerank 服务超时（>{int(timeout_sec)}s），请检查网络或更换节点：{url}", url
+    except httpx.ConnectError as exc:
+        return None, f"无法连接到目标 Rerank 主机（DNS/TLS/网络不通）：{type(exc).__name__}", url
     except Exception as exc:
-        logger.warning("外部 Rerank 调用失败：%s", type(exc).__name__)
-        return None
+        logger.warning("外部 Rerank 调用失败：%s", exc)
+        return None, f"Rerank 请求异常：{type(exc).__name__}", url
+
+
+async def fetch_external_rerank(
+    query: str,
+    documents: Sequence[str],
+    rerank_cfg: Dict[str, Any],
+    *,
+    top_n: int = 30,
+    timeout_sec: float = 25.0,
+) -> Optional[List[Tuple[int, float]]]:
+    """调用 SiliconFlow / Cohere / Jina 兼容 /v1/rerank 接口对候选纪要重排序。"""
+    ranked, _err, _url = await fetch_external_rerank_detailed(
+        query,
+        documents,
+        rerank_cfg,
+        top_n=top_n,
+        timeout_sec=timeout_sec,
+        ignore_enabled=False,
+    )
+    return ranked
 
 
 async def build_vector_embeddings_for_session(
@@ -390,6 +558,40 @@ async def build_vector_embeddings_for_session(
     }
 
 
+def get_effective_session_acu_sheets(config: Dict[str, Any]) -> Dict[str, Any]:
+    """返回会话当前生效的 ACU `chatSheets` v2 字典（未导入专用模板时自动投影原生多维表）。"""
+    acu = config.get("acuSheets")
+    if isinstance(acu, dict) and iter_sheets(acu):
+        return acu
+    return build_default_acu_sheets_from_custom_tables(config.get("customTables") or [])
+
+
+def _decorate_vault_texts_with_acu_and_plot(
+    *,
+    config: Dict[str, Any],
+    static_text: str,
+    dynamic_text: str,
+) -> Tuple[str, str]:
+    """叠加 ACU 可见表格（跳过 injectIntoWorldbook=False 隐身表）、剧情推进指引与 0TK 策略。"""
+    acu_sheets = config.get("acuSheets")
+    acu_block = ""
+    if isinstance(acu_sheets, dict) and iter_sheets(acu_sheets):
+        acu_block = format_acu_sheets_for_prompt(
+            acu_sheets,
+            isolation_tag=str(config.get("isolationTag") or ""),
+            max_chars=4500 if config.get("zeroTkMode") else 7000,
+        )
+    plot_block = ""
+    if config.get("plotAdvanceEnabled", True):
+        pa_prompt = str(config.get("plotAdvancePrompt") or "").strip()
+        if pa_prompt:
+            plot_block = f"【剧情推进指引】\n{pa_prompt}"
+
+    final_static = "" if config.get("zeroTkMode") else static_text
+    dyn_parts = [x for x in (dynamic_text, acu_block, plot_block) if x and x.strip()]
+    return final_static, "\n\n".join(dyn_parts)
+
+
 def _recall_sync_for_turn(
     *,
     config: Dict[str, Any],
@@ -398,49 +600,79 @@ def _recall_sync_for_turn(
 ) -> Dict[str, Any]:
     """同步零阻塞召回（适用于 hybrid / classic，或预览回退）。"""
     mode = str(config.get("recallMode") or "hybrid")
+    if not config.get("masterEnabled", True):
+        return {
+            "mode": mode,
+            "effectiveMode": "disabled",
+            "staticText": "",
+            "dynamicText": "",
+            "selectedEntries": [],
+            "hits": [],
+            "fallbackReason": "数据库接管总开关已关闭",
+        }
+
     tables = config.get("customTables") or []
-    static_tables = format_custom_tables_for_prompt(tables, inject_mode="static")
-    dynamic_tables = format_custom_tables_for_prompt(tables, inject_mode="dynamic")
+    has_acu = isinstance(config.get("acuSheets"), dict) and bool(iter_sheets(config["acuSheets"]))
+    # 若已加载完整 ACU 模板，仅以 ACU 可见表为准，避免与默认 3 张通用空表重复注入
+    static_tables = "" if has_acu else format_custom_tables_for_prompt(tables, inject_mode="static")
+    dynamic_tables = "" if has_acu else format_custom_tables_for_prompt(tables, inject_mode="dynamic")
+    plot_on = config.get("plotAdvanceEnabled", True)
 
     if mode == "classic":
-        macro, recent, hits = recall_entries_classic(
-            entries,
-            macro_summary=config.get("macroSummary", ""),
-            keep_recent=int(config.get("classicKeepRecent", 15)),
-        )
-        static_mem = format_memory_entries_for_prompt(
-            recent,
-            macro_summary=macro,
-            mode_label=RECALL_MODE_META["classic"]["name"],
-        )
+        if plot_on:
+            macro, recent, hits = recall_entries_classic(
+                entries,
+                macro_summary=config.get("macroSummary", ""),
+                keep_recent=int(config.get("classicKeepRecent", 15)),
+            )
+            static_mem = format_memory_entries_for_prompt(
+                recent,
+                macro_summary=macro,
+                mode_label=RECALL_MODE_META["classic"]["name"],
+            )
+        else:
+            recent, hits, static_mem = [], [], ""
         static_combined = "\n\n".join(x for x in (static_mem, static_tables) if x)
+        final_static, final_dynamic = _decorate_vault_texts_with_acu_and_plot(
+            config=config,
+            static_text=static_combined,
+            dynamic_text=dynamic_tables,
+        )
         return {
             "mode": "classic",
             "effectiveMode": "classic",
-            "staticText": static_combined,
-            "dynamicText": dynamic_tables,
+            "staticText": final_static,
+            "dynamicText": final_dynamic,
             "selectedEntries": recent,
             "hits": hits,
             "fallbackReason": "",
         }
 
-    selected, hits = recall_entries_hybrid(
-        entries,
-        query_text,
-        top_k=int(config.get("recallTopK", 20)),
-        min_score=float(config.get("hybridMinScore", 0.18)),
-        mmr_lambda=float(config.get("hybridMmrLambda", 0.78)),
-    )
-    dyn_mem = format_memory_entries_for_prompt(
-        selected,
-        mode_label=RECALL_MODE_META["hybrid"]["name"],
-    )
+    if plot_on:
+        selected, hits = recall_entries_hybrid(
+            entries,
+            query_text,
+            top_k=int(config.get("recallTopK", 20)),
+            min_score=float(config.get("hybridMinScore", 0.18)),
+            mmr_lambda=float(config.get("hybridMmrLambda", 0.78)),
+        )
+        dyn_mem = format_memory_entries_for_prompt(
+            selected,
+            mode_label=RECALL_MODE_META["hybrid"]["name"],
+        )
+    else:
+        selected, hits, dyn_mem = [], [], ""
     dyn_combined = "\n\n".join(x for x in (dyn_mem, dynamic_tables) if x)
+    final_static, final_dynamic = _decorate_vault_texts_with_acu_and_plot(
+        config=config,
+        static_text=static_tables,
+        dynamic_text=dyn_combined,
+    )
     return {
         "mode": mode,
         "effectiveMode": "hybrid",
-        "staticText": static_tables,
-        "dynamicText": dyn_combined,
+        "staticText": final_static,
+        "dynamicText": final_dynamic,
         "selectedEntries": selected,
         "hits": hits,
         "fallbackReason": "" if mode == "hybrid" else "sync_preview_fallback",
@@ -455,19 +687,36 @@ async def resolve_vault_memory_for_turn_async(
     history_messages: Sequence[Dict[str, str]],
     allow_remote_calls: bool = True,
 ) -> Dict[str, Any]:
-    """为本轮对话执行结构化记忆库召回（完整支持五种召回模式 + 失败自动平滑回退混合算法）。"""
+    """为本轮对话执行结构化记忆库召回（完整支持五种召回模式 + 奶·数据库 ACU 表格注入 + 失败自动平滑回退混合算法）。"""
     aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
     config = normalize_memory_db_config(
         getattr(session, "memory_db_json", "{}"),
         default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
     )
+    if not config.get("masterEnabled", True):
+        return {
+            "mode": config["recallMode"],
+            "effectiveMode": "disabled",
+            "staticText": "",
+            "dynamicText": "",
+            "selectedEntries": [],
+            "hits": [],
+            "fallbackReason": "数据库接管总开关已关闭",
+        }
+
     wl_id = get_active_worldline_id(session)
     orm_rows = load_session_memory_entries(db, session.id, wl_id)
     entries = [serialize_memory_entry(r) for r in orm_rows]
     tables = config.get("customTables") or []
     has_table_rows = any((t.get("enabled") is not False) and (t.get("rows") or []) for t in tables)
+    acu_sheets = config.get("acuSheets")
+    has_acu_rows = isinstance(acu_sheets, dict) and any(
+        len(sh.get("content") or []) >= 2 and (sh.get("exportConfig") or {}).get("injectIntoWorldbook") is not False
+        for _, sh in iter_sheets(acu_sheets)
+    )
+    has_plot_prompt = bool(config.get("plotAdvanceEnabled", True) and str(config.get("plotAdvancePrompt") or "").strip())
 
-    if not entries and not config.get("macroSummary", "").strip() and not has_table_rows:
+    if not entries and not config.get("macroSummary", "").strip() and not has_table_rows and not has_acu_rows and not has_plot_prompt:
         return {
             "mode": config["recallMode"],
             "effectiveMode": config["recallMode"],
@@ -484,7 +733,7 @@ async def resolve_vault_memory_for_turn_async(
     query_text = "\n".join(clean_story_text_for_extraction(m.get("content", ""))[:600] for m in recent_slice)
     mode = config["recallMode"]
 
-    if mode in ("classic", "hybrid") or not allow_remote_calls:
+    if mode in ("classic", "hybrid") or not allow_remote_calls or not config.get("plotAdvanceEnabled", True):
         return _recall_sync_for_turn(config=config, entries=entries, query_text=query_text)
 
     static_tables = format_custom_tables_for_prompt(tables, inject_mode="static")
@@ -576,11 +825,16 @@ async def resolve_vault_memory_for_turn_async(
             for i, score in final_pairs
         ]
         dyn_mem = format_memory_entries_for_prompt(selected, mode_label="向量表格模式")
+        final_static, final_dynamic = _decorate_vault_texts_with_acu_and_plot(
+            config=config,
+            static_text=static_tables,
+            dynamic_text="\n\n".join(x for x in (dyn_mem, dynamic_tables) if x),
+        )
         return {
             "mode": "vector",
             "effectiveMode": "vector",
-            "staticText": static_tables,
-            "dynamicText": "\n\n".join(x for x in (dyn_mem, dynamic_tables) if x),
+            "staticText": final_static,
+            "dynamicText": final_dynamic,
             "selectedEntries": selected,
             "hits": hits,
             "fallbackReason": "",
@@ -671,11 +925,16 @@ async def resolve_vault_memory_for_turn_async(
             for e in selected
         ]
         dyn_mem = format_memory_entries_for_prompt(selected, mode_label=stage_note)
+        final_static, final_dynamic = _decorate_vault_texts_with_acu_and_plot(
+            config=config,
+            static_text=static_tables,
+            dynamic_text="\n\n".join(x for x in (dyn_mem, dynamic_tables) if x),
+        )
         return {
             "mode": mode,
             "effectiveMode": mode,
-            "staticText": static_tables,
-            "dynamicText": "\n\n".join(x for x in (dyn_mem, dynamic_tables) if x),
+            "staticText": final_static,
+            "dynamicText": final_dynamic,
             "selectedEntries": selected,
             "hits": hits,
             "fallbackReason": "",
@@ -846,16 +1105,239 @@ async def extract_memory_for_range(
 
         config["lastExtractedSeq"] = max(config["lastExtractedSeq"], b_end)
 
+    append_memory_runtime_log(
+        config,
+        level="info",
+        stage="extract",
+        message=f"完成结构化纪要填表：新增 {len(created_entries)} 条（{'辅助LLM' if used_llm else '本地兜底'}），推进至楼层 #{config['lastExtractedSeq']}",
+    )
     session.memory_db_json = json.dumps(config, ensure_ascii=False)
     session.memory_version += 1
     db.commit()
+
+    sql_fill_res: Optional[Dict[str, Any]] = None
+    if (
+        use_llm
+        and config.get("storageEngine") == "sqlite"
+        and isinstance(config.get("acuSheets"), dict)
+        and iter_sheets(config["acuSheets"])
+    ):
+        sql_fill_res = await fill_acu_sheets_sql_async(
+            db,
+            user,
+            session,
+            character,
+            recent_messages=dialogue_slice[-max(4, int(config.get("contextDepth", 6))):],
+            init_only=False,
+            use_llm=True,
+        )
+        if sql_fill_res.get("changedTables"):
+            tables_updated = True
+
     return {
         "created": len(created_entries),
         "entries": created_entries,
         "tablesUpdated": tables_updated,
         "lastExtractedSeq": config["lastExtractedSeq"],
         "usedLlm": used_llm,
+        "sqlFill": sql_fill_res,
     }
+
+
+async def fill_acu_sheets_sql_async(
+    db: Session,
+    user: User,
+    session: ChatSession,
+    character: Character,
+    *,
+    recent_messages: Optional[Sequence[Dict[str, Any]]] = None,
+    init_only: bool = False,
+    target_uids: Optional[Sequence[str]] = None,
+    use_llm: bool = True,
+    ignore_frequency: bool = False,
+) -> Dict[str, Any]:
+    """奶·数据库 SQL 模式填表引擎（支持初始化空表、增量 SQL 填表、写者分离强制拦截与 CHECK 失败 1 次自愈重试）。"""
+    aux = normalize_memory_aux_config(getattr(user, "memory_aux_config_json", "{}"))
+    config = normalize_memory_db_config(
+        getattr(session, "memory_db_json", "{}"),
+        default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
+    )
+    acu_sheets = config.get("acuSheets")
+    if not isinstance(acu_sheets, dict) or not iter_sheets(acu_sheets):
+        return {"ok": False, "executed": 0, "failed": 0, "changedTables": [], "errors": ["当前会话尚未载入奶·数据库模板"]}
+
+    all_done = list(
+        db.scalars(
+            select(ChatMessageEntity)
+            .where(ChatMessageEntity.chat_id == session.id, ChatMessageEntity.status == "done")
+            .order_by(ChatMessageEntity.seq.asc())
+        ).all()
+    )
+    turn_num = max(1, sum(1 for r in all_done if r.role == "assistant"))
+    writable_uids = get_llm_writable_sheet_uids(
+        acu_sheets,
+        turn_number=turn_num,
+        ignore_frequency=ignore_frequency or init_only,
+        target_uids=target_uids,
+    )
+    if init_only:
+        writable_uids = {
+            uid
+            for uid in writable_uids
+            if len((acu_sheets.get(uid) or {}).get("content") or []) < 2
+        }
+    if not writable_uids:
+        return {"ok": True, "executed": 0, "failed": 0, "changedTables": [], "errors": [], "message": "本轮没有需要更新的可写表"}
+
+    if recent_messages is None:
+        depth = max(2, int(config.get("contextDepth", 6)))
+        recent_messages = [
+            {"seq": int(r.seq or 0), "role": r.role, "content": _extract_msg_text(r)}
+            for r in all_done[-depth:]
+            if _extract_msg_text(r)
+        ]
+
+    if not use_llm:
+        return {"ok": True, "executed": 0, "failed": 0, "changedTables": [], "errors": [], "message": "未启用 LLM 填表"}
+
+    user_snap, model_snap, _label = resolve_aux_llm_target(db, user, purpose="extract")
+    if user_snap is None:
+        append_memory_runtime_log(config, level="warn", stage="sql_fill", message="未配置可用辅助模型，跳过 SQL 模式填表")
+        session.memory_db_json = json.dumps(config, ensure_ascii=False)
+        db.commit()
+        return {"ok": False, "executed": 0, "failed": 0, "changedTables": [], "errors": ["未配置可用辅助模型"]}
+
+    retry_errors: Optional[List[str]] = None
+    last_exec: Dict[str, Any] = {"ok": False, "executed": 0, "failed": 0, "errors": [], "changedTables": [], "sheets": acu_sheets}
+    cur_sheets = acu_sheets
+
+    for attempt in range(2):
+        prompts = build_acu_sql_fill_prompt(
+            cur_sheets,
+            recent_messages=recent_messages,
+            character_name=character.name,
+            user_name=user.nickname or "旅人",
+            writable_uids=writable_uids,
+            init_only=init_only,
+            retry_errors=retry_errors,
+        )
+        try:
+            raw, _billing = await run_aux_llm_completion(
+                user_id=user.id,
+                user_snapshot=user_snap,
+                model_snapshot=model_snap,
+                messages=prompts,
+                temperature=0.15,
+                max_tokens=3072,
+                timeout_sec=90.0,
+            )
+        except Exception as exc:
+            msg = f"SQL 模式辅助模型调用异常：{exc}"
+            append_memory_runtime_log(config, level="error", stage="sql_fill", message=msg)
+            session.memory_db_json = json.dumps(config, ensure_ascii=False)
+            db.commit()
+            return {"ok": False, "executed": 0, "failed": 1, "changedTables": [], "errors": [msg]}
+
+        sql_block = extract_sql_from_llm(raw)
+        if not sql_block:
+            append_memory_runtime_log(config, level="info", stage="sql_fill", message="SQL 填表本轮无需更新（模型未输出 SQL）")
+            session.memory_db_json = json.dumps(config, ensure_ascii=False)
+            db.commit()
+            return {"ok": True, "executed": 0, "failed": 0, "changedTables": [], "errors": []}
+
+        exec_res = execute_sql_statements_on_sheets(
+            cur_sheets,
+            sql_block,
+            allow_write=True,
+            writable_uids=writable_uids,
+        )
+        cur_sheets = exec_res["sheets"]
+        last_exec = exec_res
+        if exec_res["failed"] == 0:
+            break
+        retry_errors = exec_res["errors"]
+        append_memory_runtime_log(
+            config,
+            level="warn",
+            stage="sql_fill",
+            message=f"第 {attempt + 1} 次 SQL 执行有 {exec_res['failed']} 条约束报错，准备自愈重试：{retry_errors[0][:120] if retry_errors else ''}",
+        )
+
+    config["acuSheets"] = cur_sheets
+    log_level = "info" if last_exec["failed"] == 0 else "error"
+    append_memory_runtime_log(
+        config,
+        level=log_level,
+        stage="sql_fill",
+        message=f"SQL 填表完成：成功 {last_exec['executed']} 句 / 失败 {last_exec['failed']} 句，更新表：{', '.join(last_exec['changedTables']) or '无'}",
+    )
+    session.memory_db_json = json.dumps(config, ensure_ascii=False)
+    session.memory_version += 1
+    db.commit()
+    return {
+        "ok": last_exec["failed"] == 0,
+        "executed": last_exec["executed"],
+        "failed": last_exec["failed"],
+        "changedTables": last_exec["changedTables"],
+        "errors": last_exec["errors"],
+        "sheetsSummary": summarize_acu_sheets(cur_sheets),
+    }
+
+
+def load_user_template_presets(user: User) -> List[Dict[str, Any]]:
+    """读取用户保存的奶·数据库模板预设库。"""
+    try:
+        raw = json.loads(getattr(user, "memory_template_presets_json", "[]") or "[]")
+        if not isinstance(raw, list):
+            return []
+        return [x for x in raw if isinstance(x, dict) and x.get("id") and isinstance(x.get("sheets"), dict)]
+    except Exception:
+        return []
+
+
+def save_user_template_preset(
+    db: Session,
+    user: User,
+    *,
+    name: str,
+    sheets: Dict[str, Any],
+    description: str = "",
+) -> Dict[str, Any]:
+    """将一份规范化的 ACU `chatSheets` v2 模板保存到用户的个人预设库。"""
+    norm = normalize_acu_chat_sheets(sheets)
+    if not norm or not iter_sheets(norm):
+        raise ValueError("无效的奶·数据库模板：未包含任何 sheet_* 表格")
+    val = validate_acu_sheets_ddl(norm)
+    presets = load_user_template_presets(user)
+    clean_name = str(name or "未命名数据库模板").strip()[:100] or "未命名数据库模板"
+    preset_id = f"tpl_{uuid.uuid4().hex[:12]}"
+    # 同名覆盖更新
+    presets = [p for p in presets if str(p.get("name") or "").strip() != clean_name]
+    entry = {
+        "id": preset_id,
+        "name": clean_name,
+        "description": str(description or "").strip()[:300],
+        "tableCount": val["totalTables"],
+        "ddlReady": val["ready"],
+        "scriptManagedTables": val["scriptManagedTables"],
+        "hiddenTables": val["hiddenTables"],
+        "updatedAt": _now().isoformat(),
+        "sheets": norm,
+    }
+    presets.insert(0, entry)
+    user.memory_template_presets_json = json.dumps(presets[:20], ensure_ascii=False)
+    db.commit()
+    return entry
+
+
+def delete_user_template_preset(db: Session, user: User, preset_id: str) -> bool:
+    presets = load_user_template_presets(user)
+    next_list = [p for p in presets if str(p.get("id") or "") != preset_id]
+    if len(next_list) == len(presets):
+        return False
+    user.memory_template_presets_json = json.dumps(next_list, ensure_ascii=False)
+    db.commit()
+    return True
 
 
 async def backfill_memory_for_mode(
@@ -1219,7 +1701,7 @@ async def _background_extract_worker(chat_id: str, user_id: str) -> None:
                 getattr(session, "memory_db_json", "{}"),
                 default_recall_mode=aux.get("defaultRecallMode", "hybrid"),
             )
-            if not config.get("autoExtract"):
+            if not config.get("masterEnabled", True) or not config.get("autoExtract"):
                 return
             # 统计上次提取后新增的已完成 AI 回复轮数
             ai_count = int(

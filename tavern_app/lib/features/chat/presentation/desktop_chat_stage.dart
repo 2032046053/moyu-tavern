@@ -48,6 +48,7 @@ import 'widgets/memory_vault_sheet.dart';
 import 'widgets/regex_workshop_sheet.dart';
 import 'widgets/galgame_theater_stage.dart';
 import 'widgets/message_item.dart';
+import 'widgets/right_dock_status_panel.dart';
 import 'widgets/session_control_drawer.dart';
 import 'widgets/stage_micro_fx.dart';
 import 'widgets/tavern_phone_and_impersonate_sheets.dart';
@@ -1150,9 +1151,80 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
         ? false
         : (_manualInspectorOpen ?? _autoInspectorVisible!);
 
+    final dockStatusSources = collectRightDockStatusSources(
+      ref.watch(pluginCenterProvider).plugins,
+      _cardStatusBundle,
+    );
+    final bool dockIsStatusMode = dockStatusSources.isNotEmpty &&
+        ref.watch(rightDockModeProvider) == RightDockTabMode.status;
+    final Set<String> rightDockedPluginIds = (showInspector && dockIsStatusMode)
+        ? dockStatusSources
+            .where((s) =>
+                s.kind == RightDockStatusSourceKind.pluginSandbox &&
+                s.plugin != null)
+            .map((s) => s.plugin!.id)
+            .toSet()
+        : const <String>{};
+    final double rightInspectorPanelWidth =
+        dockIsStatusMode ? (screenW * 0.27).clamp(336.0, 372.0) : 306.0;
+
+    void handleDesktopSandboxSlash(String cmd) {
+      dispatchPluginSandboxSlashCommand(
+        cmd,
+        isGenerating: session.isGenerating,
+        onSend: (text) async {
+          final ok = await controller.sendUserMessage(text);
+          if (ok) _scrollAnchor.scrollOnSendIfFollowing();
+          return ok;
+        },
+        onSetInput: (text) => _externalInputSeed.value = text,
+        onEcho: (text) {
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(text)),
+          );
+        },
+        onContinue: continueLatestAssistant,
+        onStartNewChat: () => unawaited(openStartNewChatDialog()),
+        onRegenerate: controller.regenerateLastAssistantMessage,
+      );
+    }
+
+    Future<void> openDesktopFullCardStatusHud() async {
+      CardStatusBundle? bundle = _cardStatusBundle;
+      final cid = (session.remoteChatId ?? '').trim();
+      if (bundle == null && cid.isNotEmpty) {
+        bundle = await fetchChatCardStatus(cid);
+        if (mounted && bundle != null) {
+          setState(() => _cardStatusBundle = bundle);
+        }
+      }
+      if (!context.mounted) return;
+      final resolved = bundle ??
+          CardStatusBundle(
+            chatId: cid,
+            characterId: activeChar.id,
+            characterName: activeChar.name,
+            worldbookCount: activeChar.lorebookCount,
+          );
+      await showCardStatusHudDialog(
+        context: context,
+        initialBundle: resolved,
+        accentColor: activeChar.accentColor,
+        userName: currentUser?.nickname ?? '旅人',
+        onBundleUpdated: (updated) {
+          if (mounted) {
+            setState(() => _cardStatusBundle = updated);
+          }
+        },
+        onSlashCommand: handleDesktopSandboxSlash,
+      );
+    }
+
     final stagePad = compactChrome ? 6.0 : (isCompactDesktop ? 10.0 : 14.0);
     const double minCentralWidth = 560.0;
-    final double inspectorWidth = showInspector ? 330.0 : 0.0;
+    final double inspectorWidth =
+        showInspector ? (rightInspectorPanelWidth + 24.0) : 0.0;
     final double availableForWingAndCenter =
         screenW - stagePad * 2 - inspectorWidth - 16.0;
     final double minWingWidth =
@@ -1275,6 +1347,13 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                 live2dController: widget.live2dController,
                 onStartNewChat: () => unawaited(openStartNewChatDialog()),
                 onOpenWorldlines: () => openWorldlineTree(),
+                cardStatusBundle: _cardStatusBundle,
+                onSlashCommand: handleDesktopSandboxSlash,
+                onRefreshCardStatus: () => unawaited(
+                  _refreshCardStatus(session.remoteChatId, force: true),
+                ),
+                onOpenFullCardStatus: () =>
+                    unawaited(openDesktopFullCardStatusHud()),
               )
             : null,
         body: KeyedSubtree(
@@ -3184,8 +3263,10 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                     child: RepaintBoundary(
                       child: Padding(
                         padding: const EdgeInsets.only(left: 14),
-                        child: SizedBox(
-                          width: 306,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          width: rightInspectorPanelWidth,
                           child: DesktopPrismaticRim(
                             primaryColor: tokens.accent,
                             secondaryColor: tokens.secondaryAccent,
@@ -3198,6 +3279,16 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
                               onStartNewChat: () =>
                                   unawaited(openStartNewChatDialog()),
                               onOpenWorldlines: () => openWorldlineTree(),
+                              cardStatusBundle: _cardStatusBundle,
+                              onSlashCommand: handleDesktopSandboxSlash,
+                              onRefreshCardStatus: () => unawaited(
+                                _refreshCardStatus(
+                                  session.remoteChatId,
+                                  force: true,
+                                ),
+                              ),
+                              onOpenFullCardStatus: () =>
+                                  unawaited(openDesktopFullCardStatusHud()),
                             ),
                           ),
                         ),
@@ -3215,31 +3306,31 @@ class _DesktopChatStageState extends ConsumerState<DesktopChatStage>
             chatRevision: session.completedAssistantNonce,
             activePresetId: session.presetId,
             topClearance: 68,
-            bottomClearance: 108,
-            rightClearance: showInspector ? 332 : 22,
-            onSlashCommand: (cmd) => dispatchPluginSandboxSlashCommand(
-              cmd,
-              isGenerating: session.isGenerating,
-              onSend: (text) async {
-                final ok = await controller.sendUserMessage(text);
-                if (ok) _scrollAnchor.scrollOnSendIfFollowing();
-                return ok;
-              },
-              onSetInput: (text) => _externalInputSeed.value = text,
-              onEcho: (text) {
-                if (!context.mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(text)),
-                );
-              },
-              onContinue: continueLatestAssistant,
-              onStartNewChat: () => unawaited(openStartNewChatDialog()),
-              onRegenerate: controller.regenerateLastAssistantMessage,
-            ),
+            bottomClearance: 178,
+            rightClearance: showInspector
+                ? (rightInspectorPanelWidth + 26.0)
+                : 22,
+            rightDockedPluginIds: rightDockedPluginIds,
+            onSlashCommand: handleDesktopSandboxSlash,
             onChatMutated: () => unawaited(controller.refreshRemoteSession()),
             onPresetChanged: () {
               unawaited(ref.read(presetLibraryProvider.notifier).refresh());
               unawaited(controller.refreshRemoteSession());
+            },
+            onDockToRightSidebar: (plugin) {
+              ref.read(rightDockSelectedSourceProvider.notifier).state =
+                  'plugin:${plugin.id}';
+              ref.read(rightDockModeProvider.notifier).state =
+                  RightDockTabMode.status;
+              if (useDrawerInspector) {
+                _scaffoldKey.currentState?.openEndDrawer();
+              } else {
+                setState(() {
+                  _cinemaFocusMode = false;
+                  _manualInspectorOpen = true;
+                });
+                _triggerWingAnimation();
+              }
             },
           ),
 

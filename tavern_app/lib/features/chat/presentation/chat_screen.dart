@@ -39,6 +39,7 @@ import 'widgets/galgame_theater_stage.dart';
 import 'widgets/memory_vault_sheet.dart';
 import 'widgets/message_item.dart';
 import 'widgets/regex_workshop_sheet.dart';
+import 'widgets/right_dock_status_panel.dart';
 import 'widgets/session_control_drawer.dart';
 import 'widgets/stage_micro_fx.dart';
 import 'widgets/tavern_phone_and_impersonate_sheets.dart';
@@ -61,6 +62,7 @@ class ChatScreen extends ConsumerStatefulWidget {
 
 class _ChatScreenState extends ConsumerState<ChatScreen>
     with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TavernLive2dController _live2dController = TavernLive2dController();
   final ScrollController _chatScrollController = ScrollController();
   late final ChatScrollAnchorCoordinator _scrollAnchor =
@@ -1015,6 +1017,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
 
     return Scaffold(
+      key: _scaffoldKey,
       resizeToAvoidBottomInset: true,
       backgroundColor: tokens.scaffoldBg,
       endDrawer: SessionControlDrawer(
@@ -1022,6 +1025,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         live2dController: _live2dController,
         onStartNewChat: () => unawaited(openStartNewChatDialog()),
         onOpenWorldlines: () => openWorldlineTree(),
+        cardStatusBundle: _cardStatusBundle,
+        onSlashCommand: (cmd) => dispatchPluginSandboxSlashCommand(
+          cmd,
+          isGenerating: session.isGenerating,
+          onSend: (text) async {
+            final ok = await controller.sendUserMessage(text);
+            if (ok) _scrollAnchor.scrollOnSendIfFollowing();
+            return ok;
+          },
+          onSetInput: (text) => _externalInputSeed.value = text,
+          onEcho: (text) {
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(text)),
+            );
+          },
+          onContinue: continueLatestAssistant,
+          onStartNewChat: () => unawaited(openStartNewChatDialog()),
+          onRegenerate: controller.regenerateLastAssistantMessage,
+        ),
+        onRefreshCardStatus: () => unawaited(
+          _refreshCardStatus(session.remoteChatId, force: true),
+        ),
+        onOpenFullCardStatus: () => unawaited(openCardStatusHud()),
       ),
       body: ValueListenableBuilder<AmbientSoundState>(
         valueListenable: AmbientSoundController.instance,
@@ -2306,7 +2333,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 chatRevision: session.completedAssistantNonce,
                 activePresetId: session.presetId,
                 topClearance: 72,
-                bottomClearance: 98,
+                bottomClearance: 164,
                 onSlashCommand: (cmd) => dispatchPluginSandboxSlashCommand(
                   cmd,
                   isGenerating: session.isGenerating,
@@ -2330,6 +2357,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 onPresetChanged: () {
                   unawaited(ref.read(presetLibraryProvider.notifier).refresh());
                   unawaited(controller.refreshRemoteSession());
+                },
+                onDockToRightSidebar: (plugin) {
+                  ref.read(rightDockSelectedSourceProvider.notifier).state =
+                      'plugin:${plugin.id}';
+                  ref.read(rightDockModeProvider.notifier).state =
+                      RightDockTabMode.status;
+                  _scaffoldKey.currentState?.openEndDrawer();
                 },
               ),
             ],

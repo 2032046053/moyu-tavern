@@ -33,8 +33,10 @@ import '../../../worldbook/presentation/widgets/worldbook_diagnostics_dialog.dar
 import '../../../worldbook/presentation/widgets/worldbook_editor_dialog.dart';
 import '../../domain/chat_message.dart';
 import '../chat_controller.dart';
+import 'card_status_hud_sheet.dart';
 import 'character_voice_sheet.dart';
 import 'memory_vault_sheet.dart';
+import 'right_dock_status_panel.dart';
 import 'worldline_and_group_sheets.dart';
 
 /// 右侧边缘呼出的毛玻璃「当前会话控制抽屉」
@@ -49,6 +51,10 @@ class SessionControlDrawer extends ConsumerWidget {
     this.crystalTranslucent = false,
     this.onStartNewChat,
     this.onOpenWorldlines,
+    this.cardStatusBundle,
+    this.onSlashCommand,
+    this.onRefreshCardStatus,
+    this.onOpenFullCardStatus,
   });
 
   final CharacterCardModel character;
@@ -58,6 +64,11 @@ class SessionControlDrawer extends ConsumerWidget {
   final bool crystalTranslucent;
   final VoidCallback? onStartNewChat;
   final VoidCallback? onOpenWorldlines;
+  /// 当前会话的角色卡状态栏数据包（用于右侧「工具箱 ↔ 状态栏」切换）
+  final CardStatusBundle? cardStatusBundle;
+  final ValueChanged<String>? onSlashCommand;
+  final VoidCallback? onRefreshCardStatus;
+  final VoidCallback? onOpenFullCardStatus;
 
   Future<WorldbookPackageModel> _resolveBoundBookForTools(
     WidgetRef ref,
@@ -766,30 +777,23 @@ class SessionControlDrawer extends ConsumerWidget {
 
     final tokenRatio =
         (session.contextTokensUsed / session.contextTokensLimit).clamp(0.0, 1.0);
+    final dockPlugins = ref.watch(pluginCenterProvider).plugins;
+    final statusSources = collectRightDockStatusSources(
+      dockPlugins,
+      cardStatusBundle,
+    );
+    final hasStatusDock = statusSources.isNotEmpty;
+    final dockMode = hasStatusDock
+        ? ref.watch(rightDockModeProvider)
+        : RightDockTabMode.tools;
 
-    final panel = GlassSurface(
-      blur: embedded && crystalTranslucent
-          ? (prefs.glassBlur * 0.55).clamp(4.0, 12.0)
-          : prefs.glassBlur + 6,
-      color: tokens.surfaceElevated.withOpacityCompat(
-        embedded
-            ? (crystalTranslucent ? (tokens.isDark ? 0.52 : 0.64) : 0.80)
-            : 0.94,
-      ),
-      borderColor: embedded
-          ? character.accentColor.withOpacityCompat(0.32)
-          : tokens.glassBorder,
-      borderRadius: embedded
-          ? BorderRadius.circular(24)
-          : const BorderRadius.only(
-              topLeft: Radius.circular(26),
-              bottomLeft: Radius.circular(26),
-            ),
-      child: SafeArea(
-        top: !embedded,
-        bottom: !embedded,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 28),
+    final Widget toolsListView = ListView(
+          padding: EdgeInsets.fromLTRB(
+            18,
+            hasStatusDock ? 10 : 16,
+            18,
+            28,
+          ),
             children: [
               // 顶部角色概要
               Row(
@@ -852,10 +856,16 @@ class SessionControlDrawer extends ConsumerWidget {
                     child: FilledButton.tonalIcon(
                       key: const Key('drawer_start_new_chat_btn'),
                       style: FilledButton.styleFrom(
-                        backgroundColor: character.accentColor.withOpacityCompat(
+                        backgroundColor: readableRightDockAccent(
+                          character.accentColor,
+                          tokens.isDark,
+                        ).withOpacityCompat(
                           tokens.isDark ? 0.22 : 0.14,
                         ),
-                        foregroundColor: character.accentColor,
+                        foregroundColor: readableRightDockAccent(
+                          character.accentColor,
+                          tokens.isDark,
+                        ),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
                           vertical: 9,
@@ -2466,9 +2476,74 @@ class SessionControlDrawer extends ConsumerWidget {
                   ),
                 ),
             ],
-          ),
-        ),
-      );
+          );
+
+    final panel = GlassSurface(
+      blur: embedded && crystalTranslucent
+          ? (prefs.glassBlur * 0.55).clamp(4.0, 12.0)
+          : prefs.glassBlur + 6,
+      color: tokens.surfaceElevated.withOpacityCompat(
+        embedded
+            ? (crystalTranslucent ? (tokens.isDark ? 0.52 : 0.64) : 0.80)
+            : 0.94,
+      ),
+      borderColor: embedded
+          ? character.accentColor.withOpacityCompat(0.32)
+          : tokens.glassBorder,
+      borderRadius: embedded
+          ? BorderRadius.circular(24)
+          : const BorderRadius.only(
+              topLeft: Radius.circular(26),
+              bottomLeft: Radius.circular(26),
+            ),
+      child: SafeArea(
+        top: !embedded,
+        bottom: !embedded,
+        child: hasStatusDock
+            ? Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                    child: RightDockModeSwitcher(
+                      mode: dockMode,
+                      statusCount: statusSources.length,
+                      accentColor: character.accentColor,
+                      onChanged: (next) {
+                        ref.read(rightDockModeProvider.notifier).state = next;
+                        if (next == RightDockTabMode.status) {
+                          final fl = ref.read(floatingPluginProvider);
+                          if (fl.expanded) {
+                            ref
+                                .read(floatingPluginProvider.notifier)
+                                .minimize();
+                          }
+                        }
+                      },
+                    ),
+                  ),
+                  Expanded(
+                    child: IndexedStack(
+                      index: dockMode == RightDockTabMode.status ? 1 : 0,
+                      children: [
+                        toolsListView,
+                        RightDockStatusPanel(
+                          characterId: character.id,
+                          accentColor: character.accentColor,
+                          sources: statusSources,
+                          isPanelVisible: dockMode == RightDockTabMode.status,
+                          cardStatusBundle: cardStatusBundle,
+                          onSlashCommand: onSlashCommand,
+                          onRefreshCardStatus: onRefreshCardStatus,
+                          onOpenFullCardStatus: onOpenFullCardStatus,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              )
+            : toolsListView,
+      ),
+    );
     if (embedded) return panel;
     return Drawer(
       width: (MediaQuery.sizeOf(context).width * 0.84).clamp(288.0, 396.0),

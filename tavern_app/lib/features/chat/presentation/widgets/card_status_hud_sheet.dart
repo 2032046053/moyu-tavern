@@ -334,75 +334,82 @@ class CardStatusQuickBar extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-      child: SizedBox(
-        height: 32,
-        child: Row(
-          children: [
-            Expanded(
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  _QuickHudPill(
-                    key: const Key('card_status_primary_pill'),
-                    accentColor: accentColor,
-                    leadingDotColor: bundle.enabled
-                        ? const Color(0xFF10B981)
-                        : tokens.secondaryText,
-                    label: primaryLabel,
-                    badge: diffCount > 0
-                        ? '+$diffCount'
-                        : (bundle.hasHtmlWidget ? '前端' : null),
-                    highlighted: true,
-                    onTap: onOpenStatusPanel,
-                  ),
-                  for (final btn in extraButtons) ...[
-                    const SizedBox(width: 6),
-                    _QuickHudPill(
-                      key: Key('card_script_btn_${btn.scriptId}_${btn.name}'),
-                      accentColor: accentColor,
-                      icon: Icons.widgets_outlined,
-                      label: btn.name,
-                      onTap: () => onOpenScriptButton(btn),
-                    ),
-                  ],
-                  if (bundle.regexCount > 0) ...[
-                    const SizedBox(width: 6),
-                    _QuickHudPill(
-                      accentColor: const Color(0xFF06B6D4),
-                      icon: Icons.auto_fix_high_rounded,
-                      label: '卡内正则 ${bundle.regexCount}',
-                      onTap: onOpenStatusPanel,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(width: 6),
-            Tooltip(
-              message: '收起状态栏快捷条',
-              child: InkWell(
-                key: const Key('card_status_collapse_btn'),
-                borderRadius: BorderRadius.circular(999),
-                onTap: onToggleCollapsed,
-                child: Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: tokens.surfaceElevated.withOpacityCompat(
-                      tokens.isDark ? 0.62 : 0.84,
-                    ),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: tokens.glassBorder),
-                  ),
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 14,
-                    color: tokens.secondaryText,
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(
+          height: 32,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _QuickHudPill(
+                        key: const Key('card_status_primary_pill'),
+                        accentColor: accentColor,
+                        leadingDotColor: bundle.enabled
+                            ? const Color(0xFF10B981)
+                            : tokens.secondaryText,
+                        label: primaryLabel,
+                        badge: diffCount > 0
+                            ? '+$diffCount'
+                            : (bundle.hasHtmlWidget ? '前端' : null),
+                        highlighted: true,
+                        onTap: onOpenStatusPanel,
+                      ),
+                      for (final btn in extraButtons) ...[
+                        const SizedBox(width: 6),
+                        _QuickHudPill(
+                          key: Key('card_script_btn_${btn.scriptId}_${btn.name}'),
+                          accentColor: accentColor,
+                          icon: Icons.widgets_outlined,
+                          label: btn.name,
+                          onTap: () => onOpenScriptButton(btn),
+                        ),
+                      ],
+                      if (bundle.regexCount > 0) ...[
+                        const SizedBox(width: 6),
+                        _QuickHudPill(
+                          accentColor: const Color(0xFF06B6D4),
+                          icon: Icons.auto_fix_high_rounded,
+                          label: '卡内正则 ${bundle.regexCount}',
+                          onTap: onOpenStatusPanel,
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ),
-            ),
-          ],
+              const SizedBox(width: 6),
+              Tooltip(
+                message: '收起状态栏快捷条',
+                child: InkWell(
+                  key: const Key('card_status_collapse_btn'),
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: onToggleCollapsed,
+                  child: Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      color: tokens.surfaceElevated.withOpacityCompat(
+                        tokens.isDark ? 0.62 : 0.88,
+                      ),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: tokens.glassBorder),
+                    ),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 13.5,
+                      color: tokens.secondaryText,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

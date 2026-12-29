@@ -852,7 +852,12 @@ def _build_turn_prompt(
         wl_id = get_active_worldline_id(session)
         v_entries = [serialize_memory_entry(r) for r in load_session_memory_entries(db, session.id, wl_id)]
         has_tables = any((t.get("enabled") is not False) and (t.get("rows") or []) for t in (mdb_cfg.get("customTables") or []))
-        if v_entries or mdb_cfg.get("macroSummary", "").strip() or has_tables:
+        has_acu = isinstance(mdb_cfg.get("acuSheets"), dict) and any(
+            k.startswith("sheet_") and isinstance(v, dict) and len(v.get("content") or []) >= 2
+            for k, v in mdb_cfg["acuSheets"].items()
+        )
+        has_plot_prompt = bool(mdb_cfg.get("plotAdvanceEnabled", True) and str(mdb_cfg.get("plotAdvancePrompt") or "").strip())
+        if mdb_cfg.get("masterEnabled", True) and (v_entries or mdb_cfg.get("macroSummary", "").strip() or has_tables or has_acu or has_plot_prompt):
             recent_q = "\n".join(m["content"][:600] for m in history[-5:] if m.get("content"))
             vault_res = _recall_sync_for_turn(config=mdb_cfg, entries=v_entries, query_text=recent_q)
         else:
@@ -861,7 +866,7 @@ def _build_turn_prompt(
     compact_keep = (
         int(mdb_cfg["compactKeepRecentMessages"])
         if mdb_cfg.get("compactContextEnabled")
-        else None
+        else (min(4, int(mdb_cfg.get("compactKeepRecentMessages", 4))) if mdb_cfg.get("zeroTkMode") else None)
     )
     reserve_plugin_tok = int(mdb_cfg.get("reservePluginTokens") or 0)
     agent_sel_keys = precomputed_agent.get("selectedKeys") if isinstance(precomputed_agent, dict) else None

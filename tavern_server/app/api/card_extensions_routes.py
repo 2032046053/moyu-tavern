@@ -449,6 +449,7 @@ def get_card_sandbox_host(
     scriptId: str = Query(default=""),
     button: str = Query(default=""),
     theme: str = Query(default="dark"),
+    docked: int = Query(default=0),
     stoken: Optional[str] = Query(default=None),
     cookie_token: Optional[str] = Cookie(default=None, alias=_CARD_SANDBOX_COOKIE),
     x_sandbox_token: Optional[str] = Header(default=None, alias="X-Plugin-Sandbox-Token"),
@@ -471,6 +472,8 @@ def get_card_sandbox_host(
     )
 
     is_light = (theme or "").strip().lower() == "light"
+    is_docked = bool(docked)
+    body_pad_css = "6px" if is_docked else "12px"
     bg_css = "#f8f9fc" if is_light else "#12131c"
     fg_css = "#1f2433" if is_light else "#eef1f8"
     panel_css = "rgba(255,255,255,0.88)" if is_light else "rgba(255,255,255,0.06)"
@@ -520,7 +523,7 @@ def get_card_sandbox_host(
             body_content = f'<div id="moyu_card_script_root">{safe_code}</div>'
         else:
             body_content = '<div id="moyu_card_script_root"></div>'
-            extra_script_block = f"<script>\n(function(){{\ntry {{\n{safe_code}\n}} catch (err) {{\n  console.error('[CardScript]', err);\n  var el = document.getElementById('moyu_card_error');\n  if (el) {{ el.style.display = 'block'; el.textContent = '角色卡脚本运行提示：' + String(err && err.message || err); }}\n}}\n}})();\n</script>"
+            extra_script_block = f"<script>\n(function(window,self,globalThis,top,parent){{\ntry {{\n{safe_code}\n}} catch (err) {{\n  console.error('[CardScript]', err);\n  var el = document.getElementById('moyu_card_error');\n  if (el) {{ el.style.display = 'block'; el.textContent = '角色卡脚本运行提示：' + String(err && err.message || err); }}\n}}\n}})(window.__MOYU_SAFE_WIN__||window,window.__MOYU_SAFE_WIN__||window,window.__MOYU_SAFE_WIN__||window,window.__MOYU_SAFE_WIN__||window,window.__MOYU_SAFE_WIN__||window);\n</script>"
     else:
         body_content = (
             '<div class="moyu-empty-box">'
@@ -557,7 +560,11 @@ def get_card_sandbox_host(
     line-height: 1.55;
     overflow-x: hidden;
   }}
-  body {{ padding: 12px; }}
+  body {{ padding: {body_pad_css}; }}
+  #moyu_card_widget_root, #moyu_card_script_root {{
+    max-width: 100%;
+    overflow-x: auto;
+  }}
   #moyu_script_buttons_bar {{
     display: none;
     flex-wrap: wrap;
@@ -610,16 +617,46 @@ def get_card_sandbox_host(
 
   function notifyHost(event, payload) {{
     try {{
-      const msg = {{ __moyuPluginSandbox: true, event, payload: payload || {{}} }};
+      const msg = {{ source: 'moyu_plugin_sandbox', type: event, payload: payload || {{}} }};
+      const serialized = JSON.stringify(msg);
       if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {{
-        window.chrome.webview.postMessage(JSON.stringify(msg));
+        window.chrome.webview.postMessage(serialized);
       }} else if (window.MoyuAndroidBridge && typeof window.MoyuAndroidBridge.postMessage === 'function') {{
-        window.MoyuAndroidBridge.postMessage(JSON.stringify(msg));
+        window.MoyuAndroidBridge.postMessage(serialized);
       }} else if (window.parent && window.parent !== window) {{
-        window.parent.postMessage(msg, '*');
+        window.parent.postMessage(serialized, '*');
       }}
     }} catch (_) {{}}
   }}
+
+  const _MOYU_BOUND_WIN_FNS = new Set([
+    'fetch', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
+    'requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle', 'matchMedia',
+    'addEventListener', 'removeEventListener', 'dispatchEvent', 'postMessage',
+    'atob', 'btoa', 'scrollTo', 'scrollBy', 'scroll', 'alert', 'confirm', 'prompt',
+  ]);
+  let _moyuSafeWin = window;
+  try {{
+    _moyuSafeWin = new Proxy(window, {{
+      get(target, prop) {{
+        if (prop === 'parent' || prop === 'top' || prop === 'window' || prop === 'self' || prop === 'globalThis') {{
+          return _moyuSafeWin;
+        }}
+        if (prop === 'frameElement') return null;
+        const val = Reflect.get(target, prop);
+        if (typeof val === 'function' && _MOYU_BOUND_WIN_FNS.has(String(prop))) {{
+          return val.bind(target);
+        }}
+        return val;
+      }},
+      set(target, prop, value) {{
+        return Reflect.set(target, prop, value);
+      }},
+    }});
+  }} catch (_) {{
+    _moyuSafeWin = window;
+  }}
+  window.__MOYU_SAFE_WIN__ = _moyuSafeWin;
 
   // 轻量 Lodash 兼容层（供 MVU / 前端状态栏脚本使用 _.get / _.set / _.cloneDeep / _.merge）
   function splitPath(p) {{

@@ -756,8 +756,8 @@ def extract_single_js_plugin(
     }
 
 
-def _extract_single_tavern_helper_script_obj(decoded: Any) -> Optional[Dict[str, Any]]:
-    """识别酒馆助手（JS-Slash-Runner / TavernHelper）导出的脚本 JSON（单个对象、数组或 scripts 包装）。"""
+def _extract_all_tavern_helper_script_objs(decoded: Any) -> List[Dict[str, Any]]:
+    """提取酒馆助手（JS-Slash-Runner / TavernHelper）导出的全部有效脚本对象（支持单脚本、folder 多脚本包与数组）。"""
     candidates: List[Dict[str, Any]] = []
     if isinstance(decoded, dict):
         if isinstance(decoded.get("content"), str):
@@ -769,6 +769,7 @@ def _extract_single_tavern_helper_script_obj(decoded: Any) -> Optional[Dict[str,
     elif isinstance(decoded, list):
         candidates.extend(x for x in decoded if isinstance(x, dict))
 
+    valid: List[Dict[str, Any]] = []
     for obj in candidates:
         content = obj.get("content")
         if not isinstance(content, str) or len(content.strip()) < 24:
@@ -780,11 +781,17 @@ def _extract_single_tavern_helper_script_obj(decoded: Any) -> Optional[Dict[str,
             or "info" in obj
             or ("id" in obj and "name" in obj)
         )
-        if has_script_shape and _JS_CODE_HINT_RE.search(content):
-            return obj
-        if obj_type == "script" and len(content.strip()) >= 40:
-            return obj
-    return None
+        if (has_script_shape and _JS_CODE_HINT_RE.search(content)) or (
+            obj_type == "script" and len(content.strip()) >= 40
+        ):
+            valid.append(obj)
+    return valid
+
+
+def _extract_single_tavern_helper_script_obj(decoded: Any) -> Optional[Dict[str, Any]]:
+    """识别酒馆助手（JS-Slash-Runner / TavernHelper）导出的脚本 JSON（单个对象、数组或 scripts 包装）。"""
+    objs = _extract_all_tavern_helper_script_objs(decoded)
+    return objs[0] if objs else None
 
 
 def is_tavern_helper_script_json(decoded: Any) -> bool:
@@ -827,55 +834,113 @@ def extract_tavern_helper_script_plugin(
     *,
     filename: str = "script.json",
 ) -> Dict[str, Any]:
-    """将酒馆助手（JS-Slash-Runner / TavernHelper）脚本 JSON 提取为完整可运行的沙盒插件。"""
-    obj = _extract_single_tavern_helper_script_obj(decoded)
-    if obj is None:
+    """将酒馆助手（JS-Slash-Runner / TavernHelper）单脚本或 folder 多脚本包 JSON 提取为完整可运行的沙盒插件。"""
+    all_objs = _extract_all_tavern_helper_script_objs(decoded)
+    if not all_objs:
         raise ValueError("未找到有效的酒馆助手脚本内容")
 
-    js_content = str(obj.get("content") or "")
-    if len(js_content.encode("utf-8", errors="ignore")) > _MAX_SINGLE_FILE_BYTES:
-        raise ValueError("脚本文本超过 8 MB 上限")
+    # 优先保留全部 enabled != False 的脚本；若全部被禁用则回退全部保留
+    active_objs = [o for o in all_objs if o.get("enabled") is not False] or all_objs
+    is_folder = isinstance(decoded, dict) and str(decoded.get("type") or "").strip().lower() == "folder"
+    primary = active_objs[0]
+
+    total_bytes = sum(len(str(o.get("content") or "").encode("utf-8", errors="ignore")) for o in active_objs)
+    if total_bytes > _MAX_SINGLE_FILE_BYTES * 2:
+        raise ValueError("脚本包总大小超过 16 MB 上限")
 
     stem = Path(filename or "script.json").stem.strip() or "酒馆助手脚本"
-    name = str(obj.get("name") or obj.get("display_name") or stem).strip()[:160] or stem
-    script_id = str(obj.get("id") or make_plugin_slug(name, fallback="th-script"))[:96]
+    if is_folder and str(decoded.get("name") or "").strip():
+        name = str(decoded.get("name") or "").strip()[:160]
+        script_id = str(decoded.get("id") or make_plugin_slug(name, fallback="th-folder"))[:96]
+    else:
+        name = str(primary.get("name") or primary.get("display_name") or stem).strip()[:160] or stem
+        script_id = str(primary.get("id") or make_plugin_slug(name, fallback="th-script"))[:96]
 
-    version = str(obj.get("version") or "").strip()
+    first_js = str(primary.get("content") or "")
+    version = str((decoded.get("version") if isinstance(decoded, dict) else "") or primary.get("version") or "").strip()
     if not version:
-        vm = _SCRIPT_VERSION_HINT_RE.search(js_content[:12000])
+        vm = _SCRIPT_VERSION_HINT_RE.search(first_js[:12000])
         if vm:
             version = vm.group(1)
     if not version:
-        nm = _NAME_VERSION_HINT_RE.search(name)
+        nm = _NAME_VERSION_HINT_RE.search(name) or _NAME_VERSION_HINT_RE.search(stem)
         if nm:
             version = nm.group(1)
     version = (version or "1.0.0")[:40]
 
-    info_text = str(obj.get("info") or obj.get("description") or "").strip()
-    # 清理 info 中可能存在的 HTML 标签作为简介预览
-    plain_desc = re.sub(r"<[^>]+>", " ", info_text)
-    plain_desc = re.sub(r"\s+", " ", plain_desc).strip()[:1000]
-    if not plain_desc:
-        plain_desc = f"酒馆助手（TavernHelper）兼容脚本（{name}），已在沙盒内激活原生面板与设置。"
+    # 聚合简介、按钮与初始配置
+    desc_parts: List[str] = []
+    merged_buttons: List[Dict[str, Any]] = []
+    seen_btn: set[str] = set()
+    settings: Dict[str, Any] = {}
+    bundle_meta: List[Dict[str, Any]] = []
+    for idx, obj in enumerate(active_objs):
+        info_text = str(obj.get("info") or obj.get("description") or "").strip()
+        if info_text:
+            clean_i = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", info_text)).strip()
+            if clean_i:
+                desc_parts.append(f"[{obj.get('name') or f'脚本{idx + 1}'}] {clean_i[:240]}")
+        for b in _normalize_tavern_helper_buttons(obj.get("button")):
+            if b["name"] not in seen_btn:
+                seen_btn.add(b["name"])
+                merged_buttons.append(b)
+        raw_data = obj.get("data")
+        if isinstance(raw_data, dict):
+            settings.update(raw_data)
 
-    script_buttons = _normalize_tavern_helper_buttons(obj.get("button"))
-    raw_data = obj.get("data")
-    settings: Dict[str, Any] = dict(raw_data) if isinstance(raw_data, dict) else {}
+    plain_desc = "；".join(desc_parts)[:1000]
+    if not plain_desc:
+        if len(active_objs) > 1:
+            names_joined = "、".join(str(o.get("name") or f"脚本{i + 1}") for i, o in enumerate(active_objs[:6]))
+            plain_desc = f"酒馆助手多脚本组合包（共 {len(active_objs)} 个协同脚本：{names_joined}），支持 AutoCardUpdaterAPI 联动与常驻面板。"
+        else:
+            plain_desc = f"酒馆助手（TavernHelper）兼容脚本（{name}），已在沙盒内激活原生面板与设置。"
 
     if target_dir.exists():
         shutil.rmtree(target_dir, ignore_errors=True)
     target_dir.mkdir(parents=True, exist_ok=True)
-    (target_dir / "index.js").write_text(js_content, encoding="utf-8")
+
+    written_files: List[str] = ["manifest.json", "index.js"]
+    if len(active_objs) == 1:
+        (target_dir / "index.js").write_text(first_js, encoding="utf-8")
+        bundle_meta.append(
+            {
+                "id": str(primary.get("id") or script_id),
+                "name": str(primary.get("name") or name),
+                "file": "index.js",
+            }
+        )
+    else:
+        # 多脚本包：拆分为独立 ES Module 子文件（各自隔离局部作用域防 const/function 重名，共享同一沙盒 window/事件/AutoCardUpdaterAPI）
+        import_lines: List[str] = [
+            f"// 墨屿酒馆 · 酒馆助手多脚本组合包协调入口（{name}，共 {len(active_objs)} 个协同脚本）",
+        ]
+        for idx, obj in enumerate(active_objs):
+            sub_file = f"script_{idx}.js"
+            sub_code = str(obj.get("content") or "")
+            (target_dir / sub_file).write_text(sub_code, encoding="utf-8")
+            written_files.append(sub_file)
+            sub_name = str(obj.get("name") or f"脚本{idx + 1}").strip()[:80]
+            bundle_meta.append(
+                {
+                    "id": str(obj.get("id") or f"{script_id}_{idx}"),
+                    "name": sub_name,
+                    "file": sub_file,
+                }
+            )
+            import_lines.append(f"import './{sub_file}';")
+        (target_dir / "index.js").write_text("\n".join(import_lines) + "\n", encoding="utf-8")
 
     manifest = {
         "display_name": name,
         "js": "index.js",
         "version": version,
-        "author": str(obj.get("author") or "酒馆助手脚本").strip()[:120] or "酒馆助手脚本",
+        "author": str(primary.get("author") or "酒馆助手脚本包").strip()[:120] or "酒馆助手脚本包",
         "description": plain_desc,
-        "scriptKind": "tavern_helper",
+        "scriptKind": "tavern_helper_folder" if len(active_objs) > 1 else "tavern_helper",
         "scriptId": script_id,
-        "scriptButtons": script_buttons,
+        "scriptButtons": merged_buttons,
+        "bundleScripts": bundle_meta,
     }
     (target_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2),
@@ -884,20 +949,20 @@ def extract_tavern_helper_script_plugin(
 
     return {
         "name": name,
-        "slug": make_plugin_slug(obj.get("slug") or name, fallback="th-script"),
+        "slug": make_plugin_slug(primary.get("slug") or name, fallback="th-script"),
         "version": version,
         "author": manifest["author"],
         "description": plain_desc,
-        "home_page": str(obj.get("homePage") or obj.get("homepage") or "").strip()[:512],
+        "home_page": str(primary.get("homePage") or primary.get("homepage") or "").strip()[:512],
         "manifest": manifest,
         "entry_js": "index.js",
         "entry_css": "",
         "runtime_type": "sillytavern_js",
-        "hooks": normalize_plugin_hooks(obj.get("hooks") or obj.get("moyu_hooks") or {}),
+        "hooks": normalize_plugin_hooks(primary.get("hooks") or primary.get("moyu_hooks") or {}),
         "settings": settings,
         "load_order": 100,
         "is_settings_backup": False,
-        "files": ["manifest.json", "index.js"],
+        "files": written_files,
     }
 
 
@@ -979,6 +1044,13 @@ def parse_plugin_json_package(raw_bytes: bytes, filename: str = "plugin.json") -
 
     if not isinstance(decoded, dict):
         raise ValueError("不支持的插件 JSON 结构")
+
+    from .acu_sheets import is_acu_chat_sheets_json
+
+    if is_acu_chat_sheets_json(decoded):
+        raise ValueError(
+            "检测到这是「奶·数据库（ACU chatSheets）」表格模板 JSON，请进入角色聊天 → 工具箱 → 记忆与数据库工坊 → 填表工作台 一键导入使用。"
+        )
 
     backup_flag = is_settings_backup_json(decoded, filename=filename)
     name = str(decoded.get("display_name") or decoded.get("name") or stem).strip()[:160]
